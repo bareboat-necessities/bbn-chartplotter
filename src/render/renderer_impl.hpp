@@ -5,6 +5,7 @@
 #pragma once
 
 #include "render/renderer.hpp"
+#include "facade/include/bbn/chart/adapters/vulkan.hpp"
 #include "render/overlay_scene.hpp"
 #include "charts/basemap_runtime.hpp"
 #include "charts/chart_plan.hpp"
@@ -66,6 +67,7 @@ inline constexpr std::size_t noAnnotation = std::numeric_limits<std::size_t>::ma
 inline constexpr VkFormat textureFormat = VK_FORMAT_R8G8B8A8_UNORM;
 
 inline void check(VkResult result, const char* operation) {
+    if (result == VK_ERROR_DEVICE_LOST) throw std::runtime_error("VK_ERROR_DEVICE_LOST");
     if (result != VK_SUCCESS) {
         throw std::runtime_error(std::string(operation) + " failed (VkResult " +
                                  std::to_string(result) + ")");
@@ -720,6 +722,20 @@ public:
         : window_(window), options_(options), overlays_(options.resources), ui_(options.resources) {}
     ~Impl();
 
+    bool chartText_{true}, lightFigures_{true};
+    void setAnnotationLayers(bool text, bool lights) {
+        if (chartText_ == text && lightFigures_ == lights) return;
+        chartText_ = text;
+        lightFigures_ = lights;
+        selectedView_.reset();
+    }
+    bbn::chart::vulkan::Composition composition_{};
+    std::optional<bbn::chart::Viewport> viewport_;
+    VkRect2D chartArea_{};
+    VkViewport chartViewport(float minimum, float maximum) const {
+        return {float(chartArea_.offset.x), float(chartArea_.offset.y), float(chartArea_.extent.width),
+                float(chartArea_.extent.height), minimum, maximum};
+    }
     void initialize();
     void addChart(const Chart& chart);
     void addChart(std::shared_ptr<const Chart> chart);

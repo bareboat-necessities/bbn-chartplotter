@@ -230,7 +230,7 @@ void Renderer::Impl::buildTerrainCoverage(View view, int height, Bounds viewport
             (!geometry.exposed || now - *geometry.exposed < terrainRefinementDuration)) {
             const auto source = geometry.source.lock();
             const auto coarse = parent->source.lock();
-            const auto drawableMetresPerPixel = view.metersPerPixel * height / extent_.height;
+            const auto drawableMetresPerPixel = view.metersPerPixel * height / chartArea_.extent.height;
             if (source && coarse && visuallyEquivalentTerrain(*source, *coarse, viewport, projection,
                                                                drawableMetresPerPixel)) {
                 geometry.exposed = now - terrainRefinementDuration;
@@ -1075,8 +1075,7 @@ std::size_t Renderer::Impl::recordMooringChains(VkCommandBuffer commands) const 
     if (requestedBasemapPalette_ == ChartPalette::dusk) color = {0.27F, 0.28F, 0.30F, 0.9F};
     if (requestedBasemapPalette_ == ChartPalette::night) color = {0.27F, 0.25F, 0.24F, 0.85F};
     // Chains share the terrain depth range. Nearer relief hides them.
-    const VkViewport terrainDepth{0, 0, static_cast<float>(extent_.width), static_cast<float>(extent_.height),
-                                  0.5F, 1.0F};
+    const auto terrainDepth = chartViewport(0.5F, 1.0F);
     vkCmdSetViewport(commands, 0, 1, &terrainDepth);
     vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, mooringChainPipeline_);
     for (auto chain : mooringChains_) {
@@ -1085,7 +1084,7 @@ std::size_t Renderer::Impl::recordMooringChains(VkCommandBuffer commands) const 
                            0, sizeof(chain), &chain);
         vkCmdDraw(commands, 6, 1, 0, 0);
     }
-    const VkViewport full{0, 0, static_cast<float>(extent_.width), static_cast<float>(extent_.height), 0.0F, 1.0F};
+    const auto full = chartViewport(0.0F, 1.0F);
     vkCmdSetViewport(commands, 0, 1, &full);
     return mooringChains_.size();
 }
@@ -1103,8 +1102,7 @@ std::size_t Renderer::Impl::recordRelief(VkCommandBuffer commands, View view, Vi
     }
 
     const auto depthRange = [&](float minimum, float maximum) {
-        const VkViewport viewport{0, 0, static_cast<float>(extent_.width), static_cast<float>(extent_.height),
-                                  minimum, maximum};
+        const auto viewport = chartViewport(minimum, maximum);
         vkCmdSetViewport(commands, 0, 1, &viewport);
     };
     std::size_t draws{};

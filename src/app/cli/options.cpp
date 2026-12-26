@@ -70,7 +70,7 @@
 #include <utility>
 #include <vector>
 
-#include <bbn/chart/options.hpp>
+#include "facade/runtime.hpp"
 
 namespace chart::app::cli {
 namespace api = bbn::chart;
@@ -651,71 +651,7 @@ Options parse(int argc, char** argv) {
     if (auto valid = api::Options::validate(settings); !valid)
         throw std::invalid_argument(valid.error().message);
 
-    options.sources.offline = settings.network.chartsOffline();
-    options.packsOnly = options.sources.downloadPortrayal = settings.network.packsOnly;
-    options.sources.refresh = settings.network.refresh;
-    options.sources.cellRefresh.maxAge = std::chrono::hours(settings.network.cellAgeHours);
-    options.sources.catalogueRefresh.maxAge = std::chrono::hours(settings.network.catalogueAgeHours);
-    if (explicitShades)
-        options.sources.portrayal.two_shades = settings.portrayal.depthShades == api::DepthShades::two;
-    options.width = settings.display.width;
-    options.height = settings.display.height;
-    options.rotation = settings.display.rotation;
-    options.tilt = settings.display.tilt;
-    options.symbolScale = settings.display.symbolScale;
-    options.pickTolerance = settings.display.pickTolerance;
-    options.display.nautical = settings.display.nautical;
-    options.display.layers = settings.display.layers;
-    options.showSoundings = settings.display.soundings;
-    options.showGraticule = settings.display.graticule;
-    options.showNightShadow = settings.display.nightShadow;
-    options.rendering.samples = settings.display.samples;
-    options.rendering.mailbox = settings.display.mailbox;
-    options.display.visibility.symbolDensity = settings.display.symbolDensity;
-    options.display.visibility.soundingDensity = settings.display.soundingDensity;
-    options.sources.cacheDirectory = std::move(settings.storage.cacheDirectory);
-    options.sources.catalogue = std::move(settings.storage.catalogue);
-    options.sources.featureDatabase = std::move(settings.storage.featureDatabase);
-    options.diskCacheMiB = settings.storage.diskCacheMiB;
-    options.sources.localInputs = std::move(settings.charts.localInputs);
-    options.sources.noaaCells = std::move(settings.charts.noaaCells);
-    options.sources.remoteCells = std::move(settings.charts.remoteCells);
-    options.sources.downloadJobs = settings.network.downloadJobs;
-    options.sources.prefetchNm = settings.network.prefetchNm;
-    options.rendering.profile = settings.diagnostics.profile;
-    options.chartCacheMiB = settings.resources.chartCacheMiB;
-    options.preparationMiB = settings.resources.preparationMiB;
-    options.managedCpuMiB = settings.resources.managedCpuMiB;
-    options.gpuMemoryMiB = settings.resources.gpuMemoryMiB;
-    options.rendering.cacheMiB = settings.resources.gpuCacheMiB;
-    options.sources.featureWriters = settings.resources.featureWriters;
-    options.preparationJobs = settings.resources.preparationJobs;
-    options.basemapEnabled = settings.basemap.enabled;
-    options.basemapOnly = settings.basemap.only;
-    options.basemapAutoDownload = settings.basemap.autoDownload;
-    options.reliefEnabled = settings.terrain.enabled;
-    options.reliefAutoDownload = settings.terrain.autoDownload;
-    options.reliefStyle.tiltThreshold = settings.terrain.tiltThreshold;
-    options.reliefStyle.landExaggeration = settings.terrain.landExaggeration;
-    options.reliefStyle.depthExaggeration = settings.terrain.depthExaggeration;
-    options.reliefStyle.shadeStrength = settings.terrain.shadeStrength;
-    options.reliefStyle.lightAzimuth = settings.terrain.lightAzimuth;
-    options.reliefStyle.lightElevation = settings.terrain.lightElevation;
-    options.reliefStyle.opacity = settings.terrain.opacity;
-    options.reliefStyle.lodErrorPixels = settings.terrain.lodErrorPixels;
-    options.hydroDays = settings.hydro.days;
-    options.harmonicsFile = std::move(settings.hydro.harmonicsFile);
-    options.sources.portrayal.safety_depth = settings.portrayal.safetyDepth;
-    options.sources.portrayal.safety_contour = settings.portrayal.safetyContour;
-    options.sources.portrayal.shallow_contour = settings.portrayal.shallowContour;
-    options.sources.portrayal.deep_contour = settings.portrayal.deepContour;
-    options.sources.portrayal.shallow_pattern = settings.portrayal.shallowPattern;
-    options.sources.portrayal.show_contour_labels = settings.portrayal.contourLabels;
-    options.sources.portrayal.simplified_symbols = settings.portrayal.simplifiedSymbols;
-    options.sources.portrayal.plain_boundaries = settings.portrayal.plainBoundaries;
-    options.sources.portrayal.data_quality = settings.portrayal.dataQuality;
-    options.sources.portrayal.shallow_water_dangers = settings.portrayal.shallowWaterDangers;
-    options.sources.portrayal.labelScale = settings.portrayal.labelScale;
+    applySettings(options,settings,explicitShades);
     if (options.hydroTides || options.hydroCurrents) {
         if (options.hydroCurrents && options.hydroProvider != "noaa") throw std::invalid_argument("Currents require NOAA");
         if (!options.hydroRegion) throw std::invalid_argument("Specify --hydro-region W,S,E,N");

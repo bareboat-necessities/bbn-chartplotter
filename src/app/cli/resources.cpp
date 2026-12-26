@@ -80,20 +80,6 @@ std::optional<std::size_t> processResidentKiB() {
 
 } // namespace
 
-namespace chart::app::cli {
-std::size_t sharedPhysicalBudget() {
-#if defined(__aarch64__) || defined(__arm__)
-    const auto pages = ::sysconf(_SC_PHYS_PAGES);
-    const auto size = ::sysconf(_SC_PAGESIZE);
-    if (pages > 0 && size > 0) {
-        return static_cast<std::size_t>(std::min<std::uint64_t>(
-            static_cast<std::uint64_t>(pages) * size / 2, std::numeric_limits<std::size_t>::max()));
-    }
-#endif
-    return 0;
-}
-} // namespace chart::app::cli
-
 void chart::app::reportResources(const chart::ResourceManager& resources, const chart::WorkerPool& preparation) {
     const auto managed = resources.snapshot();
     const auto queued = preparation.snapshot();

@@ -299,7 +299,7 @@ void Renderer::Impl::prepareMooringChains(View view, int width, int height) {
     const auto eye = terrainLodCamera(view);
     const auto basis = viewBasis(view);
     const Point forward{-basis.horizontal.y, basis.horizontal.x};
-    const Point scale{static_cast<double>(extent_.width) / width, static_cast<double>(extent_.height) / height};
+    const Point scale{static_cast<double>(chartArea_.extent.width) / width, static_cast<double>(chartArea_.extent.height) / height};
     const auto depthScale = 0.49 / terrainDepthHalfSpan_;
     // Sizes are logical pixels: a short link chain under a buoy symbol.
     const auto pixels = static_cast<float>(scale.y);
@@ -326,7 +326,7 @@ void Renderer::Impl::prepareMooringChains(View view, int width, int height) {
             {static_cast<float>(top.x * scale.x), static_cast<float>(top.y * scale.y),
              static_cast<float>(bottom.x * scale.x), static_cast<float>(bottom.y * scale.y)},
             {depth(0.0), depth(*seabed)},
-            {static_cast<float>(extent_.width), static_cast<float>(extent_.height)},
+            {static_cast<float>(chartArea_.extent.width), static_cast<float>(chartArea_.extent.height)},
             {}, 4.5F * pixels, 5.5F * pixels, 1.25F * pixels});
     }
 }

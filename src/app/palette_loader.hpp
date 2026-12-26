@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <stop_token>
@@ -30,7 +31,8 @@ struct PaletteUpdate {
 // loaded. Results are taken on the window thread, woken by an SDL user event.
 class PaletteLoader {
 public:
-    PaletteLoader(std::filesystem::path cacheDirectory, std::filesystem::path catalogue, std::uint32_t wakeEvent);
+    PaletteLoader(std::filesystem::path cacheDirectory, std::filesystem::path catalogue, std::uint32_t wakeEvent,
+                  std::function<void()> notify = {});
     ~PaletteLoader() = default;
 
     void request(ChartPalette palette);
@@ -42,6 +44,7 @@ private:
     const std::filesystem::path cacheDirectory_;
     const std::filesystem::path catalogue_;
     const std::uint32_t wakeEvent_;
+    std::function<void()> notify_;
     std::mutex mutex_;
     std::condition_variable_any changed_;
     std::optional<ChartPalette> requested_;

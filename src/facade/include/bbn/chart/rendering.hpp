@@ -1,0 +1,54 @@
+#pragma once
+#include "actions.hpp"
+#include "layers.hpp"
+#include "target.hpp"
+namespace bbn::chart {
+struct Image {
+    unsigned width, height;
+    std::vector<std::uint8_t> rgba;
+};
+struct FrameStatistics {
+    std::uint64_t presented{};
+    double lastFrameMilliseconds{};
+    std::string device;
+    std::optional<View> lastPresented;
+};
+struct FramePresented {
+    std::uint64_t index;
+    View view;
+};
+struct RedrawRequested {};
+struct RenderingLimited {
+    std::string message;
+};
+struct DeviceLost {};
+struct SurfaceSize {
+    Point logical, framebuffer;
+};
+enum class PixelSpace { logical, framebuffer };
+class Rendering {
+public:
+    Result<void> attach(RenderTarget);
+    void detach();
+    Result<void> resize(SurfaceSize);
+    Result<void> setViewport(Viewport);
+    Result<void> update();
+    bool needsFrame() const;
+    void requestFrame();
+    Result<bool> renderFrame();
+    Result<Image> capture();
+    Result<void> snapshot(const std::filesystem::path&);
+    FrameStatistics statistics() const;
+    std::optional<std::chrono::steady_clock::time_point> nextDeadline() const;
+    GeoBounds visibleBounds() const;
+    double metersPerPixel() const;
+    GeoPosition screenToGeo(Pixel, PixelSpace space = PixelSpace::logical) const;
+    Pixel geoToScreen(GeoPosition, PixelSpace space = PixelSpace::logical) const;
+
+private:
+    friend struct detail::Scene;
+    explicit Rendering(detail::Scene& s) : scene(s) {}
+    detail::Scene& scene;
+    Result<bool> draw(Image*);
+};
+} // namespace bbn::chart

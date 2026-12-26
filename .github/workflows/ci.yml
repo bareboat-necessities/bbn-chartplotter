@@ -94,6 +94,10 @@ jobs:
             spirv-val --target-env vulkan1.0 "$shader"
           done
 
+      - name: Check independent public headers
+        if: matrix.architecture == 'amd64'
+        run: bash tests/facade_headers.sh
+
       - name: Test Vulkan rendering with offline fixtures
         env:
           SDL_VIDEODRIVER: x11
@@ -108,6 +112,9 @@ jobs:
           test -r "$VK_DRIVER_FILES"
           timeout 45s xvfb-run -a -s '-screen 0 1280x800x24 -noreset' \
             build/relief-render-tests 2>&1 | tee "$work_dir/vulkan.log"
+          build/relief-datum-tests --write-enc-fixture "$work_dir/US5TESTA.000"
+          timeout 45s xvfb-run -a -s '-screen 0 1280x800x24 -noreset' \
+            build/facade-window-tests "$work_dir/facade-cache" "$work_dir/US5TESTA.000" 2>&1 | tee -a "$work_dir/vulkan.log"
           timeout 90s xvfb-run -a -s '-screen 0 1280x800x24 -noreset' \
             bash tests/basemap_cli.sh build/chartplotter build/basemap-mesh-tests visual 2>&1 | tee -a "$work_dir/vulkan.log"
           timeout 20s xvfb-run -a -s '-screen 0 1280x800x24 -noreset' \

@@ -3,6 +3,7 @@
 */
 
 #include "app/cli/commands.hpp"
+#include "facade/runtime.hpp"
 #include "packs/manager.hpp"
 #include "packs/raster.hpp"
 #include "hydro/hydro.hpp"
@@ -278,40 +279,9 @@ int main(int argc, char** argv) {
             return 0;
         }
         constexpr std::size_t mebibyte = 1024 * 1024;
-        const auto decoded = chart::decodedChartBudget(options.chartCacheMiB);
-        // OpenCPN's XZ archives need a 64 MiB dictionary plus decoder memory.
-        // Peru RAR and OSEA each reserve up to 128 MiB. Allow one decoder
-        // plus its metadata when using automatic budgets on small boards.
-        const bool largeDecoder = !options.managedCpuMiB && !options.basemapOnly &&
-            std::ranges::any_of(options.sources.providers, [](auto provider) {
-                return provider == chart::ChartProvider::peru || provider == chart::ChartProvider::openseamap;
-            });
-        // Optional jobs can use only 75% of the temporary budget. Leave
-        // enough for one background XZ decoder even in --basemap-only.
-        const bool autoBasemap = !options.managedCpuMiB && options.autoInstallBasemap();
-        const auto minimumTemporary = (options.basemapInstall ? 80 : largeDecoder ? 144 : autoBasemap ? 96 : 32) * mebibyte;
-        // Allow two dictionaries and one buffered 192 MiB stream on larger
-        // hosts. Keep explicit limits and the smaller default on low RAM.
-        const bool parallelArchives = options.basemapInstall &&
-            *options.basemapInstall >= chart::BasemapResolution::high &&
-            options.preparationJobs.value_or(0) != 1 && !options.managedCpuMiB;
-        auto automaticTemporary = parallelArchives
-            ? std::clamp(decoded, minimumTemporary, 352 * mebibyte)
-            : std::clamp(decoded / 2, minimumTemporary, 192 * mebibyte);
-        if (options.prepareCached && !options.preparationMiB && !options.managedCpuMiB) {
-            automaticTemporary = chart::cachedPreparationBudget(automaticTemporary,
-                options.preparationJobs.value_or(chart::defaultWorkerCount() + 1), chart::platform::physicalMemory());
-        }
-        const auto temporary = options.preparationMiB ? options.preparationMiB * mebibyte : automaticTemporary;
-        const auto cpu = options.managedCpuMiB ? options.managedCpuMiB * mebibyte :
-            decoded + temporary + 64 * mebibyte;
-        if (cpu <= temporary) {
-            throw std::invalid_argument("Managed CPU memory must allow room for decoded charts as well as preparation");
-        }
-        const auto gpu = (options.gpuMemoryMiB ? options.gpuMemoryMiB : options.rendering.cacheMiB + 256) * mebibyte;
-        options.sources.resources = std::make_shared<chart::ResourceManager>(chart::ResourceBudgets{
-            cpu, temporary, gpu, options.diskCacheMiB * mebibyte, sharedPhysicalBudget()
-        });
+        configureResources(options);
+        const auto temporary = options.sources.resources->snapshot().budget.temporaryBytes;
+        const auto cpu = options.sources.resources->snapshot().budget.cpuBytes;
         if (options.reliefCommand) return runReliefCommand(options);
         if (options.downloadRadius || !options.downloadProviders.empty()) {
             downloadCharts(options);

@@ -38,7 +38,7 @@ void BackgroundLoader::LoaderResidency::configure() {
         if (owner.stage([&](LoadUpdate& update) {
             update.resourceLimitedCells.emplace_back(id, owner.generation_);
             update.resourceLimits.insert_or_assign(id, reason);
-        })) owner.wake();
+        })) owner.mutex_.pending = true;
     };
 }
 
@@ -75,7 +75,7 @@ bool BackgroundLoader::LoaderResidency::evictOptional(bool stalePages) {
     if (sources.resources) sources.resources->recordEvictions(retired.size());
     if (owner.stage([&](LoadUpdate& update) {
         for (const auto& cell : retired) retire(update, cell);
-    })) owner.wake();
+    })) owner.mutex_.pending = true;
     return true;
 }
 

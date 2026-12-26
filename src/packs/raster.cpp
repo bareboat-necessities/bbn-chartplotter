@@ -17,6 +17,7 @@
 #include <stdexcept>
 
 namespace bbn::packs {
+namespace chart = ::chart;
 namespace {
 using namespace chart;
 namespace fs = std::filesystem;

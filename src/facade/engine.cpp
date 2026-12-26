@@ -1,4 +1,4 @@
-#include "bus.hpp"
+#include "scene.hpp"
 #include "scheduler/scheduler.hpp"
 #include <atomic>
 #include <cmath>
@@ -67,6 +67,7 @@ struct Engine::Impl {
     const std::thread::id owner = std::this_thread::get_id();
     Events events;
     Options options;
+    detail::Scene scene{events, options};
     std::atomic<EngineState> state{EngineState::created};
     bool dispatching{};
     std::mutex mutex;
@@ -130,6 +131,15 @@ Result<std::unique_ptr<Engine>> Engine::create(EngineOptions o) {
 Engine::~Engine() {
     shutdown();
 }
+Actions& Engine::actions() noexcept {
+    return impl->scene.actions;
+}
+Layers& Engine::layers() noexcept {
+    return impl->scene.layers;
+}
+Rendering& Engine::rendering() noexcept {
+    return impl->scene.rendering;
+}
 Events& Engine::events() noexcept {
     return impl->events;
 }
@@ -148,6 +158,7 @@ EngineVersion Engine::version() const noexcept {
 Result<void> Engine::start() {
     if (std::this_thread::get_id() != impl->owner || state() != EngineState::created)
         return Error{ErrorCode::invalidState, "Start once on the owner thread"};
+    impl->scene.running = true;
     impl->state = EngineState::running;
     events().bus->publish(EngineStarted{});
     return {};
@@ -242,6 +253,7 @@ void Engine::shutdown() noexcept {
     impl->scheduler.close();
     if (impl->worker.joinable())
         impl->worker.join();
+    impl->scene.close();
     impl->state = EngineState::stopped;
 }
 } // namespace bbn::chart

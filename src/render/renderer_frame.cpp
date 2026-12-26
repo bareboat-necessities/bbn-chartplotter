@@ -131,10 +131,13 @@ std::size_t Renderer::Impl::recordChart(const Frame& frame, std::uint32_t image,
     render.renderArea = {{0, 0}, extent_};
     render.clearValueCount = hasDepth ? 2U + multisampled : 1U;
     render.pClearValues = clear.data();
+    const bbn::chart::vulkan::Frame host{physical_,device_,renderPass_,format_,samples_,commands,extent_,
+                                         static_cast<unsigned>(frameIndex_),framesInFlight};
+    if (composition_.prepare) composition_.prepare(composition_.context,host);
     vkCmdBeginRenderPass(commands, &render, VK_SUBPASS_CONTENTS_INLINE);
-    const VkViewport viewport{0, 0, static_cast<float>(extent_.width), static_cast<float>(extent_.height), 0, 1};
+    const auto viewport = chartViewport(0, 1);
     vkCmdSetViewport(commands, 0, 1, &viewport);
-    vkCmdSetScissor(commands, 0, 1, &render.renderArea);
+    vkCmdSetScissor(commands, 0, 1, &chartArea_);
 
     const auto basis = viewBasis(view);
     const auto native = std::span<const VisibleTile>{visible_};
@@ -177,6 +180,7 @@ std::size_t Renderer::Impl::recordChart(const Frame& frame, std::uint32_t image,
     const auto uiDraws = recordOverlays(commands, ui_, frame.ui, width, height);
     geometryActivity_.overlayDrawCalls += overlayDraws + uiDraws;
     draws += overlayDraws + uiDraws;
+    if (composition_.draw) composition_.draw(composition_.context,host);
     vkCmdEndRenderPass(commands);
     return draws;
 }
@@ -447,7 +451,7 @@ bool Renderer::Impl::draw(View view) {
         !std::isfinite(view.rotation) || !std::isfinite(view.tilt)) {
         throw std::invalid_argument("Invalid chart view");
     }
-    const auto logical = windowSize(window_);
+    const auto logical = viewport_ ? Point{viewport_->width,viewport_->height} : windowSize(window_);
     const int width = static_cast<int>(logical.x), height = static_cast<int>(logical.y);
     int drawableWidth{}, drawableHeight{};
     SDL_Vulkan_GetDrawableSize(window_, &drawableWidth, &drawableHeight);
@@ -458,6 +462,18 @@ bool Renderer::Impl::draw(View view) {
     const bool needRelief = showsRelief(view, width, height) && !shadesChart(view);
     if (swapchainDirty_) {
         if (!recreateSwapchain(drawableWidth, drawableHeight)) return false;
+    }
+    auto& area = chartArea_;
+    area = {{0, 0}, extent_};
+    if (viewport_) {
+        const auto full = windowSize(window_);
+        const auto rect = *viewport_;
+        if (full.x < rect.x + rect.width || full.y < rect.y + rect.height) return false;
+        const auto xScale = extent_.width / full.x, yScale = extent_.height / full.y;
+        area.offset = {int32_t(std::round(rect.x * xScale)), int32_t(std::round(rect.y * yScale))};
+        area.extent = {uint32_t(std::round((rect.x + rect.width) * xScale) - area.offset.x),
+                       uint32_t(std::round((rect.y + rect.height) * yScale) - area.offset.y)};
+        if (!area.extent.width || !area.extent.height) return false;
     }
     const bool capture = snapshotRequested_;
     if (capture) {
@@ -495,7 +511,7 @@ bool Renderer::Impl::draw(View view) {
     }
     ++serial_;
     const auto acquiredAt = Clock::now();
-    const Point drawable{static_cast<double>(drawableWidth), static_cast<double>(drawableHeight)};
+    const Point drawable{double(area.extent.width), double(area.extent.height)};
     projectUi({static_cast<double>(width), static_cast<double>(height)}, drawable);
     projectOverlays(view, width, height, drawable);
     selectTiles(view, width, height);
@@ -691,7 +707,7 @@ bool Renderer::Impl::draw(View view) {
     }
     presentedView_.camera = view;
     presentedView_.logical = {static_cast<double>(width), static_cast<double>(height)};
-    presentedView_.framebuffer = {static_cast<double>(drawableWidth), static_cast<double>(drawableHeight)};
+    presentedView_.framebuffer = {double(chartArea_.extent.width), double(chartArea_.extent.height)};
     presentedView_.windowScale = windowScale(window_);
     presentedView_.relief = needRelief;
     presentedView_.symbolScale = symbolScale_;

@@ -46,6 +46,7 @@ void Renderer::Impl::selectTiles(View view, int width, int height) {
 void Renderer::Impl::prepareGeometry(Frame& frame, std::vector<RasterTextureKey>& inactiveRasters) {
     uploads_.clear();
     uploadBytes_ = 0;
+    visibilityReport_.visibleLayers = 0;
     visibilityReport_.resourceLimitedTiles = 0;
     blockedChartGeometryTerrain_.reset();
     blockedChartGeometryHeadroom_.reset();
@@ -84,6 +85,7 @@ void Renderer::Impl::prepareGeometry(Frame& frame, std::vector<RasterTextureKey>
                 break;
             }
         }
+        if (draw.geometry.page) visibilityReport_.visibleLayers |= layerBit(draw.tile->layer);
     }
     releaseUnusedPages();
     if (options_.resources && chartGeometryLimit_ != ChartGeometryLimit::none) {
@@ -164,6 +166,7 @@ void Renderer::Impl::prepareBasemap(Frame& frame, View view, int width, int heig
         if (complete) {
             basemapDraws_.insert(basemapDraws_.end(), draws.begin(), draws.end());
             presentedBasemapPages_.push_back(batch.geometry);
+            for (const auto& draw : draws) visibilityReport_.visibleLayers |= layerBit(draw.tile->layer);
             ++visibilityReport_.visibleBasemapPages;
             if (transitioning && batch.target) {
                 for (const auto& draw : draws) {

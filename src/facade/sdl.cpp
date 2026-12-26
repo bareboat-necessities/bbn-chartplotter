@@ -1,0 +1,399 @@
+#include "app/noaa_view_loader.hpp"
+#include "app/palette_loader.hpp"
+#include "app/viewer.hpp"
+#include "charts/basemap_runtime.hpp"
+#include "core/daylight.hpp"
+#include "downloader/chart_provider.hpp"
+#include "noaa/noaa_catalog.hpp"
+#include "render/window_scale.hpp"
+#include "residency.hpp"
+#include "runtime.hpp"
+#include "scene.hpp"
+#include "scheduler/worker_pool.hpp"
+#include "util/png_snapshot.hpp"
+#include "viewer_surface.hpp"
+#include <SDL_vulkan.h>
+#include <bbn/chart/adapters/vulkan.hpp>
+
+namespace bbn::chart {
+namespace {
+namespace native = ::chart;
+using detail::Scene;
+using OwnedWindow = std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)>;
+Provider sourceOf(const std::string& id) {
+    const auto colon = id.find(':');
+    if (colon == id.npos)
+        return Provider::noaa;
+    if (id.starts_with("file:") || std::isdigit(static_cast<unsigned char>(id.front())))
+        return Provider::local;
+    return static_cast<Provider>(native::chartProviderById(id.substr(0, colon)).value_or(native::ChartProvider::local));
+}
+struct Session : native::app::ChartRuntime {
+    native::ChartPalette requestedPalette = options.sources.portrayal.palette;
+    bool overzoom{};
+    std::uint64_t revision{};
+    native::SafetyConfiguration safety{options.sources.portrayalRevision, options.sources.portrayal};
+    std::shared_ptr<native::ChartQuilt> quilt = std::make_shared<native::ChartQuilt>();
+    native::ChartProviderSelection providers;
+    std::optional<View> lastView;
+    bool initial = true, stale = true, rasterPending = false;
+    explicit Session(Scene& s, std::shared_ptr<native::ResourceManager> resources = {})
+        : ChartRuntime(native::app::sessionOptions(s.settings, std::move(resources)), [&s] { s.wake(); }) {
+        if (options.portrayal == native::app::Portrayal::noaa)
+            raster.emplace(options.sources.cacheDirectory, options.sources.offline, options.sources.refresh, 0,
+                           [&s] { s.wake(); });
+    }
+    void start(Scene& s) {
+        auto plan = native::app::resolveStartup(options);
+        if (!plan.requestedView && !plan.saved) {
+            auto b = s.rendering.visibleBounds();
+            plan.requestedView = native::ChartArea{b.west, b.south, b.east, b.north};
+        }
+        load(plan, s.camera.view(), s.camera.viewport(), s.camera.view().metersPerPixel,
+             native::chartSymbolMarginPixels, quilt);
+        providers = options.sources.selectedProviders();
+        if (options.sources.enableNoaa && options.sources.localInputs.empty())
+            providers.set(native::ChartProvider::noaa, true);
+        s.loading = true;
+        s.failed = false;
+        s.limited = false;
+        s.bus->publish(ChartLoading{});
+    }
+    void refreshStack(Scene& s, native::Renderer& renderer, View view, bool moved) {
+        if (!moved && !stale)
+            return;
+        auto keys = activation.centerStack(view.center, providers, *quilt);
+        if (!s.reference.empty() && std::ranges::find(keys, s.reference, &native::ChartStackEntry::id) == keys.end() &&
+            (!stackCenter || *stackCenter == view.center)) {
+            s.reference.clear();
+            s.single = false;
+            s.stackChanged = true;
+        }
+        if (stale) {
+            if (activation.update(providers, *quilt))
+                s.bus->publish(ActiveChartsChanged{});
+            native::presentPlan(*loader, activation, renderer, charts, terrain ? &*terrain : nullptr);
+            stale = false;
+            s.invalidate();
+        }
+        auto& plan = activation.plan();
+        s.stack.clear();
+        double scale = native::displayedScale(view);
+        for (auto& key : keys) {
+            bool active = std::ranges::any_of(plan.charts, [&](auto& item) { return item.chart->id() == key.id; });
+            auto lo = native::mercator(key.bounds.west, key.bounds.south),
+                 hi = native::mercator(key.bounds.east, key.bounds.north);
+            if (hi.x < lo.x)
+                hi.x += native::worldWidth;
+            s.stack.push_back({key.id,
+                               key.name,
+                               key.sharedCell,
+                               sourceOf(key.id),
+                               key.scale,
+                               scale,
+                               {lo.x, lo.y, hi.x, hi.y},
+                               key.available,
+                               std::ranges::find(plan.pending, key.id) != plan.pending.end(),
+                               active,
+                               s.hidden.contains(key.id),
+                               key.replaced,
+                               key.scale > 0 && scale < key.scale});
+        }
+        bool zoom = std::ranges::any_of(s.stack, [](auto& e) { return e.active && e.overzoom; });
+        if (std::exchange(overzoom, zoom) != zoom)
+            s.bus->publish(OverzoomChanged{zoom});
+        s.bus->publish(ChartStackChanged{});
+    }
+    void update(Scene& s, native::Renderer& renderer) {
+        if (!loader)
+            start(s);
+        auto view = s.camera.view();
+        auto logical = s.camera.viewport();
+        auto display = options.display;
+        display.layers = s.settings.display.layers;
+        display.soundingUnit = static_cast<native::SoundingUnit>(s.settings.display.soundingUnits);
+        display.visibility.mode = static_cast<native::DeclutterMode>(s.settings.display.declutter);
+        display.visibility.soundingDensity = s.settings.display.soundingDensity;
+        display.visibility.symbolDensity = s.settings.display.symbolDensity;
+        if (!s.requested[unsigned(Layer::soundings)])
+            display.layers &= ~native::layerBit(native::ChartLayer::soundings);
+        if (!s.requested[unsigned(Layer::terrain)])
+            display.layers &= ~native::layerBit(native::ChartLayer::relief);
+        display.nautical = s.requested[unsigned(Layer::nauticalCharts)];
+        if (!s.requested[unsigned(Layer::basemap)])
+            display.layers &= ~native::basemapLayers;
+        renderer.setChartDisplay(display);
+        renderer.setAnnotationLayers(s.requested[unsigned(Layer::chartText)], s.requested[unsigned(Layer::lights)]);
+        renderer.setSymbolScale(s.settings.display.symbolScale.value_or(1));
+        auto desired = static_cast<native::ChartPalette>(s.settings.portrayal.palette);
+        auto& palette = options.sources.portrayal.palette;
+        if (desired != requestedPalette) {
+            if (!paletteLoader)
+                paletteLoader.emplace(options.sources.cacheDirectory, options.sources.catalogue, 0, [&s] { s.wake(); });
+            paletteLoader->request(desired);
+            requestedPalette = desired;
+        }
+        if (auto update = paletteLoader ? paletteLoader->take() : std::nullopt; update && update->palette == desired) {
+            auto incompatible = [&](auto& c) {
+                return c->atlas && (c->atlas->basic || c->atlas->layout != update->atlas->layout);
+            };
+            if (update->atlas && !std::ranges::any_of(charts, incompatible)) {
+                renderer.setAtlas(*update->atlas);
+                palette = desired;
+                s.bus->publish(PortrayalChanged{s.settings.portrayal.palette});
+                s.invalidate();
+            } else
+                s.bus->publish(RenderingLimited{update->error.empty() ? "Incompatible palette" : update->error});
+        }
+        renderer.setBasemapPalette(palette);
+        renderer.setGraticule(s.requested[unsigned(Layer::graticule)] ? std::optional{native::GraticuleStyle{palette}}
+                                                                      : std::nullopt);
+        renderer.setNightShadow(s.requested[unsigned(Layer::nightShadow)]
+                                    ? std::optional{native::subsolarPoint(native::utcNow())}
+                                    : std::nullopt);
+        view = native::presentationView(view, display);
+        bool moved = lastView != view;
+        if (std::exchange(s.stackChanged, false)) {
+            quilt =
+                std::make_shared<native::ChartQuilt>(native::ChartQuilt{s.hidden, s.reference, s.single, s.editions});
+            if (!s.requested[unsigned(Layer::rasterCharts)] || !native::showsRasterCharts(view, display)) {
+                for (auto& c : charts)
+                    if (c->rasterPage)
+                        quilt->hidden.insert(c->id());
+            }
+            stale = true;
+        }
+        std::optional<native::ChartProviderSelection> changed;
+        if (std::exchange(s.providersChanged, false)) {
+            providers.mask = 0;
+            for (auto p : s.settings.charts.providers)
+                providers.set(static_cast<native::ChartProvider>(p), true);
+            changed = providers;
+            stale = true;
+        }
+        auto viewport = native::noaaViewport(view, logical);
+        viewport.quilt = quilt;
+        if (revision != s.revision) {
+            revision = s.revision;
+            auto portrayal = native::app::sessionOptions(s.settings, options.sources.resources).sources.portrayal;
+            // The palette is a late-bound atlas, independent of chart geometry.
+            portrayal.palette = safety.portrayal.palette;
+            if (portrayal != safety.portrayal) {
+                safety = {safety.revision + 1, portrayal};
+                loader->requestSafety(safety, viewport);
+            }
+        }
+        if (!initial || (moved && lastView) || changed)
+            loader->requestViewport(viewport, changed);
+        lastView = view;
+        if (auto u = loader->take()) {
+            for (auto& chart : u->charts)
+                s.bus->publish(ChartReady{chart.id()});
+            if (!u->error.empty()) {
+                s.failed = true;
+                s.bus->publish(ChartFailed{{}, u->error});
+            }
+            for (auto& [id, generation] : u->failedCells)
+                s.bus->publish(ChartFailed{id, u->error});
+            if (u->safety) {
+                if (u->safety->effective.revision != options.sources.portrayalRevision) {
+                    options.sources.portrayalRevision = u->safety->effective.revision;
+                    s.bus->publish(PortrayalChanged{static_cast<Palette>(palette)});
+                }
+                activation.activatePortrayal(u->safety->effective.revision);
+                stale = true;
+            }
+            native::applyResidents(*u, charts, renderer, activation, bounds, initial, stackCenter, limits, stale);
+            if (u->finished)
+                initial = false;
+            s.invalidate();
+        }
+        refreshStack(s, renderer, view, moved);
+        if (basemap.update(view, logical, view.metersPerPixel)) {
+            renderer.setBasemap(basemap.renderSet());
+            s.invalidate();
+        }
+        if (options.autoInstallBasemap())
+            basemap.updateInstallation(loader->activity() == native::Activity::idle);
+        const bool relief = native::usesRelief(view);
+        Point pixels{logical.x * s.size.framebuffer.x / s.size.logical.x,
+                     logical.y * s.size.framebuffer.y / s.size.logical.y};
+        if (terrain) {
+            auto f =
+                terrain->update(view, logical, loader->activity(), relief, view.tilt > view.relief.tiltThreshold - 15,
+                                !native::usesWorldOverview(view, logical), pixels);
+            if (f.surface.changed || f.regionalReadyChanged) {
+                renderer.setTerrainTiles(std::move(f.surface.tiles), f.surface.pending != 0);
+                if (relief)
+                    s.invalidate();
+            }
+        }
+        if (raster) {
+            if (s.requested[unsigned(Layer::rasterCharts)] && native::showsRasterCharts(view, display) &&
+                !native::usesWorldOverview(view, logical)) {
+                const auto [bounds, w, h, dpi] =
+                    native::app::rasterViewport(view, logical, int(pixels.x), int(pixels.y), 1);
+                if (raster->request(bounds, w, h, dpi))
+                    rasterPending = true;
+                if (auto u = raster->take()) {
+                    rasterPending = false;
+                    if (u->raster)
+                        renderer.setRaster(*u->raster);
+                    else
+                        renderer.clearRaster();
+                    s.invalidate();
+                }
+            } else {
+                raster->suspend();
+                renderer.clearRaster();
+                rasterPending = false;
+            }
+        }
+        s.loading = initial || rasterPending || loader->activity() == native::Activity::visible;
+    }
+};
+struct WindowSurface final : detail::Surface {
+    OwnedWindow owned;
+    SDL_Window* window;
+    std::unique_ptr<Session> session;
+    native::Renderer renderer;
+    std::unique_ptr<native::app::ChartRuntime> reference;
+    WindowSurface(Scene& s, SDL_Window* w, OwnedWindow handle, vulkan::Composition hooks,
+                  const native::RendererOptions* viewer)
+        : owned(std::move(handle)), window(w), session(viewer ? nullptr : std::make_unique<Session>(s)),
+          renderer(window, viewer ? *viewer : session->options.rendering) {
+        renderer.setComposition(hooks);
+    }
+    ~WindowSurface() override {
+        reference.reset();
+        session.reset();
+    }
+    SurfaceSize size() const override {
+        int width{}, height{};
+        SDL_Vulkan_GetDrawableSize(window, &width, &height);
+        return {native::windowSize(window), {double(width), double(height)}};
+    }
+    std::string name() const override { return renderer.deviceName(); }
+    void resize() override { renderer.resize(); }
+    void update(Scene& s) override {
+        if (!session) {
+            if (!reference)
+                throw std::runtime_error("Session unavailable, detach and reattach target");
+            return;
+        }
+        if (std::exchange(s.reload, false)) {
+            auto resources = session->options.sources.resources;
+            for (auto& c : session->charts)
+                renderer.removeChart(*c);
+            renderer.clearRaster();
+            renderer.setTerrainTiles({});
+            session.reset();
+            s.stack.clear();
+            s.stackChanged = true;
+            session = std::make_unique<Session>(s, std::move(resources));
+        }
+        session->update(s, renderer);
+    }
+    bool present(Scene& s, Image* capture) override {
+        renderer.setViewport(s.customRect ? std::optional{s.rect} : std::nullopt);
+        if (capture)
+            renderer.requestSnapshot();
+        if (!renderer.draw(s.camera.view()))
+            return false;
+        auto report = renderer.visibilityReport();
+        s.animating = report.terrainTransitionPending || renderer.terrainHierarchyMayAdvance() ||
+                      (renderer.chartGeometryUploadPending() && renderer.chartGeometryUploadMayRetry()) ||
+                      (report.resourceLimitedRasterPages && renderer.chartRasterUploadMayRetry()) ||
+                      (report.resourceLimitedRelief && renderer.reliefUploadMayRetry());
+        s.limited = report.resourceLimitedTiles || report.resourceLimitedRelief || report.resourceLimitedOverlays;
+        auto& a = s.available;
+        auto old = a;
+        a.fill(false);
+        a[unsigned(Layer::terrain)] = report.submittedTerrainTriangles != 0;
+        for (unsigned i = 0; i < unsigned(Layer::terrain); ++i)
+            a[i] = (report.visibleLayers & (1u << i)) != 0;
+        a[unsigned(Layer::graticule)] = true;
+        a[unsigned(Layer::nightShadow)] = native::usesWorldOverview(s.camera.view(), s.camera.viewport());
+        a[unsigned(Layer::basemap)] = report.visibleBasemapPages != 0;
+        a[unsigned(Layer::rasterCharts)] = report.retainedRasterDraws != 0;
+        a[unsigned(Layer::chartText)] = report.chartText;
+        a[unsigned(Layer::lights)] = report.lightFigures;
+        a[unsigned(Layer::nauticalCharts)] =
+            (report.visibleLayers & native::nauticalChartLayers) || report.retainedRasterDraws;
+        a[unsigned(Layer::underwaterRelief)] = a[unsigned(Layer::terrain)] && s.camera.view().relief.showWater;
+        auto depth = [](auto layers) {
+            return layers[unsigned(Layer::depthAreas)] || layers[unsigned(Layer::depthContours)] ||
+                   layers[unsigned(Layer::soundings)];
+        };
+        if (depth(old) != depth(a))
+            s.bus->publish(DepthAvailabilityChanged{depth(a)});
+        if (old[unsigned(Layer::nauticalCharts)] != a[unsigned(Layer::nauticalCharts)])
+            s.bus->publish(CoverageChanged{a[unsigned(Layer::nauticalCharts)]});
+        if (session && !renderer.basemapViewReady() && renderer.basemapUploadMayRetry())
+            s.animating = true;
+        if (session &&
+            session->basemap.confirmPresentation(renderer.basemapViewReady(), renderer.supersededBasemapPages()))
+            s.animating = true;
+        if (capture) {
+            auto frame = renderer.takeSnapshot();
+            if (!frame)
+                throw std::runtime_error("Snapshot unavailable");
+            *capture = {frame->width, frame->height, std::move(frame->rgba)};
+        }
+        return true;
+    }
+    void save(const std::filesystem::path& path, Image image) override {
+        native::writePngSnapshot(path, {{}, image.width, image.height, std::move(image.rgba)});
+    }
+};
+struct WindowTarget final : detail::Target {
+    SDL_Window* window{};
+    unsigned width{}, height{};
+    vulkan::Composition hooks;
+    const native::RendererOptions* viewer{};
+    native::Renderer* device{};
+    std::unique_ptr<native::app::ChartRuntime> reference;
+    std::unique_ptr<detail::Surface> open(Scene& s) override {
+        OwnedWindow owned(nullptr, SDL_DestroyWindow);
+        if (!window && width && height && width <= 16384 && height <= 16384)
+            owned.reset(SDL_CreateWindow("BBN offscreen", 0, 0, width, height, SDL_WINDOW_HIDDEN | SDL_WINDOW_VULKAN));
+        if (!window && !owned)
+            throw std::invalid_argument("A Vulkan SDL window is required");
+        auto w = window ? window : owned.get();
+        auto surface = std::make_unique<WindowSurface>(s, w, std::move(owned), hooks, viewer);
+        surface->reference = std::move(reference);
+        device = &surface->renderer;
+        return surface;
+    }
+};
+} // namespace
+RenderTarget sdl::windowTarget(SDL_Window* window) {
+    return vulkan::windowTarget(window, {});
+}
+RenderTarget sdl::offscreenTarget(unsigned width, unsigned height) {
+    auto t = std::make_shared<WindowTarget>();
+    t->width = width;
+    t->height = height;
+    return RenderTarget(t);
+}
+RenderTarget vulkan::windowTarget(SDL_Window* window, Composition hooks) {
+    auto t = std::make_shared<WindowTarget>();
+    t->window = window;
+    t->hooks = hooks;
+    return RenderTarget(t);
+}
+} // namespace bbn::chart
+
+namespace chart::app {
+Renderer& attachViewerSurface(bbn::chart::Engine& engine, SDL_Window* window, const RendererOptions& options,
+                              std::unique_ptr<ChartRuntime> runtime) {
+    auto t = std::make_shared<bbn::chart::WindowTarget>();
+    t->window = window;
+    t->viewer = &options;
+    t->reference = std::move(runtime);
+    auto result = engine.rendering().attach(bbn::chart::RenderTarget(t));
+    if (!result)
+        throw std::runtime_error(result.error().message);
+    return *t->device;
+}
+} // namespace chart::app

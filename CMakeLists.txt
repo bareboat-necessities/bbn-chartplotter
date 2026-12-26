@@ -51,8 +51,12 @@ add_library(chart-scheduler STATIC src/scheduler/scheduler.cpp)
 target_include_directories(chart-scheduler PUBLIC src)
 target_link_libraries(chart-scheduler PUBLIC Threads::Threads)
 
+add_library(chart-camera STATIC src/core/navigation.cpp src/core/coordinates.cpp)
+target_include_directories(chart-camera PRIVATE src)
 add_subdirectory(src/facade)
+target_link_libraries(ChartEngine PRIVATE chart-camera)
 if(NOT BBN_BUILD_CHARTPLOTTER)
+    target_compile_definitions(ChartEngine INTERFACE BBN_CHART_CAMERA_ONLY)
     return()
 endif()
 
@@ -208,6 +212,8 @@ target_link_libraries(chart-sqlite INTERFACE SQLite::SQLite3)
 add_library(chart-geodesics STATIC src/core/geodesics.cpp)
 target_include_directories(chart-geodesics PUBLIC src)
 target_link_libraries(chart-geodesics PRIVATE deps::chart-data)
+target_sources(ChartEngine PRIVATE src/facade/measurement.cpp)
+target_link_libraries(ChartEngine PRIVATE chart-geodesics)
 
 add_library(chart-feature-attributes STATIC src/enc/feature_attributes.cpp src/enc/storage_symbols.cpp src/enc/feature_model_codec.cpp
     src/enc/s101_text.cpp src/enc/s101_vocabulary.cpp)
@@ -233,7 +239,7 @@ add_library(chart-data STATIC
     ${BASIC_ENC_SOURCES}
     ${CHART_LOADING_SOURCES}
     ${RELIEF_LOADING_SOURCES}
-    src/core/navigation.cpp src/core/coordinates.cpp src/core/graticule.cpp src/core/daylight.cpp
+    src/core/graticule.cpp src/core/daylight.cpp
     src/util/gdal_registration.cpp src/util/png_snapshot.cpp src/util/zstd_codec.cpp
     src/scheduler/worker_pool.cpp
     src/downloader/downloads.cpp src/downloader/noaa_bulk.cpp src/downloader/enc_archive.cpp src/downloader/enc_sources.cpp
@@ -277,7 +283,7 @@ target_compile_definitions(chart-data PRIVATE
     "BBN_BUILD_TERRAIN_GRID_PATH=\"${TERRAIN_GRID_ASSET}\""
     "BBN_S101_CATALOGUE_PATH=\"${CMAKE_INSTALL_FULL_DATADIR}/bbn-chartplotter/101_Feature_Catalogue_2.1.0.xml\""
     "BBN_BUILD_S101_CATALOGUE_PATH=\"${S101_CATALOGUE_ASSET}\"")
-target_link_libraries(chart-data PRIVATE chart-cache chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition deps::chart-data deps::catalogue deps::zstd OpenSSL::Crypto LibLZMA::LibLZMA chart-sqlite
+target_link_libraries(chart-data PUBLIC chart-camera PRIVATE chart-cache chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition deps::chart-data deps::catalogue deps::zstd OpenSSL::Crypto LibLZMA::LibLZMA chart-sqlite
     Threads::Threads)
 if(TERRAIN_HDF5_FOUND)
     set_property(SOURCE src/terrain/world_elevation_raster.cpp APPEND PROPERTY COMPILE_DEFINITIONS BBN_TERRAIN_HDF5)
@@ -357,7 +363,7 @@ add_library(chart-ui STATIC
     src/ui/touch_crosshair.cpp src/ui/viewer_layers.cpp src/ui/viewer_ui.cpp)
 target_sources(chart-ui PRIVATE src/ui/pack_manager.cpp)
 target_include_directories(chart-ui PRIVATE "${NLOHMANN_INCLUDE_DIR}")
-target_link_libraries(chart-ui PUBLIC chart-renderer chart-language chart-ui-widgets)
+target_link_libraries(chart-ui PUBLIC BBN::ChartEngine chart-renderer chart-language chart-ui-widgets)
 if(TARGET chart-feature-store)
     # SelectionInspector's public header depends on the same feature configuration in every consumer.
     target_link_libraries(chart-ui PUBLIC chart-feature-store)
@@ -388,14 +394,25 @@ set(CLI_SOURCES
     src/app/cli/resources.cpp)
 set(LOADER_SOURCES src/app/background_loader.cpp src/app/loader_selection.cpp ${BACKGROUND_LOADER_SOURCES})
 set(VIEWER_MODEL_SOURCES src/app/viewer_startup.cpp src/app/viewer_status.cpp)
+add_library(ChartEngineSDL STATIC src/facade/sdl.cpp src/app/palette_loader.cpp src/app/noaa_view_loader.cpp src/facade/runtime.cpp src/app/viewer_startup.cpp ${LOADER_SOURCES})
+add_library(BBN::ChartEngineSDL ALIAS ChartEngineSDL)
+target_link_libraries(ChartEngineSDL PUBLIC BBN::ChartEngine deps::sdl PRIVATE chart-renderer deps::chart-data)
+if(TARGET chart-feature-store)
+    target_link_libraries(ChartEngineSDL PRIVATE chart-feature-store)
+    target_compile_definitions(ChartEngineSDL PRIVATE BBN_HAS_FEATURE_DATABASE)
+endif()
+add_library(ChartEngineVulkan INTERFACE)
+add_library(BBN::ChartEngineVulkan ALIAS ChartEngineVulkan)
+target_link_libraries(ChartEngineVulkan INTERFACE BBN::ChartEngineSDL Vulkan::Vulkan)
 add_executable(chartplotter src/app/main.cpp src/app/viewer.cpp src/app/viewer_overlay_demo.cpp
-    ${CLI_SOURCES} ${VIEWER_MODEL_SOURCES} ${LOADER_SOURCES} src/app/cached_coverage_overlay.cpp src/app/noaa_view_loader.cpp
-    src/app/palette_loader.cpp)
-target_link_libraries(chartplotter PRIVATE BBN::ChartEngine chart-ui deps::chart-data)
+    ${CLI_SOURCES} src/app/viewer_status.cpp src/app/cached_coverage_overlay.cpp)
+target_link_libraries(chartplotter PRIVATE BBN::ChartEngineSDL chart-ui deps::chart-data)
 if(BUILD_TESTING)
-    add_executable(facade-cli-tests tests/facade_cli_tests.cpp src/app/cli/options.cpp src/app/viewer_startup.cpp)
-    target_link_libraries(facade-cli-tests PRIVATE BBN::ChartEngine chart-ui deps::chart-data)
+    add_executable(facade-cli-tests tests/facade_cli_tests.cpp src/app/cli/options.cpp)
+    target_link_libraries(facade-cli-tests PRIVATE BBN::ChartEngineSDL chart-ui deps::chart-data)
     add_test(NAME facade-cli COMMAND facade-cli-tests)
+    add_executable(facade-window-tests tests/facade_window_tests.cpp)
+    target_link_libraries(facade-window-tests PRIVATE BBN::ChartEngineVulkan)
 endif()
 
 # Vector PDF export of portrayed charts: paper layout, chart furniture and tables.
@@ -495,10 +512,9 @@ if(BUILD_TESTING OR WIN32)
     add_executable(man-overboard-tests tests/man_overboard_tests.cpp)
     target_link_libraries(man-overboard-tests PRIVATE chart-ui)
     # The frame encoder comes from the chart generator, like the reader.
-    add_executable(osea-tests EXCLUDE_FROM_ALL tests/osea_tests.cpp tests/osea/frame.cpp tests/osea/slice.cpp
-                   ${LOADER_SOURCES})
+    add_executable(osea-tests EXCLUDE_FROM_ALL tests/osea_tests.cpp tests/osea/frame.cpp tests/osea/slice.cpp)
     target_include_directories(osea-tests PRIVATE tests src/third_party "${NLOHMANN_INCLUDE_DIR}")
-    target_link_libraries(osea-tests PRIVATE chart-data deps::sdl deps::chart-data deps::zstd OpenSSL::Crypto)
+    target_link_libraries(osea-tests PRIVATE BBN::ChartEngineSDL chart-data deps::sdl deps::chart-data deps::zstd OpenSSL::Crypto)
 endif()
 
 if(WIN32)
@@ -678,8 +694,8 @@ if(BUILD_TESTING)
     add_executable(enc-signals-tests tests/enc_signals_tests.cpp)
     target_link_libraries(enc-signals-tests PRIVATE chart-data deps::chart-data)
     add_test(NAME enc-signals-tests COMMAND enc-signals-tests)
-    add_executable(enc-features-tests tests/enc_features_tests.cpp tests/s101_chart_tests.cpp ${LOADER_SOURCES})
-    target_link_libraries(enc-features-tests PRIVATE chart-data deps::chart-data deps::catalogue deps::sdl)
+    add_executable(enc-features-tests tests/enc_features_tests.cpp tests/s101_chart_tests.cpp)
+    target_link_libraries(enc-features-tests PRIVATE BBN::ChartEngineSDL chart-data deps::chart-data deps::catalogue deps::sdl)
     add_test(NAME enc-features-tests COMMAND enc-features-tests)
     add_test(NAME s101-chart-tests COMMAND enc-features-tests --s101)
     add_executable(loader-selection-tests tests/loader_selection_tests.cpp src/app/loader_selection.cpp)

@@ -85,7 +85,7 @@ void BackgroundLoader::Session::loadVisible(const ViewRequest& view, std::stop_t
             if (owner.stage([&](LoadUpdate& update) {
                 for (const auto& cell : failed) update.failedCells.emplace_back(cell, owner.generation_);
             })) {
-                owner.wake();
+                owner.mutex_.pending = true;
             }
             pending = owner.viewportPending_;
         }
@@ -153,7 +153,7 @@ void BackgroundLoader::Session::warmVectorPages(const NoaaViewport& viewport, st
     }
 }
 
-void BackgroundLoader::Session::finishViewport(std::unique_lock<std::mutex>& lock, const ViewRequest& view, std::stop_token token,
+void BackgroundLoader::Session::finishViewport(std::unique_lock<UpdateMutex>& lock, const ViewRequest& view, std::stop_token token,
                     std::optional<NoaaViewSelection>& selection, std::string& error, InlandReadAhead& inland, bool finished) {
     if (!token.stop_requested()) {
         std::vector<std::string> nearby;
@@ -293,10 +293,10 @@ void BackgroundLoader::Session::finishViewport(std::unique_lock<std::mutex>& loc
     lock.lock();
     owner.loadingViewport_.reset();
     owner.activity_ = Activity::idle;
-    if (!owner.viewportPending_) owner.wake();
+    if (!owner.viewportPending_) owner.mutex_.pending = true;
 }
 
-void BackgroundLoader::Session::updateViewport(std::unique_lock<std::mutex>& lock, CachedMeshSweep& sweep) {
+void BackgroundLoader::Session::updateViewport(std::unique_lock<UpdateMutex>& lock, CachedMeshSweep& sweep) {
     const auto initial = *owner.viewport_;
     // Home can jump back to a chart already in memory. Select its
     // current page promptly. Transfers still wait for networkSettle.

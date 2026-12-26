@@ -56,7 +56,7 @@ struct LoadUpdate {
 class BackgroundLoader {
 public:
     BackgroundLoader(WorkerPool& preparation, ChartSources sources, bool followViewport, bool pinStartupCells,
-                     unsigned cacheMiB = 0, bool warmCachedMeshes = true);
+                     unsigned cacheMiB = 0, bool warmCachedMeshes = true, std::function<void()> notify = {});
     ~BackgroundLoader() = default;
     void cancel() { worker_.request_stop(); }
 
@@ -95,6 +95,7 @@ private:
                const std::function<bool(const std::string&, const NoaaViewport&)>& pinnedOnScreen,
                const std::function<bool(const std::string&, const NoaaViewport&)>& resident);
 
+    const std::function<void()> notify_;
     const std::uint32_t wakeEvent_;
     const bool followViewport_;
     const bool pinStartupCells_;
@@ -108,7 +109,21 @@ private:
     std::vector<std::string> predictedCells_;
     std::unordered_set<std::string> displayedCharts_;
     bool desiredReselected_{};
-    mutable std::mutex mutex_;
+    // A single transaction may stage several updates. Deliver the wake once
+    // the entire batch is visible, including on early returns or wait().
+    struct UpdateMutex {
+        BackgroundLoader& loader;
+        std::mutex mutex;
+        bool pending{};
+        void lock() { mutex.lock(); }
+        void unlock() noexcept {
+            const bool notify = pending;
+            pending = false;
+            mutex.unlock();
+            if (notify) loader.wake();
+        }
+    };
+    mutable UpdateMutex mutex_{*this, {}};
     std::condition_variable_any changed_;
     std::optional<ViewRequest> viewport_;
     std::optional<ChartProviderSelection> pendingProviders_;

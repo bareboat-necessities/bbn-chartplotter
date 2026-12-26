@@ -1,0 +1,9 @@
+#pragma once
+#include "../target.hpp"
+struct SDL_Window;
+namespace bbn::chart::sdl {
+// Host owns the SDL video subsystem and Vulkan-capable window until detach.
+RenderTarget windowTarget(SDL_Window* window);
+// Hidden Vulkan surface. SDL video must be initialized and a display available.
+RenderTarget offscreenTarget(unsigned width, unsigned height);
+} // namespace bbn::chart::sdl

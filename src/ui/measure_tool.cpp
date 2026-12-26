@@ -4,6 +4,7 @@
 
 #include "ui/language.hpp"
 #include "ui/measure_tool.hpp"
+#include <bbn/chart/measurement.hpp>
 #include "ui_widgets/panel_colors.hpp"
 #include "ui_widgets/shapes.hpp"
 
@@ -189,7 +190,9 @@ void MeasureTool::updateLegs() {
         const auto& from = points_[i];
         const auto& to = points_[i + 1];
         if (i < legs_.size() && legs_[i].from == from && legs_[i].to == to) continue;
-        Leg leg{from, to, geodesicInverse(from, to), rhumbDistance(from, to)};
+        const auto result = bbn::chart::measureLeg({from.latitude, from.longitude}, {to.latitude, to.longitude}).value();
+        Leg leg{from, to, {result.distanceMetres, result.initialBearingDegrees, result.finalBearingDegrees},
+                result.constantHeadingMetres};
         if (i < legs_.size()) legs_[i] = leg;
         else legs_.push_back(leg);
     }

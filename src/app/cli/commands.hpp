@@ -16,7 +16,6 @@ namespace app::cli {
 
 extern const std::string_view usage;
 Options parse(int argc, char** argv);
-std::size_t sharedPhysicalBudget();
 void prepare(const Options& options, WorkerPool& preparation);
 void downloadCharts(const Options& options);
 int runReliefCommand(const Options& options);

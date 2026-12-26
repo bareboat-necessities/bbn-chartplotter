@@ -29,6 +29,7 @@ Renderer::Impl::~Impl() {
             completedSerial_ = serial_;
             releaseCompletedTextures();
         }
+        if (composition_.release) composition_.release(composition_.context, device_);
         if (options_.profile) printProfile(millis(Clock::now() - start));
         vkDestroyQueryPool(device_, timestamps_, nullptr);
         destroyImages();
@@ -256,6 +257,7 @@ void Renderer::setBasemapPalette(ChartPalette palette) { impl_->setBasemapPalett
 
 void Renderer::showOriginalRaster(bool original) { impl_->showOriginalRaster(original); }
 
+void Renderer::setAnnotationLayers(bool text, bool lights) { impl_->setAnnotationLayers(text, lights); }
 void Renderer::setChartDisplay(ChartDisplay display) { impl_->setChartDisplay(display); }
 
 void Renderer::setSymbolScale(double scale) { impl_->setSymbolScale(scale); }
@@ -357,6 +359,8 @@ void Renderer::requestSnapshot() { impl_->requestSnapshot(); }
 
 std::optional<Raster> Renderer::takeSnapshot() { return impl_->takeSnapshot(); }
 
+void Renderer::setComposition(const bbn::chart::vulkan::Composition& value) {impl_->composition_=value;}
+void Renderer::setViewport(std::optional<bbn::chart::Viewport> viewport) {impl_->viewport_=viewport;}
 bool Renderer::draw(View view) { return impl_->draw(view); }
 
 void Renderer::resize() { impl_->resize(); }

@@ -10,6 +10,7 @@
 #include <new>
 
 namespace bbn::packs {
+namespace chart = ::chart;
 namespace {
 
 namespace platform = chart::platform;

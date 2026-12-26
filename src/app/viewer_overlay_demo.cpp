@@ -8,6 +8,7 @@
 #include "ui/selection_inspector.hpp"
 #include "ui/touch_crosshair.hpp"
 #include "ui/viewer_interaction.hpp"
+#include "facade/viewer_surface.hpp"
 #include "util/png_snapshot.hpp"
 
 #include <algorithm>
@@ -155,7 +156,6 @@ void showOverlayDemo(const Options& options) {
     if (!window) throw std::runtime_error(SDL_GetError());
     setWindowScale(window.get(), fitMagnification({options.magnify.value_or(1)}, options.uiScale.value_or(1),
                                                   {double(options.width), double(options.height)}).window);
-    Renderer renderer(window.get(), options.rendering);
     SelectionInspector inspector(options.pickTolerance, options.rendering.resources);
     TouchCrosshair crosshair(options.touchCrosshair);
     const NoaaArea bay{-122.61, 37.72, -122.25, 37.89};
@@ -163,6 +163,7 @@ void showOverlayDemo(const Options& options) {
                             !options.snapshot.empty(), {}, options.rotation.value_or(0), options.tilt.value_or(0),
                             options.reliefEnabled, options.reliefStyle);
 
+    auto& renderer=attachViewerSurface(interaction.engine(),window.get(),options.rendering);
     if (options.overlayBenchmark) {
         runOverlayBenchmark(renderer, options, interaction.view());
         return;
@@ -242,7 +243,10 @@ void showOverlayDemo(const Options& options) {
         crosshair.draw(renderer, inspector);
         const bool capture = batchMode && presented + 1 == targetFrames && !options.snapshot.empty();
         if (capture) renderer.requestSnapshot();
-        const bool drawn = renderer.draw(interaction.view());
+        interaction.engine().processEvents();
+        auto frameResult = interaction.engine().rendering().renderFrame();
+        if (!frameResult) throw std::runtime_error(frameResult.error().message);
+        const bool drawn = frameResult.value();
         if (drawn) crosshair.presented(renderer, inspector);
         if (drawn && batchMode && ++presented == targetFrames) {
             if (capture) {

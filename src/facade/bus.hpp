@@ -12,7 +12,11 @@ struct Events::Bus {
         std::function<void(const void*)> invoke;
     };
     using Wake = std::shared_ptr<std::function<void()>>;
-    using Event = std::variant<EngineStarted, OptionsChanged, OperationCompleted, OperationCancelled, OperationFailed>;
+    using Event =
+        std::variant<EngineStarted, OptionsChanged, OperationCompleted, OperationCancelled, OperationFailed,
+                     ViewChanged, ViewSettled, FramePresented, RedrawRequested, RenderingLimited, DeviceLost,
+                     ChartLoading, ChartReady, ChartFailed, ChartStackChanged, ActiveChartsChanged, ChartSelected,
+                     LayerChanged, OverzoomChanged, CoverageChanged, DepthAvailabilityChanged, PortrayalChanged>;
     std::mutex mutex;
     std::condition_variable idle;
     // A job keeps its slot until dispatch. Only one start and one coalesced
@@ -23,8 +27,8 @@ struct Events::Bus {
     std::vector<Event> queue, dispatch;
     Bus() {
         static_assert(std::is_nothrow_move_constructible_v<Event>);
-        queue.reserve(capacity + 2);
-        dispatch.reserve(capacity + 2);
+        queue.reserve(capacity + std::variant_size_v<Event>);
+        dispatch.reserve(capacity + std::variant_size_v<Event>);
     }
     Wake wake;
     unsigned waking{};
@@ -44,6 +48,15 @@ struct Events::Bus {
                 for (auto& item : queue)
                     if (auto pending = std::get_if<OptionsChanged>(&item)) {
                         pending->revision = std::max(pending->revision, change->revision);
+                        return;
+                    }
+            }
+            // Keep the latest state in each category between host ticks.
+            if (!std::holds_alternative<OperationCompleted>(event) &&
+                !std::holds_alternative<OperationCancelled>(event) && !std::holds_alternative<OperationFailed>(event)) {
+                for (auto& current : queue)
+                    if (current.index() == event.index()) {
+                        current = std::move(event);
                         return;
                     }
             }

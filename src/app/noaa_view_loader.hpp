@@ -3,6 +3,7 @@
 */
 
 #pragma once
+#include <functional>
 
 #include "core/raster.hpp"
 
@@ -26,7 +27,7 @@ struct NoaaViewUpdate {
 // the window thread via take(), with an SDL user event to wake a waiting window.
 class NoaaViewLoader {
 public:
-    NoaaViewLoader(std::filesystem::path cache, bool offline, bool refresh, std::uint32_t wakeEvent);
+    NoaaViewLoader(std::filesystem::path cache, bool offline, bool refresh, std::uint32_t wakeEvent,std::function<void()> notify={});
     ~NoaaViewLoader() = default;
     void cancel() { worker_.request_stop(); }
 
@@ -51,6 +52,7 @@ private:
     const std::filesystem::path cache_;
     const bool offline_;
     const bool refresh_;
+    const std::function<void()> notify_;
     const std::uint32_t wakeEvent_;
     std::mutex mutex_;
     std::condition_variable_any changed_;

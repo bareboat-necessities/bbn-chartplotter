@@ -3,6 +3,8 @@
 */
 
 #include "app/viewer.hpp"
+#include "facade/viewer_surface.hpp"
+#include "facade/residency.hpp"
 #include "app/cached_coverage_overlay.hpp"
 #include "app/noaa_view_loader.hpp"
 #include "app/palette_loader.hpp"
@@ -538,21 +540,7 @@ struct ViewerState {
         if (!refreshPlan) return;
         // The renderer ignores an unchanged list, and a list it lost to
         // removeChart is restored here even if the plan looks the same.
-        loader.protectDisplayedCharts(activation.plan().charts);
-        const auto drawOrder = activation.plan().drawOrder();
-        renderer.setActiveCharts(drawOrder);
-        if (terrain) {
-            std::vector<std::shared_ptr<const chart::Chart>> terrainCharts;
-            terrainCharts.reserve(drawOrder.size());
-            for (const auto* active : drawOrder) {
-                if (active->rasterPage) continue;
-                const auto owner = std::ranges::find_if(charts, [active](const auto& item) {
-                    return item.get() == active;
-                });
-                if (owner != charts.end()) terrainCharts.push_back(*owner);
-            }
-            terrain->setCharts(terrainCharts);
-        }
+        presentPlan(loader,activation,renderer,charts,terrain ? &*terrain : nullptr);
         planStale = false;
     }
 
@@ -578,41 +566,7 @@ struct ViewerState {
         for (const auto& [item, refresh] : update.refresh) {
             if (!refresh.failure.empty()) std::clog << item << " refresh failed: " << refresh.failure << '\n';
         }
-        for (const auto& cell : update.retiredCells) {
-            const auto old = std::ranges::find(charts, cell, [](const auto& entry) {
-                return entry->id();
-            });
-            if (old != charts.end()) {
-                renderer.removeChart(**old);
-                activation.removeResident(**old);
-                charts.erase(old);
-                planStale = true;
-            }
-        }
-        for (auto& entry : update.charts) {
-            if (!initialReady || firstChart) bounds.push_back(entry.bounds);
-            const auto& added = charts.emplace_back(std::make_shared<const chart::Chart>(std::move(entry)));
-            renderer.addChart(added);
-            activation.addResident(*added);
-            planStale = true;
-        }
-        if (update.desired) {
-            coverageLimits.clear();
-            const auto camera = update.desired->camera;
-            if (activation.setDesired(std::move(*update.desired))) {
-                if (camera) stackCenter = camera->center;
-                planStale = true;
-            }
-        }
-        for (auto& [cell, reason] : update.resourceLimits) coverageLimits.insert_or_assign(cell, std::move(reason));
-        for (const auto& [cell, generation] : update.failedCells) {
-            activation.markFailed(cell, generation);
-            planStale = true;
-        }
-        for (const auto& [cell, generation] : update.resourceLimitedCells) {
-            activation.markResourceLimited(cell, generation);
-            planStale = true;
-        }
+        applyResidents(update,charts,renderer,activation,bounds,!initialReady || firstChart,stackCenter,coverageLimits,planStale);
         if (update.memory) status.chartMemory = *update.memory;
         if (update.diskCacheOverBudget) {
             if (*update.diskCacheOverBudget && !status.diskCacheOverBudget) {
@@ -987,7 +941,9 @@ struct ViewerState {
         const bool recordFrame = !frameCaptureDirectory.empty();
         if (capturing || recordFrame) renderer.requestSnapshot();
         const auto terrainDrawStart = camera.reliefActive ? chart::terrain_trace::now() : chart::terrain_trace::TimePoint{};
-        const bool drew = renderer.draw(camera.view);
+        auto frame = interaction.engine().rendering().renderFrame();
+        if (!frame) throw std::runtime_error(frame.error().message);
+        const bool drew = frame.value();
         chart::terrain_trace::duration("terrain_canvas_draw", terrainDrawStart);
         if (drew) {
             const auto snapshot = capturing || recordFrame ? renderer.takeSnapshot() : std::nullopt;
@@ -1095,6 +1051,7 @@ struct ViewerState {
 
     void run() {
         while (running) {
+            interaction.engine().processEvents();
             keepManOverboard();
             const chart::terrain_trace::Frame traceFrame(terrainTraceFrame);
             const auto uploads = pumpEvents();
@@ -1240,27 +1197,16 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
                              interaction.view(), windowSize(window.get()));
     if (rasterHome) interaction.setHomeEnlargement(
         [&](const chart::View&) { return windowScale(window.get()) / automaticScale; }, true);
-    // Resident decoded charts. The activation plan decides which are drawn,
-    // and relief keeps every ENC source it has seen.
-    std::list<std::shared_ptr<const chart::Chart>> charts;
-    chart::ChartActivation activation;
-    activation.activatePortrayal(options.sources.portrayalRevision);
-    std::vector<chart::Bounds> bounds;
-    chart::Renderer renderer(window.get(), options.rendering);
+    const auto sceneEvent = SDL_RegisterEvents(1);
+    if (sceneEvent == Uint32(-1)) throw std::runtime_error("Could not register scene events");
+    auto scene = std::make_unique<ChartRuntime>(options, [sceneEvent] {
+        SDL_Event event{};
+        event.type = sceneEvent;
+        SDL_PushEvent(&event);
+    }, &preparation, startup.batchMode, startup.coastlineSnapshot);
+    auto& runtime = *scene;
+    auto& renderer = attachViewerSurface(interaction.engine(), window.get(), options.rendering, std::move(scene));
     const bool basemapEnabled = options.basemapEnabled && !startup.coastlineSnapshot;
-    std::function<void()> wakeBasemap;
-    if (basemapEnabled) {
-        const auto eventType = SDL_RegisterEvents(1);
-        if (eventType != static_cast<Uint32>(-1)) {
-            wakeBasemap = [eventType] {
-                SDL_Event event{};
-                event.type = eventType;
-                SDL_PushEvent(&event);
-            };
-        }
-    }
-    chart::BasemapRuntime basemap(preparation, options.sources.cacheDirectory, options.sources.resources,
-                                 basemapEnabled, std::move(wakeBasemap));
     renderer.setBasemapPalette(options.sources.portrayal.palette);
     const auto inspectEvent = SDL_RegisterEvents(1);
     if (inspectEvent == static_cast<Uint32>(-1)) throw std::runtime_error("Could not register ENC inspection events");
@@ -1292,53 +1238,19 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
     const auto logicalSize = windowSize(window.get());
     const auto metres = startup.requestedView || startup.saved
         ? metresPerDrawablePixel(window.get(), camera, logicalSize) : camera.metersPerPixel;
-    selectStartupCharts(startup, options, camera, logicalSize, metres, symbolMargin(fitted.symbols));
-    // Even an empty offline view can enable a different cached provider later.
-    const bool interactiveCharts = !startup.batchMode && !options.basemapOnly;
-    // Publish covered keys with the very first selection, even when a
-    // cold start still has many visible cells to fetch.
-    if (interactiveCharts && startup.sources.areaView) startup.sources.areaView->quilt = ui.piano().quilt();
-    // Without a catalogue, a recovered offline cell cannot be rediscovered by
-    // the next viewport selection. Keep it pinned like an explicit --cell.
-    const bool pinStartup = !options.sources.noaaCells.empty() || !options.sources.remoteCells.empty() ||
-                            (interactiveCharts && !startup.followViewport);
-    chart::BackgroundLoader loader(preparation, std::move(startup.sources), interactiveCharts, pinStartup,
-                                  options.chartCacheMiB, interactiveCharts);
+    runtime.load(startup, camera, logicalSize, metres, symbolMargin(fitted.symbols), ui.piano().quilt());
     const auto coverageEvent = SDL_RegisterEvents(1);
     if (coverageEvent == static_cast<Uint32>(-1)) {
         throw std::runtime_error("Could not register cached chart coverage events");
     }
     chart::CachedCoverageOverlay cacheCoverage(options.sources.cacheDirectory, options.sources.resources, coverageEvent);
-    const auto reliefWake = [] {
-        const auto type = SDL_RegisterEvents(1);
-        if (type == static_cast<Uint32>(-1)) throw std::runtime_error("Could not register elevation data events");
-        return [type] {
-            SDL_Event event{};
-            event.type = type;
-            SDL_PushEvent(&event);
-        };
-    };
-    std::optional<chart::TerrainCanvas> terrain;
-    if (options.reliefEnabled) {
-        terrain.emplace(preparation, chart::TerrainCanvasOptions{
-            .cacheDirectory = options.sources.cacheDirectory,
-            .resources = options.sources.resources,
-            .wake = reliefWake(),
-            .providers = options.reliefProviders,
-            .prefetchNm = options.sources.prefetchNm,
-            .offline = options.sources.offline || !options.reliefAutoDownload,
-            .viewportOnly = startup.batchMode,
-        });
-    }
-    std::optional<chart::NoaaViewLoader> noaa;
-
     status.palette = options.sources.portrayal.palette;
     status.requestedSafety = {options.sources.portrayalRevision, options.sources.portrayal};
     status.safetyStatus = {status.requestedSafety, status.requestedSafety, chart::SafetyPreparationState::active,
                            0, 0, {}, {}, {}};
-    ViewerState state{options, preparation, window, frameCaptureDirectory, startup, interaction, charts,
-                      activation, bounds, renderer, basemapEnabled, basemap, ui, status,
-                      loader, cacheCoverage, terrain, noaa, feed, scale, fitted.symbols, automaticScale};
+    ViewerState state{options, preparation, window, frameCaptureDirectory, startup, interaction, runtime.charts,
+                      runtime.activation, runtime.bounds, renderer, basemapEnabled, runtime.basemap, ui, status,
+                      *runtime.loader, cacheCoverage, runtime.terrain, runtime.raster, feed, scale, fitted.symbols, automaticScale};
     if (rasterHome) interaction.setHomeEnlargement([&](const chart::View& home) { return state.homeEnlargement(home); }, false);
 #ifdef BBN_HAS_FEATURE_DATABASE
     if (!startup.batchMode) {

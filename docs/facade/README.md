@@ -27,4 +27,4 @@ int main() {
 }
 ```
 
-See [threading and lifetime](threading.md), [configuration](options.md) and [CLI mapping](cli-api-mapping.md). The viewer still owns rendering, chart loading, navigation, inspection and storage. Settings for those domains are configuration data in this revision. A data-only session does not load charts or create graphics resources.
+See [threading and lifetime](threading.md), [configuration](options.md) and [CLI mapping](cli-api-mapping.md). For chart display, link the SDL or Vulkan adapter and read [rendering](rendering.md), [composition](vulkan-integration.md), [actions](actions.md) and [layer selection](layers.md). The full build supplies those adapters. Data-only sessions can manipulate the camera without allocating a window or graphics resources.
