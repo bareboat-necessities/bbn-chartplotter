@@ -54,10 +54,10 @@ constexpr ClassRule classRules[]{
     {"MONUMT", "LNDMRK", "CATLMK", 9},
     {"TOWERS", "LNDMRK", "CATLMK", 17},
     {"_extgn", "LIGHTS", "STATUS", 11}, // Extinguished.
-    {"_boygn", "BOYSPP"},
+    {"_boygn", "BOYSPP"}, // See markKind for this class and the next ones.
     {"_bcngn", "BCNSPP"},
     {"_slgto", "BCNSPP"},
-    {"GENNAV", "BCNSPP"},
+    {"GENNAV", "BCNSPP", "BCNSHP", 3}, // Beacon tower.
 };
 
 // How to draw a class that S-57 does not have and that is like no S-57 class.
@@ -87,6 +87,21 @@ bool contains(std::initializer_list<std::string_view> names, std::string_view na
     return std::ranges::find(names, name) != names.end();
 }
 
+// The buoy and beacon class for one kind of mark.
+struct MarkKind {
+    std::string_view buoy, beacon;
+};
+
+// A general buoy or beacon of CM93 does not name its kind. Its category does,
+// or else the colours that the IALA system has for one kind of mark only.
+MarkKind markKind(bool lateral, bool cardinal, std::string_view colours) {
+    if (lateral) return {"BOYLAT", "BCNLAT"};
+    if (cardinal || contains({"2,6", "2,6,2", "6,2", "6,2,6"}, colours)) return {"BOYCAR", "BCNCAR"};
+    if (contains({"3", "4", "3,4", "4,3", "3,4,3", "4,3,4"}, colours)) return {"BOYLAT", "BCNLAT"};
+    if (colours == "2,3,2") return {"BOYISD", "BCNISD"};
+    return {"BOYSPP", "BCNSPP"}; // Red and white can be bands of an old mark. Do not call it safe water.
+}
+
 // Group 1 covers the whole cell without gaps and stays visible at any scale.
 bool skinOfTheEarth(std::string_view name) {
     return contains({"DEPARE", "DRGARE", "FLODOC", "HULKES", "LNDARE", "PONTON", "UNSARE"}, name);
@@ -95,6 +110,18 @@ bool skinOfTheEarth(std::string_view name) {
 bool aidToNavigation(std::string_view name) {
     return name.starts_with("LIT") || name == "LIGHTS" || name.starts_with("BCN") || name.starts_with("BOY") ||
            contains({"_slgto", "_boygn", "_bcngn", "_extgn", "TOWERS"}, name);
+}
+
+// What a buoy, beacon or structure ashore carries.
+bool equipment(std::string_view name) {
+    return contains({"LIGHTS", "_extgn", "TOPMAR", "DAYMAR", "FOGSIG", "RTPBCN", "RETRFL", "RADRFL"}, name);
+}
+
+// How likely an object carries the equipment at its position, or 0 if never.
+int supportRank(std::string_view name) {
+    if (name.starts_with("BOY") || contains({"_boygn", "LITFLT", "LITVES"}, name)) return 3;
+    if (name.starts_with("BCN") || contains({"_bcngn", "_slgto", "GENNAV"}, name)) return 2;
+    return contains({"LNDMRK", "TOWERS", "MONUMT", "BUIREL", "BUISGL", "SILTNK", "OFSPLF", "MORFAC"}, name) ? 1 : 0;
 }
 
 std::optional<double> number(const AttributeValue& value) {
@@ -134,15 +161,31 @@ public:
         if (!find(name)) add(name, std::move(value));
     }
     [[nodiscard]] const AttributeValue* find(std::string_view name) const { return featureAttribute(fields_, name); }
+    // The code of an enumeration, where 0 stands for an unknown value.
+    [[nodiscard]] int code(std::string_view name) const {
+        const auto* value = find(name);
+        return value ? static_cast<int>(number(*value).value_or(0)) : 0;
+    }
+    [[nodiscard]] std::string text(std::string_view name) const {
+        const auto* value = find(name);
+        return value ? attributeText(*value) : std::string{};
+    }
+    // Fills in a code that the chart leaves out or gives as unknown.
+    void complete(std::string_view name, std::int64_t code) {
+        std::erase_if(fields_, [&](const auto& field) { return field.code == name; });
+        add(name, code);
+    }
+
+    // The combined colours count only where the chart has no list of colours.
+    void addMarkColours() {
+        const auto code = this->code("COLMAR");
+        if (code >= 1 && static_cast<std::size_t>(code) < markColours.size()) {
+            addMissing("COLOUR", std::string(markColours[static_cast<std::size_t>(code)]));
+        }
+    }
 
     // Spells a decoded value like an S-57 cell does.
     void addDecoded(std::string_view name, AttributeValue value) {
-        if (name == "COLMAR") {
-            const auto code = number(value).value_or(0);
-            if (code >= 1 && code < markColours.size() && !find("COLOUR")) {
-                add("COLOUR", std::string(markColours[static_cast<std::size_t>(code)]));
-            }
-        }
         const auto* integer = std::get_if<std::int64_t>(&value);
         if (integer && contains({"DATSTA", "DATEND", "PERSTA", "PEREND", "SORDAT", "RECDAT", "SURSTA", "SUREND"}, name)) {
             value = dateText(*integer);
@@ -173,6 +216,34 @@ void addWaterwayMark(Fields fields, const std::string& description) {
     fields.addMissing("COLOUR", std::string(colours));
     fields.addMissing("BOYSHP", std::int64_t{spar ? 5 : 4}); // Otherwise a pillar.
     if (colour.starts_with("W/O")) fields.addMissing("COLPAT", std::string("1"));
+}
+
+// S-101 needs the shape of each mark and shows a question mark without it. Many
+// marks in CM93 have none. These shapes say nothing about the side or purpose of
+// a mark and have a symbol in all colours. A pillar is also what OpenCPN assumes.
+void completeMark(Fields& fields, std::string_view name) {
+    const bool buoy = name.starts_with("BOY"), beacon = name.starts_with("BCN");
+    if (!buoy && !beacon) return;
+    const auto colours = fields.text("COLOUR");
+    const auto kind = name.substr(3);
+    if (kind == "CAR") {
+        const auto category = colours == "2,6" ? 1 : colours == "2,6,2" ? 2 : colours == "6,2" ? 3 : colours == "6,2,6" ? 4 : 0;
+        if (category && !fields.code("CATCAM")) fields.complete("CATCAM", category);
+    }
+    if (colours.find(',') != colours.npos && contains({"CAR", "ISD", "SAW"}, kind)) {
+        fields.addMissing("COLPAT", std::string(kind == "SAW" ? "2" : "1")); // Vertical stripes or horizontal bands.
+    }
+    const auto* shape = buoy ? "BOYSHP" : "BCNSHP";
+    // An installation buoy has one symbol for all shapes.
+    if (kind == "INB" || fields.code(shape)) return;
+    const auto purpose = ',' + fields.text("CATSPM") + ',';
+    if (buoy && (purpose.find(",9,") != purpose.npos || purpose.find(",15,") != purpose.npos)) {
+        fields.complete(shape, 7); // Ocean data and large navigational buoys are superbuoys.
+        return;
+    }
+    constexpr int pillar = 4, beaconInGeneral = 5;
+    fields.complete(shape, buoy ? pillar : beaconInGeneral);
+    fields.add("CM93_NOTE", std::string("The chart does not state the shape of this mark"));
 }
 
 template<class Rules>
@@ -348,12 +419,13 @@ public:
 
     void convert() {
         collectAreaNames();
+        findEquipment();
         emitEdges();
         emitIsolatedNodes();
         bool covered{};
         for (const auto& object : cell_.objects) {
             checkStop();
-            covered |= convert(object);
+            covered |= convert(placed(object));
         }
         if (!covered) emitExtent();
         if (!cell_.objects.empty()) owner_.objects_ += cell_.objects.back().index + 1;
@@ -375,6 +447,59 @@ private:
                 if (owner_.dictionary_.attributes[code].name == "OBJNAM") areaNames_.insert(capitals(attributeText(value)));
             });
         }
+    }
+
+    // Many lights and topmarks lie at the position of their buoy without a link
+    // to it. Without one they compete with the buoy for the same place on the
+    // chart, and only the light stays. S-57 wants all of a mark at one position.
+    void findEquipment() {
+        std::unordered_set<std::uint16_t> owned;
+        std::unordered_map<std::uint32_t, const CellObject*> supports;
+        for (const auto& object : cell_.objects) {
+            if (object.shape != Shape::none) owned.insert(object.children.begin(), object.children.end());
+            const auto rank = object.shape == Shape::point ? supportRank(className(object)) : 0;
+            if (!rank) continue;
+            auto& support = supports[key(cell_.points[object.element])];
+            if (!support || rank > supportRank(className(*support))) support = &object;
+        }
+        if (supports.empty()) return;
+        // The two positions can differ by a few metres, half a millimetre on a harbour chart.
+        constexpr double reachMetres = 10, metresPerDegree = 111'195, steps = 65'535;
+        const auto& extent = cell_.extent();
+        const auto step = (extent.north - extent.south) * metresPerDegree / steps;
+        const int reach = step > 0 ? static_cast<int>(std::min(reachMetres / step, 20.0)) : 0;
+        const auto supportAt = [&](GridPoint position, int lowestRank) {
+            const auto same = supports.find(key(position));
+            const CellObject* result = same == supports.end() ? nullptr : same->second;
+            if (result && supportRank(className(*result)) >= lowestRank) return result;
+            result = nullptr;
+            int nearest = reach * reach + 1;
+            for (int y = -reach; y <= reach; ++y) {
+                for (int x = -reach; x <= reach; ++x) {
+                    const int east = position.x + x, north = position.y + y, distance = x * x + y * y;
+                    if (distance >= nearest || east < 0 || east > 65'535 || north < 0 || north > 65'535) continue;
+                    const auto found = supports.find(key({static_cast<std::uint16_t>(east), static_cast<std::uint16_t>(north)}));
+                    if (found == supports.end() || supportRank(className(*found->second)) < lowestRank) continue;
+                    nearest = distance;
+                    result = found->second;
+                }
+            }
+            return result;
+        };
+        for (const auto& object : cell_.objects) {
+            const auto& name = className(object);
+            if (object.shape != Shape::point || !equipment(name) || owned.contains(object.index)) continue;
+            const bool mark = name == "TOPMAR" || name == "DAYMAR"; // Of buoys and beacons only.
+            if (const auto* support = supportAt(cell_.points[object.element], mark ? 2 : 1)) {
+                equipment_[support->index].push_back(object.index);
+                places_.emplace(object.index, support->element);
+            }
+        }
+    }
+
+    [[nodiscard]] CellObject placed(CellObject object) const {
+        if (const auto found = places_.find(object.index); found != places_.end()) object.element = found->second;
+        return object;
     }
 
     static ChartFeature spatialRecord(const char* layer, std::int64_t kind, std::int64_t id) {
@@ -435,7 +560,7 @@ private:
     void emitIsolatedNodes() {
         for (const auto& object : cell_.objects) {
             if (object.shape != Shape::point) continue;
-            const auto position = cell_.points[object.element];
+            const auto position = cell_.points[placed(object).element];
             const auto [found, added] = isolated_.try_emplace(key(position), owner_.nodes_ + 1);
             if (!added) continue;
             ++owner_.nodes_;
@@ -473,6 +598,7 @@ private:
             if (std::holds_alternative<std::monostate>(value)) return;
             if (const auto& name = owner_.dictionary_.attributes[code].name; !name.empty()) fields.addDecoded(name, std::move(value));
         })) ++owner_.result_.partAttributes;
+        fields.addMarkColours();
 
         std::string_view name = original;
         const auto* drawing = ruleOf(drawingRules, original);
@@ -480,9 +606,18 @@ private:
             name = rule->target;
             fields.add("CM93_CLASS", original);
             if (const auto* mark = fields.find("_slgta")) addWaterwayMark(fields, attributeText(*mark));
-            if (original == "_slgto" && fields.find("BOYSHP")) name = "BOYSPP";
+            const bool tower = original == "TOWERS";
+            if (contains({"_boygn", "_bcngn", "_slgto", "GENNAV"}, original)) {
+                const auto kind = markKind(fields.code("CATLAM") > 0, fields.code("CATCAM") > 0, fields.text("COLOUR"));
+                name = original == "_boygn" || (original == "_slgto" && fields.code("BOYSHP")) ? kind.buoy : kind.beacon;
+            } else if (tower && fields.code("CATTOW") == 2) {
+                name = "SILTNK";
+                fields.addMissing("CATSIL", std::int64_t{4}); // Water tower.
+            } else if (tower && fields.code("CATTOW") == 3) {
+                fields.addMissing("FUNCTN", std::string("31")); // Radio.
+            }
             // An intertidal area may still name its own depths.
-            if (!rule->attribute.empty() && !(original == "ITDARE" && fields.find("DRVAL1"))) {
+            if (!rule->attribute.empty() && name != "SILTNK" && !(original == "ITDARE" && fields.find("DRVAL1"))) {
                 const auto* definition = s57Attribute(rule->attribute);
                 const bool list = definition && definition->kind == ValueKind::list;
                 fields.addMissing(rule->attribute, list ? AttributeValue(std::to_string(rule->value))
@@ -496,6 +631,7 @@ private:
                 fields.add("SYMINS", instruction);
             }
         }
+        completeMark(fields, name);
         if (primitive == 1 && aidToNavigation(original)) {
             // Many aids have their name in the free text.
             if (const auto* text = fields.find("INFORM"); text && !fields.find("OBJNAM")) fields.add("OBJNAM", *text);
@@ -518,7 +654,10 @@ private:
     // Returns nothing for an object that has nothing to draw. Text is also the
     // name of its object, by which it can be found.
     std::string drawingInstruction(const DrawingRule& rule, Shape shape, Fields& fields) const {
-        if (shape == Shape::line) return std::string(rule.line);
+        if (shape == Shape::line) {
+            const bool dashed = rule.source == "_cmapl" && fields.code("_lcode") == 2;
+            return std::string(dashed ? "LS(DASH,1,CHMGD)" : rule.line);
+        }
         if (shape != Shape::point || rule.text.empty()) return {};
         const auto* value = fields.find(rule.text);
         const auto text = value ? attributeText(*value) : std::string{};
@@ -547,9 +686,12 @@ private:
     }
 
     void addChildren(const CellObject& object, Fields& fields) const {
-        if (object.children.empty()) return;
         std::vector<std::string> names;
         for (const auto child : object.children) names.push_back(prefix_ + std::to_string(child));
+        if (const auto found = equipment_.find(object.index); found != equipment_.end()) {
+            for (const auto child : found->second) names.push_back(prefix_ + std::to_string(child));
+        }
+        if (names.empty()) return;
         constexpr std::int64_t slave = 2, peer = 3;
         fields.add("FFPT_RIND", std::vector<std::int64_t>(names.size(), object.shape == Shape::none ? peer : slave));
         fields.add("LNAM_REFS", std::move(names));
@@ -586,6 +728,8 @@ private:
     GeometryBuilder geometry_;
     std::int64_t firstEdge_{};
     std::unordered_map<std::uint32_t, std::int64_t> isolated_;
+    std::unordered_map<std::uint16_t, std::vector<std::uint16_t>> equipment_; // By the object that carries it.
+    std::unordered_map<std::uint16_t, std::uint16_t> places_; // The point of that object, by the equipment.
     std::unordered_set<std::string> areaNames_;
 };
 
