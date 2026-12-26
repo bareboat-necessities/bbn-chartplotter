@@ -170,7 +170,8 @@ void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
         };
         line(14, ui::tr("S-101 portrayal missing"), 14, amber);
         line(32, ui::tr("Simplified symbols. Go online and run:"), 12, ink);
-        line(48, ui::isolate("chartplotter --prepare-catalogue"), 12, ink);
+        line(48, ui::isolate(options_.customCache ? "chartplotter --prepare-catalogue --cache-dir …"
+                                                  : "chartplotter --prepare-catalogue"), 12, ink);
     }
     if (renderer_.applyUiBatch(indicatorOverlays_.replace(std::move(paint))).rejected.empty()) indicators_ = std::move(layout);
 }

@@ -309,7 +309,8 @@ void ChartCompiler::prepareVectorPortrayal(const ChartSources& sources, std::sto
     } catch (const std::exception& error) {
         if (stop.stop_requested() || !sources.catalogue.empty()) throw;
         const std::string message = std::string("IHO portrayal unavailable: ") + error.what() +
-            "\nRun chartplotter --prepare-catalogue while online to get the S-101 symbols";
+            "\nRun chartplotter --prepare-catalogue" + cacheDirectoryOption(sources.cacheDirectory) +
+            " while online to get the S-101 symbols";
         if (!sources.allowBasicPortrayal) throw std::runtime_error(message);
         std::cerr << message << "\nDrawing simplified built-in symbols until then\n";
     }

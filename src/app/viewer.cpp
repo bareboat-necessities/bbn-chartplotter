@@ -1269,7 +1269,8 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
                  .importedCm93 = status.initialProviders.charts.contains(ChartProvider::cm93) ||
                                  hasCm93Charts(options.sources.cacheDirectory),
                  .reliefEnabled = options.reliefEnabled,
-                 .offline = options.sources.offline}, touchModeOn(window.get(), scale, options.touchMode));
+                 .offline = options.sources.offline,
+                 .customCache = !cacheDirectoryOption(options.sources.cacheDirectory).empty()}, touchModeOn(window.get(), scale, options.touchMode));
     ui.setButtonScale(fitted.buttons);
     renderer.setSymbolScale(fitted.symbols);
     renderer.setChartDisplay(status.layers.display);

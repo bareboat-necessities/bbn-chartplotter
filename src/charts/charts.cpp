@@ -22,6 +22,27 @@ fs::path defaultCacheDirectory() {
     throw std::runtime_error("Set HOME or provide --cache-dir");
 }
 
+std::string cacheDirectoryOption(const fs::path& cache) {
+    try {
+        std::error_code error;
+        const auto usual = defaultCacheDirectory();
+        if (cache.empty() || cache == usual || fs::equivalent(cache, usual, error)) return {};
+    } catch (const std::runtime_error&) {
+        // Without a default cache the option is always necessary.
+    }
+    const auto text = fs::absolute(cache).string();
+    const std::string plain = std::string("/._-+:=@") + char(fs::path::preferred_separator);
+    if (std::ranges::all_of(text, [&](unsigned char c) { return std::isalnum(c) || plain.find(char(c)) != plain.npos; }))
+        return " --cache-dir " + text;
+#ifdef _WIN32
+    return " --cache-dir \"" + text + '"'; // A Windows path has no quotation marks.
+#else
+    std::string quoted;
+    for (const char c : text) quoted += c == '\'' ? std::string("'\\''") : std::string(1, c);
+    return " --cache-dir '" + quoted + '\'';
+#endif
+}
+
 void streamCharts(const ChartSources& sources, const std::function<void(Chart)>& onChart,
                   const std::function<void(LoadProgress)>& onProgress, std::stop_token stop,
                   WorkerPool* pool) {

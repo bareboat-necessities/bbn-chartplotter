@@ -732,7 +732,7 @@ std::map<std::string, fs::path, std::less<>> cachedProviderPackages(
 
 CachedEncSources discoverCachedEncSources(const fs::path& cache, bool includeNoaa,
         std::span<const ChartProvider> providers, std::shared_ptr<const ProviderCatalogue> current,
-        std::stop_token stop, const ResourceManager* resources) {
+        std::stop_token stop, const ResourceManager* resources, bool includeLocal) {
     checkCacheDiscoveryStop(stop);
     CachedEncSources result;
     bool unmatchedOseaPacks = false;
@@ -828,7 +828,7 @@ CachedEncSources discoverCachedEncSources(const fs::path& cache, bool includeNoa
     bool obsoleteOsea = false;
     if (fs::is_regular_file(database, error)) {
         const auto enabled = [&](ChartProvider provider) {
-            if (provider == ChartProvider::local) return true;
+            if (provider == ChartProvider::local) return includeLocal;
             if (provider == ChartProvider::noaa) return includeNoaa;
             return !isRasterProvider(provider) && std::ranges::find(providers, provider) != providers.end();
         };

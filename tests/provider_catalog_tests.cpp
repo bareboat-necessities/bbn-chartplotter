@@ -643,6 +643,14 @@ void testCachedEncDiscovery(const fs::path& cache) {
            current.archives.contains("openseamap:b5_2500000_0"),
            "Unrelated old installations must not block fresh offline coverage");
 
+    install(ChartProvider::local, "US5LOCAL", "opened-local");
+    const auto inlandArchives = [&](bool includeLocal) {
+        return discoverCachedEncSources(cache, false, inland, {}, {}, nullptr, includeLocal).archives;
+    };
+    auto inlandOnly = inlandArchives(true);
+    expect(inlandOnly.erase("US5LOCAL") == 1 && inlandOnly == inlandArchives(false),
+           "Preparation of one provider must be able to leave out charts opened from local files");
+
     std::stop_source stopped;
     stopped.request_stop();
     bool canceled{};

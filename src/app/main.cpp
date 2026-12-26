@@ -347,11 +347,20 @@ int main(int argc, char** argv) {
                 sources.providers = {cm93};
             } else if (options.view) {
                 // The cells are local, but the IHO symbols may not be in the cache yet.
-                if (!sources.offline) chart::prepareCatalogue(sources.cacheDirectory, sources.catalogue, /*offline=*/false);
+                // They only improve the picture, so continue without them.
+                if (!sources.offline) {
+                    try {
+                        chart::prepareCatalogue(sources.cacheDirectory, sources.catalogue, /*offline=*/false);
+                    } catch (const std::exception& error) {
+                        if (!sources.allowBasicPortrayal || !sources.catalogue.empty()) throw;
+                        std::cerr << "chartplotter: cannot get the S-101 symbols: " << error.what() << '\n';
+                    }
+                }
                 prepareInstalledView(options, cm93, chart::openProviderCatalogue(cm93, sources.cacheDirectory, {},
                                                                                  /*offline=*/true, {}));
             } else {
-                std::cout << "Prepare all imported cells with: chartplotter --chart-provider cm93 --prepare-cached\n";
+                std::cout << "Prepare all imported cells with: chartplotter --chart-provider cm93 --prepare-cached"
+                          << chart::cacheDirectoryOption(sources.cacheDirectory) << '\n';
                 return 0;
             }
         }

@@ -2240,6 +2240,17 @@ void testBasicSymbolDrawing(const std::filesystem::path& scratch) {
     require(solid[8] || textured[8], "The line of a new object is missing");
 }
 
+// Suggested commands must work on the cache in use.
+void testCacheDirectoryOption() {
+    const auto usual = chart::defaultCacheDirectory();
+    require(chart::cacheDirectoryOption(usual).empty() && chart::cacheDirectoryOption({}).empty(),
+            "The default cache needs no option");
+    require(chart::cacheDirectoryOption("/srv/charts-2") == " --cache-dir /srv/charts-2" &&
+            chart::cacheDirectoryOption("/srv/my charts") == " --cache-dir '/srv/my charts'" &&
+            chart::cacheDirectoryOption("/srv/$(id)'s") == " --cache-dir '/srv/$(id)'\\''s'",
+            "A cache path is not quoted for the shell");
+}
+
 void testCoverageSubdivision(const std::filesystem::path& scratch) {
     chart::CoverageSpool coverage(scratch, {});
     const std::unique_ptr<std::remove_pointer_t<GEOSContextHandle_t>, decltype(&GEOS_finish_r)>
@@ -2528,6 +2539,7 @@ void testColdPreparation(int zonesPerSide, bool benchmark = false) {
     testSoundingObstacleLookup(scratch.path);
     testBasicAidAssociations(scratch.path);
     testBasicSymbolParts();
+    testCacheDirectoryOption();
     testBasicSymbolDrawing(scratch.path);
     testCoverageSubdivision(scratch.path);
     testChartOneLabelSpool(scratch.path);
