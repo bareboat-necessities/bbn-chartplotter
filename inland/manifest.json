@@ -1,6 +1,6 @@
 {
-  "revision": "92f2bd8110ae729601d57338d3d7f27b808edc35",
-  "plotter_sha256": "7b864917a4dba1cf873ff3d31424f35f064a6e02bd96b7ac5ea0581e06f5a6e2",
+  "revision": "2d4b0ac9a516aab757368ae4ac02dd4206db534b",
+  "plotter_sha256": "d8ae6f1da0108577d4459a700b2aad660e352c0415f96f179fa0a9c2941b2258",
   "capture_backend": "BBN Chartplotter native Vulkan framebuffer",
   "native_profile": [
     "--palette",
@@ -46,7 +46,7 @@
           "package_sha256": "7a302d4382602b6a1ccfaf8acd6857f0e9438641dede0373c2fa4cb5621560ac"
         }
       ],
-      "retrieved_utc": "2026-12-26T03:30:46.342037+00:00",
+      "retrieved_utc": "2026-12-26T04:46:48.815541+00:00",
       "native": {
         "path": "usace/allegheny-harmar-native.png",
         "sha256": "6d2052bc732b40bd9eeb34e7201bc8052d4f38119136772c0c6828aa58a2e637"
@@ -102,7 +102,7 @@
           "package_sha256": "ecf2246699ddaecb9b0d4e7d0a44df6f437c62e47c0c910d3ce6a190ca537cb7"
         }
       ],
-      "retrieved_utc": "2026-12-26T03:30:51.361044+00:00",
+      "retrieved_utc": "2026-12-26T04:46:55.311181+00:00",
       "native": {
         "path": "usace/monongahela-braddock-native.png",
         "sha256": "5d8d256e06262bc9ea9aced75b334b551a80155cfc7e01f300b6508cd45b98d7"
@@ -178,7 +178,7 @@
           "package_sha256": "e440112ec47ecc5306c41b4b1e801dc1277758b6718814d622d0bc47b7bc09e7"
         }
       ],
-      "retrieved_utc": "2026-12-26T03:31:08.636731+00:00",
+      "retrieved_utc": "2026-12-26T04:47:10.356402+00:00",
       "native": {
         "path": "elwis/lahn-lahnstein-native.png",
         "sha256": "4e30db5db763306359b2e514b9e2c2d10aa537fa1a620fc9a91938ab5659c5bf"
@@ -245,7 +245,7 @@
           "package_sha256": "d18bdf9976d348dbe6641f89b592ba40f06d1bbcc6152cda5973a90f692f16f7"
         }
       ],
-      "retrieved_utc": "2026-12-26T03:31:12.779302+00:00",
+      "retrieved_utc": "2026-12-26T04:47:14.768629+00:00",
       "native": {
         "path": "elwis/peene-anklam-native.png",
         "sha256": "b645b1f10b23d93b5350f6851a038bfdbcf3583ff571254760fd6ab5b2025fc9"
