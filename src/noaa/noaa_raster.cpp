@@ -44,12 +44,14 @@ std::string coordinate(double value) {
     return {text.data(), last};
 }
 
-std::string mapQuery(Bounds bounds, std::uint32_t width, std::uint32_t height) {
+std::string mapQuery(Bounds bounds, std::uint32_t width, std::uint32_t height, unsigned dpi) {
     return "SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=0,1,2,3,4,5,6,7&STYLES="
            "&CRS=EPSG%3A3857&FORMAT=image%2Fpng&BBOX=" +
            coordinate(bounds.west) + "," + coordinate(bounds.south) + "," +
            coordinate(bounds.east) + "," + coordinate(bounds.north) +
-           "&WIDTH=" + std::to_string(width) + "&HEIGHT=" + std::to_string(height);
+           "&WIDTH=" + std::to_string(width) + "&HEIGHT=" + std::to_string(height) +
+           // Without a scale, keep the address of images that are already cached.
+           (dpi == noaaRasterDpi ? "" : "&DPI=" + std::to_string(dpi));
 }
 
 std::string key(std::string_view query) {
@@ -125,6 +127,12 @@ Raster decodePng(const fs::path& path, Bounds bounds, std::uint32_t width, std::
 
 } // namespace
 
+unsigned noaaRasterDensity(double pixelScale) {
+    // A window beyond the size limits gets an image with fewer pixels. Shrinking
+    // its text as well would only make it harder to read.
+    return static_cast<unsigned>(std::lround(noaaRasterDpi * std::clamp(pixelScale, 1.0, 64.0)));
+}
+
 NoaaRasterExtent padNoaaRaster(Bounds visible, std::uint32_t width, std::uint32_t height) {
     const NoaaRasterExtent exact{visible, width, height};
     if (!supportedViewport(visible, width, height)) {
@@ -176,13 +184,13 @@ bool noaaRasterCovers(const NoaaRasterExtent& image, Bounds visible, std::uint32
 }
 
 std::optional<Raster> loadNoaaRaster(Bounds bounds, std::uint32_t width, std::uint32_t height,
-                                    const fs::path& cacheDirectory, bool offline, bool refresh,
+                                    unsigned dpi, const fs::path& cacheDirectory, bool offline, bool refresh,
                                     std::stop_token stop) {
     if (stop.stop_requested() || !supportedViewport(bounds, width, height)) {
         return std::nullopt;
     }
 
-    const auto query = mapQuery(bounds, width, height);
+    const auto query = mapQuery(bounds, width, height, dpi);
     const auto image = cacheDirectory / "noaa-raster-v1" / (key(query) + ".png");
     if ((!refresh || offline) && fs::is_regular_file(fs::symlink_status(image))) {
         try {

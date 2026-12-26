@@ -208,7 +208,8 @@ Viewer and diagnostics
   --touch-controls auto|on|off    Show the zoom and menu buttons (default auto).
                                   On, or auto with a touchscreen or phone, adds
                                   the keypad and larger rows.
-  --ui-scale auto|FACTOR          Enlarge controls and symbols (0.5-4, default auto).
+  --ui-scale auto|FACTOR          Enlarge controls, symbols and raster charts (0.5-4,
+                                  default auto).
   --magnify FACTOR                Enlarge text, panels and the chart for weak eyesight
                                   or a distant screen (1-4). Buttons grow half as much.
                                   The default is the last setting made in the viewer.

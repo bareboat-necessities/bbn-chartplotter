@@ -31,7 +31,7 @@ public:
     void cancel() { worker_.request_stop(); }
 
     // Returns true when a new image is needed for the visible extent.
-    bool request(Bounds visible, std::uint32_t width, std::uint32_t height);
+    bool request(Bounds visible, std::uint32_t width, std::uint32_t height, unsigned dpi);
     void suspend();
     std::optional<NoaaViewUpdate> take();
 
@@ -40,6 +40,7 @@ private:
         Bounds bounds;
         std::uint32_t width;
         std::uint32_t height;
+        unsigned dpi;
         std::uint64_t id;
         std::chrono::steady_clock::time_point due;
         bool failed{}; // Completed without an image.

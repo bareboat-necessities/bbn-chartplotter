@@ -3,6 +3,7 @@
 */
 
 #include "app/viewer.hpp"
+#include "charts/chart_plan.hpp"
 #include "charts/pack_inventory.hpp"
 #include "core/navigation.hpp"
 #include "downloader/peru_raster_catalog.hpp"
@@ -59,7 +60,8 @@ RasterViewport rasterViewport(chart::View view, Point logical, int drawableWidth
         std::sqrt(static_cast<double>(chart::maxNoaaRasterPixels) / (imageWidth * imageHeight))
     });
     return {bounds, static_cast<std::uint32_t>(std::max(1.0, std::floor(imageWidth * scale))),
-            static_cast<std::uint32_t>(std::max(1.0, std::floor(imageHeight * scale)))};
+            static_cast<std::uint32_t>(std::max(1.0, std::floor(imageHeight * scale))),
+            noaaRasterDensity(scale * std::min(drawableWidth / logical.x, drawableHeight / logical.y))};
 }
 
 namespace {
@@ -197,6 +199,14 @@ StartupPlan resolveStartup(const Options& options) {
         !options.sources.remoteCells.empty());
     return {std::move(startupSources), std::move(saved), savedHome, requestedView, batchMode,
             coastlineSnapshot, nativeSession, resume, cachedCatalog, optionalNauticalCoverage, followViewport};
+}
+
+bool startsOnRasterCharts(std::optional<Portrayal> portrayal, const ChartSources& sources,
+                          const std::optional<NoaaArea>& requestedView, View fitted, Point logicalSize) {
+    if (usesRelief(fitted) && fitted.relief.mode != ReliefPresentation::shaded) return false;
+    if (portrayal == Portrayal::noaa || std::ranges::any_of(sources.remoteCells, chart::rasterIdentity)) return true;
+    return requestedView && std::ranges::any_of(
+        chart::chartProvidersForView(sources.providers, chart::noaaViewport(fitted, logicalSize)), chart::isRasterProvider);
 }
 
 void selectStartupCharts(StartupPlan& plan, const Options& options, View camera, Point logicalSize,

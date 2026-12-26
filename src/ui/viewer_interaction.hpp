@@ -69,6 +69,13 @@ public:
         }
     }
 
+    // Fit the home area this much larger than the window. A saved home view
+    // needs no such factor, because its scale is in logical pixels.
+    void setHomeEnlargement(double factor, bool fit) {
+        homeEnlargement_ = std::max(1., factor);
+        if (fit) fitHome(windowSize(window_));
+    }
+
     Action handle(const SDL_Event& event) {
         if (event.type == SDL_QUIT) {
             return Action::quit;
@@ -164,6 +171,7 @@ private:
             navigation_.restore(*savedHome_, viewport);
         } else {
             navigation_.fit(home_, viewport, exactView_ ? 1.0 : 0.88, initialRotation_, initialTilt_);
+            navigation_.zoom(1 / homeEnlargement_, {viewport.x * .5, viewport.y * .5});
         }
     }
 
@@ -346,6 +354,7 @@ private:
     chart::Bounds home_;
     std::optional<chart::View> savedHome_;
     double initialRotation_, initialTilt_;
+    double homeEnlargement_{1};
     Navigation navigation_;
     bool exactView_{};
     bool fixedSnapshot_{};

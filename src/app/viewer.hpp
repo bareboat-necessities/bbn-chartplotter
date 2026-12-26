@@ -53,6 +53,7 @@ struct RasterViewport {
     chart::Bounds bounds;
     std::uint32_t width;
     std::uint32_t height;
+    unsigned dpi; // For the sizes of the logical pixels.
 };
 
 RasterViewport rasterViewport(chart::View view, Point logical, int drawableWidth, int drawableHeight);
@@ -79,6 +80,12 @@ struct StartupPlan {
 };
 
 StartupPlan resolveStartup(const Options& options);
+// True when the fitted start shows raster charts. The print of a scanned sheet
+// only grows when the sheet is drawn at a larger scale. NOAA's image can have
+// larger symbols, but over the same area its server then leaves out buoys,
+// lights and soundings.
+[[nodiscard]] bool startsOnRasterCharts(std::optional<Portrayal> portrayal, const ChartSources& sources,
+                                        const std::optional<NoaaArea>& requestedView, View fitted, Point logicalSize);
 void selectStartupCharts(StartupPlan& plan, const Options& options, View camera, Point logicalSize,
                          double metresPerDrawablePixel, double symbolMargin = chartSymbolMarginPixels);
 

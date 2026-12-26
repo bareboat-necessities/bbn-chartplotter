@@ -94,6 +94,8 @@ struct ViewerState {
     navigation::NavigationState* feed{};
     double displayScale{1};
     double symbolScale{1};
+    double defaultScale{1}; // Of the display without --ui-scale.
+    bool rasterHome{};      // The home area shows raster charts.
     std::optional<Point> stackCenter{};
     bool rasterKeys{true};
     bool running = true;
@@ -309,6 +311,7 @@ struct ViewerState {
             // Positions of a drag are in the old logical pixels.
             interaction.cancelGesture();
             interaction.rescale();
+            if (rasterHome) interaction.setHomeEnlargement(fitted.window / defaultScale, false);
         }
         ui.invalidate(true);
         dirty = true;
@@ -750,9 +753,9 @@ struct ViewerState {
             int drawableWidth{}, drawableHeight{};
             SDL_Vulkan_GetDrawableSize(window.get(), &drawableWidth, &drawableHeight);
             if (drawableWidth > 0 && drawableHeight > 0) {
-                const auto [visibleBounds, imageWidth, imageHeight] =
+                const auto [visibleBounds, imageWidth, imageHeight, dpi] =
                     rasterViewport(camera.view, camera.logical, drawableWidth, drawableHeight);
-                if (noaa->request(visibleBounds, imageWidth, imageHeight)) {
+                if (noaa->request(visibleBounds, imageWidth, imageHeight, dpi)) {
                     status.rasterPending = true;
                 }
             }
@@ -1214,7 +1217,8 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
         throw std::runtime_error(SDL_GetError());
     }
     const bool batchMode = options.frames != 0 || !options.snapshot.empty();
-    const auto scale = options.uiScale.value_or(batchMode ? 1 : displayScale(window.get()));
+    const auto defaultScale = batchMode ? 1 : displayScale(window.get());
+    const auto scale = options.uiScale.value_or(defaultScale);
     const auto saved = batchMode ? Magnification{} :
         readMagnification(options.sources.cacheDirectory).value_or(Magnification{});
     const auto magnification = startupMagnification(options, saved);
@@ -1233,6 +1237,11 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
                             options.view.has_value() && !options.snapshot.empty(), startup.savedHome,
                             options.rotation.value_or(0), options.tilt.value_or(0), options.reliefEnabled,
                             options.reliefStyle);
+    // The scale of a phone's display only makes up for its density. Raster charts grow by what the user adds to it.
+    const bool rasterHome = !startup.savedHome &&
+        startsOnRasterCharts(options.portrayal, startup.sources, startup.requestedView,
+                             interaction.view(), windowSize(window.get()));
+    if (rasterHome) interaction.setHomeEnlargement(fitted.window / defaultScale, true);
     // Resident decoded charts. The activation plan decides which are drawn,
     // and relief keeps every ENC source it has seen.
     std::list<std::shared_ptr<const chart::Chart>> charts;
@@ -1331,7 +1340,7 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
                            0, 0, {}, {}, {}};
     ViewerState state{options, preparation, window, frameCaptureDirectory, startup, interaction, charts,
                       activation, bounds, renderer, basemapEnabled, basemap, ui, status,
-                      loader, cacheCoverage, terrain, noaa, feed, scale, fitted.symbols};
+                      loader, cacheCoverage, terrain, noaa, feed, scale, fitted.symbols, defaultScale, rasterHome};
 #ifdef BBN_HAS_FEATURE_DATABASE
     if (!startup.batchMode) {
         ui.geoEvent = SDL_RegisterEvents(1);

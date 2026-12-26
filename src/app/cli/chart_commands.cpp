@@ -28,10 +28,12 @@
 #include "relief/relief_loader.hpp"
 #include "relief/world_relief.hpp"
 #include "render/renderer.hpp"
+#include "render/screen_layout.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "terrain/terrain_canvas.hpp"
 #include "terrain/terrain_store.hpp"
+#include "ui/magnification.hpp"
 #include "ui/viewer_layers.hpp"
 #include "platform/files.hpp"
 #ifdef _WIN32
@@ -78,13 +80,20 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
     // preparation needs to confirm every prepared portrayal frame here.
     sources.meshRequest.verifyFrames = !steep;
     const auto& requestedView = options.view ? options.view : options.sources.area;
-    const Point size{static_cast<double>(options.width), static_cast<double>(options.height)};
+    // Same logical pixels as the viewer in a window of this size. See show().
+    const auto magnification = fitMagnification({options.magnify.value_or(1), options.symbolScale}, options.uiScale.value_or(1),
+                                                {double(options.width), double(options.height)});
+    const Point size{std::max(1., std::round(options.width / magnification.window)),
+                     std::max(1., std::round(options.height / magnification.window))};
     const auto fittedView = [&](chart::Bounds initial) {
         Navigation camera;
         camera.setReliefStyle(options.reliefStyle);
         camera.setReliefEnabled(options.reliefEnabled);
         camera.fit(initial, size, options.view ? 1.0 : 0.88,
                    options.rotation.value_or(0), options.tilt.value_or(0));
+        if (startsOnRasterCharts(options.portrayal, sources, requestedView, camera.view(), size)) {
+            camera.zoom(1 / std::max(1., magnification.window), {size.x * .5, size.y * .5});
+        }
         return camera.view();
     };
     if (!options.prepareRelief && std::ranges::any_of(sources.providers, chart::isRasterProvider)) {
@@ -94,7 +103,10 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
             // relief style, then remove the terrain margin from the chart plane.
             auto plane = fittedView(initialBounds(requestedView));
             plane.relief.mode = chart::ReliefPresentation::standard;
-            const auto viewport = chart::noaaViewport(plane, size);
+            auto viewport = chart::noaaViewport(plane, size, symbolMargin(magnification.symbols));
+            if (viewport.meshViewport) {
+                viewport.meshViewport->metresPerPixel *= std::min(size.x / options.width, size.y / options.height);
+            }
             sources.meshRequest.viewport = viewport.meshViewport;
             // Prepare the same automatic sheets as the viewer at this size.
             // Preserve a separate explicit --area as the source restriction.
@@ -156,7 +168,7 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
             // Cache the padded image that a window of this size requests.
             const auto visible = rasterViewport(view, size, options.width, options.height);
             const auto [extent, width, height] = chart::padNoaaRaster(visible.bounds, visible.width, visible.height);
-            if (!chart::loadNoaaRaster(extent, width, height, options.sources.cacheDirectory, options.sources.offline,
+            if (!chart::loadNoaaRaster(extent, width, height, visible.dpi, options.sources.cacheDirectory, options.sources.offline,
                                       options.sources.refresh)) {
                 throw std::runtime_error("Official NOAA portrayal is unavailable for the initial view");
             }

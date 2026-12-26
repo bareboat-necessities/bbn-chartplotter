@@ -505,6 +505,33 @@ void testViewerUiOverzoom() {
     expect(present().uiElements == empty, "The overzoom label outlived its chart");
 }
 
+void testEnlargedHome() {
+    using namespace chart;
+    using namespace chart::app;
+    const Video video;
+    const std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
+        SDL_CreateWindow("Home test", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
+                         800, 480, SDL_WINDOW_HIDDEN), SDL_DestroyWindow);
+    if (!window) throw std::runtime_error(SDL_GetError());
+    const auto near = [](double a, double b) { return std::abs(a - b) < 1e-9 * std::abs(b); };
+    const Bounds bounds{-8000, -4800, 8000, 4800};
+    setWindowScale(window.get(), 2);
+    Interaction interaction(window.get(), bounds, true, false, {}, 0, 0, false, {});
+    // Of 400 logical pixels across, each covers twice as much, so a sheet looks as it does unscaled.
+    expect(near(interaction.view().metersPerPixel, 40), "The home area does not fill the window");
+    interaction.setHomeEnlargement(2, true);
+    expect(near(interaction.view().metersPerPixel, 20) && interaction.view().center == bounds.center(),
+           "The scale did not enlarge the sheets of the home area");
+    interaction.setHomeEnlargement(4, false);
+    expect(near(interaction.view().metersPerPixel, 20), "A later magnification moved the view");
+    interaction.setHomeEnlargement(0.5, true);
+    expect(near(interaction.view().metersPerPixel, 40), "A small scale left the home area unfilled");
+    const View saved{.center = {10, 20}, .metersPerPixel = 5};
+    Interaction resumed(window.get(), bounds, false, false, saved, 0, 0, false, {});
+    resumed.setHomeEnlargement(2, true);
+    expect(near(resumed.view().metersPerPixel, 5), "A saved view was enlarged twice");
+}
+
 void testViewerUiMeasure() {
     using namespace chart;
     using namespace chart::app;
@@ -1083,6 +1110,7 @@ int main(int argc, char** argv) {
             testNumericPointerAndKeyboard();
             testViewerUiPresentation();
             testViewerUiOverzoom();
+            testEnlargedHome();
             testViewerUiMeasure();
             testLayersOnPhoneInLandscape();
             testViewerUiByTouch();
