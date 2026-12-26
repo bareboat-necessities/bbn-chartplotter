@@ -657,10 +657,10 @@ struct ViewerState {
             const auto prepared = std::ranges::find_if(charts, [](const auto& entry) {
                 return entry->atlas != nullptr;
             });
-            if (update->atlas && prepared != charts.end() && (*prepared)->atlas->layout != update->atlas->layout) {
-                update->error = "its symbol layout does not match the prepared charts";
-            } else if (update->atlas && !charts.empty() && prepared == charts.end()) {
+            if (update->atlas && !charts.empty() && (prepared == charts.end() || (*prepared)->atlas->basic)) {
                 update->error = "the charts use basic portrayal, which has no palettes";
+            } else if (update->atlas && prepared != charts.end() && (*prepared)->atlas->layout != update->atlas->layout) {
+                update->error = "its symbol layout does not match the prepared charts";
             }
             if (update->error.empty()) {
                 renderer.setAtlas(*update->atlas);
@@ -1269,7 +1269,8 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
                  .importedCm93 = status.initialProviders.charts.contains(ChartProvider::cm93) ||
                                  hasCm93Charts(options.sources.cacheDirectory),
                  .reliefEnabled = options.reliefEnabled,
-                 .offline = options.sources.offline}, touchModeOn(window.get(), scale, options.touchMode));
+                 .offline = options.sources.offline,
+                 .customCache = !cacheDirectoryOption(options.sources.cacheDirectory).empty()}, touchModeOn(window.get(), scale, options.touchMode));
     ui.setButtonScale(fitted.buttons);
     renderer.setSymbolScale(fitted.symbols);
     renderer.setChartDisplay(status.layers.display);

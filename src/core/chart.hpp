@@ -271,6 +271,12 @@ struct SymbolAtlas {
         std::uint32_t ink{};
     };
     WaterPattern waterPattern{};
+    // The built-in symbols, for charts drawn without the IHO catalogue.
+    bool basic{};
+    // An atlas that is white throughout has only the opacity of each pixel, and no rgba.
+    std::vector<std::uint8_t> opacity{};
+
+    [[nodiscard]] bool hasPixels() const { return !rgba.empty() || !opacity.empty(); }
 };
 
 struct EncSource {

@@ -274,6 +274,14 @@ jobs:
           grep -Fq '(0 atlas(es) built' "$work_dir/catalogue-again.log"
           # Exercise three cold OSEA cells against the same signed catalogue.
           build/osea-tests "$cache/portrayal/Signed101_PC_2.1.0.zip"
+          # Import CM93 cells and prepare them all with the S-101 symbols.
+          build/cm93-tests --write "$work_dir/cm93"
+          mkdir "$work_dir/cm93-cache"
+          cp -a "$cache/portrayal" "$work_dir/cm93-cache/"
+          env -u DISPLAY -u WAYLAND_DISPLAY "$plotter" --offline --cache-dir "$work_dir/cm93-cache" \
+            --import-cm93 "$work_dir/cm93" --prepare-cached 2>&1 | tee "$work_dir/cm93.log"
+          grep -Fq 'Cached ENC meshes ready: 4/4' "$work_dir/cm93.log"
+          grep -Fq ' 0 rule errors' "$work_dir/cm93.log"
           # The package must not need the GDAL that it was built with.
           mv /opt/bbn-gdal /opt/bbn-gdal.build
           # The PDF generator reuses the portrayal atlases the chartplotter prepared.

@@ -6,6 +6,18 @@
 
 namespace chart::app {
 
+Bounds ViewerUi::portrayalNotice(Point size) const {
+    if (!basicPortrayal_ || menuOpen() || crosshair_.detailsOpen() || statusBar_.expanded()) return {};
+    const NavigationLayout box(size.x, layers_.gps, layers_.compass);
+    const auto place = box.notice(zoom_ != navigation::ZoomLevel::normal, layers_.showUnits, geographyPanel(size),
+                                  chartBottom(size));
+    if (!place.valid()) return {};
+    // In a narrow window the details of the GPS position need the same place.
+    if (inspectFix_ && layers_.gps && place.east > box.right - 218 && place.north > box.unitsTop() + 40) return {};
+    if (const auto station = stationPanel(size); station.valid() && station.intersects(place)) return {};
+    return place;
+}
+
 void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
     using namespace navigation;
     const auto size = frame.logical;
@@ -50,6 +62,7 @@ void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
                 warning = std::format("{}{}x", scaleReference_.approximate ? "~" : "", magnificationText(ratio->factor));
         }
     }
+    const auto notice = portrayalNotice(size);
     const bool compass = controls && layers_.compass;
     const bool gps = controls && layers_.gps;
     const unsigned flags = unsigned(fix) | unsigned(orientation.mode) << 3 | orientation.unavailable << 5 |
@@ -58,7 +71,7 @@ void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
     auto layout = std::tuple{size, frame.palette,
                              box.unitsTop()+32 <= size.y-statusHeight()-piano_.height() ?
                                  ui::tr(units.label()) : std::string{}, warning, flags,
-                             compass ? frame.view.rotation : 0., buttonScale_};
+                             compass ? frame.view.rotation : 0., buttonScale_, notice};
     if (indicators_ == layout) return;
     auto paint = indicatorOverlays_.painter();
     const bool night = frame.palette == ChartPalette::night;
@@ -150,6 +163,18 @@ void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
         label({46+(w-112)/2,21},title,w-112,14,ink);
         path({{w-62,11},{w-62,31}},rim,0,1);
         label({w-26,21},warning,64,17,tint);
+    }
+    if (notice.valid()) {
+        const double textLeft = notice.west + 42, width = notice.east - textLeft - 10;
+        panel(notice.west, notice.south, notice.east - notice.west, notice.north - notice.south, amber);
+        icon({notice.west + 22, (notice.south + notice.north) / 2}, "warning-google", 26, amber);
+        const auto line = [&](double y, std::string text, double height, unsigned tint) {
+            paint.text({textLeft, notice.south + y}, std::move(text), width, height, tint, 96, true);
+        };
+        line(14, ui::tr("S-101 portrayal missing"), 14, amber);
+        line(32, ui::tr("Simplified symbols. Go online and run:"), 12, ink);
+        line(48, ui::isolate(options_.customCache ? "chartplotter --prepare-catalogue --cache-dir …"
+                                                  : "chartplotter --prepare-catalogue"), 12, ink);
     }
     if (renderer_.applyUiBatch(indicatorOverlays_.replace(std::move(paint))).rejected.empty()) indicators_ = std::move(layout);
 }

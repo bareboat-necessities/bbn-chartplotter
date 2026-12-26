@@ -38,7 +38,8 @@ void MeshBuilder::recordAidSupportBody(std::string_view name, const OGRFeature& 
     }
 }
 
-void MeshBuilder::read(std::string_view name, const OGRFeature& feature, std::uint32_t sourceRecord) {
+void MeshBuilder::read(std::string_view name, const OGRFeature& feature, std::uint32_t sourceRecord,
+                       std::uint64_t identity) {
     selectFeature(sourceRecord);
     const auto* geometry = feature.GetGeometryRef();
     if (!geometry || geometry->IsEmpty()) {
@@ -49,7 +50,7 @@ void MeshBuilder::read(std::string_view name, const OGRFeature& feature, std::ui
         return;
     }
     const Style style = name == "SOUNDG" ? Style{} : styleFor(name, feature, settings_, safetyContour_);
-    featureIdentity_ = featureLongName(feature);
+    featureIdentity_ = identity;
     if (!featureIdentity_) featureIdentity_ = sourceRecord ? sourceRecord : ++anonymousFeature_;
     if (style.mark != Mark::none) markVisibility_ = pointVisibility(name, feature, featureIdentity_);
     if (name == "SOUNDG" || style.fill || style.edge || style.mark != Mark::none) {

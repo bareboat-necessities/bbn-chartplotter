@@ -178,8 +178,14 @@ void Renderer::Impl::setAtlas(const SymbolAtlas& atlas) {
     // this texture and its token colors. Resident vertex buffers stay as they are.
     std::unique_ptr<Texture> texture;
     try {
-        texture = createTexture({atlas.width, atlas.height}, atlas.rgba, &atlas);
-        texture->pickAlpha = makePickAlpha(texture->extent, atlas.rgba, options_, ResourceKind::atlas);
+        const VkExtent2D extent{atlas.width, atlas.height};
+        if (atlas.opacity.empty()) {
+            texture = createTexture(extent, atlas.rgba, &atlas);
+            texture->pickAlpha = makePickAlpha(extent, atlas.rgba, options_, ResourceKind::atlas);
+        } else {
+            texture = createWhiteTexture(extent, atlas);
+            texture->pickAlpha = makePickAlpha(extent, atlas.opacity, options_, ResourceKind::atlas, 1);
+        }
     } catch (const GpuBudgetExceeded&) {
         std::clog << "Chart symbol atlas exceeds available managed Vulkan memory\n";
         return;

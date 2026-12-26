@@ -112,6 +112,7 @@ struct LayerMenuOptions {
     bool importedCm93{};
     bool reliefEnabled{true};
     bool offline{};
+    bool customCache{}; // Commands on the screen need --cache-dir.
 };
 
 // Applied settings. LayerMenuModel owns the draft until the user presses Apply.

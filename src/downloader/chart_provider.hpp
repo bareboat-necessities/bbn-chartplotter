@@ -149,8 +149,9 @@ void appendViewportCells(std::vector<ChartInventoryCell>& cells, const ProviderC
 void indexProviderCatalogue(ChartProvider provider, const std::filesystem::path& cache, std::stop_token stop);
 
 // Discover local archives and installed generations without opening any network sources.
+// Charts opened from local files belong to no provider and are optional.
 [[nodiscard]] CachedEncSources discoverCachedEncSources(const std::filesystem::path& cache, bool includeNoaa,
     std::span<const ChartProvider> providers, std::shared_ptr<const ProviderCatalogue> current,
-    std::stop_token stop, const ResourceManager* resources = nullptr);
+    std::stop_token stop, const ResourceManager* resources = nullptr, bool includeLocal = true);
 
 } // namespace chart

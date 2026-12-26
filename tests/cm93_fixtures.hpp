@@ -165,20 +165,23 @@ private:
 enum Class : std::uint8_t {
     coverage = 1, land, intertidal, depthArea, coastline, zeroContour, contour, soundingGroup, lateralBuoy,
     light, wreck, note, church, trafficLine, unlisted, waterwayMark, obstruction, annotation, unknownClass,
-    soundingDatum,
+    soundingDatum, generalBuoy, generalBeacon, navigationAid, tower, chartLine, specialBuoy, cardinalBuoy, installationBuoy,
+    topmark,
 };
 
 enum Attribute : std::uint8_t {
     objectName = 1, information, minimumDepth, maximumDepth, contourDepth, markColour, lateralCategory, buoyShape,
     colour, lightCharacter, period, soundedDepth, wreckCategory, recordDate, noteText, soundingQuality, range, height,
     positionQuality, periodStart, markDescription, offsetEast, offsetNorth, annotationText, verticalDatum,
+    towerCategory, lineCode, specialPurpose, landmarkFunction,
 };
 
 inline constexpr std::string_view classes =
     "; name|number|geometry\r\n_m_sor|1|A\r\nLNDARE|2|A\r\nITDARE|3|A\r\nDEPARE|4|A\r\nCOALNE|5|L\r\n"
     "ZEMCNT|6|L\r\nDEPCNT|7|L\r\nSOUNDG|8|P\r\nBOYLAT|9|P\r\nLIGHTS|10|P\r\nWRECKS|11|P\r\n_texto|12|P\r\n"
     "BUIREL|13|P\r\nTRFLNE|14|L\r\n_slgto|16|P\r\nOBSTRN|17|P\r\n"
-    "ANNOTA|18|P\r\n_extra|19|P\r\nM_SDAT|20|A\r\n";
+    "ANNOTA|18|P\r\n_extra|19|P\r\nM_SDAT|20|A\r\n_boygn|21|P\r\n_bcngn|22|P\r\nGENNAV|23|P\r\nTOWERS|24|P\r\n"
+    "_cmapl|25|L\r\nBOYSPP|26|P\r\nBOYCAR|27|P\r\nBOYINB|28|P\r\nTOPMAR|29|P\r\n";
 
 inline constexpr std::string_view attributes =
     "OBJNAM|1|0|0|0|aSTRING\r\nINFORM|2|0|0|0|aCMPLX\r\nDRVAL1|3|0|0|0|aFLOAT\r\nDRVAL2|4|0|0|0|aFLOAT\r\n"
@@ -187,7 +190,8 @@ inline constexpr std::string_view attributes =
     "CATWRK|13|0|0|0|aBYTE\r\nRECDAT|14|0|0|0|aLONG\r\n_texta|15|0|0|0|aSTRING\r\nQUASOU|16|0|0|0|aLIST\r\n"
     "VALNMR|17|0|0|0|aFLOAT\r\nHEIGHT|18|0|0|0|aWORD10\r\nQUAPOS|19|0|0|0|aBYTE\r\nPERSTA|20|0|0|0|aLONG\r\n"
     "_slgta|21|0|0|0|aSTRING\r\n_wgsox|22|0|0|0|aFLOAT\r\n_wgsoy|23|0|0|0|aFLOAT\r\nANTXT1|24|0|0|0|aSTRING\r\n"
-    "VERDAT|25|0|0|0|aBYTE\r\n";
+    "VERDAT|25|0|0|0|aBYTE\r\nCATTOW|26|0|0|0|aBYTE\r\n_lcode|27|0|0|0|aBYTE\r\nCATSPM|28|0|0|0|aLIST\r\n"
+    "FUNCTN|29|0|0|0|aLIST\r\n";
 
 // Land in the west, then an intertidal strip, shallow water and deep water
 // with an island. The regions share their edges. The offsets are metres.

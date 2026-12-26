@@ -11,6 +11,7 @@
 #include "charts/charts.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
+#include "enc/basic_enc/symbols.hpp"
 #include "enc/feature_model.hpp"
 #include "enc/feature_model_codec.hpp"
 #include "enc/packed_geometry.hpp"
@@ -3147,8 +3148,11 @@ void testReissuedPickReplay(const std::filesystem::path& root) {
 
     constexpr auto MiB = 1024 * 1024;
     const auto prepare = [&](bool nearby) {
+        // The built-in symbols come on top of what preparation may use, and
+        // nearby work must leave a quarter of the budget free.
+        const auto symbols = BasicSymbols::get().atlas()->opacity.capacity();
         sources.resources = std::make_shared<ResourceManager>(
-            ResourceBudgets{.cpuBytes = 12 * MiB, .temporaryBytes = 8 * MiB});
+            ResourceBudgets{.cpuBytes = 12 * MiB + symbols + symbols / 3 + 1, .temporaryBytes = 8 * MiB});
         WorkerPool pool(1, sources.resources);
         ChartLoader loader(pool);
         std::optional<Chart> result;

@@ -137,7 +137,9 @@ set(BASIC_ENC_SOURCES
     src/enc/basic_enc/navigation_aids.cpp
     src/enc/basic_enc/portrayal_spool.cpp
     src/enc/basic_enc/soundings.cpp
-    src/enc/basic_enc/styles.cpp)
+    src/enc/basic_enc/styles.cpp
+    src/enc/basic_enc/symbol_drawings.cpp
+    src/enc/basic_enc/symbols.cpp)
 
 set(CHART_LOADING_SOURCES
     src/charts/loading/background_publication.cpp

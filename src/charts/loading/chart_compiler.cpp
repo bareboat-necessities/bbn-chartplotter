@@ -3,6 +3,7 @@
 */
 
 #include "charts/loading/detail.hpp"
+#include "enc/basic_enc/symbols.hpp"
 
 namespace chart {
 
@@ -258,32 +259,63 @@ void ChartCompiler::prepareVector(const ChartSources& sources, std::stop_token s
     vector_ = std::move(vector);
 }
 
+namespace {
+
+// The atlas takes its bytes from the memory budget as long as a chart uses it.
+std::shared_ptr<const SymbolAtlas> chargedAtlas(std::shared_ptr<const SymbolAtlas> atlas,
+                                                const std::shared_ptr<ResourceManager>& resources) {
+    if (!resources) return atlas;
+    auto charge = resources->tryReserve(ResourceKind::atlas, atlas->rgba.capacity() + atlas->opacity.capacity() +
+                                                                 atlas->palette.capacity() * sizeof(std::uint32_t));
+    if (!charge) throw ChartMemoryLimit("symbol atlas");
+    struct ManagedAtlas {
+        ResourceReservation charge;
+        std::shared_ptr<const SymbolAtlas> atlas;
+    };
+    const auto* result = atlas.get();
+    auto managed = std::make_shared<ManagedAtlas>(ManagedAtlas{std::move(*charge), std::move(atlas)});
+    return {std::move(managed), result};
+}
+
+// The process has the built-in symbols only once, so all compilers and charts
+// of a memory budget share one charge.
+std::shared_ptr<const SymbolAtlas> chargedBasicAtlas(const std::shared_ptr<ResourceManager>& resources) {
+    const auto& atlas = BasicSymbols::get().atlas();
+    if (!resources) return atlas;
+    struct Charged {
+        std::weak_ptr<ResourceManager> budget;
+        std::weak_ptr<const SymbolAtlas> atlas;
+    };
+    static std::mutex mutex;
+    static std::vector<Charged> known;
+    const std::scoped_lock lock(mutex);
+    std::erase_if(known, [](const Charged& entry) { return entry.budget.expired() || entry.atlas.expired(); });
+    for (const auto& entry : known) {
+        if (entry.budget.lock() != resources) continue;
+        if (auto shared = entry.atlas.lock()) return shared;
+    }
+    auto result = chargedAtlas(atlas, resources);
+    known.push_back({resources, result});
+    return result;
+}
+
+} // namespace
+
 void ChartCompiler::prepareVectorPortrayal(const ChartSources& sources, std::stop_token stop, ChartLoader::Purpose purpose) {
     auto portrayal = std::make_shared<VectorPortrayal>();
     try {
         portrayal->catalogue.emplace(sources.cacheDirectory, sources.catalogue, sources.offline,
                                      sources.portrayal.palette, stop, purpose == ChartLoader::Purpose::display);
     } catch (const std::exception& error) {
-        if (stop.stop_requested() || !sources.allowBasicPortrayal || !sources.catalogue.empty()) {
-            throw;
-        }
-        std::cerr << "IHO portrayal unavailable: " << error.what()
-                  << "\nUsing basic native portrayal\n";
+        if (stop.stop_requested() || !sources.catalogue.empty()) throw;
+        const std::string message = std::string("IHO portrayal unavailable: ") + error.what() +
+            "\nRun chartplotter --prepare-catalogue" + cacheDirectoryOption(sources.cacheDirectory) +
+            " while online to get the S-101 symbols";
+        if (!sources.allowBasicPortrayal) throw std::runtime_error(message);
+        std::cerr << message << "\nDrawing simplified built-in symbols until then\n";
     }
-    if (portrayal->catalogue) {
-        portrayal->atlas = portrayal->catalogue->atlas();
-        if (resources_) {
-            auto charge = resources_->tryReserve(ResourceKind::atlas,
-                portrayal->atlas->rgba.capacity() + portrayal->atlas->palette.capacity() * sizeof(std::uint32_t));
-            if (!charge) throw ChartMemoryLimit("symbol atlas");
-            struct ManagedAtlas {
-                ResourceReservation charge;
-                std::shared_ptr<const SymbolAtlas> atlas;
-            };
-            auto managed = std::make_shared<ManagedAtlas>(ManagedAtlas{std::move(*charge), portrayal->atlas});
-            portrayal->atlas = std::shared_ptr<const SymbolAtlas>(std::move(managed), portrayal->atlas.get());
-        }
-    }
+    portrayal->atlas = portrayal->catalogue ? chargedAtlas(portrayal->catalogue->atlas(), resources_)
+                                            : chargedBasicAtlas(resources_);
     checkStop(stop);
     vectorPortrayal_ = std::move(portrayal);
 }
@@ -369,7 +401,7 @@ std::optional<Chart> ChartCompiler::read(const fs::path& mesh, std::stop_token s
 
 void ChartCompiler::display(Chart& chart) const {
     chart.atlas = vectorPortrayal_->atlas;
-    if (!chart.tiles.empty() && chart.atlas && chart.atlas->rgba.empty()) {
+    if (!chart.tiles.empty() && chart.atlas && !chart.atlas->hasPixels()) {
         throw std::logic_error("A preparation loader cannot serve display geometry");
     }
 }
@@ -464,7 +496,8 @@ NativePortrayalOptions ChartCompiler::implicitSafetyDefaults(const PortrayalSett
 
 std::string ChartCompiler::meshConfiguration(const NativePortrayalOptions& portrayal, std::stop_token stop) const {
     const auto& catalogue = vectorPortrayal_->catalogue;
-    auto configuration = catalogue ? portrayalKey(portrayal, catalogue->layoutDigest(), stop) : "basic-depth-v2";
+    auto configuration = catalogue ? portrayalKey(portrayal, catalogue->layoutDigest(), stop)
+                                   : BasicSymbols::get().configuration();
     if (!catalogue && portrayal != NativePortrayalOptions{}) {
         configuration += '-' + portrayalKey(portrayal, {}, stop);
     }

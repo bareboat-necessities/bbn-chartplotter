@@ -106,12 +106,17 @@ For both countries, `--raster-scaling detail` is the default. Use `smooth` for p
 BBN opens CM93 version 2 cells from local files. It has no download or chart pack for them. Point `--import-cm93` at a folder that contains the cells, plain or compressed with `.xz`, in any depth of subfolders. The import also needs `CM93OBJ.DIC` and either `ATTRLUT.DIC` or `CM93ATTR.DIC`. It looks for them in the folder and in the folders above it.
 
 ```sh
-chartplotter --import-cm93 /path/to/CM93v2
-chartplotter --offline --import-cm93 /path/to/CM93v2 --view=-74.2,40.4,-73.7,40.9
-chartplotter --offline --chart-provider cm93 --prepare-cached
+# Import all cells and prepare them
+chartplotter --import-cm93 /path/to/CM93v2 --prepare-cached
+# Or import all cells and prepare one view
+chartplotter --import-cm93 /path/to/CM93v2 --view=-74.2,40.4,-73.7,40.9
+# Prepare all cells imported earlier
+chartplotter --chart-provider cm93 --prepare-cached
 ```
 
-The import copies each cell with the dictionary entries it uses into the cache, so the original folder may go away afterwards. A repeated import keeps unchanged cells and replaces changed ones. Cells that cannot be read are listed and left out. The viewer prepares a cell when you first look at it and continues with the other imported cells while it is idle. Add `--view` to the import to prepare one view, or run `--prepare-cached` for all cells. A worldwide set takes a long time and a lot of disk space.
+Run the first preparation while online. It downloads the IHO S-101 portrayal catalogue with the symbols, which CM93 files do not contain. `chartplotter --prepare-catalogue` downloads it alone. Without the catalogue `--prepare-cached` stops with an error, and the viewer draws simplified built-in symbols and shows a warning in the upper left corner of the chart. Close and reopen the viewer after the catalogue is there. It then prepares the cells again with the S-101 symbols.
+
+The import copies each cell with the dictionary entries it uses into the cache, so the original folder may go away afterwards. A repeated import keeps unchanged cells and replaces changed ones. Cells that cannot be read are listed and left out. The viewer prepares a cell when you first look at it and continues with the other imported cells while it is idle. A worldwide set takes a long time and a lot of disk space.
 
 Each scale letter has a fixed usage band:
 
@@ -124,7 +129,7 @@ Each scale letter has a fixed usage band:
 | E, F | 1:50,000, 1:20,000 | 5 Harbor |
 | G | 1:7,500 | 6 Berthing |
 
-BBN converts the objects to the S-101 feature model, as it does with S-57 cells, so depth shading, safety contours, light sectors, object details and `chart-query` work the same way. An object class that S-57 does not have becomes the closest S-57 class and keeps its CM93 name in the source attribute `CM93_CLASS`. Text on the chart, traffic lines and boundaries have no such class. BBN draws them the way OpenCPN does and leaves out text that repeats the name of an area. It stores objects of any other class without drawing them and lists these classes when it prepares a cell.
+BBN converts the objects to the S-101 feature model, as it does with S-57 cells, so depth shading, safety contours, light sectors, object details and `chart-query` work the same way. An object class that S-57 does not have becomes the closest S-57 class and keeps its CM93 name in the source attribute `CM93_CLASS`. CM93 often stores a buoy or beacon as a general mark. BBN then finds its class from the category or the colors, for example a cardinal buoy from yellow and black. If CM93 does not state the shape of the mark, BBN draws a buoy as a pillar, or as a superbuoy if it is an ocean data or large navigational buoy, and a beacon with the general beacon symbol. It then adds the source attribute `CM93_NOTE`. An installation buoy has one symbol for all shapes and needs no note. Many cells also place a light or topmark at a buoy without linking the two. BBN joins an unlinked light or topmark to a buoy or beacon within 10 m and moves it to the position of that mark. It joins such a light to a tower or building too. Text on the chart, traffic lines and boundaries have no such class. BBN draws them the way OpenCPN does and leaves out text that repeats the name of an area. It stores objects of any other class without drawing them and lists these classes when it prepares a cell.
 
 After the first import these charts belong to the default providers. **C-MAP CM93** in **Layers** switches them on and off. Within a usage band official charts go first and lie on top. **Do not use CM93 for navigation.** The data has not been updated for many years.
 

@@ -19,6 +19,7 @@ Those files are free software under the GNU General Public License, version 2 or
 * the grid of cells, their file names and the compilation scale of each letter
 * the dictionary files and their columns
 * the meaning of object classes and attributes that S-57 does not have, such as `ITDARE`, `_m_sor`, `_slgta` and `COLMAR`
+* the meaning of the general marks `_boygn`, `_bcngn` and `GENNAV` and of the attributes `CATTOW` and `_lcode`, from its S-52 symbol table `data/s57data/chartsymbols.xml`
 * the drawing instructions for text, traffic lines and boundaries
 * the unit and sign of the position offsets `_wgsox` and `_wgsoy`, which OpenCPN applied until March 2011
 

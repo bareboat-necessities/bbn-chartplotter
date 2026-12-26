@@ -4006,6 +4006,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Forgatás"sv, // hu
     },
     {
+        "S-101 portrayal missing"sv, // en
+        "Falta la presentación S-101"sv, // es
+        "Présentation S-101 absente"sv, // fr
+        "Нет отображения S-101"sv, // ru
+        "S-101-Darstellung fehlt"sv, // de
+        "Falta a apresentação S-101"sv, // pt
+        "Manca la presentazione S-101"sv, // it
+        "S-101-weergave ontbreekt"sv, // nl
+        "S-101-visning mangler"sv, // nb
+        "S-101-presentation saknas"sv, // sv
+        "S-101-esitystapa puuttuu"sv, // fi
+        "S-101表示がありません"sv, // ja
+        "S-101 표시 없음"sv, // ko
+        "Brak prezentacji S-101"sv, // pl
+        "Немає відображення S-101"sv, // uk
+        "S-101 gösterimi eksik"sv, // tr
+        "عرض S-101 غير متوفر"sv, // ar
+        "Λείπει η απεικόνιση S-101"sv, // el
+        "缺少 S-101 显示方案"sv, // zh
+        "نمایش S-101 موجود نیست"sv, // fa
+        "Nedostaje S-101 prikaz"sv, // sr
+        "Chybí zobrazení S-101"sv, // cs
+        "Lipsește prezentarea S-101"sv, // ro
+        "Hiányzik az S-101 megjelenítés"sv, // hu
+    },
+    {
         "Safety change failed"sv, // en
         "Error al cambiar seguridad"sv, // es
         "Échec du réglage de sécurité"sv, // fr
@@ -4368,6 +4394,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Viditelná"sv, // cs
         "Vizibil"sv, // ro
         "Látható"sv, // hu
+    },
+    {
+        "Simplified symbols. Go online and run:"sv, // en
+        "Símbolos simplificados. Con conexión, ejecute:"sv, // es
+        "Symboles simplifiés. En ligne, lancez :"sv, // fr
+        "Упрощённые знаки. Подключитесь к сети и запустите:"sv, // ru
+        "Vereinfachte Symbole. Online ausführen:"sv, // de
+        "Símbolos simplificados. Com ligação, execute:"sv, // pt
+        "Simboli semplificati. Online, eseguire:"sv, // it
+        "Vereenvoudigde symbolen. Voer online uit:"sv, // nl
+        "Forenklede symboler. Kjør med nettilgang:"sv, // nb
+        "Förenklade symboler. Kör med nätanslutning:"sv, // sv
+        "Yksinkertaistetut symbolit. Suorita verkossa:"sv, // fi
+        "簡略記号です。オンラインで実行:"sv, // ja
+        "간략 기호입니다. 온라인에서 실행:"sv, // ko
+        "Uproszczone symbole. Online uruchom:"sv, // pl
+        "Спрощені знаки. Підключіться до мережі й запустіть:"sv, // uk
+        "Basitleştirilmiş semboller. Çevrimiçiyken çalıştırın:"sv, // tr
+        "رموز مبسطة. اتصل بالإنترنت وشغّل:"sv, // ar
+        "Απλοποιημένα σύμβολα. Με σύνδεση, εκτελέστε:"sv, // el
+        "当前为简化符号。请联网运行："sv, // zh
+        "نمادهای ساده‌شده. آنلاین شوید و اجرا کنید:"sv, // fa
+        "Pojednostavljeni simboli. Na mreži pokrenite:"sv, // sr
+        "Zjednodušené značky. Online spusťte:"sv, // cs
+        "Simboluri simplificate. Online, rulați:"sv, // ro
+        "Egyszerűsített jelek. Online futtassa:"sv, // hu
     },
     {
         "Some charts could not be loaded"sv, // en

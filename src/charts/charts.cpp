@@ -22,6 +22,33 @@ fs::path defaultCacheDirectory() {
     throw std::runtime_error("Set HOME or provide --cache-dir");
 }
 
+std::string cacheDirectoryOption(const fs::path& cache) {
+    try {
+        std::error_code error;
+        const auto usual = defaultCacheDirectory();
+        if (cache.empty() || cache == usual || fs::equivalent(cache, usual, error)) return {};
+    } catch (const std::runtime_error&) {
+        // Without a default cache the option is always necessary.
+    }
+    const auto text = fs::absolute(cache).string();
+    const std::string plain = std::string("/._-+:=@") + char(fs::path::preferred_separator);
+    if (std::ranges::all_of(text, [&](unsigned char c) { return std::isalnum(c) || plain.find(char(c)) != plain.npos; }))
+        return " --cache-dir " + text;
+    std::string_view apostrophe = "'\\''";
+#ifdef _WIN32
+    // Double quotes suit both PowerShell and the Command Prompt, and no path has
+    // one. PowerShell needs single quotes if it would replace a part of the path.
+    if (text.find_first_of("$`") == text.npos) return " --cache-dir \"" + text + '"';
+    apostrophe = "''";
+#endif
+    std::string quoted;
+    for (const char c : text) {
+        if (c == '\'') quoted += apostrophe;
+        else quoted += c;
+    }
+    return " --cache-dir '" + quoted + '\'';
+}
+
 void streamCharts(const ChartSources& sources, const std::function<void(Chart)>& onChart,
                   const std::function<void(LoadProgress)>& onProgress, std::stop_token stop,
                   WorkerPool* pool) {
