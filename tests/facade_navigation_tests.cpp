@@ -29,6 +29,12 @@ int main(int argc, char**) {
                            .fix = FixQuality::differential,
                            .timestamp = std::chrono::system_clock::now()};
     CHECK(nav.update(sample));
+    const auto started = std::chrono::steady_clock::now();
+    const auto initialAge = nav.snapshot().age;
+    std::this_thread::sleep_for(60ms);
+    CHECK(nav.update(sample));
+    const auto elapsedAge = nav.snapshot().age - initialAge;
+    CHECK(elapsedAge >= 60ms && elapsedAge <= std::chrono::steady_clock::now() - started + 20ms);
     CHECK(nav.setOrientation(Orientation::headingUp));
     CHECK(nav.setSmoothing(0s));
     CHECK(nav.setFollowMode(FollowMode::boat));

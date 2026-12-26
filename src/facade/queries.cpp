@@ -219,7 +219,9 @@ struct detail::QueryState {
     std::unique_ptr<hydro::Worker> water;
     std::array<nav::Utc, 3> sampled{};
     std::shared_ptr<native::FeatureStore> open(const EngineOptions& o) {
-        auto db = database(o);
+        return open(database(o));
+    }
+    std::shared_ptr<native::FeatureStore> open(const Path& db) {
         std::lock_guard lock(mutex);
         if (!store || db != path) {
             store = std::make_shared<native::FeatureStore>(db, native::FeatureStore::Mode::readOnly);
@@ -249,8 +251,12 @@ Result<Feature> Queries::feature(const FeatureId& key, std::stop_token stop) con
         if (stop.stop_requested())
             return cancelled();
         auto settings = scene.options.snapshot();
-        auto db = scene.queryState->open(settings);
         native::DatasetVersionRef version{key.source, key.member, key.fingerprint};
+        // Ordinals are local to the generation that was actually drawn. A
+        // prepared chart can have its own store even in a mixed quilt.
+        if (key.lease && (!key.lease->generation || key.lease->generation->version() != version))
+            return invalid();
+        auto db = scene.queryState->open(key.lease ? key.lease->generation->featureDatabase() : database(settings));
         auto metadata = db->metadata(version);
         if (!metadata)
             return unavailable();
@@ -259,7 +265,7 @@ Result<Feature> Queries::feature(const FeatureId& key, std::stop_token stop) con
         if (!f)
             return unavailable();
         auto out = featureInfo(*f, *metadata, key);
-        if (key.lease && key.lease->generation->version() == version && native::hasSupportingTextReferences(*f)) {
+        if (key.lease && native::hasSupportingTextReferences(*f)) {
             auto docs = native::readSupportingText(*key.lease->generation, metadata->metadata, *f,
                                                    {.language = settings.portrayal.language}, stop);
             for (auto& d : docs.documents)
