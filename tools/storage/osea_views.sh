@@ -5,6 +5,16 @@ region=$1
 cache_token=${NIED_CACHE_TOKEN:-}
 unset NIED_CACHE_TOKEN
 case "$region" in japan|australia|europe) ;; *) exit 2 ;; esac
+# The translator loads shared policy before dispatching client-catalog.
+# The input catalog already selects the region. Its coverage directory
+# (config/japan or config/australia) contains no translation policy.
+policy_dir=$PWD/tiles/config
+for policy in translation.json bindings.json; do
+    if [[ ! -r $policy_dir/$policy ]]; then
+        echo "Missing OSEA translator policy $policy_dir/$policy" >&2
+        exit 1
+    fi
+done
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 export XDG_RUNTIME_DIR="$root/runtime" SDL_VIDEODRIVER=x11
@@ -67,9 +77,7 @@ if [[ -n $unattached ]]; then
     printf 'Reviewed %s models without a tile of their own:\n%s\n' "$region" "$unattached"
 fi
 python3 tiles/tools/check-depth.py "$region" "$store/catalog.json" --files --coverage-floor "$root/live.json"
-config=tiles/config
-if [[ $region != europe ]]; then config+=/$region; fi
-OSEA_CONFIG=$config tiles/build/generator/osea-translate client-catalog "$store/catalog.json" "$store"
+OSEA_CONFIG="$policy_dir" tiles/build/generator/osea-translate client-catalog "$store/catalog.json" "$store"
 cp "$store/charts.json.zst" "$root/after/$index"
 for file in "$store/"*.depth.pack; do
     target="$root/after/$dir/packages/${file##*/}"
