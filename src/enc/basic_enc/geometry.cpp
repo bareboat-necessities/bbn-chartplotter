@@ -296,6 +296,32 @@ void MeshBuilder::drawArea(const OGRPolygon& polygon, const OGRFeature& feature,
                 drawFlow(point, *flow, std::min(80 * nativePixel_, 0.5 * std::sqrt(extent)), style, cutoff);
             }
             drawMark(point, style.mark, feature);
+            if (style.mark == Mark::sign) repeatSigns(area.get(), point, feature);
+        }
+    }
+}
+
+void MeshBuilder::repeatSigns(const GEOSGeometry* area, Point first, const OGRFeature& feature) {
+    const auto ctx = geos_.handle;
+    Bounds box;
+    if (!GEOSGeom_getXMin_r(ctx, area, &box.west) || !GEOSGeom_getXMax_r(ctx, area, &box.east) ||
+        !GEOSGeom_getYMin_r(ctx, area, &box.south) || !GEOSGeom_getYMax_r(ctx, area, &box.north)) return;
+    constexpr double maximumSigns = 256;
+    const double width = box.east - box.west, height = box.north - box.south;
+    const double spacing = std::max({400 * nativePixel_, std::sqrt(width * height / maximumSigns),
+                                     std::max(width, height) / maximumSigns});
+    if (std::max(width, height) < 1.5 * spacing) return;
+    const auto release = [ctx](const GEOSPreparedGeometry* shape) { GEOSPreparedGeom_destroy_r(ctx, shape); };
+    const std::unique_ptr<const GEOSPreparedGeometry, decltype(release)> prepared(GEOSPrepare_r(ctx, area), release);
+    if (!prepared) return;
+    const auto steps = [&](double distance) { return static_cast<int>(std::floor(distance / spacing)); };
+    for (int row = -steps(first.y - box.south); row <= steps(box.north - first.y); ++row) {
+        checkStop(stop_);
+        for (int column = -steps(first.x - box.west); column <= steps(box.east - first.x); ++column) {
+            if (row == 0 && column == 0) continue;
+            const Point point{first.x + column * spacing, first.y + row * spacing};
+            const auto place = shape(GEOSGeom_createPointFromXY_r(ctx, point.x, point.y));
+            if (place && GEOSPreparedContains_r(ctx, prepared.get(), place.get()) == 1) drawMark(point, Mark::sign, feature);
         }
     }
 }

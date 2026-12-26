@@ -63,7 +63,8 @@ AidColors MeshBuilder::aidColors(const OGRFeature& feature) {
         // Region B has the colors of region A the other way round.
         const auto side = firstCode(feature, "CATLAM"), system = firstCode(feature, "MARSYS");
         if ((system == 1 || system == 2) && side >= 1 && side <= 4) {
-            const bool port = side == 1 || side == 4; // Or a starboard mark of the preferred channel.
+            // With the preferred channel to starboard, the mark is left to port.
+            const bool port = side == 1 || side == 3;
             const int own = port == (system == 1) ? red : green, other = own == red ? green : red;
             if (side <= 2) add({own});
             else add({own, other, own});
@@ -235,6 +236,7 @@ SymbolLayers MeshBuilder::structureLayers(const OGRFeature& feature) {
     if (function({22, 23, 24, 25})) return landmarkSymbol(monument); // Temples and shrines.
     if (name == "SILTNK" && firstCode(feature, "CATSIL") == 4) return landmarkSymbol(tower);
     if (!isPoint(feature)) return {};
+    if (name == "BUISGL") return {{"dolphin", ink, {}, 1.2}, {"dolphin", landDetail}}; // Not to be taken for an islet.
     return {{"position", landFill}, {"position:edge", ink}};
 }
 
@@ -288,7 +290,7 @@ void MeshBuilder::drawMark(Point point, Mark mark, const OGRFeature& feature) {
     if (hazardous) {
         constexpr double hazardDepthBaseline = -20; // Below the dotted circle.
         if (const auto depth = hazardDepth(feature)) {
-            const auto textCutoff = limit(feature, 1.5);
+            const auto textCutoff = limit(feature, 6); // As far out as most views show the symbol.
             const VisibilityMetadata text{.feature = markVisibility_.feature, .parent = markVisibility_.feature,
                 .sourceScale = markVisibility_.sourceScale, .category = VisibilityClass::annotation,
                 .source = markVisibility_.source};

@@ -58,6 +58,7 @@ private:
 namespace basic_enc_detail {
 
 inline constexpr std::uint32_t landFill = color(206, 197, 138);
+inline constexpr std::uint32_t landDetail = color(176, 158, 86);
 inline constexpr std::uint32_t ink = color(25, 46, 56);
 inline constexpr std::uint32_t purple = color(151, 47, 127);
 
@@ -109,7 +110,7 @@ SymbolLayers fogSignalSymbol();
 // What an area or a point warns of or forbids. Several signs stand side by side.
 enum class Sign {
     noEntry, noAnchoring, noFishing, restricted, information, caution, anchorage, cable, pipeline, fishing,
-    fishStakes, marineFarm, callingPoint, turbulence, sandWaves, weed, spring, floating, ice, magneticAnomaly
+    fishStakes, marineFarm, callingPoint, ledge, turbulence, sandWaves, weed, spring, floating, ice, magneticAnomaly
 };
 inline constexpr int signCount = static_cast<int>(Sign::magneticAnomaly) + 1;
 SymbolLayers signRow(std::span<const Sign> signs);

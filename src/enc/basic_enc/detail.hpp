@@ -54,11 +54,12 @@ inline constexpr Color outside = color(218, 226, 226);
 inline constexpr Color covered = color(231, 237, 236);
 inline constexpr Color drying = color(120, 183, 150);
 inline constexpr Color shoalWater = color(130, 189, 255);
-inline constexpr Color landDetail = color(176, 158, 86);
 inline constexpr Color dockFill = color(167, 181, 178);
 inline constexpr Color shore = color(97, 104, 102);
 inline constexpr Color depthContour = color(106, 139, 164);
-inline constexpr Color deep = color(158, 206, 252);
+inline constexpr Color inlandWater = color(158, 206, 252);
+// Safe water is the pale one, as in the catalogue.
+inline constexpr Color deep = color(201, 237, 255);
 inline constexpr Color routeBoundary = color(116, 133, 147);
 inline constexpr Color regulation = color(186, 93, 196);
 inline constexpr Color separation = color(203, 169, 249, 96);
@@ -570,6 +571,9 @@ private:
     void drawMark(Point point, Mark mark, const OGRFeature& feature);
 
     std::optional<ReliefKind> reliefKind(Point point, Mark mark, const OGRFeature& feature);
+
+    // The signs of a large area, repeated so that a close view has one too.
+    void repeatSigns(const GEOSGeometry* area, Point first, const OGRFeature& feature);
 
     // An arrow on the ground, which turns and shrinks with the chart.
     void drawFlow(Point center, const Flow& flow, double length, const Style& style, double cutoff);

@@ -35,7 +35,7 @@ Color depthColor(const OGRFeature& feature, const PortrayalSettings& settings, d
     switch (depthShade(*depth, number(feature, "DRVAL2"), settings, safetyContour)) {
     case DepthShade::veryShallow: return shoalWater;
     case DepthShade::mediumShallow: return color(145, 198, 250);
-    case DepthShade::mediumDeep: return color(151, 202, 251);
+    case DepthShade::mediumDeep: return color(167, 217, 251);
     case DepthShade::deep: return deep;
     }
     return deep;
@@ -102,6 +102,7 @@ std::vector<Sign> signsFor(std::string_view name, const OGRFeature& feature) {
         {"RDOCAL", Sign::callingPoint}, {"WATTUR", Sign::turbulence}, {"RAPIDS", Sign::turbulence},
         {"WATFAL", Sign::turbulence}, {"SNDWAV", Sign::sandWaves}, {"WEDKLP", Sign::weed}, {"SPRING", Sign::spring},
         {"LOGPON", Sign::floating}, {"OILBAR", Sign::floating}, {"ICEARE", Sign::ice}, {"LOCMAG", Sign::magneticAnomaly},
+        {"SBDARE", Sign::ledge},
     };
     std::vector<Sign> signs;
     if (const auto known = classes.find(name); known != classes.end()) signs.push_back(known->second);
@@ -194,7 +195,7 @@ Style classStyle(std::string_view name, const OGRFeature& feature, const Portray
         // A ledge of rock or coral that dries. The nature of other ground is only text.
         const bool hard = hasCode(feature, "NATSUR", 9) || hasCode(feature, "NATSUR", 14) || hasCode(feature, "NATSUR", 18);
         if (!hard || firstCode(feature, "WATLEV") != 4) return {};
-        return {Pass::hazards, drying, danger, 1.3F, Mark::rock, false, LinePattern::dashed};
+        return {Pass::hazards, drying, landDetail, 1.2F, Mark::sign, false, LinePattern::dashed};
     }
     if (name.starts_with("BOY")) {
         return {.mark = Mark::buoy};
@@ -224,11 +225,11 @@ Style classStyle(std::string_view name, const OGRFeature& feature, const Portray
         {"TUNNEL", {Pass::structures, 0, routeBoundary, 1.1F, Mark::none, true, LinePattern::dashed}},
         {"BUAARE", {Pass::structures, color(225, 201, 131), 0, 1, Mark::none, true}},
         {"BUISGL", {Pass::structures, landDetail, landDetail, 1, Mark::structure, true}},
-        {"LAKARE", {Pass::structures, deep, shore}},
-        {"RIVERS", {Pass::structures, deep, shore}},
-        {"CANALS", {Pass::structures, deep, shore}},
-        {"DOCARE", {Pass::structures, deep, shore}},
-        {"LOKBSN", {Pass::structures, deep, shore}},
+        {"LAKARE", {Pass::structures, inlandWater, shore}},
+        {"RIVERS", {Pass::structures, inlandWater, shore}},
+        {"CANALS", {Pass::structures, inlandWater, shore}},
+        {"DOCARE", {Pass::structures, inlandWater, shore}},
+        {"LOKBSN", {Pass::structures, inlandWater, shore}},
         {"ROADWY", {Pass::structures, 0, landDetail, 1, Mark::none, true}},
         {"RAILWY", {Pass::structures, 0, landDetail, 1, Mark::none, true}},
         {"LNDMRK", {Pass::structures, landDetail, landDetail, 1, Mark::landmark, true}},

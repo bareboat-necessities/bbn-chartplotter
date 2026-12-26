@@ -268,12 +268,12 @@ While the IHO S-101 portrayal catalogue is missing, the viewer draws S-57 and CM
 
 The built-in symbols cover:
 
-- **Dangers:** rocks, wrecks, obstructions, foul ground, islets, drying ledges of rock or coral, piles, bridge supports, fish stakes, marine farms, log ponds, oil barriers, breakers and overfalls, rapids, sand waves, kelp, ice, magnetic anomalies and new objects. The water over a danger is shaded when it is no deeper than the safety contour or when its depth is unknown. Overhead cables, pipelines and conveyors show their clearance.
+- **Dangers:** rocks, wrecks, obstructions, foul ground, islets, drying ledges of rock or coral, piles, bridge supports, fish stakes, marine farms, log ponds, oil barriers, breakers and overfalls, rapids, sand waves, kelp, ice, magnetic anomalies and new objects. The water over a danger is shaded when it is no deeper than the safety contour. It is also shaded when the depth is unknown, except over foul ground and wrecks charted as not dangerous. Overhead cables, pipelines and conveyors show their clearance.
 - **Buoys, beacons and lights:** the charted shape, colors and topmark. When a cell leaves out the colors of a cardinal, isolated danger, safe water or special mark, the IALA colors apply.
-- **Areas:** the limits of restricted, caution, precautionary, military, dumping, cable, pipeline, anchorage and offshore production areas, with signs for no entry, no anchoring and no fishing. Traffic lanes have an arrow in the direction of traffic.
-- **Zones:** harbour, fishery, customs and territorial limits, as thin dashed lines.
+- **Areas:** the limits of restricted, caution, precautionary, military, dumping, cable, pipeline, anchorage and offshore production areas, with signs for no entry, no anchoring and no fishing. Large areas repeat their signs. Traffic lanes have an arrow in the direction of traffic.
+- **Zones:** harbor, fishery, customs and territorial limits, as thin dashed lines.
 
-These parts of S-101 portrayal are missing: the isolated danger symbol that depends on the surrounding depth, data quality, magnetic variation, tidal stream tables, radar reflectors, inland notice marks, the pattern fills of areas, and the dusk and night palettes. Search and inspection still find these objects.
+These parts of S-101 portrayal are missing: the isolated danger symbol that depends on the surrounding depth, data quality, magnetic variation, tidal stream tables, radar reflectors, inland notice marks, the pattern fills of areas, and the dusk and night palettes. Search and inspection still find objects that have no symbol.
 
 ### Larger text and symbols
 

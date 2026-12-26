@@ -2183,6 +2183,10 @@ void testBasicSymbolParts() {
             for (int category = 0; category <= 10; ++category)
                 for (const std::uint32_t water : {0U, chart::color(130, 189, 255)}) check(hazardSymbol(hazard, code, category, water), "danger");
     }
+    constexpr int foulGround = 7;
+    require(hazardSymbol(Hazard::obstruction, 0, foulGround, 0).size() == 1 &&
+                hazardSymbol(Hazard::obstruction, 0, foulGround, chart::color(130, 189, 255)).size() > 1,
+            "Shoal foul ground must look like a danger");
     for (const auto kind : {LightKind::flare, LightKind::flood, LightKind::strip}) check(lightSymbol(kind, red, 135), "light");
     for (const auto& symbol : {anchorSymbol(), berthSymbol(), pilotSymbol(), radarBeaconSymbol(), fogSignalSymbol(),
                                isletSymbol()}) check(symbol, "single symbol");
@@ -2204,9 +2208,9 @@ void testBasicCoverage(const std::filesystem::path& scratch) {
     data.metadata.compilationScale = 14'000;
     data.metadata.usageBand = 5;
     std::vector<std::string> names;
-    const auto add = [&](std::string_view type, char primitive, Attributes attributes = {}) -> std::size_t {
+    const auto add = [&](std::string_view type, char primitive, Attributes attributes = {}, double size = 0.004) -> std::size_t {
         const double west = -71 + 0.01 * static_cast<double>(names.size() % 40);
-        const double south = 42 + 0.01 * static_cast<double>(names.size() / 40), size = 0.004;
+        const double south = 42 + 0.01 * static_cast<double>(names.size() / 40);
         OGRPoint point(west, south);
         OGRLineString line;
         line.addPoint(west, south);
@@ -2252,7 +2256,9 @@ void testBasicCoverage(const std::filesystem::path& scratch) {
         for (const char primitive : primitives) add(type, primitive);
     }
     constexpr auto code = [](std::int64_t value) { return chart::AttributeValue(value); };
-    add("SBDARE", 'A', {{"NATSUR", std::string("9")}, {"WATLEV", code(4)}});
+    const auto ledge = add("SBDARE", 'A', {{"NATSUR", std::string("9")}, {"WATLEV", code(4)}});
+    const auto restricted = add("RESARE", 'A', {{"RESTRN", std::string("7")}});
+    const auto wideRestricted = add("RESARE", 'A', {{"RESTRN", std::string("7")}}, 0.06);
     add("CURENT", 'P', {{"ORIENT", 45.0}, {"CURVEL", 1.5}});
     add("TS_FEB", 'A', {{"ORIENT", 45.0}});
     // Restrictions on a class that has no sign of its own.
@@ -2268,6 +2274,29 @@ void testBasicCoverage(const std::filesystem::path& scratch) {
     const auto cable = add("CBLOHD", 'L', {{"VERCLR", 30.0}});
     const auto bareCable = add("CBLOHD", 'L');
 
+    // A mark without colors, beside one that states what the IALA system gives it.
+    std::vector<std::pair<std::size_t, std::size_t>> marked;
+    const auto pair = [&](std::string_view type, Attributes attributes, std::string colors) {
+        const auto bare = add(type, 'P', attributes);
+        attributes.push_back({"COLOUR", std::move(colors)});
+        marked.emplace_back(bare, add(type, 'P', std::move(attributes)));
+    };
+    for (const std::string_view type : {"BOYLAT", "BCNLAT"}) {
+        // Port hand, starboard hand, preferred channel to starboard and to port.
+        constexpr std::array regionA{"3", "4", "3,4,3", "4,3,4"}, regionB{"4", "3", "4,3,4", "3,4,3"};
+        for (int side = 1; side <= 4; ++side) {
+            const auto index = static_cast<std::size_t>(side - 1);
+            pair(type, {{"CATLAM", code(side)}, {"MARSYS", code(1)}}, regionA[index]);
+            pair(type, {{"CATLAM", code(side)}, {"MARSYS", code(2)}}, regionB[index]);
+        }
+    }
+    constexpr std::array cardinal{"2,6", "2,6,2", "6,2", "6,2,6"}; // North, east, south, west.
+    for (int quadrant = 1; quadrant <= 4; ++quadrant)
+        pair("BOYCAR", {{"CATCAM", code(quadrant)}}, cardinal[static_cast<std::size_t>(quadrant - 1)]);
+    pair("BOYISD", {}, "2,3,2");
+    pair("BOYSPP", {}, "6");
+
+    std::map<std::size_t, std::vector<std::uint32_t>> tints;
     std::map<std::size_t, std::size_t> drawn, fills, lines, letters;
     std::map<std::size_t, float> ranks;
     std::map<std::size_t, chart::VisibilityMetadata> marks;
@@ -2276,7 +2305,11 @@ void testBasicCoverage(const std::filesystem::path& scratch) {
             drawn[range.record] += range.vertexCount;
             if (tile.layer == chart::ChartLayer::areas) fills[range.record] += range.vertexCount;
             if (tile.layer == chart::ChartLayer::contours) lines[range.record] += range.vertexCount;
-            if (tile.layer == chart::ChartLayer::symbols) letters[range.record] += range.vertexCount;
+            if (tile.layer == chart::ChartLayer::symbols) {
+                letters[range.record] += range.vertexCount;
+                for (std::uint32_t i = 0; i < range.vertexCount; ++i)
+                    tints[range.record].push_back(tile.vertices[range.firstVertex + i].rgba);
+            }
             for (const auto& layout : tile.layoutRanges) {
                 if (layout.kind != chart::LayoutKind::symbol || layout.firstVertex < range.firstVertex ||
                     layout.firstVertex >= range.firstVertex + range.vertexCount) continue;
@@ -2290,7 +2323,13 @@ void testBasicCoverage(const std::filesystem::path& scratch) {
         if (record != text && !drawn[record]) missing += ' ' + names[record - 1];
     }
     require(missing.empty(), ("Charts without the S-101 catalogue hide:" + missing).c_str());
+    for (const auto& [bare, stated] : marked)
+        require(!tints[bare].empty() && tints[bare] == tints[stated],
+                ("The IALA colors are wrong for " + names[bare - 1] + " at record " + std::to_string(bare)).c_str());
     require(!drawn[text], "Chart text without a name must not look like a new danger");
+    require(letters[ledge] && fills[ledge], "A drying ledge needs its symbol and its shade");
+    require(letters[restricted] && letters[wideRestricted] >= 4 * letters[restricted],
+            "A close view of a large restricted area needs a sign too");
     require(!letters[plain] && letters[closed], "The restrictions of a fairway have no signs");
     require(fills[shoal] && !fills[deep], "Only the water over a shoal danger is shaded");
     require(lines[twoWay] > lines[oneWay], "Two-way traffic needs an arrow at both ends");

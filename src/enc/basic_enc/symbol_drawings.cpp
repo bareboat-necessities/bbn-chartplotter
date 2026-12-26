@@ -303,6 +303,12 @@ constexpr Shape marks[]{
         line(c, {-8, -2}, {8, -2}, 1.4);
         for (const double x : {-4.6, 0., 4.6}) disc(c, {x, 0.6}, 1.9);
     }},
+    {"ledge", [](cairo_t* c) {
+        for (const auto& [x, y] : {Point{-4.6, -2.6}, Point{4.4, -1}, Point{-0.6, 2.4}}) {
+            line(c, {x - 1.8, y - 2.4}, {x, y + 2.4}, 1.1);
+            line(c, {x, y + 2.4}, {x + 1.8, y - 2.4}, 1.1);
+        }
+    }},
     {"turbulence", [](cairo_t* c) {
         for (const double y : {-4., 0., 4.}) {
             cairo_move_to(c, -7, y);
@@ -727,6 +733,10 @@ SymbolLayers hazardSymbol(Hazard hazard, int waterLevel, int category, std::uint
         return danger;
     case Hazard::wreck:
         if (exposed || category == 4 || category == 5) return {{"hull", ink}};
+        if (category == 3) { // Remains spread over the ground.
+            danger.push_back({"foul ground", ink});
+            return danger;
+        }
         // A wreck that is called harmless is a danger all the same in shoal water.
         if (category != 1 || water) {
             danger.push_back({"wreck", ink});
@@ -741,7 +751,9 @@ SymbolLayers hazardSymbol(Hazard hazard, int waterLevel, int category, std::uint
     } else if (waterLevel == floating || category == iceBoom || category == boom) {
         return {{"floating", ink}};
     } else if (category == foulGround) {
-        return {{"foul ground", ink}}; // Safe to pass, but not to anchor.
+        // Safe to pass, but not to anchor, unless its own depth is shoal.
+        if (!water) danger.clear();
+        danger.push_back({"foul ground", ink});
     }
     return danger;
 }
@@ -768,6 +780,7 @@ SymbolLayers signRow(std::span<const Sign> signs) {
         case Sign::fishStakes: add("fish stakes", ink); break;
         case Sign::marineFarm: add("net", ink); add("fish", ink, 0.7); break;
         case Sign::callingPoint: add("calling point", purple); break;
+        case Sign::ledge: add("ledge", color(112, 92, 36)); break;
         case Sign::turbulence: add("turbulence", ink); break;
         case Sign::sandWaves: add("sand waves", ink); break;
         case Sign::weed: add("weed", ink); break;
