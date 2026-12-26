@@ -262,6 +262,19 @@ Use `--chart-cell openseamap:b5_247500000_600000000` with `--chart-provider open
 
 Each cell uses the requested safety contour or its next deeper encoded contour. If neither exists, the viewer reports the contour as unavailable and applies the requested threshold to depth areas. The safety depth controls sounding emphasis separately. Changing display units leaves both thresholds in metres. See [IHO S-52 §3.2.2](https://iho.int/uploads/user/pubs/standards/s-52/S-52%20Edition%206.1.1%20-%20June%202015.pdf#page=40) and [IHO S-98 §11.6.1](https://iho.int/uploads/user/pubs/standards/S-98/S-98%20Ed%203.0.0_FINAL.pdf#page=29).
 
+### Without the S-101 catalogue
+
+While the IHO S-101 portrayal catalogue is missing, the viewer draws S-57 and CM93 charts with simplified built-in symbols and shows a warning in the upper left corner of the chart. Connect to the internet and run `chartplotter --prepare-catalogue` to get the full symbols.
+
+The built-in symbols cover:
+
+- **Dangers:** rocks, wrecks, obstructions, foul ground, islets, drying ledges of rock or coral, piles, bridge supports, fish stakes, marine farms, log ponds, oil barriers, breakers and overfalls, rapids, sand waves, kelp, ice, magnetic anomalies and new objects. The water over a danger is shaded when it is no deeper than the safety contour. It is also shaded when the depth is unknown, except over foul ground and wrecks charted as not dangerous. Overhead cables, pipelines and conveyors show their clearance.
+- **Buoys, beacons and lights:** the charted shape, colors and topmark. When a cell leaves out the colors of a cardinal, isolated danger, safe water or special mark, the IALA colors apply.
+- **Areas:** the limits of restricted, caution, precautionary, military, dumping, cable, pipeline, anchorage and offshore production areas, with signs for no entry, no anchoring and no fishing. Large areas repeat their signs. Traffic lanes have an arrow in the direction of traffic.
+- **Zones:** harbor, fishery, customs and territorial limits, as thin dashed lines.
+
+These parts of S-101 portrayal are missing: the isolated danger symbol that depends on the surrounding depth, data quality, magnetic variation, tidal stream tables, radar reflectors, inland notice marks, the pattern fills of areas, and the dusk and night palettes. Search and inspection still find objects that have no symbol.
+
 ### Larger text and symbols
 
 If letters and symbols are too small to read, or the screen is large and far away, press **Ctrl** with **+**. **Ctrl** with **−** goes back a step and **Ctrl+0** returns to normal. You can also choose **Magnification** in the menu **☰**. The same settings are in Layers, in steps of 25%.

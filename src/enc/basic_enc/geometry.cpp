@@ -273,7 +273,8 @@ void MeshBuilder::drawDepthContourLabel(const OGRLineString& line, const OGRFeat
 void MeshBuilder::drawArea(const OGRPolygon& polygon, const OGRFeature& feature, const Style& style, double cutoff) {
     auto area = style.fill || style.mark != Mark::none ? projectPolygon(polygon) : shape(nullptr);
     if (style.fill) {
-        fill(area.get(), style.pass, style.fill, cutoff);
+        // The water of a danger covers the depths around it, but no contour or route.
+        fill(area.get(), style.pass == Pass::hazards ? Pass::dredged : style.pass, style.fill, cutoff);
     }
     if (style.edge) {
         if (const auto* exterior = polygon.getExteriorRing()) {
@@ -283,14 +284,61 @@ void MeshBuilder::drawArea(const OGRPolygon& polygon, const OGRFeature& feature,
             line(*polygon.getInteriorRing(index), style, cutoff);
         }
     }
-    if (area && style.mark != Mark::none) {
+    const auto flow = flowFor(feature.GetDefnRef()->GetName(), feature);
+    if (flow && !area) area = projectPolygon(polygon);
+    if (area && (flow || style.mark != Mark::none)) {
         auto location = shape(GEOSPointOnSurface_r(geos_.handle, area.get()));
         Point point;
         if (location && GEOSGeomGetX_r(geos_.handle, location.get(), &point.x) &&
             GEOSGeomGetY_r(geos_.handle, location.get(), &point.y)) {
+            double extent{};
+            if (flow && GEOSArea_r(geos_.handle, area.get(), &extent)) {
+                drawFlow(point, *flow, std::min(80 * nativePixel_, 0.5 * std::sqrt(extent)), style, cutoff);
+            }
             drawMark(point, style.mark, feature);
+            if (style.mark == Mark::sign) repeatSigns(area.get(), point, feature);
         }
     }
+}
+
+void MeshBuilder::repeatSigns(const GEOSGeometry* area, Point first, const OGRFeature& feature) {
+    const auto ctx = geos_.handle;
+    Bounds box;
+    if (!GEOSGeom_getXMin_r(ctx, area, &box.west) || !GEOSGeom_getXMax_r(ctx, area, &box.east) ||
+        !GEOSGeom_getYMin_r(ctx, area, &box.south) || !GEOSGeom_getYMax_r(ctx, area, &box.north)) return;
+    constexpr double maximumSigns = 256;
+    const double width = box.east - box.west, height = box.north - box.south;
+    const double spacing = std::max({400 * nativePixel_, std::sqrt(width * height / maximumSigns),
+                                     std::max(width, height) / maximumSigns});
+    if (std::max(width, height) < 1.5 * spacing) return;
+    const auto release = [ctx](const GEOSPreparedGeometry* shape) { GEOSPreparedGeom_destroy_r(ctx, shape); };
+    const std::unique_ptr<const GEOSPreparedGeometry, decltype(release)> prepared(GEOSPrepare_r(ctx, area), release);
+    if (!prepared) return;
+    const auto steps = [&](double distance) { return static_cast<int>(std::floor(distance / spacing)); };
+    for (int row = -steps(first.y - box.south); row <= steps(box.north - first.y); ++row) {
+        checkStop(stop_);
+        for (int column = -steps(first.x - box.west); column <= steps(box.east - first.x); ++column) {
+            if (row == 0 && column == 0) continue;
+            const Point point{first.x + column * spacing, first.y + row * spacing};
+            const auto place = shape(GEOSGeom_createPointFromXY_r(ctx, point.x, point.y));
+            if (place && GEOSPreparedContains_r(ctx, prepared.get(), place.get()) == 1) drawMark(point, Mark::sign, feature);
+        }
+    }
+}
+
+void MeshBuilder::drawFlow(Point center, const Flow& flow, double length, const Style& style, double cutoff) {
+    const auto shaft = polar(flow.bearing, length / 2);
+    const auto head = [&](double direction) {
+        const Point tip{center.x + shaft.x * direction, center.y + shaft.y * direction};
+        const double backward = flow.bearing + (direction > 0 ? 180 : 0);
+        for (const double turn : {-28., 28.}) {
+            stroke(tip, polar(backward + turn, length / 4, tip), style.pass, cutoff, 1.8F, style.edge);
+        }
+    };
+    stroke({center.x - shaft.x, center.y - shaft.y}, {center.x + shaft.x, center.y + shaft.y}, style.pass, cutoff,
+           1.8F, style.edge);
+    head(1);
+    if (flow.twoWay) head(-1);
 }
 
 void MeshBuilder::readGeometry(const OGRGeometry& geometry, std::string_view name,
@@ -303,6 +351,9 @@ void MeshBuilder::readGeometry(const OGRGeometry& geometry, std::string_view nam
             addSounding(ogrPoint, *point, feature);
         } else if (point && style.mark != Mark::none) {
             drawMark(*point, style.mark, feature);
+        }
+        if (const auto flow = point ? flowFor(name, feature) : std::nullopt) {
+            drawFlow(*point, *flow, 40 * nativePixel_, style, limit(feature, 2));
         }
         break;
     }
@@ -322,6 +373,17 @@ void MeshBuilder::readGeometry(const OGRGeometry& geometry, std::string_view nam
         break;
     }
     case wkbPolygon:
+        if (name == "SWPARE") {
+            // The depth to which the area is clear. It is a label, as nobody sounded it at this point.
+            const auto depth = number(feature, "DRVAL1");
+            const auto point = depth ? labelAnchor(geometry) : std::nullopt;
+            if (point) {
+                const auto scamin = sourceScale(feature);
+                const VisibilityMetadata visibility{.feature = featureIdentity_, .sourceScale = scamin,
+                    .category = VisibilityClass::annotation, .source = scamin ? ScaleSource::s57 : ScaleSource::none};
+                drawDepthLabel(Pass::labels, limit(feature, 6), *point, *depth, -4.5, visibility, true);
+            }
+        }
         drawArea(*geometry.toPolygon(), feature, style, geometryLimit(name, feature, style));
         break;
     case wkbMultiLineString:

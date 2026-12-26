@@ -15,7 +15,7 @@ std::uint32_t MeshBuilder::sourceScale(const OGRFeature& feature) {
         ? static_cast<std::uint32_t>(denominator) : 0;
 }
 
-VisibilityMetadata MeshBuilder::pointVisibility(std::string_view name, const OGRFeature& feature, std::uint64_t id) {
+EncPoint MeshBuilder::markRecord(std::string_view name, const OGRFeature& feature) const {
     EncPoint point{0, 0, std::string(name), {}, {}, 0, safetyContour_};
     constexpr std::array fields{"SCAMIN", "VALNMR", "CATLIT", "CATLAM", "CATCAM", "CATSPM", "CATWRK",
                                 "CATOBS", "VALSOU", "WATLEV", "QUASOU", "EXPSOU", "STATUS", "LITCHR", "CATLMK"};
@@ -34,10 +34,26 @@ VisibilityMetadata MeshBuilder::pointVisibility(std::string_view name, const OGR
             point.attributes.emplace_back(field, feature.GetFieldAsString(index));
         }
     }
-    if (hasCode(feature, "GRUP", 1)) {
+    if (hasCode(feature, "GRUP", 1) || name == "LNDARE") { // A mark for land is an islet.
         point.attributes.emplace_back("PORTRAYAL_DISPLAY_BASE", "1");
         point.attributes.emplace_back("PORTRAYAL_UNBOUNDED_BASE", "1");
     }
+    return point;
+}
+
+namespace {
+
+// Objects that can hold, damage or upset a vessel, besides rocks, wrecks and obstructions.
+bool otherDanger(std::string_view name) {
+    static constexpr std::array<std::string_view, 9> names{"SBDARE", "WATTUR", "RAPIDS", "WATFAL", "SNDWAV", "OILBAR", "LOGPON", "FSHFAC", "MARCUL"};
+    return std::ranges::find(names, name) != names.end();
+}
+
+} // namespace
+
+VisibilityMetadata MeshBuilder::pointVisibility(std::string_view name, const OGRFeature& feature, std::uint64_t id) {
+    auto point = markRecord(name, feature);
+    if (otherDanger(name)) point.acronym = "OBSTRN"; // Show it as far out as other dangers.
     auto visibility = classifyPointVisibility(point, static_cast<float>(chart_.compilationScale), chart_.usageBand, inland_);
     visibility.feature = id;
     if (name == "LIGHTS" || name == "TOPMAR" || name == "DAYMAR" || name == "FOGSIG" || name == "RTPBCN") {
@@ -45,7 +61,7 @@ VisibilityMetadata MeshBuilder::pointVisibility(std::string_view name, const OGR
         visibility.parent = parent.value_or(0);
         if (name == "TOPMAR" && !parent) {
             if (const auto point = associationAnchor(feature.GetGeometryRef())) {
-                visibility.parent = store_.colocatedBuoy(*point, id);
+                visibility.parent = store_.colocatedAid(*point, id);
             }
         }
         // Without a unique encoded or exactly coincident buoy, the topmark has no independent portrayal.
@@ -128,6 +144,7 @@ void MeshBuilder::readLabel(std::string_view name, const OGRGeometry& geometry, 
     if (!label) {
         return;
     }
+    if (hasBody && isPoint(feature)) label->besideMark = true;
     auto point = labelAnchor(geometry);
     if (point) {
         const auto scamin = sourceScale(feature);

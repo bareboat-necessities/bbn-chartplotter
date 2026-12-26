@@ -27,7 +27,7 @@ BasicPortrayalSpool::BasicPortrayalSpool(const std::filesystem::path& directory,
       findSupportBody_(db_.get(), "SELECT payload FROM supportBodies WHERE feature=? AND x=? AND y=?"),
       aidAnchor_(db_.get(), "INSERT INTO aidAnchors VALUES(?,?,?,?) ON CONFLICT(x,y,topmark) "
                             "DO UPDATE SET feature=0"),
-      colocatedBuoy_(db_.get(), R"sql(
+      colocatedAid_(db_.get(), R"sql(
               SELECT b.feature FROM aidAnchors AS m JOIN aidAnchors AS b USING(x,y)
               WHERE m.x=? AND m.y=? AND m.feature=? AND m.topmark=1 AND b.topmark=0
           )sql"),
@@ -101,11 +101,11 @@ VisibilityMetadata BasicPortrayalSpool::supportBody(std::uint64_t feature, Point
     return result;
 }
 
-std::uint64_t BasicPortrayalSpool::colocatedBuoy(Point point, std::uint64_t topmark) {
-    colocatedBuoy_.bind(point.x, point.y, topmark);
-    if (!colocatedBuoy_.next()) return 0;
-    const auto parent = static_cast<std::uint64_t>(colocatedBuoy_.integer(0));
-    colocatedBuoy_.next();
+std::uint64_t BasicPortrayalSpool::colocatedAid(Point point, std::uint64_t topmark) {
+    colocatedAid_.bind(point.x, point.y, topmark);
+    if (!colocatedAid_.next()) return 0;
+    const auto parent = static_cast<std::uint64_t>(colocatedAid_.integer(0));
+    colocatedAid_.next();
     return parent;
 }
 

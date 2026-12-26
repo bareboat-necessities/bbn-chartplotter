@@ -119,6 +119,12 @@ std::optional<EncLabel> encLabel(std::string_view layer, const OGRFeature& featu
         }
     }
 
+    if (layer == "CURENT" || layer == "TS_FEB") {
+        const auto speed = numberField(feature, "CURVEL");
+        if (speed && *speed > 0) return EncLabel{decimal(*speed) + " kn", 3, 1.45, true};
+        return std::nullopt;
+    }
+
     if (layer == "NEWOBJ" && textField(feature, "CLSNAM") == chartTextClass) {
         auto text = textField(feature, "OBJNAM");
         if (!text.empty()) return EncLabel{std::move(text), 2, 2.25, false}; // Like the name of a region.
@@ -130,7 +136,8 @@ std::optional<EncLabel> encLabel(std::string_view layer, const OGRFeature& featu
                                "BRIDGE", "LIGHTS", "DEPARE", "DRGARE", "WRECKS", "OBSTRN"};
     const bool aid = layer.starts_with("BOY") || layer.starts_with("BCN");
     const bool area = std::ranges::find(areas, layer) != areas.end();
-    if (!area && !aid && std::ranges::find(marks, layer) == marks.end()) {
+    const bool overhead = layer == "BRIDGE" || layer == "CBLOHD" || layer == "PIPOHD" || layer == "CONVYR" || layer == "GATCON";
+    if (!area && !aid && !overhead && std::ranges::find(marks, layer) == marks.end()) {
         return std::nullopt;
     }
 
@@ -138,22 +145,24 @@ std::optional<EncLabel> encLabel(std::string_view layer, const OGRFeature& featu
     if (name.empty()) {
         name = textField(feature, "OBJNAM");
     }
-    if (layer == "BRIDGE") {
-        auto clearance = numberField(feature, "VERCLR");
-        if (!clearance) {
-            clearance = numberField(feature, "VERCCL");
+    if (overhead) {
+        // The clearance that is safe from an electric arc comes before the measured one.
+        auto clearance = numberField(feature, "VERCSA");
+        const bool safe = clearance.has_value();
+        for (const auto* field : {"VERCLR", "VERCCL"}) {
+            if (!clearance) clearance = numberField(feature, field);
         }
         if (clearance && *clearance > 0 && *clearance < 1000) {
             if (!name.empty()) {
                 name += '\n';
             }
-            name += "Clr " + decimal(*clearance) + " m";
+            name += (safe ? "Sf clr " : "Clr ") + decimal(*clearance) + " m";
         }
     }
     if (name.empty()) {
         return std::nullopt;
     }
-    const int priority = layer == "BRIDGE" || layer == "FAIRWY" || layer == "ACHARE" ? 0 :
+    const int priority = overhead || layer == "FAIRWY" || layer == "ACHARE" ? 0 :
                          area ? 2 : layer == "BERTHS" ? 3 : 1;
     return EncLabel{std::move(name), priority, area ? 2.25 : 1.45, !area};
 }

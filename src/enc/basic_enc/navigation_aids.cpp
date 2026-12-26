@@ -8,13 +8,13 @@ namespace chart {
 
 namespace basic_enc_detail {
 
-bool MeshBuilder::hasCode(const OGRFeature& feature, const char* field, int expected) {
+bool hasCode(const OGRFeature& feature, const char* field, int expected) {
     bool found = false;
     enc_codes::fieldCodes(feature, field, [&](int code) { found |= code == expected; });
     return found;
 }
 
-int MeshBuilder::firstCode(const OGRFeature& feature, const char* field) {
+int firstCode(const OGRFeature& feature, const char* field) {
     std::optional<int> first;
     enc_codes::fieldCodes(feature, field, [&](int code) {
         if (!first) {
@@ -32,11 +32,44 @@ AidColors MeshBuilder::aidColors(const OGRFeature& feature) {
         color(242, 127, 35), color(179, 41, 159), color(230, 127, 173),
     };
     AidColors result{{}, firstCode(feature, "COLPAT")};
+    const auto add = [&](std::initializer_list<int> codes) {
+        for (const auto code : codes) result.tints.push_back(colors[static_cast<unsigned>(code)]);
+    };
     enc_codes::fieldCodes(feature, "COLOUR", [&](int code) {
         if (code > 0 && static_cast<unsigned>(code) < colors.size()) {
             result.tints.push_back(colors[static_cast<unsigned>(code)]);
         }
     });
+    if (!result.tints.empty()) return result;
+    // The IALA system gives these marks their colors when the chart does not.
+    constexpr int white = 1, black = 2, red = 3, green = 4, yellow = 6, vertical = 2;
+    const std::string_view name(feature.GetDefnRef()->GetName());
+    if (name == "BOYCAR" || name == "BCNCAR") {
+        switch (firstCode(feature, "CATCAM")) {
+        case 1: add({black, yellow}); break;
+        case 2: add({black, yellow, black}); break;
+        case 3: add({yellow, black}); break;
+        case 4: add({yellow, black, yellow}); break;
+        default: break;
+        }
+    } else if (name == "BOYISD" || name == "BCNISD") {
+        add({black, red, black});
+    } else if (name == "BOYSAW" || name == "BCNSAW") {
+        add({red, white, red, white});
+        result.pattern = vertical;
+    } else if (name == "BOYSPP" || name == "BCNSPP") {
+        add({yellow});
+    } else if (name == "BOYLAT" || name == "BCNLAT") {
+        // Region B has the colors of region A the other way round.
+        const auto side = firstCode(feature, "CATLAM"), system = firstCode(feature, "MARSYS");
+        if ((system == 1 || system == 2) && side >= 1 && side <= 4) {
+            // With the preferred channel to starboard, the mark is left to port.
+            const bool port = side == 1 || side == 3;
+            const int own = port == (system == 1) ? red : green, other = own == red ? green : red;
+            if (side <= 2) add({own});
+            else add({own, other, own});
+        }
+    }
     return result;
 }
 
@@ -202,7 +235,8 @@ SymbolLayers MeshBuilder::structureLayers(const OGRFeature& feature) {
     if (function({26, 27})) return landmarkSymbol(dome); // Mosque or marabout.
     if (function({22, 23, 24, 25})) return landmarkSymbol(monument); // Temples and shrines.
     if (name == "SILTNK" && firstCode(feature, "CATSIL") == 4) return landmarkSymbol(tower);
-    if (wkbFlatten(feature.GetGeometryRef()->getGeometryType()) != wkbPoint) return {};
+    if (!isPoint(feature)) return {};
+    if (name == "BUISGL") return {{"dolphin", ink, {}, 1.2}, {"dolphin", landDetail}}; // Not to be taken for an islet.
     return {{"position", landFill}, {"position:edge", ink}};
 }
 
@@ -211,7 +245,7 @@ void MeshBuilder::drawMark(Point point, Mark mark, const OGRFeature& feature) {
         return;
     }
     const bool hazardous = mark == Mark::rock || mark == Mark::wreck || mark == Mark::obstruction;
-    const Pass pass = hazardous ? Pass::hazardSymbols : mark == Mark::light ? Pass::lights : Pass::aids;
+    const Pass pass = hazardous || mark == Mark::islet ? Pass::hazardSymbols : mark == Mark::light ? Pass::lights : Pass::aids;
     const auto cutoff = markVisibility_.ruleOverridesSource ? 0.0 : markVisibility_.sourceScale * projectedPixel_;
     auto& tile = tileFor(pass, cutoff, point, ChartLayer::symbols);
     auto first = static_cast<std::uint32_t>(tile.vertices.size());
@@ -235,23 +269,28 @@ void MeshBuilder::drawMark(Point point, Mark mark, const OGRFeature& feature) {
     case Mark::pilot: draw(pilotSymbol()); break;
     case Mark::radarBeacon: draw(radarBeaconSymbol()); break;
     case Mark::fogSignal: draw(fogSignalSymbol()); break;
-    case Mark::rock: draw(hazardSymbol(Hazard::rock, firstCode(feature, "WATLEV"), 0)); break;
+    case Mark::rock:
     case Mark::wreck:
-        draw(hazardSymbol(Hazard::wreck, firstCode(feature, "WATLEV"), firstCode(feature, "CATWRK")));
+    case Mark::obstruction: {
+        const auto hazard = mark == Mark::rock ? Hazard::rock : mark == Mark::wreck ? Hazard::wreck : Hazard::obstruction;
+        draw(hazardSymbol(hazard, firstCode(feature, "WATLEV"),
+                          hazard == Hazard::rock ? 0 : firstCode(feature, hazard == Hazard::wreck ? "CATWRK" : "CATOBS"),
+                          dangerWater(feature, safetyContour_)));
         break;
-    case Mark::obstruction: draw(hazardSymbol(Hazard::obstruction, firstCode(feature, "WATLEV"), 0)); break;
+    }
+    case Mark::islet: draw(isletSymbol()); break;
     case Mark::landmark: draw(landmarkLayers(point, feature)); break;
     case Mark::structure: draw(structureLayers(feature)); break;
-    case Mark::restricted: draw(restrictedSymbol()); break;
+    case Mark::sign: draw(signRow(signsFor(feature.GetDefnRef()->GetName(), feature))); break;
     case Mark::none: break;
     }
     if (const auto relief = reliefKind(point, mark, feature)) tile.markRelief(*relief, first);
-    markAnnotation(tile, nextLayoutGroup(), first, LayoutKind::symbol, markVisibility_);
+    markAnnotation(tile, nextLayoutGroup(), first, LayoutKind::symbol, markVisibility_, markRank_);
     if (mark == Mark::topmark) store_.addObstacle({point, {-6, 15, 6, 31}, limit(feature, 2.5)}); // Keep text off it.
     if (hazardous) {
         constexpr double hazardDepthBaseline = -20; // Below the dotted circle.
         if (const auto depth = hazardDepth(feature)) {
-            const auto textCutoff = limit(feature, 1.5);
+            const auto textCutoff = limit(feature, 6); // As far out as most views show the symbol.
             const VisibilityMetadata text{.feature = markVisibility_.feature, .parent = markVisibility_.feature,
                 .sourceScale = markVisibility_.sourceScale, .category = VisibilityClass::annotation,
                 .source = markVisibility_.source};

@@ -52,19 +52,42 @@ void checkStop(const std::stop_token& stop);
 
 inline constexpr Color outside = color(218, 226, 226);
 inline constexpr Color covered = color(231, 237, 236);
-inline constexpr Color landFill = color(206, 197, 138);
-inline constexpr Color landDetail = color(176, 158, 86);
+inline constexpr Color drying = color(120, 183, 150);
+inline constexpr Color shoalWater = color(130, 189, 255);
 inline constexpr Color dockFill = color(167, 181, 178);
 inline constexpr Color shore = color(97, 104, 102);
 inline constexpr Color depthContour = color(106, 139, 164);
-inline constexpr Color ink = color(25, 46, 56);
-inline constexpr Color deep = color(158, 206, 252);
+inline constexpr Color inlandWater = color(158, 206, 252);
+// Safe water is the pale one, as in the catalogue.
+inline constexpr Color deep = color(201, 237, 255);
 inline constexpr Color routeBoundary = color(116, 133, 147);
 inline constexpr Color regulation = color(186, 93, 196);
-inline constexpr Color purple = color(151, 47, 127);
+inline constexpr Color separation = color(203, 169, 249, 96);
 inline constexpr Color danger = color(146, 44, 103);
 
 std::optional<double> number(const OGRFeature& feature, const char* field);
+
+bool hasCode(const OGRFeature& feature, const char* field, int expected);
+
+int firstCode(const OGRFeature& feature, const char* field); // Zero without a value.
+
+bool isPoint(const OGRFeature& feature);
+
+// Not known when the sounding has no bottom or is not known itself.
+std::optional<double> hazardDepth(const OGRFeature& feature);
+
+// The fill of a rock, wreck or obstruction. Zero for one that is deep enough or harmless.
+Color dangerWater(const OGRFeature& feature, double safetyContour);
+
+// What the class and attributes of an object warn of or forbid.
+std::vector<Sign> signsFor(std::string_view name, const OGRFeature& feature);
+
+// The direction of traffic or of a current, in degrees. Two-way traffic has two heads.
+struct Flow {
+    double bearing{};
+    bool twoWay{};
+};
+std::optional<Flow> flowFor(std::string_view name, const OGRFeature& feature);
 
 Color depthColor(const OGRFeature& feature, const PortrayalSettings& settings, double safetyContour);
 
@@ -75,7 +98,7 @@ enum class Pass : std::uint32_t {
 static_assert(static_cast<std::uint32_t>(Pass::coverage) == coverageTileOrder);
 
 enum class Mark {
-    none, buoy, beacon, light, rock, wreck, obstruction, landmark, restricted,
+    none, buoy, beacon, light, rock, wreck, obstruction, landmark, sign, islet,
     topmark, daymark, mooring, pile, anchor, berth, pilot, fogSignal, radarBeacon,
     lightFloat, lightVessel, structure
 };
@@ -206,7 +229,7 @@ public:
         aidAnchor_.run(point.x, point.y, topmark, feature);
     }
 
-    std::uint64_t colocatedBuoy(Point point, std::uint64_t topmark);
+    std::uint64_t colocatedAid(Point point, std::uint64_t topmark);
 
     void recordReliefAid(Point point, ReliefAid aid) { reliefAid_.run(point.x, point.y, static_cast<int>(aid)); }
 
@@ -332,7 +355,7 @@ private:
     Point maxObstacle_{};
     bool hasSupports_{};
     Statement label_, sounding_, obstacle_, obstacleIndex_, buoy_, support_, parent_, supportBody_, findSupportBody_;
-    Statement aidAnchor_, colocatedBuoy_, reliefAid_, reliefAidKinds_;
+    Statement aidAnchor_, colocatedAid_, reliefAid_, reliefAidKinds_;
     Statement labelOffset_, placedLabel_, soundingCutoff_;
     Statement admittedSounding_;
     Statement putPoint_, getPoint_;
@@ -366,6 +389,8 @@ public:
 
 private:
     static std::uint32_t sourceScale(const OGRFeature& feature);
+
+    EncPoint markRecord(std::string_view name, const OGRFeature& feature) const;
 
     VisibilityMetadata pointVisibility(std::string_view name, const OGRFeature& feature, std::uint64_t id);
 
@@ -507,8 +532,9 @@ private:
 
     static double depthText(Tile& tile, Point point, double depth, double baseline, Color color);
 
+    // A swept depth has a bar above it.
     double drawDepthLabel(Pass pass, double cutoff, Point point, double depth, double baseline,
-                          VisibilityMetadata visibility);
+                          VisibilityMetadata visibility, bool swept = false);
 
     void drawSounding(Tile& tile, const Sounding& sounding) const;
 
@@ -520,10 +546,6 @@ private:
     void addSounding(const OGRPoint& point, Point projected, const OGRFeature& feature);
 
     void drawSoundings();
-
-    static bool hasCode(const OGRFeature& feature, const char* field, int expected);
-
-    static int firstCode(const OGRFeature& feature, const char* field);
 
     static AidColors aidColors(const OGRFeature& feature);
 
@@ -551,10 +573,11 @@ private:
 
     std::optional<ReliefKind> reliefKind(Point point, Mark mark, const OGRFeature& feature);
 
-    static std::optional<double> hazardDepth(const OGRFeature& feature) {
-        if (hasCode(feature, "QUASOU", 2) || hasCode(feature, "QUASOU", 5)) return std::nullopt;
-        return number(feature, "VALSOU");
-    }
+    // The signs of a large area, repeated so that a close view has one too.
+    void repeatSigns(const GEOSGeometry* area, Point first, const OGRFeature& feature);
+
+    // An arrow on the ground, which turns and shrinks with the chart.
+    void drawFlow(Point center, const Flow& flow, double length, const Style& style, double cutoff);
 
     void drawDepthContourLabel(const OGRLineString& line, const OGRFeature& feature);
 
@@ -586,6 +609,7 @@ private:
     std::uint64_t anonymousFeature_{std::uint64_t{1} << 32U};
     std::uint64_t featureIdentity_{};
     VisibilityMetadata markVisibility_{};
+    float markRank_{}; // The most dangerous hazard has the lowest one.
     std::uint32_t firstSourceVertex_{};
     float sourceDepth_{};
     std::size_t failedPolygons_{};

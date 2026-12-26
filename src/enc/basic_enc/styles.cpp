@@ -3,6 +3,7 @@
 */
 
 #include "enc/basic_enc/detail.hpp"
+#include "enc/s57_crosswalk.hpp"
 
 namespace chart {
 
@@ -29,15 +30,100 @@ Color depthColor(const OGRFeature& feature, const PortrayalSettings& settings, d
         return covered;
     }
     if (*depth < 0) {
-        return color(120, 183, 150);
+        return drying;
     }
     switch (depthShade(*depth, number(feature, "DRVAL2"), settings, safetyContour)) {
-    case DepthShade::veryShallow: return color(130, 189, 255);
+    case DepthShade::veryShallow: return shoalWater;
     case DepthShade::mediumShallow: return color(145, 198, 250);
-    case DepthShade::mediumDeep: return color(151, 202, 251);
+    case DepthShade::mediumDeep: return color(167, 217, 251);
     case DepthShade::deep: return deep;
     }
     return deep;
+}
+
+bool isPoint(const OGRFeature& feature) {
+    const auto* geometry = feature.GetGeometryRef();
+    const auto type = geometry ? wkbFlatten(geometry->getGeometryType()) : wkbUnknown;
+    return type == wkbPoint || type == wkbMultiPoint;
+}
+
+std::optional<double> hazardDepth(const OGRFeature& feature) {
+    if (hasCode(feature, "QUASOU", 2) || hasCode(feature, "QUASOU", 5)) return std::nullopt;
+    return number(feature, "VALSOU");
+}
+
+Color dangerWater(const OGRFeature& feature, double safetyContour) {
+    const auto level = firstCode(feature, "WATLEV");
+    if (level == 1 || level == 2) return landFill; // Dry at high water.
+    if (level == 4) return drying;
+    if (const auto depth = hazardDepth(feature)) {
+        return *depth > safetyContour ? 0 : *depth < 0 ? drying : shoalWater;
+    }
+    const std::string_view name(feature.GetDefnRef()->GetName());
+    constexpr int harmlessWreck = 1, foulGround = 7;
+    const bool harmless = (name == "WRECKS" && firstCode(feature, "CATWRK") == harmlessWreck) ||
+                          (name == "OBSTRN" && firstCode(feature, "CATOBS") == foulGround);
+    return harmless ? 0 : shoalWater;
+}
+
+namespace {
+
+// The kinds of restriction in RESTRN that S-52 tells apart.
+void addRestrictions(const OGRFeature& feature, std::vector<Sign>& signs) {
+    bool entry = false, anchoring = false, fishing = false, other = false;
+    enc_codes::fieldCodes(feature, "RESTRN", [&](int code) {
+        switch (code) {
+        case 7: case 8: case 14: entry = true; break; // The last one is an area to be avoided.
+        case 1: case 2: anchoring = true; break;
+        case 3: case 4: case 5: case 6: case 24: fishing = true; break;
+        default: other = true; break;
+        }
+    });
+    if (entry) signs.push_back(Sign::noEntry);
+    if (anchoring) signs.push_back(Sign::noAnchoring);
+    if (fishing) signs.push_back(Sign::noFishing);
+    if (other && !entry && !anchoring && !fishing) signs.push_back(Sign::restricted);
+}
+
+bool conservation(const OGRFeature& feature) {
+    // Reserves and sanctuaries, and areas that are sensitive.
+    return std::ranges::any_of(std::array{4, 5, 6, 7, 22, 23, 27, 28},
+                               [&](int code) { return hasCode(feature, "CATREA", code); });
+}
+
+} // namespace
+
+std::vector<Sign> signsFor(std::string_view name, const OGRFeature& feature) {
+    static const std::unordered_map<std::string_view, Sign> classes{
+        {"ACHARE", Sign::anchorage}, {"CTNARE", Sign::caution}, {"PRCARE", Sign::caution}, {"DMPGRD", Sign::caution},
+        {"ICNARE", Sign::caution}, {"MIPARE", Sign::caution}, {"SUBTLN", Sign::caution}, {"OSPARE", Sign::caution},
+        {"NEWOBJ", Sign::caution}, {"CBLARE", Sign::cable}, {"PIPARE", Sign::pipeline}, {"PIPSOL", Sign::pipeline},
+        {"FSHGRD", Sign::fishing}, {"FSHFAC", Sign::fishStakes}, {"MARCUL", Sign::marineFarm},
+        {"RDOCAL", Sign::callingPoint}, {"WATTUR", Sign::turbulence}, {"RAPIDS", Sign::turbulence},
+        {"WATFAL", Sign::turbulence}, {"SNDWAV", Sign::sandWaves}, {"WEDKLP", Sign::weed}, {"SPRING", Sign::spring},
+        {"LOGPON", Sign::floating}, {"OILBAR", Sign::floating}, {"ICEARE", Sign::ice}, {"LOCMAG", Sign::magneticAnomaly},
+        {"SBDARE", Sign::ledge},
+    };
+    std::vector<Sign> signs;
+    if (const auto known = classes.find(name); known != classes.end()) signs.push_back(known->second);
+    constexpr int minefield = 14;
+    if (name == "RESARE" && hasCode(feature, "CATREA", minefield)) signs.push_back(Sign::caution);
+    addRestrictions(feature, signs);
+    if (name == "RESARE" && signs.empty()) {
+        signs.push_back(conservation(feature) ? Sign::information : Sign::restricted);
+    }
+    return signs;
+}
+
+std::optional<Flow> flowFor(std::string_view name, const OGRFeature& feature) {
+    const auto bearing = number(feature, "ORIENT");
+    if (!bearing || *bearing < 0 || *bearing > 360) return std::nullopt;
+    if (name == "CURENT" || name == "TS_FEB" || name == "TSSLPT" || name == "RCTLPT") return Flow{*bearing, false};
+    if (name != "DWRTPT" && name != "TWRTPT" && name != "FAIRWY") return std::nullopt;
+    const auto traffic = firstCode(feature, "TRAFIC");
+    if (traffic >= 1 && traffic <= 3) return Flow{*bearing, false};
+    if (traffic == 4 || name == "TWRTPT") return Flow{*bearing, true};
+    return std::nullopt;
 }
 
 bool renderedLayer(std::string_view name) {
@@ -47,10 +133,17 @@ bool renderedLayer(std::string_view name) {
 namespace {
 
 // A NEWOBJ record brings its own drawing instruction, such as LS(DASH,2,CHMGD).
-Style lineInstruction(const OGRFeature& feature) {
-    const auto index = enc_codes::fieldIndex(feature, "SYMINS");
-    const std::string_view text = index < 0 ? "" : feature.GetFieldAsString(index);
-    if (!text.starts_with("LS(")) return {};
+// Any other new object may be a danger, unless it is only text.
+Style newObjectStyle(const OGRFeature& feature) {
+    const auto value = [&](const char* field) -> std::string_view {
+        const auto index = enc_codes::fieldIndex(feature, field);
+        return index < 0 ? "" : feature.GetFieldAsString(index);
+    };
+    const auto text = value("SYMINS");
+    if (!text.starts_with("LS(")) {
+        if (value("CLSNAM") == chartTextClass) return {};
+        return {Pass::routes, 0, regulation, 1.3F, Mark::sign, false, LinePattern::dashed};
+    }
     const auto pattern = text.starts_with("LS(DASH") ? LinePattern::dashed :
         text.starts_with("LS(DOTT") ? LinePattern::dotted : LinePattern::solid;
     const auto comma = text.find(',');
@@ -58,9 +151,7 @@ Style lineInstruction(const OGRFeature& feature) {
     return {Pass::routes, 0, regulation, wide ? 2.0F : 1.1F, Mark::none, true, pattern};
 }
 
-} // namespace
-
-Style styleFor(std::string_view name, const OGRFeature& feature, const PortrayalSettings& settings, double safetyContour) {
+Style classStyle(std::string_view name, const OGRFeature& feature, const PortrayalSettings& settings, double safetyContour) {
     if (name == "DEPARE") {
         return {Pass::depths, depthColor(feature, settings, safetyContour)};
     }
@@ -73,7 +164,7 @@ Style styleFor(std::string_view name, const OGRFeature& feature, const Portrayal
         const bool shallow = depth == settings.shallow_contour;
         return {Pass::contours, 0, shallow ? shore : depthContour, shallow ? 1.15F : 0.85F};
     }
-    if (name == "NEWOBJ") return lineInstruction(feature);
+    if (name == "NEWOBJ") return newObjectStyle(feature);
     if (name == "SLCONS") {
         const auto condition = number(feature, "CONDTN");
         const auto water = number(feature, "WATLEV");
@@ -93,6 +184,19 @@ Style styleFor(std::string_view name, const OGRFeature& feature, const Portrayal
         const float width = incomplete ? 1.0F : wharf && !submerged && !awash ? 3.0F : 1.6F;
         return {Pass::structures, fill, shore, width, Mark::none, false, pattern};
     }
+    if (name == "WRECKS" || name == "OBSTRN") {
+        const auto level = firstCode(feature, "WATLEV");
+        const auto pattern = level == 1 || level == 2 ? LinePattern::solid :
+            level == 4 ? LinePattern::dashed : LinePattern::dotted;
+        return {Pass::hazards, dangerWater(feature, safetyContour), danger, 2.0F,
+                name == "WRECKS" ? Mark::wreck : Mark::obstruction, false, pattern};
+    }
+    if (name == "SBDARE") {
+        // A ledge of rock or coral that dries. The nature of other ground is only text.
+        const bool hard = hasCode(feature, "NATSUR", 9) || hasCode(feature, "NATSUR", 14) || hasCode(feature, "NATSUR", 18);
+        if (!hard || firstCode(feature, "WATLEV") != 4) return {};
+        return {Pass::hazards, drying, landDetail, 1.2F, Mark::sign, false, LinePattern::dashed};
+    }
     if (name.starts_with("BOY")) {
         return {.mark = Mark::buoy};
     }
@@ -103,6 +207,9 @@ Style styleFor(std::string_view name, const OGRFeature& feature, const Portrayal
         {"UNSARE", {Pass::depths, outside}},
         {"LNDARE", {Pass::land, landFill}},
         {"COALNE", {Pass::shoreline, 0, shore, 1.25F}},
+        {"LAKSHR", {Pass::shoreline, 0, shore, 1.25F}},
+        {"RIVBNK", {Pass::shoreline, 0, shore, 1.25F}},
+        {"CANBNK", {Pass::shoreline, 0, shore, 1.25F}},
         {"FLODOC", {Pass::structures, dockFill, shore, 1.5F}},
         {"PONTON", {Pass::structures, dockFill, shore, 1.5F, Mark::none, true}},
         {"DRYDOC", {Pass::structures, dockFill, shore, 1.5F}},
@@ -114,15 +221,15 @@ Style styleFor(std::string_view name, const OGRFeature& feature, const Portrayal
         {"FORSTC", {Pass::structures, landDetail, shore, 1.2F, Mark::structure, true}},
         {"HULKES", {Pass::structures, dockFill, shore, 1.2F, Mark::structure}},
         {"SILTNK", {Pass::structures, landDetail, shore, 1.0F, Mark::structure, true}},
-        {"CONVYR", {Pass::structures, 0, shore, 1.2F, Mark::none, true}},
+        {"CONVYR", {Pass::structures, 0, shore, 1.2F}},
         {"TUNNEL", {Pass::structures, 0, routeBoundary, 1.1F, Mark::none, true, LinePattern::dashed}},
         {"BUAARE", {Pass::structures, color(225, 201, 131), 0, 1, Mark::none, true}},
         {"BUISGL", {Pass::structures, landDetail, landDetail, 1, Mark::structure, true}},
-        {"LAKARE", {Pass::structures, deep, shore}},
-        {"RIVERS", {Pass::structures, deep, shore}},
-        {"CANALS", {Pass::structures, deep, shore}},
-        {"DOCARE", {Pass::structures, deep, shore}},
-        {"LOKBSN", {Pass::structures, deep, shore}},
+        {"LAKARE", {Pass::structures, inlandWater, shore}},
+        {"RIVERS", {Pass::structures, inlandWater, shore}},
+        {"CANALS", {Pass::structures, inlandWater, shore}},
+        {"DOCARE", {Pass::structures, inlandWater, shore}},
+        {"LOKBSN", {Pass::structures, inlandWater, shore}},
         {"ROADWY", {Pass::structures, 0, landDetail, 1, Mark::none, true}},
         {"RAILWY", {Pass::structures, 0, landDetail, 1, Mark::none, true}},
         {"LNDMRK", {Pass::structures, landDetail, landDetail, 1, Mark::landmark, true}},
@@ -130,9 +237,14 @@ Style styleFor(std::string_view name, const OGRFeature& feature, const Portrayal
         {"CRANES", {.mark = Mark::structure}},
         {"CTRPNT", {.mark = Mark::structure}},
         {"LNDELV", {.mark = Mark::structure}},
-        {"PYLONS", {.mark = Mark::structure}},
+        {"PYLONS", {Pass::structures, dockFill, shore, 1.4F, Mark::structure}},
+        {"GRIDRN", {Pass::structures, 0, shore, 1.2F, Mark::structure, false, LinePattern::dashed}},
+        {"FNCLNE", {Pass::structures, 0, shore, 1.0F, Mark::none, true}},
+        {"RUNWAY", {Pass::structures, 0, landDetail, 1.2F, Mark::structure, true}},
+        {"SLOGRD", {Pass::structures, 0, landDetail, 1.0F, Mark::none, true, LinePattern::dashed}},
+        {"VEGATN", {Pass::structures, 0, landDetail, 1.0F, Mark::none, true, LinePattern::dotted}},
         {"PRDARE", {.mark = Mark::structure}},
-        {"SLOTOP", {.mark = Mark::structure}},
+        {"SLOTOP", {Pass::structures, 0, landDetail, 1.2F, Mark::none, true}},
         {"RADSTA", {.mark = Mark::structure}},
         {"RDOSTA", {.mark = Mark::structure}},
         {"CGUSTA", {.mark = Mark::structure}},
@@ -141,8 +253,8 @@ Style styleFor(std::string_view name, const OGRFeature& feature, const Portrayal
         {"SISTAW", {.mark = Mark::structure}},
         {"HRBFAC", {.mark = Mark::structure}},
         {"SMCFAC", {.mark = Mark::structure}},
-        {"FSHFAC", {.mark = Mark::structure}},
-        {"MARCUL", {.mark = Mark::structure}},
+        {"FSHFAC", {Pass::hazards, 0, ink, 1.2F, Mark::sign, false, LinePattern::dashed}},
+        {"MARCUL", {Pass::hazards, 0, ink, 1.2F, Mark::sign, false, LinePattern::dashed}},
         {"PILBOP", {Pass::routes, 0, regulation, 1.1F, Mark::pilot, true, LinePattern::dashed}},
         {"PILPNT", {.mark = Mark::pile, .details = true}},
         {"FAIRWY", {Pass::routes, 0, routeBoundary, 1.2F, Mark::none, true, LinePattern::dashed}},
@@ -153,40 +265,89 @@ Style styleFor(std::string_view name, const OGRFeature& feature, const Portrayal
         {"TSSBND", {Pass::routes, 0, regulation, 1.3F, Mark::none, false, LinePattern::dashed}},
         {"TSSCRS", {Pass::routes, 0, purple}},
         {"TSSRON", {Pass::routes, 0, purple}},
-        {"TSEZNE", {Pass::routes, 0, purple}},
+        {"TSEZNE", {Pass::routes, separation, purple}},
+        {"TSELNE", {Pass::routes, 0, separation, 4.0F}},
+        {"ISTZNE", {Pass::routes, 0, regulation, 1.3F, Mark::none, false, LinePattern::dashed}},
+        {"TWRTPT", {Pass::routes, 0, routeBoundary, 1.2F, Mark::none, false, LinePattern::dashed}},
+        {"RCTLPT", {Pass::routes, 0, routeBoundary, 1.2F, Mark::none, false, LinePattern::dashed}},
+        {"RCRTCL", {Pass::routes, 0, shore, 1.2F, Mark::none, false, LinePattern::dashDot}},
+        {"RADLNE", {Pass::routes, 0, regulation, 1.1F, Mark::none, true, LinePattern::dashed}},
+        {"RADRNG", {Pass::routes, 0, regulation, 1.1F, Mark::none, true, LinePattern::dashed}},
+        {"RDOCAL", {Pass::routes, 0, regulation, 1.2F, Mark::sign}},
+        {"CURENT", {Pass::routes, 0, shore}},
+        {"TS_FEB", {.edge = shore}},
         {"DWRTCL", {Pass::routes, 0, shore, 1.2F, Mark::none, false, LinePattern::dashDot}},
         {"DWRTPT", {Pass::routes, 0, routeBoundary, 1.2F, Mark::none, false, LinePattern::dashed}},
-        {"RESARE", {Pass::routes, 0, regulation, 1.25F, Mark::restricted, true, LinePattern::dashDot}},
-        {"ACHARE", {Pass::routes, 0, regulation, 1.25F, Mark::anchor, true, LinePattern::dashed}},
-        {"CTNARE", {Pass::routes, 0, regulation, 1.1F, Mark::restricted, true, LinePattern::dashed}},
+        {"RESARE", {Pass::routes, 0, regulation, 1.25F, Mark::sign, true, LinePattern::dashDot}},
+        {"ACHARE", {Pass::routes, 0, regulation, 1.25F, Mark::sign, true, LinePattern::dashed}},
+        {"CTNARE", {Pass::routes, 0, regulation, 1.1F, Mark::sign, true, LinePattern::dashed}},
         {"SPLARE", {Pass::routes, 0, regulation, 1.1F, Mark::none, true, LinePattern::dotted}},
         {"AIRARE", {Pass::routes, 0, regulation, 1.1F, Mark::none, true, LinePattern::dashDot}},
-        {"DMPGRD", {Pass::routes, 0, regulation, 1.1F, Mark::none, true, LinePattern::dashed}},
+        {"DMPGRD", {Pass::routes, 0, regulation, 1.1F, Mark::sign, true, LinePattern::dashed}},
         {"EXEZNE", {Pass::routes, 0, regulation, 1.1F, Mark::none, true, LinePattern::dashed}},
-        {"PRCARE", {Pass::routes, 0, regulation, 1.1F, Mark::none, true, LinePattern::dashed}},
-        {"CBLARE", {Pass::routes, 0, regulation, 1.1F, Mark::none, true, LinePattern::dashDot}},
-        {"CBLOHD", {Pass::routes, 0, regulation, 1.1F, Mark::none, true, LinePattern::dashed}},
+        {"PRCARE", {Pass::routes, 0, regulation, 1.1F, Mark::sign, true, LinePattern::dashed}},
+        {"CBLARE", {Pass::routes, 0, regulation, 1.1F, Mark::sign, true, LinePattern::dashDot}},
+        {"CBLOHD", {Pass::routes, 0, regulation, 1.4F, Mark::none, false, LinePattern::dashed}},
         {"CBLSUB", {Pass::routes, 0, regulation, 1.1F, Mark::none, true, LinePattern::dotted}},
-        {"PIPARE", {Pass::routes, 0, regulation, 1.1F, Mark::none, true, LinePattern::dashDot}},
-        {"PIPOHD", {Pass::routes, 0, regulation, 1.1F, Mark::none, true, LinePattern::dashed}},
+        {"PIPARE", {Pass::routes, 0, regulation, 1.1F, Mark::sign, true, LinePattern::dashDot}},
+        {"PIPOHD", {Pass::routes, 0, regulation, 1.4F, Mark::none, false, LinePattern::dashed}},
+        {"MIPARE", {Pass::routes, 0, regulation, 1.1F, Mark::sign, true, LinePattern::dashDot}},
+        {"OSPARE", {Pass::routes, 0, regulation, 1.25F, Mark::sign, false, LinePattern::dashed}},
+        {"ICNARE", {Pass::routes, 0, regulation, 1.1F, Mark::sign, true, LinePattern::dashed}},
+        {"SUBTLN", {Pass::routes, 0, regulation, 1.1F, Mark::sign, true, LinePattern::dashed}},
+        {"CTSARE", {Pass::routes, 0, regulation, 1.1F, Mark::none, true, LinePattern::dashed}},
+        {"FSHGRD", {Pass::routes, 0, regulation, 1.1F, Mark::sign, true, LinePattern::dotted}},
+        {"LOCMAG", {Pass::routes, 0, regulation, 1.1F, Mark::sign, false, LinePattern::dashed}},
+        {"ICEARE", {Pass::routes, 0, regulation, 1.25F, Mark::sign, false, LinePattern::dashed}},
         {"PIPSOL", {Pass::routes, 0, regulation, 1.1F, Mark::none, true, LinePattern::dotted}},
         {"LIGHTS", {.mark = Mark::light}},
         {"LITFLT", {.mark = Mark::lightFloat}},
         {"LITVES", {.mark = Mark::lightVessel}},
         {"TOPMAR", {.mark = Mark::topmark}},
         {"DAYMAR", {.mark = Mark::daymark}},
-        {"MORFAC", {.mark = Mark::mooring}},
+        {"MORFAC", {Pass::structures, 0, shore, 1.4F, Mark::mooring}},
         {"ACHBRT", {Pass::routes, 0, regulation, 1.1F, Mark::anchor, true, LinePattern::dashed}},
         {"BERTHS", {Pass::structures, 0, shore, 1.3F, Mark::berth, true}},
         {"FOGSIG", {.mark = Mark::fogSignal}},
         {"RTPBCN", {.mark = Mark::radarBeacon}},
         {"UWTROC", {Pass::hazards, 0, danger, 1.3F, Mark::rock}},
-        {"WRECKS", {Pass::hazards, 0, danger, 1.3F, Mark::wreck}},
-        {"OBSTRN", {Pass::hazards, 0, danger, 1.3F, Mark::obstruction}},
+        {"WATTUR", {Pass::hazards, 0, danger, 1.2F, Mark::sign, false, LinePattern::dotted}},
+        {"RAPIDS", {Pass::hazards, 0, danger, 1.4F, Mark::sign}},
+        {"WATFAL", {Pass::hazards, 0, danger, 1.4F, Mark::sign}},
+        {"SNDWAV", {Pass::hazards, 0, danger, 1.2F, Mark::sign, false, LinePattern::dashed}},
+        {"WEDKLP", {Pass::hazards, 0, ink, 1.1F, Mark::sign, true, LinePattern::dotted}},
+        {"SPRING", {.mark = Mark::sign}},
+        {"LOGPON", {Pass::hazards, 0, danger, 1.3F, Mark::sign, false, LinePattern::dashed}},
+        {"OILBAR", {Pass::hazards, 0, danger, 1.8F, Mark::sign, false, LinePattern::dashed}},
         {"FOULAR", {Pass::hazards, 0, danger, 1, Mark::obstruction}},
     };
-    const auto style = styles.find(name);
-    return style == styles.end() ? Style{} : style->second;
+    if (const auto style = styles.find(name); style != styles.end()) return style->second;
+    // Limits of zones and jurisdictions.
+    static constexpr std::array<std::string_view, 13> limits{"HRBARE", "FSHZNE", "TESARE", "CONZNE", "COSARE", "CUSZNE", "FRPARE", "ADMARE",
+                                       "ARCSLN", "ASLXIS", "STSLNE", "SWPARE", "TIDEWY"};
+    if (std::ranges::find(limits, name) == limits.end()) return {};
+    return {Pass::routes, 0, routeBoundary, 1.0F, Mark::none, true, LinePattern::dashed};
+}
+
+} // namespace
+
+Style styleFor(std::string_view name, const OGRFeature& feature, const PortrayalSettings& settings, double safetyContour) {
+    auto style = classStyle(name, feature, settings, safetyContour);
+    if (name == "LNDARE" && !style.edge && wkbFlatten(feature.GetGeometryRef()->getGeometryType()) == wkbLineString) {
+        style.edge = shore; // A strip of land too narrow for an area.
+        style.width = 2.5F;
+    }
+    if (style.mark != Mark::none) return style;
+    if (isPoint(feature)) {
+        // Classes that mostly are lines or areas, and have no mark in the middle of one.
+        static const std::unordered_map<std::string_view, Mark> points{
+            {"LNDARE", Mark::islet}, {"SLCONS", Mark::structure}, {"DAMCON", Mark::structure},
+            {"BRIDGE", Mark::structure}, {"PIPSOL", Mark::sign},
+        };
+        if (const auto mark = points.find(name); mark != points.end()) style.mark = mark->second;
+    }
+    if (style.mark == Mark::none && enc_codes::fieldIndex(feature, "RESTRN") >= 0) style.mark = Mark::sign;
+    return style;
 }
 
 GeosContext::GeosContext() {
