@@ -374,11 +374,14 @@ void MeshBuilder::readGeometry(const OGRGeometry& geometry, std::string_view nam
     }
     case wkbPolygon:
         if (name == "SWPARE") {
-            // The depth to which the area is clear, over the bar of a swept depth.
+            // The depth to which the area is clear. It is a label, as nobody sounded it at this point.
             const auto depth = number(feature, "DRVAL1");
             const auto point = depth ? labelAnchor(geometry) : std::nullopt;
             if (point) {
-                store_.addSounding({*point, depth, scaleLimit(feature), false, true, 0, sourceRecord_, sourceScale(feature)});
+                const auto scamin = sourceScale(feature);
+                const VisibilityMetadata visibility{.feature = featureIdentity_, .sourceScale = scamin,
+                    .category = VisibilityClass::annotation, .source = scamin ? ScaleSource::s57 : ScaleSource::none};
+                drawDepthLabel(Pass::labels, limit(feature, 6), *point, *depth, -4.5, visibility, true);
             }
         }
         drawArea(*geometry.toPolygon(), feature, style, geometryLimit(name, feature, style));

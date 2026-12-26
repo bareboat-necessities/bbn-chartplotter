@@ -141,7 +141,9 @@ BasicSymbols::BasicSymbols() {
         layout += std::format("{} {} {} {} {} {} {:.4f} {:.4f} {:.4f}\n", static_cast<std::uint32_t>(mask.code), mask.name,
                               x, y, mask.width, mask.height, part.anchor.x, part.anchor.y, part.advance);
         if (mask.code) glyphs_.emplace(mask.code, part);
-        else parts_.emplace(std::move(mask.name), part);
+        else if (!parts_.emplace(mask.name, part).second) {
+            throw std::logic_error("Two built-in chart symbols have the name " + mask.name);
+        }
     }
     std::array<unsigned char, EVP_MAX_MD_SIZE> digest{};
     unsigned digestSize = 0;

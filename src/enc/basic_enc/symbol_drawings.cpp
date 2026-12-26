@@ -338,7 +338,7 @@ constexpr Shape marks[]{
         cairo_curve_to(c, -3.4, 1.4, 3.4, 3.8, 0, 7);
         stroke(c, 1.3);
     }},
-    {"ice", [](cairo_t* c) {
+    {"snowflake", [](cairo_t* c) {
         for (const int bearing : {0, 60, 120, 180, 240, 300}) {
             const double angle = bearing * tau / 360;
             const auto at = [&](double along, double across) {
@@ -786,7 +786,7 @@ SymbolLayers signRow(std::span<const Sign> signs) {
         case Sign::weed: add("weed", ink); break;
         case Sign::spring: add("spring", ink); break;
         case Sign::floating: add("floating", ink); break;
-        case Sign::ice: add("ice", purple); break;
+        case Sign::ice: add("snowflake", purple); break;
         case Sign::magneticAnomaly: add("magnetic", purple); break;
         }
     }

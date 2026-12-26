@@ -63,13 +63,15 @@ double MeshBuilder::depthText(Tile& tile, Point point, double depth, double base
 }
 
 double MeshBuilder::drawDepthLabel(Pass pass, double cutoff, Point point, double depth, double baseline,
-                      VisibilityMetadata visibility) {
+                      VisibilityMetadata visibility, bool swept) {
     double width = 0;
     const auto group = nextLayoutGroup();
     for (const auto unit : soundingUnits) {
         auto& tile = tileFor(pass, cutoff, point, ChartLayer::symbols, unit);
         const auto first = static_cast<std::uint32_t>(tile.vertices.size());
-        width = std::max(width, depthText(tile, point, depth, baseline, ink));
+        const auto digits = depthText(tile, point, depth, baseline, ink);
+        if (swept && digits > 0) drawBar(tile, point, baseline + 12, digits + 3, ink);
+        width = std::max(width, digits);
         markAnnotation(tile, group, first, visibility.parent ? LayoutKind::navigationText : LayoutKind::text,
                        visibility);
     }

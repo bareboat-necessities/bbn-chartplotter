@@ -532,8 +532,9 @@ private:
 
     static double depthText(Tile& tile, Point point, double depth, double baseline, Color color);
 
+    // A swept depth has a bar above it.
     double drawDepthLabel(Pass pass, double cutoff, Point point, double depth, double baseline,
-                          VisibilityMetadata visibility);
+                          VisibilityMetadata visibility, bool swept = false);
 
     void drawSounding(Tile& tile, const Sounding& sounding) const;
 

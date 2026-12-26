@@ -2256,6 +2256,8 @@ void testBasicCoverage(const std::filesystem::path& scratch) {
         for (const char primitive : primitives) add(type, primitive);
     }
     constexpr auto code = [](std::int64_t value) { return chart::AttributeValue(value); };
+    const auto unswept = add("SWPARE", 'A');
+    const auto swept = add("SWPARE", 'A', {{"DRVAL1", 12.5}});
     const auto ledge = add("SBDARE", 'A', {{"NATSUR", std::string("9")}, {"WATLEV", code(4)}});
     const auto restricted = add("RESARE", 'A', {{"RESTRN", std::string("7")}});
     const auto wideRestricted = add("RESARE", 'A', {{"RESTRN", std::string("7")}}, 0.06);
@@ -2297,13 +2299,14 @@ void testBasicCoverage(const std::filesystem::path& scratch) {
     pair("BOYSPP", {}, "6");
 
     std::map<std::size_t, std::vector<std::uint32_t>> tints;
-    std::map<std::size_t, std::size_t> drawn, fills, lines, letters;
+    std::map<std::size_t, std::size_t> drawn, fills, lines, letters, soundings;
     std::map<std::size_t, float> ranks;
     std::map<std::size_t, chart::VisibilityMetadata> marks;
     chart::compileEnc(scratch / "TESTALL.000", chart::chartRecords(data), [&](const chart::Tile& tile) {
         for (const auto& range : tile.featureRanges) {
             drawn[range.record] += range.vertexCount;
             if (tile.layer == chart::ChartLayer::areas) fills[range.record] += range.vertexCount;
+            if (tile.layer == chart::ChartLayer::soundings) soundings[range.record] += range.vertexCount;
             if (tile.layer == chart::ChartLayer::contours) lines[range.record] += range.vertexCount;
             if (tile.layer == chart::ChartLayer::symbols) {
                 letters[range.record] += range.vertexCount;
@@ -2327,6 +2330,8 @@ void testBasicCoverage(const std::filesystem::path& scratch) {
         require(!tints[bare].empty() && tints[bare] == tints[stated],
                 ("The IALA colors are wrong for " + names[bare - 1] + " at record " + std::to_string(bare)).c_str());
     require(!drawn[text], "Chart text without a name must not look like a new danger");
+    require(letters[swept] > letters[unswept] && !soundings[swept],
+            "The depth of a swept area must show, but not as a sounding");
     require(letters[ledge] && fills[ledge], "A drying ledge needs its symbol and its shade");
     require(letters[restricted] && letters[wideRestricted] >= 4 * letters[restricted],
             "A close view of a large restricted area needs a sign too");
