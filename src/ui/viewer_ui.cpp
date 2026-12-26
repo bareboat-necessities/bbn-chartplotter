@@ -20,7 +20,7 @@ using widgets::TouchControls;
 ViewerUi::ViewerUi(Renderer& renderer, SelectionInspector& inspector, bool touchCrosshair,
                    ViewerLayers& layers, LayerMenuOptions options, TouchMode touchMode)
     : renderer_(renderer), inspector_(inspector), layers_(layers), options_(options), crosshair_(touchCrosshair),
-      packs_(options.offline), touchMode_(touchMode) {
+      packs_(options.packsOffline), touchMode_(touchMode) {
     for (int i = 0; i < SDL_GetNumTouchDevices(); ++i)
         touchscreen_ |= SDL_GetTouchDeviceType(SDL_GetTouchDevice(i)) == SDL_TOUCH_DEVICE_DIRECT;
     traceStatus_ = std::getenv("BBN_STATUS_TRACE") != nullptr;

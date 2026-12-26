@@ -426,7 +426,7 @@ While the viewer is running, it downloads regional terrain and bathymetry from e
 
 At close range, active NOAA approach, harbor and berthing cells can refine the coarse worldwide seabed. This requires the local feature index. Detailed coastal grids retain priority. Use chart soundings for depths. The interpolated surface is a visual estimate.
 
-`--no-relief-auto-download` allows chart downloads while keeping regional terrain offline. `--no-relief` disables terrain, background acquisition and preparation and caps tilt at the configured threshold. Use `--offline` to stop all downloads.
+`--no-relief-auto-download` allows chart downloads while keeping regional terrain offline. `--no-relief` disables terrain, background acquisition and preparation and caps tilt at the configured threshold. Use `--offline` to stop all downloads, or `--packs-only` to stop all except [packs](packs.md#use-packs-only) and the IHO portrayal catalogue.
 
 ### Install relief data
 

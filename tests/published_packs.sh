@@ -54,6 +54,22 @@ show() {
     test "$(od -An -N8 -tx1 "$root/$name.png" | tr -d '[:space:]')" = 89504e470d0a1a0a
 }
 show offline "${offline[@]}"
+# Only the pack manager and the IHO catalogue may use the network here. A view
+# far from the pack must not start a download either.
+downloads() {
+    find "$root/cache" \( -path "$root/cache/portrayal" -o -path "$root/cache/packs" \) -prune -o -type f \
+        \( -name '*.zip' -o -name '*.zst' -o -name '*.xz' -o -name '*.pack*' -o -name '*.part' -o -name '*.tif*' \
+        -o -name 'catalog*' \) -print
+}
+"$plotter" "${paths[@]}" --packs-only --with-3d | tee "$root/current.log"
+grep -Fxq 'Everything is installed and current' "$root/current.log"
+show packs-only "$plotter" "${paths[@]}" --packs-only
+timeout 60s xvfb-run -a -s '-screen 0 1280x800x24 -noreset' timeout --preserve-status -s INT 15s \
+    "$plotter" "${paths[@]}" --packs-only --view=-74.1,40.5,-73.9,40.8 --size 640x400 || true
+if downloads | grep .; then
+    echo 'The viewer downloaded data other than packs' >&2
+    exit 1
+fi
 show online "$plotter" "${paths[@]}" --no-relief-auto-download
 if find "$root/cache/providers/openseamap/packages" -name '*.pack*' 2>/dev/null | grep .; then
     echo 'The viewer downloaded an installed chart' >&2

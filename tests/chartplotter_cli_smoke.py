@@ -173,6 +173,16 @@ def run_suite(args, work):
         status=1, expect="Official NOAA portrayal is unavailable for the initial view")
     cli("missing offline portrayal catalogue", *empty, *offline, "--prepare-catalogue",
         status=1, expect="catalogue")
+    # Nothing answers here, but only the packs-only mode asks a server.
+    cli("packs-only mode requests the portrayal catalogue", *empty, "--packs-only", "--prepare-catalogue",
+        status=1, expect="Trying the pinned official IHO S-101 release source")
+    absent = ["--cache-dir", work / "packs-only-cache", *noaa, "--cell", "US5TESTA", "--prepare-only"]
+    if cli("packs-only mode leaves charts offline", *absent, "--packs-only", status=1) != \
+            cli("the same chart offline", *absent, *offline, status=1):
+        raise AssertionError("--packs-only must treat missing charts like --offline")
+    cli("packs-only mode lets pack commands use the network", *empty, "--packs-only", "--list-packs",
+        status=1, expect="Pack operation failed: ")
+    cli("packs-only mode with installed packs", *empty, "--list-installed-packs", "--packs-only")
     missing_catalogue = work / "missing-iho.zip"
     cli("explicit local portrayal catalogue", *empty, *offline, "--prepare-catalogue",
         "--catalogue", missing_catalogue, status=1, expect=missing_catalogue.name)
@@ -412,6 +422,10 @@ def run_suite(args, work):
     cli("empty inline value", "--view=", status=1, expect="Missing value for --view")
     cli("value on a flag", "--offline=true", status=1, expect="--offline does not take a value")
     cli("conflicting network modes", "--refresh", "--offline", status=1, expect="Choose one of --refresh and --offline")
+    for option in ("--refresh", "--offline"):
+        cli(f"{option} in packs-only mode", "--packs-only", option, status=1,
+            expect="Choose one of --packs-only, --offline and --refresh")
+    cli("value on the packs-only flag", "--packs-only=true", status=1, expect="--packs-only does not take a value")
     cli("conflicting cache preparation commands", "--prepare-cached", "--prepare-only",
         status=1, expect="--prepare-cached")
     cli("conflicting provider and cache commands", "--list-chart-providers", "--prune-cache",

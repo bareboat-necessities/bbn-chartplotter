@@ -137,6 +137,11 @@ int main(int argc, char** argv) {
                 }
                 continue;
             }
+            // A viewer setting, not a pack command.
+            if (arg=="--packs-only") {
+                argv[kept++]=argv[i];
+                continue;
+            }
             if (arg=="--with-3d" || arg=="--with-shapes" || arg=="--with-tides-currents") managePacks=true;
             if (arg.starts_with("--") && arg.find("pack")!=arg.npos &&
                 (arg.starts_with("--pack-") || arg.ends_with("-pack") || arg.ends_with("-packs") ||
@@ -163,6 +168,8 @@ int main(int argc, char** argv) {
                 } else if (input.starts_with("--cache-dir=")) {
                     cache=utf8Path(input.substr(input.find('=')+1));
                     useDirectory("--cache-dir",cache);
+                } else if (input=="--packs-only") {
+                    console.viewer += " --packs-only";
                 } else commands.emplace_back(input);
             }
             if (packDirectory.empty()) packDirectory=cache/"packs";
@@ -256,7 +263,7 @@ int main(int argc, char** argv) {
         if (options.prepareCatalogue) {
             const auto started = std::chrono::steady_clock::now();
             const auto built = chart::prepareCatalogue(options.sources.cacheDirectory, options.sources.catalogue,
-                                                       options.sources.offline);
+                                                       options.sources.portrayalOffline());
             const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - started;
             std::cout << "Portrayal catalogue prepared in " << (options.sources.cacheDirectory / "portrayal").string()
                       << " (" << built << " atlas(es) built, " << elapsed.count() << " s)\n";

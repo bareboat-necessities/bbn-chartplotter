@@ -184,6 +184,8 @@ chartplotter --offline --area=-74.04,40.68,-73.99,40.71 \
   --safety-depth 10 --safety-contour 10 --shallow-contour 2 --deep-contour 30 --depth-shades 4
 ```
 
+To download nothing but [chart packs](docs/packs.md#use-packs-only) that you install yourself, start with `--packs-only`.
+
 If you set `--cache-dir`, use it throughout. Test the area with `--offline` before leaving the network. NOAA area selection needs the cached NOAA catalog. If you have only an individual chart, open it by ID with `chartplotter --offline --cell US5NYCBG`.
 
 Use `--refresh` online to check for updates. On a Raspberry Pi with limited memory, try `--prefetch-nm 0 --prepare-jobs 2` to reduce background work. [Cache and update options](docs/user-guide.md#prepare-for-offline-use)
