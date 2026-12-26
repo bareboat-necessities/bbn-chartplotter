@@ -7,11 +7,15 @@
 #include "core/chart.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
+
+struct _cairo;
 
 namespace chart {
 
@@ -31,9 +35,6 @@ public:
 
     // Letters have this em size, like the normal text of the catalogue.
     static constexpr double textSize = 3.51 * 96 / 25.4;
-    // The colors of a striped body change at multiples of one sixtieth.
-    static constexpr unsigned bandUnits = 60;
-    static constexpr unsigned maximumBands = 6;
 
     // Drawn once, at the first use.
     static const BasicSymbols& get();
@@ -52,5 +53,51 @@ private:
     std::unordered_map<char32_t, Part> glyphs_;
     std::shared_ptr<const SymbolAtlas> atlas_;
 };
+
+namespace basic_enc_detail {
+
+// The outline of one part, in logical pixels with Y up. The origin is the
+// charted position. Every part of the atlas comes from here.
+struct SymbolDrawing {
+    std::string name;
+    std::function<void(_cairo*)> paint;
+};
+std::vector<SymbolDrawing> symbolDrawings();
+
+// One tinted part of a symbol, painted over the earlier ones.
+struct SymbolLayer {
+    std::string part;
+    std::uint32_t tint{};
+    Point at{};
+    double scale{1};
+    double bearing{}; // Clockwise, in degrees.
+};
+using SymbolLayers = std::vector<SymbolLayer>;
+
+// Attribute values are S-57 codes, and zero is unknown.
+struct AidColors {
+    std::vector<std::uint32_t> tints; // Empty when the chart gives no color.
+    int pattern{};
+};
+SymbolLayers buoySymbol(int shape, const AidColors& colors);
+SymbolLayers beaconSymbol(int shape, const AidColors& colors);
+SymbolLayers lightFloatSymbol(const AidColors& colors);
+SymbolLayers lightVesselSymbol(const AidColors& colors);
+SymbolLayers topmarkSymbol(int shape, const AidColors& colors, bool attached);
+SymbolLayers lighthouseSymbol(const AidColors& colors);
+SymbolLayers landmarkSymbol(int category);
+enum class LightKind { flare, flood, strip };
+SymbolLayers lightSymbol(LightKind kind, std::uint32_t tint, double bearing = 0);
+SymbolLayers mooringSymbol(int category);
+enum class Hazard { rock, wreck, obstruction };
+SymbolLayers hazardSymbol(Hazard hazard, int waterLevel, int wreckCategory);
+SymbolLayers anchorSymbol();
+SymbolLayers berthSymbol();
+SymbolLayers pilotSymbol();
+SymbolLayers radarBeaconSymbol();
+SymbolLayers fogSignalSymbol();
+SymbolLayers restrictedSymbol();
+
+} // namespace basic_enc_detail
 
 } // namespace chart
