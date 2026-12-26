@@ -3,6 +3,7 @@
 */
 
 #pragma once
+#include "facade/include/bbn/chart/sources.hpp"
 #include "facade/include/bbn/chart/chart_stack.hpp"
 
 #include "charts/chart_inventory.hpp"
@@ -16,9 +17,6 @@
 #include <unordered_map>
 
 namespace chart {
-
-enum class OseaRegion { europe, australia, japan };
-inline constexpr std::array oseaRegions{OseaRegion::europe, OseaRegion::australia, OseaRegion::japan};
 
 enum class ProductProfile { marineS57, inlandEnc24, rasterBsb, osea, cm93 };
 enum class DeliveryProtection { none, s63 };

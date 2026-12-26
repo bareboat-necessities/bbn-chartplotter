@@ -25,7 +25,7 @@ using NoaaViewport = ChartViewport;
 using NoaaViewSelection = ChartViewSelection;
 using NoaaMotion = ChartMotion;
 
-NoaaArea parseNoaaArea(std::string_view coordinates, std::string_view option = "--area");
+
 std::vector<std::string> noaaCellsForArea(const NoaaArea& area, const std::filesystem::path& cacheDir,
                                          bool refresh, bool offline, std::stop_token stop = {});
 // Charts are read this far beyond the view, for symbols that reach into it.

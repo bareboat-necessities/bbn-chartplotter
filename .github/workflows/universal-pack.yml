@@ -10,7 +10,7 @@ on:
       - tests/hydro_tests.cpp
       - tests/terrain_store_tests.cpp
       - src/packs/**
-      - src/app/support_export.cpp
+      - src/tools/support_export.cpp
       - src/hydro/**
       - src/enc/osea.*
       - src/downloader/osea_catalog.*

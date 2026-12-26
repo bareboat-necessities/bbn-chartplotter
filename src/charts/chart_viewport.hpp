@@ -3,6 +3,7 @@
 */
 
 #pragma once
+#include "facade/include/bbn/chart/sources.hpp"
 #include "facade/include/bbn/chart/chart_stack.hpp"
 
 #include "core/chart.hpp"
@@ -15,16 +16,6 @@
 #include <vector>
 
 namespace chart {
-
-// Longitude and latitude in degrees. West greater than east crosses the antimeridian.
-struct ChartArea {
-    double west;
-    double south;
-    double east;
-    double north;
-
-    bool operator==(const ChartArea&) const = default;
-};
 
 struct ChartViewport {
     ChartArea area;

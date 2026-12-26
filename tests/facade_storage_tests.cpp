@@ -57,6 +57,11 @@ int main() {
         task.operation.resume().value();
         auto report = finish(*engine, task);
         expect(report->activated.size() == 1 && report->activated.front() == pack, "Media installation");
+        auto otherSettings = settings;
+        otherSettings.storage.packDirectory = root / "separate";
+        auto other = api::Engine::create(otherSettings).value();
+        other->start().value();
+        expect(finish(*other, other->storage().installedPacks().value())->packs.empty(), "Pack registry leaked");
         auto info = finish(*engine, storage.packInfo(std::string(pack)).value());
         expect(info->packs.size() == 1 && info->packs.front().installedRevision == "r1", "Revision");
         auto checked = finish(*engine, storage.verifyPack(std::string(pack)).value());
@@ -66,6 +71,11 @@ int main() {
         engine->processEvents();
         expect(installed == 1 && removed == 1 && verified == 1, "Storage notifications");
         finish(*engine, storage.pruneCache().value());
+        expect(!api::exportPdf(*engine, {}), "Missing PDF output");
+        auto output = root / "furniture.pdf";
+        auto pdf = api::exportPdf(*engine, {.output = output, .layout = api::PdfLayout::furnitureReference}).value();
+        finish(*engine, storage.cacheStatus().value());
+        expect(pdf.result() && fs::file_size(output) > 1000, "Offline vector PDF");
         engine->shutdown();
         expect(!storage.installedPacks(), "Submission after shutdown");
     }

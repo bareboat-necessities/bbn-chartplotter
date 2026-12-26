@@ -1,7 +1,7 @@
 #pragma once
-#include "app/noaa_view_loader.hpp"
-#include "app/palette_loader.hpp"
-#include "app/viewer.hpp"
+#include "facade/runtime/noaa_view_loader.hpp"
+#include "facade/runtime/palette_loader.hpp"
+#include "facade/runtime/viewer.hpp"
 #include "charts/basemap_runtime.hpp"
 #include "residency.hpp"
 #include "scheduler/worker_pool.hpp"
@@ -25,13 +25,13 @@ struct ChartRuntime {
     std::optional<PaletteLoader> paletteLoader;
     std::optional<BackgroundLoader> loader;
 
-    ChartRuntime(Options value, std::function<void()> wake, WorkerPool* existing = nullptr, bool batch = false,
+    ChartRuntime(Options value, std::function<void()> wake, std::shared_ptr<WorkerPool> existing = {}, bool batch = false,
                  bool coastline = false)
         : options(std::move(value)),
-          pool(existing ? nullptr
+          pool(existing ? std::move(existing)
                         : std::make_shared<WorkerPool>(options.preparationJobs.value_or(defaultWorkerCount()),
                                                        options.sources.resources)),
-          workers(existing ? *existing : *pool), notify(std::move(wake)),
+          workers(*pool), notify(std::move(wake)),
           basemap(workers, options.sources.cacheDirectory, options.sources.resources,
                   options.basemapEnabled && !coastline, notify) {
         activation.activatePortrayal(options.sources.portrayalRevision);

@@ -1,4 +1,7 @@
 #include "scene.hpp"
+#ifndef BBN_CHART_CAMERA_ONLY
+#include "scheduler/resource_manager.hpp"
+#endif
 
 namespace bbn::chart {
 namespace {
@@ -249,6 +252,15 @@ Result<bool> Rendering::draw(Image* capture) {
         return Error{ErrorCode::rendering, reason};
     }
 }
+#ifndef BBN_CHART_CAMERA_ONLY
+ResourceUsage Rendering::memory() const {
+    if(scene.surface)if(auto budget=scene.surface->inspectionBudget()){
+        auto data=budget->snapshot();
+        return {data.cpuBytes,data.gpuBytes,data.peakCpuBytes,data.peakGpuBytes};
+    }
+    return {};
+}
+#endif
 Result<bool> Rendering::renderFrame() {
     return draw(nullptr);
 }

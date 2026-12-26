@@ -1,4 +1,5 @@
-#include "app/cli/commands.hpp"
+#include "facade/processing/commands.hpp"
+#include "app/cli/arguments.hpp"
 #include "charts/feature_shards.hpp"
 #include <bbn/chart/options.hpp>
 #include <stdexcept>
@@ -11,7 +12,7 @@ chart::app::Options parseArgs(std::vector<std::string> args) {
     std::vector<char*> argv;
     for (auto& arg : args)
         argv.push_back(arg.data());
-    return chart::app::cli::parse(static_cast<int>(args.size()), argv.data());
+    return chart::app::cli::resolve(chart::app::cli::parse(static_cast<int>(args.size()), argv.data()));
 }
 int main() {
     const auto defaults = api::Options::defaults();

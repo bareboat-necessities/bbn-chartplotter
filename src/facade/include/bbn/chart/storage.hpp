@@ -1,8 +1,9 @@
 #pragma once
 #include "operation.hpp"
 #include "packs.hpp"
-#include <string_view>
+#include "processing.hpp"
 #include <iosfwd>
+#include <string_view>
 
 namespace bbn::chart {
 class Engine;
@@ -96,6 +97,9 @@ public:
     // Synchronous form for callers already on a worker. Use packs() on a UI thread.
     Result<PackReport> processPacks(const PackRequest&, std::stop_token, std::ostream& log);
     Result<PackTask> packs(PackRequest);
+    // Run a headless import, catalogue, relief, station or preparation job
+    // using this engine's configuration and pack mounts.
+    Result<Operation> submit(BatchOptions);
     Result<PackTask> availablePacks();
     Result<PackTask> installedPacks();
     Result<PackTask> packInfo(std::string);

@@ -1,5 +1,5 @@
 #include "runtime.hpp"
-#include "app/background_loader.hpp"
+#include "facade/runtime/background_loader.hpp"
 #include "cache/preparation_profile.hpp"
 #include "charts/cached_preparation.hpp"
 #include "downloader/chart_provider.hpp"

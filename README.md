@@ -8,6 +8,10 @@ Explore electronic navigational charts (ENCs), BSB/KAP raster charts and 3D reli
 
 [Prepared chart packs, USB installation and storage](docs/packs.md) · NOAA, Japan, Australia and Europe with 3D relief.
 
+## Embed the chart engine
+
+The viewer uses the [BBN Chart Engine C++20 API](docs/facade/README.md). Link `BBN::ChartEngine` for data access or add `BBN::ChartEngineSDL` for an application-owned window. The [custom UI](examples/custom-ui) demonstrates chart inspection, navigation, overlays and Vulkan composition with optional UI Widgets Depot support. See [SDK installation and external builds](docs/facade/getting-started.md) for Debian and Windows.
+
 ## Install and run
 
 Download the [latest Debian Trixie package](https://github.com/bareboat-necessities/bbn-chartplotter/releases/latest) for `amd64` or `arm64`. In the download directory, run the following commands from an X11 or Wayland desktop.

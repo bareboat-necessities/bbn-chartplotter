@@ -9,6 +9,9 @@ struct Image {
     unsigned width, height;
     std::vector<std::uint8_t> rgba;
 };
+struct ResourceUsage {
+    std::size_t cpuBytes{},gpuBytes{},peakCpuBytes{},peakGpuBytes{};
+};
 struct FrameStatistics {
     std::uint64_t presented{};
     double lastFrameMilliseconds{};
@@ -43,6 +46,9 @@ public:
     Result<Image> capture();
     Result<void> snapshot(const std::filesystem::path&);
     FrameStatistics statistics() const;
+#ifndef BBN_CHART_CAMERA_ONLY
+    ResourceUsage memory() const;
+#endif
     std::optional<std::chrono::steady_clock::time_point> nextDeadline() const;
     GeoBounds visibleBounds() const;
     double metersPerPixel() const;

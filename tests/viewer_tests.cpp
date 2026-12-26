@@ -2,9 +2,9 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "app/viewer.hpp"
-#include "app/cached_coverage_overlay.hpp"
-#include "app/viewer_status.hpp"
+#include "facade/runtime/viewer.hpp"
+#include "facade/runtime/cached_coverage_overlay.hpp"
+#include "facade/runtime/viewer_status.hpp"
 #include "charts/pack_roots.hpp"
 
 #include <cstdlib>

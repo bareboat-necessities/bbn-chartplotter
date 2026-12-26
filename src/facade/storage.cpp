@@ -1,6 +1,7 @@
-#include "app/cli/commands.hpp"
+#include "batch.hpp"
 #include "charts/cache_pruning.hpp"
 #include "enc/catalogue.hpp"
+#include "facade/processing/commands.hpp"
 #include "packs/noaa_agreement.hpp"
 #include "packs/raster.hpp"
 #include "packs/session.hpp"
@@ -50,29 +51,28 @@ template <class Work> Result<void> perform(std::stop_token stop, Work run) {
     }
 }
 
-PackReport managePacks(const EngineOptions& settings,const PackRequest& request,std::stop_token token,
-                       const std::function<void(double)>& progress,std::ostream* log=nullptr) {
-                auto dir = cache(settings);
-                auto root = settings.storage.packDirectory;
-                if (root.empty())
-                    root = dir / "packs";
-                packs::Session session{root, packs::raster,
-                                       [&](const fs::path& media, bool offline, std::stop_token stop) {
-                                           auto catalogue = settings.storage.catalogue;
-                                           if (!media.empty() && fs::is_regular_file(media / "Signed101_PC_2.1.0.zip"))
-                                               catalogue = media / "Signed101_PC_2.1.0.zip";
-                                           native::prepareCatalogue(dir, catalogue, offline, stop);
-                                       }};
-                session.activate = true;
-                return packs::manage(session, request, settings.network.offline, token, progress,log);
-
+PackReport managePacks(const EngineOptions& settings, const PackRequest& request, std::stop_token token,
+                       const std::function<void(double)>& progress, std::ostream* log = nullptr) {
+    auto dir = cache(settings);
+    auto root = settings.storage.packDirectory;
+    if (root.empty())
+        root = dir / "packs";
+    packs::Session session{root, packs::raster, [&](const fs::path& media, bool offline, std::stop_token stop) {
+                               auto catalogue = settings.storage.catalogue;
+                               if (!media.empty() && fs::is_regular_file(media / "Signed101_PC_2.1.0.zip"))
+                                   catalogue = media / "Signed101_PC_2.1.0.zip";
+                               native::prepareCatalogue(dir, catalogue, offline, stop);
+                           }};
+    session.activate = true;
+    return packs::manage(session, request, settings.network.offline, token, progress, log);
 }
- } // namespace
-Result<PackReport> Storage::processPacks(const PackRequest& request,std::stop_token stop,std::ostream& log){
+} // namespace
+Result<PackReport> Storage::processPacks(const PackRequest& request, std::stop_token stop, std::ostream& log) {
     native::PackScope scope(scene.mounts);
     PackReport result;
-    auto status=perform(stop,[&] {result=managePacks(engine.options().snapshot(), request,stop,{},&log);});
-    if(!status)return status.error();
+    auto status = perform(stop, [&] { result = managePacks(engine.options().snapshot(), request, stop, {}, &log); });
+    if (!status)
+        return status.error();
     return result;
 }
 std::string_view Storage::noaaAgreement() const {
@@ -91,14 +91,27 @@ Result<PackTask> Storage::packs(PackRequest request) {
         [settings = std::move(settings), request = std::move(request), result,
          mounts = scene.mounts](std::stop_token token, const auto& progress) {
             native::PackScope scope(mounts);
-            return perform(token, [&] {
-                *result = managePacks(settings, request,token,progress);
-            });
+            return perform(token, [&] { *result = managePacks(settings, request, token, progress); });
         },
         false, job);
     if (!op)
         return op.error();
     return PackTask(op.value(), result);
+}
+Result<Operation> Storage::submit(BatchOptions job) {
+    JobRequest request;
+    static_cast<BatchOptions&>(request) = std::move(job);
+    request.configuration = engine.options().snapshot();
+    request.explicitShades = true;
+    request.explicitProviders = !request.configuration.charts.automaticRegionalProviders;
+    return engine.submit(
+        [request = std::move(request), mounts = scene.mounts](std::stop_token token, const auto& progress) mutable {
+            native::PackScope scope(mounts);
+            return perform(token, [&] {
+                if (native::app::process(std::move(request), {}, token, progress))
+                    throw std::runtime_error("Processing did not produce the requested data");
+            });
+        });
 }
 Result<PackTask> Storage::availablePacks() {
     return packs({PackAction::available});

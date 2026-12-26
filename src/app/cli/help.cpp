@@ -2,7 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "app/cli/commands.hpp"
+#include "arguments.hpp"
 
 namespace chart::app::cli {
 

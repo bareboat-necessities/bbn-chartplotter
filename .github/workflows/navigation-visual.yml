@@ -35,7 +35,7 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           p = Path("src/app/main.cpp")
-          p.write_text(p.read_text().replace("show(options, preparation);", """
+          p.write_text(p.read_text().replace("chart::app::show(std::move(plan));", """
           chart::navigation::NavigationState publisher;
           chart::navigation::State state{};
           state.position = chart::navigation::Position{40.694,-74.021};
@@ -49,7 +49,7 @@ jobs:
           state.accuracyMetres = 8;
           publisher.setFreshness(chart::navigation::Seconds(600));
           publisher.set(state);
-          show(options, preparation, std::getenv("BBN_ABSENT") ? nullptr : &publisher);
+          chart::app::show(std::move(plan), std::getenv("BBN_ABSENT") ? nullptr : &publisher);
           """))
           PY
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release

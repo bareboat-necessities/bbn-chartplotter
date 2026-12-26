@@ -2,14 +2,12 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "app/viewer.hpp"
-#include "scheduler/resource_manager.hpp"
-#include "ui/magnification.hpp"
-#include "ui/selection_inspector.hpp"
-#include "ui/touch_crosshair.hpp"
-#include "ui/viewer_interaction.hpp"
-#include "facade/viewer_surface.hpp"
-#include "util/png_snapshot.hpp"
+#include "host.hpp"
+#include "../ui/magnification.hpp"
+#include "../ui/selection_inspector.hpp"
+#include "../ui/touch_crosshair.hpp"
+#include "../ui/viewer_interaction.hpp"
+#include <bbn/chart/adapters/sdl.hpp>
 
 #include <algorithm>
 #include <array>
@@ -24,7 +22,7 @@ namespace chart::app {
 
 namespace {
 
-void runOverlayBenchmark(bbn::chart::Engine& engine, const Options& options, chart::View view) {
+void runOverlayBenchmark(bbn::chart::Engine& engine, const OverlayDemo& options, chart::View view) {
     using namespace chart;
     constexpr OverlayId ownshipId = 1, firstTarget = 100, rasterId = 2000;
     constexpr int trackPoints = 100000, targetCount = 1000;
@@ -134,7 +132,7 @@ void runOverlayBenchmark(bbn::chart::Engine& engine, const Options& options, cha
                   << " relief_uploads=" << end.reliefUploads - before.reliefUploads
                   << " resource_limited=" << limited << '\n';
     }
-    const auto memory = options.rendering.resources->snapshot();
+    const auto memory = engine.rendering().memory();
     std::cout << "Overlay benchmark peak_managed_cpu_bytes=" << memory.peakCpuBytes
               << " peak_managed_gpu_bytes=" << memory.peakGpuBytes << '\n';
     if (!options.snapshot.empty()) {
@@ -145,7 +143,7 @@ void runOverlayBenchmark(bbn::chart::Engine& engine, const Options& options, cha
 
 } // namespace
 
-void showOverlayDemo(const Options& options) {
+void showOverlayDemo(const OverlayDemo& options) {
     using namespace chart;
     const Sdl sdl;
     using Window = std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)>;
@@ -157,13 +155,14 @@ void showOverlayDemo(const Options& options) {
                                                   {double(options.width), double(options.height)}).window);
     bbn::chart::Inspector inspector(options.pickTolerance);
     TouchCrosshair crosshair(options.touchCrosshair);
-    const NoaaArea bay{-122.61, 37.72, -122.25, 37.89};
-    Interaction interaction(window.get(), initialBounds(options.view.value_or(bay)), options.view.has_value(),
+    Interaction interaction(window.get(), options.home, options.exactView,
                             !options.snapshot.empty(), {}, options.rotation.value_or(0), options.tilt.value_or(0),
-                            options.reliefEnabled, options.reliefStyle);
+                            options.reliefEnabled, options.reliefStyle,options.config);
 
     auto& engine=interaction.engine();
-    auto& renderer=attachViewerSurface(engine,window.get(),options.rendering);
+    auto attached=engine.rendering().attach(bbn::chart::sdl::overlayTarget(window.get()));
+    if(!attached)throw std::runtime_error(attached.error().message);
+    auto& renderer=*engine.rendering().presentation();
     if (options.overlayBenchmark) {
         runOverlayBenchmark(engine, options, interaction.view());
         return;
@@ -204,7 +203,7 @@ void showOverlayDemo(const Options& options) {
                 crosshair.invalidate(renderer, inspector, true);
             }
             if (action == Interaction::Action::quit) return;
-            if (action == Interaction::Action::resize) renderer.resize();
+            if (action == Interaction::Action::resize) engine.rendering().update().value();
             if (action == Interaction::Action::clearPick) inspector.clear(renderer);
             if (!crosshair.enabled()) {
                 if (action == Interaction::Action::pick) inspector.select(renderer, interaction.pickPosition());
@@ -242,18 +241,19 @@ void showOverlayDemo(const Options& options) {
         crosshair.invalidate(renderer, inspector, false);
         crosshair.draw(renderer, inspector);
         const bool capture = batchMode && presented + 1 == targetFrames && !options.snapshot.empty();
-        if (capture) renderer.requestSnapshot();
-        interaction.engine().processEvents();
-        auto frameResult = interaction.engine().rendering().renderFrame();
-        if (!frameResult) throw std::runtime_error(frameResult.error().message);
-        const bool drawn = frameResult.value();
+        engine.processEvents();
+        bool drawn{};
+        if(capture) {
+            auto saved=engine.rendering().snapshot(options.snapshot);
+            if(!saved && saved.error().code!=bbn::chart::ErrorCode::unavailable) throw std::runtime_error(saved.error().message);
+            drawn=bool(saved);
+        } else {
+            auto frame=engine.rendering().renderFrame();
+            if(!frame) throw std::runtime_error(frame.error().message);
+            drawn=frame.value();
+        }
         if (drawn) crosshair.presented(renderer, inspector);
         if (drawn && batchMode && ++presented == targetFrames) {
-            if (capture) {
-                const auto snapshot = renderer.takeSnapshot();
-                if (!snapshot) throw std::runtime_error("Vulkan did not return the overlay snapshot");
-                writePngSnapshot(options.snapshot, *snapshot);
-            }
             std::cout << "Presented " << presented << " overlay demo frame(s)\n";
             return;
         }

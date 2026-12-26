@@ -1,9 +1,9 @@
-#include "app/noaa_view_loader.hpp"
-#include "app/palette_loader.hpp"
-#include "app/viewer.hpp"
 #include "charts/basemap_runtime.hpp"
 #include "core/daylight.hpp"
 #include "downloader/chart_provider.hpp"
+#include "facade/runtime/noaa_view_loader.hpp"
+#include "facade/runtime/palette_loader.hpp"
+#include "facade/runtime/viewer.hpp"
 #include "noaa/noaa_catalog.hpp"
 #include "render/window_scale.hpp"
 #include "residency.hpp"
@@ -273,11 +273,14 @@ struct WindowSurface final : detail::Surface {
     SDL_Window* window;
     std::unique_ptr<Session> session;
     native::Renderer renderer;
+    std::shared_ptr<native::ResourceManager> budget;
     std::unique_ptr<native::app::ChartRuntime> reference;
     WindowSurface(Scene& s, SDL_Window* w, OwnedWindow handle, vulkan::Composition hooks,
                   const native::RendererOptions* viewer)
         : owned(std::move(handle)), window(w), session(viewer ? nullptr : std::make_unique<Session>(s)),
           renderer(window, viewer ? *viewer : session->options.rendering) {
+        if (viewer)
+            budget = viewer->resources;
         renderer.setComposition(hooks);
     }
     ~WindowSurface() override {
@@ -285,15 +288,18 @@ struct WindowSurface final : detail::Surface {
         session.reset();
     }
     std::shared_ptr<native::WorkerPool> inspectionPool() override {
-        if(session)return session->pool;
-        if(reference)return {&reference->workers,[](native::WorkerPool*){}};
+        if (session)
+            return session->pool;
+        if (reference)
+            return reference->pool;
         return {};
     }
     std::shared_ptr<native::ResourceManager> inspectionBudget() override {
-        if(session)return session->options.sources.resources;
-        return reference?reference->options.sources.resources:nullptr;
+        if (session)
+            return session->options.sources.resources;
+        return budget;
     }
-    Presentation& presentation() override {return renderer;}
+    Presentation& presentation() override { return renderer; }
     SurfaceSize size() const override {
         int width{}, height{};
         SDL_Vulkan_GetDrawableSize(window, &width, &height);
@@ -410,6 +416,7 @@ struct WindowTarget final : detail::Target {
     SDL_Window* window{};
     unsigned width{}, height{};
     vulkan::Composition hooks;
+    bool overlayOnly{};
     const native::RendererOptions* viewer{};
     native::Renderer* device{};
     std::unique_ptr<native::app::ChartRuntime> reference;
@@ -421,7 +428,10 @@ struct WindowTarget final : detail::Target {
         if (!window && !owned)
             throw std::invalid_argument("A Vulkan SDL window is required");
         auto w = window ? window : owned.get();
-        auto surface = std::make_unique<WindowSurface>(s, w, std::move(owned), hooks, viewer);
+        std::optional<native::RendererOptions> graphics;
+        if (overlayOnly)
+            graphics = native::app::sessionOptions(s.settings).rendering;
+        auto surface = std::make_unique<WindowSurface>(s, w, std::move(owned), hooks, graphics ? &*graphics : viewer);
         surface->reference = std::move(reference);
         device = &surface->renderer;
         return surface;
@@ -430,6 +440,12 @@ struct WindowTarget final : detail::Target {
 } // namespace
 RenderTarget sdl::windowTarget(SDL_Window* window) {
     return vulkan::windowTarget(window, {});
+}
+RenderTarget sdl::overlayTarget(SDL_Window* window) {
+    auto target = std::make_shared<WindowTarget>();
+    target->window = window;
+    target->overlayOnly = true;
+    return RenderTarget(target);
 }
 RenderTarget sdl::offscreenTarget(unsigned width, unsigned height) {
     auto t = std::make_shared<WindowTarget>();

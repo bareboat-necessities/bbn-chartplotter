@@ -38,6 +38,7 @@ struct Transition {
     std::chrono::milliseconds duration;
 };
 struct Scene {
+    static ::chart::PackContext packRegistry(Rendering& rendering) {return rendering.scene.mounts;}
     ::chart::PackContext mounts=std::make_shared<::chart::pack_roots_detail::Registry>();
     Actions actions{*this};
     Rendering rendering{*this};

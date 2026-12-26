@@ -3,6 +3,7 @@
 */
 
 #pragma once
+#include "facade/include/bbn/chart/sources.hpp"
 
 #include <chrono>
 #include <cstddef>
@@ -19,7 +20,7 @@ namespace chart {
 
 class ResourceManager;
 
-enum class BasemapResolution : unsigned char { low, medium, high, full };
+;
 
 std::string_view basemapResolutionName(BasemapResolution resolution);
 std::optional<BasemapResolution> parseBasemapResolution(std::string_view name);
