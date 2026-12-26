@@ -175,7 +175,10 @@ Result<CacheTask> Storage::run(StorageRequest request) {
                     native::prepareCatalogue(dir, settings.storage.catalogue, settings.network.chartsOffline(), token);
                     return;
                 }
-                auto options = native::app::sessionOptions(settings);
+                using native::app::SessionPurpose;
+                const auto purpose = request.action == Maintenance::prepareCachedRelief ? SessionPurpose::cachedRelief
+                                                                                        : SessionPurpose::display;
+                auto options = native::app::sessionOptions(settings, {}, purpose);
                 if (request.action == Maintenance::downloadProvider || request.action == Maintenance::downloadRadius) {
                     if (request.action == Maintenance::downloadRadius) {
                         if (!request.radius)
@@ -195,7 +198,6 @@ Result<CacheTask> Storage::run(StorageRequest request) {
                     return;
                 }
                 options.prepareCached = request.action == Maintenance::prepareCachedCharts;
-                options.prepareCachedRelief = request.action == Maintenance::prepareCachedRelief;
                 options.prepareCellList = request.cellList;
                 if (options.prepareCached)
                     native::app::configureResources(options);

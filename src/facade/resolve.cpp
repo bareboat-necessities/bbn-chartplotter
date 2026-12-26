@@ -14,7 +14,6 @@ Options resolve(bbn::chart::JobRequest request) {
     auto settings = std::move(request.configuration);
     if (auto valid = api::Options::validate(settings); !valid)
         throw std::invalid_argument(valid.error().message);
-    const bool explicitReliefProviders = settings.terrain.providers.has_value();
     Options options;
     static_cast<api::BatchOptions&>(options) = std::move(request);
     options.packDirectory = settings.storage.packDirectory;
@@ -23,11 +22,6 @@ Options resolve(bbn::chart::JobRequest request) {
         options.sources.area = area(*settings.charts.area);
     if (settings.charts.view)
         options.view = area(*settings.charts.view);
-    if (settings.hydro.region)
-        options.hydroRegion = area(*settings.hydro.region);
-    options.noTides = !settings.hydro.tides;
-    options.noCurrents = !settings.hydro.currents;
-    options.hydroProvider = std::array{"noaa", "canada", "xtide", "norway"}.at(unsigned(settings.hydro.provider));
     options.sources.enableNoaa = false;
     for (auto p : settings.charts.providers) {
         if (p == api::Provider::noaa)
@@ -43,16 +37,6 @@ Options resolve(bbn::chart::JobRequest request) {
     options.sources.portrayal.palette = ChartPalette(settings.portrayal.palette);
     if (auto d = settings.portrayal.dateRange)
         options.sources.portrayal.date_range = PortrayalDateRange{d->first, d->last};
-    options.reliefStyle.mode = ReliefPresentation(settings.terrain.mode);
-    options.reliefStyle.showLand = settings.terrain.showLand;
-    options.reliefStyle.showWater = settings.terrain.showWater;
-    options.reliefStyle.showLabels = settings.terrain.showLabels;
-    options.reliefStyle.showAids = settings.terrain.showAids;
-    if (explicitReliefProviders) {
-        options.reliefProviders.fill(false);
-        for (auto p : *settings.terrain.providers)
-            options.reliefProviders.at(unsigned(p)) = true;
-    }
     if (settings.network.refresh)
         options.sources.cellRefresh.manualSince = options.sources.catalogueRefresh.manualSince = refreshNow();
     applySettings(options, settings, explicitShades);
@@ -78,11 +62,10 @@ Options resolve(bbn::chart::JobRequest request) {
     }
     if (options.prepareRelief && options.sources.offline && !hasSources(options.sources) && !options.view) {
         options.prepareCachedRelief = true;
+        if (!settings.terrain.providers)
+            options.reliefProviders = chart::allCachedReliefProviders;
         options.prepareRelief = false;
         options.prepareOnly = false;
-    }
-    if (options.prepareCachedRelief && !explicitReliefProviders) {
-        options.reliefProviders = chart::allCachedReliefProviders;
     }
     if (options.wrapBasemapAntimeridian && options.basemapImport.empty()) {
         throw std::invalid_argument("--wrap-basemap-antimeridian requires --import-basemap");
