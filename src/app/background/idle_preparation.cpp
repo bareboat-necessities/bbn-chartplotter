@@ -128,7 +128,7 @@ void BackgroundLoader::Session::warmNearby(CachedMeshSweep& sweep, std::stop_tok
     warmBatch(background, batch, token);
 }
 
-void BackgroundLoader::Session::idle(std::unique_lock<std::mutex>& lock, CachedMeshSweep& sweep) {
+void BackgroundLoader::Session::idle(std::unique_lock<UpdateMutex>& lock, CachedMeshSweep& sweep) {
     const auto now = Clock::now();
     const auto inventoryAt = providers.inventory.deferred.empty() ? Clock::time_point::max() : retryInventoryAt;
     auto meshAt = !owner.warmCachedMeshes_ || owner.warmingCachedMesh_ ? Clock::time_point::max() : sweep.cachedMeshJobs.empty()
@@ -210,7 +210,7 @@ void BackgroundLoader::Session::idle(std::unique_lock<std::mutex>& lock, CachedM
     owner.watchingReadAhead_ = false;
     owner.activity_ = Activity::idle;
     if (retried == InventoryRetry::added && owner.viewport_) owner.viewportPending_ = true;
-    if (sweep.cachedMeshJobs.empty() && nearbyToWarm.empty() && !owner.viewportPending_) owner.wake();
+    if (sweep.cachedMeshJobs.empty() && nearbyToWarm.empty() && !owner.viewportPending_) owner.mutex_.pending = true;
 }
 
 } // namespace chart

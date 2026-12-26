@@ -305,6 +305,9 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
             tile.layer == ChartLayer::symbols &&
             tile.soundingUnit != SoundingUnit::any && isPointSymbol(range.kind) &&
             (feature.category == VisibilityClass::hazard || feature.category == VisibilityClass::localMark);
+        if ((!lightFigures_ && figure) || (!chartText_ && !hazardDepth &&
+            (range.kind == LayoutKind::navigationText || range.kind == LayoutKind::name ||
+             range.kind == LayoutKind::berthName || range.kind == LayoutKind::text))) return;
         const auto kind = hazardDepth ? LayoutKind::text : range.kind;
         if (hazardDepth) {
             feature.mandatory = false;
@@ -849,8 +852,12 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         return entry.position && entry.pixels.intersects(screen);
     };
     for (auto& item : draws) {
-        if (item.annotation == noAnnotation ||
-            !(candidates[item.annotation].standsIn || candidates[item.annotation].figure)) continue;
+        if (item.annotation == noAnnotation) continue;
+        const auto& entry = candidates[item.annotation];
+        item.draw.lightFigure = entry.figure;
+        item.draw.chartText = !entry.hazardDepth && (entry.kind == LayoutKind::navigationText ||
+            entry.kind == LayoutKind::name || entry.kind == LayoutKind::berthName || entry.kind == LayoutKind::text);
+        if (!(entry.standsIn || entry.figure)) continue;
         // The finer chart's fills would hide the ring and sectors of this light.
         item.draw.aboveCoverage = true;
         item.paintBefore = noAnnotation;

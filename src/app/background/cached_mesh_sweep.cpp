@@ -166,7 +166,7 @@ void BackgroundLoader::CachedMeshSweep::takeCompleted() {
         owner.warmingCachedMesh_ = false;
         for (auto& result : *cachedMeshResult) recordCachedMesh(std::move(result));
         cachedMeshResult.reset();
-        owner.wake();
+        owner.mutex_.pending = true;
     }
 }
 

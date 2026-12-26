@@ -284,7 +284,7 @@ struct BackgroundLoader::Session {
 
     bool dueForRefresh(const std::string& cell) const;
 
-    void prepareSafety(std::unique_lock<std::mutex>& lock, CachedMeshSweep& sweep);
+    void prepareSafety(std::unique_lock<UpdateMutex>& lock, CachedMeshSweep& sweep);
 
     bool canPrefetch() const {
         return residency.resourceLimited.empty() && (!sources.resources || !sources.resources->snapshot().pressured());
@@ -299,7 +299,7 @@ struct BackgroundLoader::Session {
 
     void warmNearby(CachedMeshSweep& sweep, std::stop_token token);
 
-    void idle(std::unique_lock<std::mutex>& lock, CachedMeshSweep& sweep);
+    void idle(std::unique_lock<UpdateMutex>& lock, CachedMeshSweep& sweep);
 
     void loadVisible(const ViewRequest& view, std::stop_token token, std::optional<NoaaViewSelection>& selection,
                      std::vector<std::string>& needed, std::string& error);
@@ -331,10 +331,10 @@ struct BackgroundLoader::Session {
 
     void warmVectorPages(const NoaaViewport& viewport, std::stop_token token);
 
-    void finishViewport(std::unique_lock<std::mutex>& lock, const ViewRequest& view, std::stop_token token,
+    void finishViewport(std::unique_lock<UpdateMutex>& lock, const ViewRequest& view, std::stop_token token,
                         std::optional<NoaaViewSelection>& selection, std::string& error, InlandReadAhead& inland, bool finished);
 
-    void updateViewport(std::unique_lock<std::mutex>& lock, CachedMeshSweep& sweep);
+    void updateViewport(std::unique_lock<UpdateMutex>& lock, CachedMeshSweep& sweep);
 
     void run();
 };

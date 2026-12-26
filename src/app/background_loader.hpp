@@ -56,7 +56,7 @@ struct LoadUpdate {
 class BackgroundLoader {
 public:
     BackgroundLoader(WorkerPool& preparation, ChartSources sources, bool followViewport, bool pinStartupCells,
-                     unsigned cacheMiB = 0, bool warmCachedMeshes = true);
+                     unsigned cacheMiB = 0, bool warmCachedMeshes = true, std::function<void()> notify = {});
     ~BackgroundLoader() = default;
     void cancel() { worker_.request_stop(); }
 
@@ -95,6 +95,7 @@ private:
                const std::function<bool(const std::string&, const NoaaViewport&)>& pinnedOnScreen,
                const std::function<bool(const std::string&, const NoaaViewport&)>& resident);
 
+    const std::function<void()> notify_;
     const std::uint32_t wakeEvent_;
     const bool followViewport_;
     const bool pinStartupCells_;
@@ -108,8 +109,47 @@ private:
     std::vector<std::string> predictedCells_;
     std::unordered_set<std::string> displayedCharts_;
     bool desiredReselected_{};
-    mutable std::mutex mutex_;
-    std::condition_variable_any changed_;
+    // A single transaction may stage several updates. Deliver the wake once
+    // the entire batch is visible, including on early returns or wait().
+    struct UpdateMutex {
+        BackgroundLoader& loader;
+        std::mutex mutex;
+        bool pending{};
+        void lock() { mutex.lock(); }
+        void unlock() noexcept {
+            const bool notify = pending;
+            pending = false;
+            mutex.unlock();
+            if (notify) loader.wake();
+        }
+    };
+    mutable UpdateMutex mutex_{*this, {}};
+    // condition_variable_any may hold a private mutex while releasing its
+    // caller's lock. Flush a staged wake first, then evaluate the predicate
+    // again under the loader lock so a host response cannot be lost.
+    struct Updates {
+        std::condition_variable_any ready;
+        using Lock = std::unique_lock<UpdateMutex>;
+        static void flush(Lock& lock) {
+            if (lock.mutex()->pending) {
+                lock.unlock();
+                lock.lock();
+            }
+        }
+        void notify_all() noexcept { ready.notify_all(); }
+        template<class... Args> bool wait(Lock& lock, Args&&... args) {
+            flush(lock);
+            return ready.wait(lock, std::forward<Args>(args)...);
+        }
+        template<class... Args> bool wait_until(Lock& lock, Args&&... args) {
+            flush(lock);
+            return ready.wait_until(lock, std::forward<Args>(args)...);
+        }
+        template<class... Args> bool wait_for(Lock& lock, Args&&... args) {
+            flush(lock);
+            return ready.wait_for(lock, std::forward<Args>(args)...);
+        }
+    } changed_;
     std::optional<ViewRequest> viewport_;
     std::optional<ChartProviderSelection> pendingProviders_;
     std::optional<NoaaViewport> loadingViewport_;

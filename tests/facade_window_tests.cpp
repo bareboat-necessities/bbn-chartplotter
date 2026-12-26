@@ -1,0 +1,156 @@
+#include <SDL.h>
+#include <atomic>
+#include <bbn/chart/adapters/vulkan.hpp>
+#include <bbn/chart/chartplotter.hpp>
+#include <iostream>
+#include <thread>
+using namespace bbn::chart;
+#define CHECK(x)                                                                                                       \
+    do {                                                                                                               \
+        if (!(x))                                                                                                      \
+            throw std::runtime_error(#x);                                                                              \
+    } while (false)
+struct Hooks {
+    unsigned prepare{}, draw{}, release{};
+    bool valid = true;
+};
+int main(int argc, char** argv) {
+    CHECK(argc == 3);
+    CHECK(SDL_Init(SDL_INIT_VIDEO) == 0);
+    struct Quit {
+        ~Quit() { SDL_Quit(); }
+    } quit;
+    std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
+        SDL_CreateWindow("host", 0, 0, 640, 400, SDL_WINDOW_VULKAN | SDL_WINDOW_HIDDEN), SDL_DestroyWindow);
+    CHECK(window);
+    EngineOptions options;
+    options.network.offline = true;
+    options.storage.cacheDirectory = argv[1];
+    options.basemap.enabled = false;
+    options.terrain.enabled = false;
+    options.charts.localInputs.emplace_back(argv[2]);
+    options.charts.automaticRegionalProviders = false;
+    options.charts.view = GeoBounds{-71.06, 42.34, -71.02, 42.36};
+    Hooks hooks;
+    std::atomic<unsigned> wakes{};
+    auto engine = Engine::create(options).value();
+    auto& r = engine->rendering();
+    auto target = vulkan::windowTarget(window.get(),
+                                       {&hooks,
+                                        [](void* p, const vulkan::Frame& f) noexcept {
+                                            auto& h = *static_cast<Hooks*>(p);
+                                            h.valid &= f.commands && f.device && f.pass && f.slot < f.framesInFlight;
+                                            h.prepare++;
+                                        },
+                                        [](void* p, const vulkan::Frame& f) noexcept {
+                                            // A host control outside the embedded chart.
+                                            VkClearAttachment red{};
+                                            red.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+                                            red.clearValue.color = {{1.f, 0.f, 0.f, 1.f}};
+                                            VkClearRect box{{{0, 0}, {8, 8}}, 0, 1};
+                                            vkCmdClearAttachments(f.commands, 1, &red, 1, &box);
+                                            auto& h = *static_cast<Hooks*>(p);
+                                            h.draw++;
+                                            h.valid &= h.draw == h.prepare;
+                                        },
+                                        [](void* p, VkDevice) noexcept { static_cast<Hooks*>(p)->release++; }});
+    engine->events().setWakeupCallback([&] { ++wakes; });
+    std::string ready, failed;
+    auto a = engine->events().subscribe<ChartReady>([&](auto& e) { ready = e.chartId; });
+    auto b = engine->events().subscribe<ChartFailed>([&](auto& e) { failed = e.reason; });
+    auto attach = r.attach(target);
+    if (!attach)
+        throw std::runtime_error(attach.error().message);
+    CHECK(engine->start());
+    CHECK(r.setViewport({80, 50, 480, 300}));
+    for (int i = 0; i < 500 && ready.empty() && failed.empty(); ++i) {
+        SDL_PumpEvents();
+        auto u = r.update();
+        if (!u)
+            throw std::runtime_error(u.error().message);
+        engine->processEvents();
+        if (r.needsFrame())
+            CHECK(r.renderFrame());
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    if (!failed.empty())
+        throw std::runtime_error(failed);
+    CHECK(!ready.empty());
+    CHECK(wakes);
+    CHECK(r.update());
+    auto image = r.capture();
+    CHECK(image && image.value().width == 640 && image.value().height == 400);
+    const auto& pixels = image.value().rgba;
+    CHECK(pixels[0] == 255 && pixels[1] == 0 && pixels[2] == 0);
+    CHECK(r.statistics().presented);
+    auto& layers = engine->layers();
+    auto stack = layers.chartStack();
+    CHECK(stack.size() == 1 && stack.front().id == ready && stack.front().active);
+    CHECK(layers.status(Layer::shorelines).effective);
+    CHECK(layers.hideChart(ready));
+    CHECK(r.update() && r.renderFrame());
+    stack = layers.chartStack();
+    CHECK(stack.size() == 1 && stack.front().hidden && !stack.front().active);
+    CHECK(layers.status(Layer::shorelines).effective);  // Independent worldwide shoreline.
+    CHECK(layers.isolate(ready));
+    CHECK(r.update() && r.renderFrame());
+    stack = layers.chartStack();
+    CHECK(stack.size() == 1 && !stack.front().hidden && stack.front().active);
+    CHECK(layers.status(Layer::shorelines).effective);
+    CHECK(layers.quilt(ready));
+    layers.restoreAutomaticSelection();
+    CHECK(layers.hide(Layer::graticule));
+    CHECK(r.needsFrame());
+    CHECK(r.update() && r.renderFrame());
+    CHECK(layers.status(Layer::graticule).reason == VisibilityReason::disabled);
+    bool idle = false;
+    for (int i = 0; i < 100 && !idle; i++) {
+        engine->processEvents();
+        CHECK(r.update());
+        idle = !r.needsFrame();
+        if (!idle)
+            CHECK(r.renderFrame());
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(idle);
+    CHECK(hooks.valid && hooks.prepare && hooks.draw == hooks.prepare);
+    std::cout << "Loaded " << ready << " on " << r.statistics().device << std::endl;
+    r.detach();
+    CHECK(hooks.release == 1);
+    CHECK(SDL_GetWindowID(window.get()));
+    CHECK(r.attach(sdl::offscreenTarget(320, 200)));
+    CHECK(r.update());
+    auto shot = r.capture();
+    CHECK(shot && shot.value().width == 320 && shot.value().height == 200);
+    engine->shutdown();
+
+    // Hide the layer before the imported Brazil sheet reaches residency.
+    options.charts.localInputs.clear();
+    options.charts.providers = {Provider::brasil};
+    options.charts.remoteCells = {"brasil:1501"};
+    options.charts.view = GeoBounds{179.25, -0.04, 179.39, 0.04};
+    auto raster = Engine::create(options).value();
+    auto& display = raster->rendering();
+    auto& sheets = raster->layers();
+    CHECK(sheets.hide(Layer::rasterCharts));
+    CHECK(display.attach(sdl::offscreenTarget(320, 200)));
+    CHECK(raster->start());
+    ready.clear();
+    auto loaded = raster->events().subscribe<ChartReady>([&](auto& e) { ready = e.chartId; });
+    auto error = raster->events().subscribe<ChartFailed>([](auto& e) { std::cerr << e.reason << '\n'; });
+    for (int i = 0; i < 500 && ready.empty(); ++i) {
+        CHECK(display.update());
+        raster->processEvents();
+        if (display.needsFrame()) CHECK(display.renderFrame());
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(!ready.empty());
+    CHECK(display.capture());
+    auto hidden = sheets.chartStack();
+    CHECK(!hidden.empty() && !hidden.front().active);
+    CHECK(sheets.show(Layer::rasterCharts));
+    CHECK(display.update() && display.capture());
+    auto visible = sheets.chartStack();
+    CHECK(!visible.empty() && visible.front().active);
+    CHECK(sheets.status(Layer::rasterCharts).effective);
+}

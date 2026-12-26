@@ -1,0 +1,65 @@
+#pragma once
+#include "bus.hpp"
+#include "core/coordinates.hpp"
+#include <atomic>
+#include <deque>
+#include <set>
+namespace bbn::chart::detail {
+using Clock = std::chrono::steady_clock;
+struct Scene;
+struct Surface {
+    virtual ~Surface() = default;
+    virtual SurfaceSize size() const = 0;
+    virtual void resize() = 0;
+    virtual void update(Scene&) = 0;
+    virtual bool present(Scene&, Image*) = 0;
+    virtual void save(const std::filesystem::path&, Image) = 0;
+    virtual std::string name() const = 0;
+};
+struct Target {
+    virtual ~Target() = default;
+    virtual std::unique_ptr<Surface> open(Scene&) = 0;
+};
+struct Transition {
+    Point from, to;
+    Clock::time_point start;
+    std::chrono::milliseconds duration;
+};
+struct Scene {
+    Actions actions{*this};
+    Rendering rendering{*this};
+    Layers layers{*this};
+    std::shared_ptr<Events::Bus> bus;
+    Options& options;
+    EngineOptions settings;
+    ::chart::Navigation camera;
+    SurfaceSize size;
+    Viewport rect;
+    bool suspended{}, customRect{}, running{}, closed{}, dirty{}, animating{}, reload{}, providersChanged{},
+        stackChanged{};
+    std::atomic_bool pending{};
+    std::uint64_t revision{};
+    std::deque<View> past, future;
+    View home;
+    FrameStatistics stats;
+    std::optional<Transition> transition;
+    std::optional<Clock::time_point> settle;
+    std::vector<ChartEntry> stack;
+    std::set<std::string, std::less<>> hidden, editions;
+    std::string reference;
+    bool single{}, loading{}, failed{}, limited{};
+    std::array<bool, static_cast<size_t>(Layer::count)> requested{}, available{};
+    std::unique_ptr<Surface> surface;
+    Scene(Events&, Options&);
+    Point middle() const { return {rect.x + rect.width / 2, rect.y + rect.height / 2}; }
+    Point local(Point p) const { return {p.x - rect.x, p.y - rect.y}; }
+    void changed(View before, bool remember = true);
+    void invalidate();
+    void wake();
+    void sync();
+    void tick();
+    void close();
+    void configure(const EngineOptions&, bool initial);
+    void push(std::deque<View>&, View);
+};
+} // namespace bbn::chart::detail

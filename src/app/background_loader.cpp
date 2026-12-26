@@ -56,8 +56,8 @@ std::uint32_t registerWakeEvent() {
 } // namespace background_detail
 
 BackgroundLoader::BackgroundLoader(WorkerPool& preparation, ChartSources sources, bool followViewport,
-                                   bool pinStartupCells, unsigned cacheMiB, bool warmCachedMeshes)
-    : wakeEvent_(registerWakeEvent()),
+                                   bool pinStartupCells, unsigned cacheMiB, bool warmCachedMeshes, std::function<void()> notify)
+    : notify_(std::move(notify)), wakeEvent_(notify_ ? 0 : registerWakeEvent()),
       followViewport_(followViewport),
       pinStartupCells_(pinStartupCells),
       warmCachedMeshes_(warmCachedMeshes),
@@ -125,6 +125,7 @@ Activity BackgroundLoader::activity() const {
 }
 
 void BackgroundLoader::wake() {
+    if (notify_) { notify_(); return; }
     SDL_Event event{};
     event.type = wakeEvent_;
     SDL_PushEvent(&event);
@@ -146,7 +147,7 @@ void BackgroundLoader::stageDesired(const NoaaViewport& viewport, NoaaViewSelect
         update.resourceLimitedCells.clear();
         update.resourceLimits.clear();
     })) {
-        wake();
+        mutex_.pending = true;
     }
 }
 

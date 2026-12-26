@@ -14,6 +14,7 @@
 #include <vector>
 
 struct SDL_Window;
+namespace bbn::chart::vulkan {struct Composition;}
 
 namespace chart {
 
@@ -37,6 +38,8 @@ struct VisibilityFinding {
 };
 
 struct VisibilityReport {
+    unsigned visibleLayers{};
+    bool chartText{}, lightFigures{};
     std::size_t scaleTiles{};
     std::size_t layerTiles{};
     std::size_t annotationCandidates{};
@@ -153,6 +156,7 @@ public:
     void setBasemapPalette(ChartPalette palette);
     // Change visible overlays and sounding numerals without replacing charts.
     void setChartDisplay(ChartDisplay display);
+    void setAnnotationLayers(bool chartText, bool lightFigures);
     // Size of chart symbols, soundings and text, relative to the logical pixels
     // that everything else is drawn in. Lines, patterns and light rings keep theirs.
     void setSymbolScale(double scale);
@@ -166,7 +170,8 @@ public:
     // chart with an atlas sets one if none is set. Chart vertices hold palette
     // tokens, so this changes the palette without re-uploading chart geometry.
     // The atlas must have the layout the charts were prepared with.
-    void setAtlas(const SymbolAtlas& atlas);
+    bool setAtlas(const SymbolAtlas& atlas);
+    void resetAtlas();
     // Copy the north-up RGBA image and present it over the native charts.
     void setRaster(const Raster& raster);
     void clearRaster();
@@ -224,6 +229,8 @@ public:
     [[nodiscard]] std::optional<Raster> takeSnapshot();
     bool draw(View view);
     void resize();
+    void setComposition(const bbn::chart::vulkan::Composition&);
+    void setViewport(std::optional<bbn::chart::Viewport> viewport);
     [[nodiscard]] std::string deviceName() const;
 
 private:

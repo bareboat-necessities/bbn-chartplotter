@@ -2,6 +2,7 @@
 #include "events.hpp"
 #include "operation.hpp"
 #include "options.hpp"
+#include "rendering.hpp"
 
 namespace bbn::chart {
 enum class EngineState { created, running, stopping, stopped };
@@ -19,6 +20,9 @@ public:
     ~Engine();
     Engine(const Engine&) = delete;
     Engine& operator=(const Engine&) = delete;
+    Actions& actions() noexcept;
+    Rendering& rendering() noexcept;
+    Layers& layers() noexcept;
     Events& events() noexcept;
     Options& options() noexcept;
     Result<void> start();

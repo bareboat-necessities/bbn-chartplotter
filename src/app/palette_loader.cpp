@@ -12,8 +12,8 @@
 namespace chart {
 
 PaletteLoader::PaletteLoader(std::filesystem::path cacheDirectory, std::filesystem::path catalogue,
-                             std::uint32_t wakeEvent)
-    : cacheDirectory_(std::move(cacheDirectory)), catalogue_(std::move(catalogue)), wakeEvent_(wakeEvent),
+                             std::uint32_t wakeEvent, std::function<void()> notify)
+    : cacheDirectory_(std::move(cacheDirectory)), catalogue_(std::move(catalogue)), wakeEvent_(wakeEvent), notify_(std::move(notify)),
       worker_([this](std::stop_token stop) { run(stop); }) {}
 
 void PaletteLoader::request(ChartPalette palette) {
@@ -42,9 +42,16 @@ void PaletteLoader::run(std::stop_token stop) {
         // A newer request replaces this result.
         if (requested_) continue;
         update_ = std::move(result);
+        lock.unlock();
+        if (notify_) {
+            notify_();
+            lock.lock();
+            continue;
+        }
         SDL_Event event{};
         event.type = wakeEvent_;
         SDL_PushEvent(&event);
+        lock.lock();
     }
 }
 

@@ -4,6 +4,7 @@
 
 #include "ui/language.hpp"
 #include "ui/chart_piano.hpp"
+#include "facade/selection.hpp"
 #include "downloader/chart_provider.hpp"
 
 #include <algorithm>
@@ -155,20 +156,7 @@ ChartPiano::Input ChartPiano::activate(const Target& target, bool details) {
         auto next = std::make_shared<ChartQuilt>(*quilt_);
         const bool hidden = next->hidden.erase(key->id) != 0;
         const bool select = target.action != Action::visibility && !(target.action == Action::key && hidden);
-        if (select) {
-            next->reference = key->id;
-            next->single = target.action == Action::single;
-            if (key->replaced) {
-                for (const auto& other : keys_) if (other.sharedCell == key->sharedCell) next->editions.erase(other.id);
-                next->editions.insert(key->id);
-            }
-        } else if (!hidden) {
-            next->hidden.insert(key->id);
-            if (key->id == next->reference) {
-                next->reference.clear();
-                next->single = false;
-            }
-        }
+        if (select || !hidden) bbn::chart::detail::selectChart(*next, keys_, *key, target.action == Action::single, !select);
         quilt_ = std::move(next);
         return {true, select ? key->scale : 0};
     }

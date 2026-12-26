@@ -4,6 +4,9 @@
 #include <typeindex>
 #include <utility>
 namespace bbn::chart {
+namespace detail {
+struct Scene;
+}
 class Subscription {
 public:
     Subscription() = default;
@@ -28,6 +31,7 @@ public:
 private:
     friend class Engine;
     friend class Options;
+    friend struct detail::Scene;
     struct Bus;
     Events();
     Subscription connect(std::type_index, std::function<void(const void*)>);

@@ -24,6 +24,7 @@
 #include <thread>
 
 namespace bbn::packs {
+namespace chart = ::chart;
 namespace {
 namespace fs = std::filesystem;
 using Json = nlohmann::json;

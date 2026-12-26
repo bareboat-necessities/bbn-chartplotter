@@ -29,6 +29,7 @@ Renderer::Impl::~Impl() {
             completedSerial_ = serial_;
             releaseCompletedTextures();
         }
+        if (composition_.release) composition_.release(composition_.context, device_);
         if (options_.profile) printProfile(millis(Clock::now() - start));
         vkDestroyQueryPool(device_, timestamps_, nullptr);
         destroyImages();
@@ -173,7 +174,7 @@ void Renderer::Impl::setBasemapPalette(ChartPalette palette) {
     }
 }
 
-void Renderer::Impl::setAtlas(const SymbolAtlas& atlas) {
+bool Renderer::Impl::setAtlas(const SymbolAtlas& atlas) {
     // Chart geometry holds palette tokens, so a palette change replaces only
     // this texture and its token colors. Resident vertex buffers stay as they are.
     std::unique_ptr<Texture> texture;
@@ -188,12 +189,13 @@ void Renderer::Impl::setAtlas(const SymbolAtlas& atlas) {
         }
     } catch (const GpuBudgetExceeded&) {
         std::clog << "Chart symbol atlas exceeds available managed Vulkan memory\n";
-        return;
+        return false;
     }
     retiredTextures_.push_back(std::move(symbolTexture_));
     symbolTexture_ = std::move(texture);
     symbolAtlasLoaded_ = true;
     background_ = atlas.background;
+    return true;
 }
 
 void Renderer::Impl::removeChart(const Chart& chart) {
@@ -256,6 +258,7 @@ void Renderer::setBasemapPalette(ChartPalette palette) { impl_->setBasemapPalett
 
 void Renderer::showOriginalRaster(bool original) { impl_->showOriginalRaster(original); }
 
+void Renderer::setAnnotationLayers(bool text, bool lights) { impl_->setAnnotationLayers(text, lights); }
 void Renderer::setChartDisplay(ChartDisplay display) { impl_->setChartDisplay(display); }
 
 void Renderer::setSymbolScale(double scale) { impl_->setSymbolScale(scale); }
@@ -264,7 +267,8 @@ void Renderer::setTerrainTiles(std::vector<std::shared_ptr<const HeightTile>> ti
     impl_->setTerrainTiles(std::move(tiles), hierarchyPending);
 }
 
-void Renderer::setAtlas(const SymbolAtlas& atlas) { impl_->setAtlas(atlas); }
+bool Renderer::setAtlas(const SymbolAtlas& atlas) { return impl_->setAtlas(atlas); }
+void Renderer::resetAtlas() { impl_->resetAtlas(); }
 
 void Renderer::setRaster(const Raster& raster) { impl_->setRaster(raster); }
 
@@ -357,6 +361,8 @@ void Renderer::requestSnapshot() { impl_->requestSnapshot(); }
 
 std::optional<Raster> Renderer::takeSnapshot() { return impl_->takeSnapshot(); }
 
+void Renderer::setComposition(const bbn::chart::vulkan::Composition& value) {impl_->composition_=value;}
+void Renderer::setViewport(std::optional<bbn::chart::Viewport> viewport) {impl_->viewport_=viewport;}
 bool Renderer::draw(View view) { return impl_->draw(view); }
 
 void Renderer::resize() { impl_->resize(); }

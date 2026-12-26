@@ -6,7 +6,7 @@
 
 namespace chart {
 
-void BackgroundLoader::Session::prepareSafety(std::unique_lock<std::mutex>& lock, CachedMeshSweep& sweep) {
+void BackgroundLoader::Session::prepareSafety(std::unique_lock<UpdateMutex>& lock, CachedMeshSweep& sweep) {
     // Freeze one finite work set. Ordinary view requests continue to
     // coalesce while this set prepares, including during continuous pans.
     const auto view = owner.viewport_->viewport;
@@ -104,9 +104,9 @@ void BackgroundLoader::Session::prepareSafety(std::unique_lock<std::mutex>& lock
                 update.memory = ChartMemoryStatus{residency.cache.bytes(), residency.cache.budget(), 0};
                 update.safety = batch.status();
             });
-            if (notify) owner.wake();
+            if (notify) owner.mutex_.pending = true;
         } else {
-            if (owner.stage([&](LoadUpdate& update) { update.safety = batch.status(); })) owner.wake();
+            if (owner.stage([&](LoadUpdate& update) { update.safety = batch.status(); })) owner.mutex_.pending = true;
         }
     }
     owner.activity_ = Activity::idle;

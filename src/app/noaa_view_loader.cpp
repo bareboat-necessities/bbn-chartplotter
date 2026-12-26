@@ -13,8 +13,8 @@
 namespace chart {
 
 NoaaViewLoader::NoaaViewLoader(std::filesystem::path cache, bool offline, bool refresh,
-                               std::uint32_t wakeEvent)
-    : cache_(std::move(cache)), offline_(offline), refresh_(refresh), wakeEvent_(wakeEvent),
+                               std::uint32_t wakeEvent,std::function<void()> notify)
+    : cache_(std::move(cache)), offline_(offline), refresh_(refresh), notify_(std::move(notify)),wakeEvent_(wakeEvent),
       worker_([this](std::stop_token stop) { run(stop); }) {}
 
 bool NoaaViewLoader::request(Bounds visible, std::uint32_t width, std::uint32_t height, unsigned dpi) {
@@ -91,6 +91,7 @@ void NoaaViewLoader::run(std::stop_token stop) {
         if (!token.stop_requested() && view_ && view_->id == next.id) {
             view_->failed = !result.raster;
             update_ = std::move(result);
+            if (notify_) { lock.unlock(); notify_(); lock.lock(); continue; }
             SDL_Event event{};
             event.type = wakeEvent_;
             SDL_PushEvent(&event);

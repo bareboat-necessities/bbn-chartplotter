@@ -5,6 +5,7 @@
 #pragma once
 
 #include "core/navigation.hpp"
+#include <bbn/chart/engine.hpp>
 #include "render/window_scale.hpp"
 #include "ui_widgets/pointer.hpp"
 
@@ -54,6 +55,7 @@ public:
                 bool reliefEnabled, chart::ReliefStyle reliefStyle)
         : window_(window), home_(home), savedHome_(savedHome), initialRotation_(initialRotation),
           initialTilt_(initialTilt), exactView_(exactView), fixedSnapshot_(fixedSnapshot) {
+        if (auto result=engine_->start(); !result) throw std::runtime_error(result.error().message);
         navigation_.setReliefStyle(reliefStyle);
         navigation_.setReliefEnabled(reliefEnabled);
         if (savedHome_) savedHome_->relief = reliefStyle;
@@ -121,7 +123,7 @@ public:
             if (dragButton_ == SDL_BUTTON_RIGHT) {
                 orientDrag(motion);
             } else {
-                navigation_.pan(motion);
+                navigation_.panByPixels(motion);
             }
             return Action::navigate;
         }
@@ -129,7 +131,7 @@ public:
             const double sign = event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.0 : 1.0;
             const double steps = sign * event.wheel.preciseY;
             if (steps != 0.0) {
-                navigation_.zoom(std::exp2(-steps * 0.25), widgets::wheelPosition(event.wheel));
+                navigation_.zoomAt(widgets::wheelPosition(event.wheel), std::exp2(steps * 0.25));
                 return Action::navigate;
             }
         }
@@ -140,14 +142,14 @@ public:
     }
 
     // The logical pixels changed, not the window.
+    bbn::chart::Engine& engine() {return *engine_;}
     void rescale() { navigation_.setViewport(windowSize(window_)); }
     void track(View view) { navigation_.restore(view, navigation_.viewport()); }
     chart::View view() const { return navigation_.view(); }
     [[nodiscard]] Point viewport() const { return navigation_.viewport(); }
     void useChartScale(std::uint32_t denominator) {
         if (denominator == 0) return;
-        const auto viewport = navigation_.viewport();
-        navigation_.zoom(denominator / displayedScale(navigation_.view()), {viewport.x * .5, viewport.y * .5});
+        (void)navigation_.setScale(denominator);
     }
     void setReliefStyle(chart::ReliefStyle style) {
         if (savedHome_) savedHome_->relief = style;
@@ -174,8 +176,9 @@ private:
         } else {
             navigation_.fit(home_, viewport, exactView_ ? 1.0 : 0.88, initialRotation_, initialTilt_);
             const auto enlargement = homeEnlargement_ ? homeEnlargement_(navigation_.view()) : 1;
-            if (enlargement > 1) navigation_.zoom(1 / enlargement, {viewport.x * .5, viewport.y * .5});
+            if (enlargement > 1) navigation_.zoomAt({viewport.x * .5, viewport.y * .5}, enlargement);
         }
+        navigation_.rememberHome();
     }
 
     void orientDrag(Point motion) {
@@ -235,24 +238,24 @@ private:
             break;
         case SDLK_MINUS:
         case SDLK_KP_MINUS:
-            navigation_.zoom(std::sqrt(2.0), center);
+            navigation_.zoomOut();
             break;
         case SDLK_EQUALS:
         case SDLK_PLUS:
         case SDLK_KP_PLUS:
-            navigation_.zoom(std::numbers::sqrt2 / 2.0, center);
+            navigation_.zoomIn();
             break;
         case SDLK_LEFT:
-            navigation_.pan({step, 0.0});
+            navigation_.panByPixels({step, 0.0});
             break;
         case SDLK_RIGHT:
-            navigation_.pan({-step, 0.0});
+            navigation_.panByPixels({-step, 0.0});
             break;
         case SDLK_UP:
-            navigation_.pan({0.0, step});
+            navigation_.panByPixels({0.0, step});
             break;
         case SDLK_DOWN:
-            navigation_.pan({0.0, -step});
+            navigation_.panByPixels({0.0, -step});
             break;
         case SDLK_q:
             navigation_.orient(-15, 0, center);
@@ -326,7 +329,7 @@ private:
             current->position = position;
             if (touchDown_ && distance(pixels(previous), pixels(position)) <= fingerSlop) return Action::none;
             touchDown_.reset();
-            navigation_.pan(pixels({position.x - previous.x, position.y - previous.y}));
+            navigation_.panByPixels(pixels({position.x - previous.x, position.y - previous.y}));
             return Action::navigate;
         }
 
@@ -358,7 +361,8 @@ private:
     std::optional<chart::View> savedHome_;
     double initialRotation_, initialTilt_;
     std::function<double(const chart::View&)> homeEnlargement_;
-    Navigation navigation_;
+    std::unique_ptr<bbn::chart::Engine> engine_ = bbn::chart::Engine::create().value();
+    bbn::chart::Actions& navigation_ = engine_->actions();
     bool exactView_{};
     bool fixedSnapshot_{};
     Uint8 dragButton_{};
