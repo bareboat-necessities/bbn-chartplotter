@@ -79,13 +79,13 @@ check_depth "$root/upgrade"
 render "$root/upgrade" upgraded --offline
 ! cmp -s "$root/plain.png" "$root/upgraded.png"
 
-# The Tokyo Bay entrance has native Coastal models but no detailed companion.
-cell=openseamap:b5_1397500000_350000000
+# The coast north of Cape Muroto has a Coastal model but no detailed companion.
+cell=openseamap:b5_1340000000_335000000
 view=(--chart-provider openseamap --no-relief --no-basemap-auto-download
-      --view=139.69,35.16,139.84,35.23 --size 1280x800 --prepare-jobs 2)
+      --view=134.10,33.50,134.25,33.57 --size 1280x800 --prepare-jobs 2)
 mkdir "$root/japan"
 cp -a "$root/cold/portrayal" "$root/japan/"
 render "$root/japan" context
-check_depth "$root/japan" '@b3_1387500000_350000000[.]osea'
+check_depth "$root/japan" '@b3_1337500000_325000000[.]osea'
 render "$root/japan" reopened --offline
 cmp "$root/context.png" "$root/reopened.png"

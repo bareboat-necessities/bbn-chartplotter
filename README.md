@@ -6,7 +6,7 @@ Explore electronic navigational charts (ENCs), BSB/KAP raster charts and 3D reli
 
 [Install](#install-and-run) · [Chart gallery](#charts-and-examples) · [Offline use](#prepare-an-area-for-offline-use) · [Controls](#viewer-controls) · [Terrain](#terrain-examples) · [User guide](docs/user-guide.md)
 
-[Prepared chart packs, USB installation and storage](docs/packs.md) · Development preview pending release validation.
+[Prepared chart packs, USB installation and storage](docs/packs.md) · NOAA, Japan, Australia and Europe with 3D relief.
 
 ## Install and run
 
@@ -17,7 +17,7 @@ sudo apt install ./bbn-chartplotter_*_$(dpkg --print-architecture).deb
 chartplotter
 ```
 
-The first launch opens New York Lower Bay. Later launches restore the last saved NOAA view. Drag to pan, pinch or scroll to zoom, and tap a chart object to inspect it. To try the controls without downloading charts, run `chartplotter --overlay-demo`.
+The first launch opens the latest installed [chart pack](docs/packs.md), or New York Lower Bay without packs. Later launches restore the last saved NOAA view. Drag to pan, pinch or scroll to zoom, and tap a chart object to inspect it. To try the controls without downloading charts, run `chartplotter --overlay-demo`.
 
 On a Raspberry Pi, run `vulkaninfo --summary` to check for the [Broadcom V3DV driver](https://docs.mesa3d.org/drivers/v3d.html). [Build from source](docs/development.md#build-on-debian-13-trixie)
 

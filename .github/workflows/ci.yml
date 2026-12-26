@@ -11,7 +11,7 @@ on:
         type: boolean
         default: false
       provider_smoke:
-        description: Check live USACE and ELWIS downloads and offline reopen
+        description: Check live USACE and ELWIS downloads, published packs and offline reopen
         type: boolean
         default: false
 
@@ -184,6 +184,13 @@ jobs:
           matrix.architecture == 'amd64' && github.event_name == 'pull_request' &&
           contains(github.event.pull_request.body, '[osea-online-depth]')
         run: bash tests/osea_online_depth.sh
+
+      - name: Install published packs and read them offline
+        if: >-
+          matrix.architecture == 'amd64' &&
+          ((github.event_name == 'workflow_dispatch' && inputs.provider_smoke) ||
+           (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[published-packs]')))
+        run: bash tests/published_packs.sh
 
       - name: Open packaged worldwide terrain with an empty offline cache
         env:

@@ -25,7 +25,8 @@ void expect(bool condition, const char* message) {
 }
 } // namespace
 
-int bbn::packs::run(const std::vector<std::string>& args, std::ostream& out, const std::atomic_bool* cancel) {
+int bbn::packs::run(const std::vector<std::string>& args, std::ostream& out, const std::atomic_bool* cancel,
+                    const Console&) {
     expect(cancel, "Missing cancellation flag");
     if (args.front() == "--list-packs" || args.front() == "--list-installed-packs") {
         if (args.front() == "--list-packs") ++onlineRequests;

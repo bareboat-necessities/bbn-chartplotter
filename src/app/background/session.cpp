@@ -230,8 +230,9 @@ bool BackgroundLoader::Session::dueForRefresh(const std::string& cell) const {
     if (status.due(sources.cellRefresh, now)) return true;
     if (!sources.providerCatalogue) return false;
     const auto provider = sources.providerCatalogue->find(cell);
-    return provider != sources.providerCatalogue->end() &&
-        provider->second.version() != residency.residentCharts.at(cell).packageVersion &&
+    if (provider == sources.providerCatalogue->end()) return false;
+    const auto& resident = residency.residentCharts.at(cell).packageVersion;
+    return resident != provider->second.version() && resident != provider->second.completeVersion() &&
         (status.failure.empty() || now - status.lastAttempt >= sources.cellRefresh.retryAfter);
 }
 

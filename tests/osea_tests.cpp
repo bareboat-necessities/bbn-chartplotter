@@ -751,6 +751,8 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             // Interleave a cache commit between extraction and publication,
             // then evict the cached depth while its staged copy is still in use.
             fs::remove(depth);
+            require(layered.version() == digest(data) && layered.completeVersion() == "hydro-" + hash,
+                    "A missing depth file changed the version of a complete chart");
             const auto plain = extractOseaTile(path, layered, output, {});
             std::ofstream(depth, std::ios::binary) << raw;
             require(plain.version() == digest(data) && layered.version() == "hydro-" + hash,
@@ -1191,6 +1193,36 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             const auto visible = select();
             setPackRoot({});
             require(visible == std::vector{cell.id()} && select().empty(), "Offline pack lost a cross-edge light");
+
+            // Online, a pack that already holds the advertised depth is shown
+            // without another transfer.
+            auto layered = cell;
+            auto slice = std::make_shared<OseaSlice>(*cell.osea);
+            slice->depthSha256 = std::string(64, 'a');
+            slice->depthBytes = 1;
+            auto online = sources;
+            online.offline = false;
+            online.cacheDirectory = cache / "online";
+            const auto packages = providerPackagePath(online.cacheDirectory, cell).parent_path();
+            slice->depthPath = packages / (slice->depthSha256 + ".depth.pack");
+            layered.osea = slice;
+            online.providerCatalogue = std::make_shared<ProviderCatalogue>(ProviderCatalogue{{cell.id(), layered}});
+            online.remoteCells = {cell.id()};
+            online.resources = std::make_shared<ResourceManager>(ResourceBudgets{.temporaryBytes = 128 * mib});
+            {
+                const auto inventory = (root / "osea-europe-north/cold/chart-inventory.sqlite").u8string();
+                const auto packed = sqlite::open(reinterpret_cast<const char*>(inventory.c_str()), SQLITE_OPEN_READWRITE);
+                sqlite::Statement version(packed.get(), "UPDATE revision SET provider_version=?");
+                version.bind(1, layered.completeVersion());
+                version.run();
+            }
+            require(layered.version() != layered.completeVersion(), "The fixture needs a missing depth file");
+            setPackRoot(root);
+            std::vector<std::string> shown;
+            streamCharts(online, [&](Chart chart) { shown.push_back(chart.sourcePackageVersion); });
+            setPackRoot({});
+            require(shown == std::vector{layered.completeVersion()}, "Installed pack was not shown online");
+            require(!fs::exists(packages), "Installed chart was downloaded again");
         }
 
         // A broader chart that cannot be opened leaves a gap on the screen.

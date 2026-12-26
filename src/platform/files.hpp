@@ -149,6 +149,8 @@ public:
 void syncDirectory(const fs::path& directory);
 void initializeRuntime();
 void lowerThreadPriority();
+// Whether a person can read a question and type the answer.
+bool interactiveConsole();
 std::uint64_t physicalMemory();
 fs::path executablePath();
 // A data file installed beside the executable, else the first existing fallback.

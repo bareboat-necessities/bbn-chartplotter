@@ -43,6 +43,9 @@ struct ProviderCell {
     [[nodiscard]] const std::string& downloadUrl() const;
     [[nodiscard]] std::uint64_t downloadBytes() const;
     [[nodiscard]] std::string version() const;
+    // The version once every advertised layer is in place. Prepared packs
+    // carry it without the separate files that version() looks for.
+    [[nodiscard]] std::string completeVersion() const;
     [[nodiscard]] bool installedOnly() const {
         return packageSource == PackageSource::provider && downloadUrl().empty();
     }

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <limits>
@@ -236,6 +237,7 @@ FilesystemSync::FilesystemSync(const fs::path&) {}
 FilesystemSync::~FilesystemSync() = default;
 void FilesystemSync::sync() {}
 void lowerThreadPriority() { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); }
+bool interactiveConsole() { return ::_isatty(::_fileno(stdin)) && ::_isatty(::_fileno(stdout)); }
 void initializeRuntime() {
     // libcurl uses Schannel, which verifies servers against the Windows
     // certificate store. The package carries no CA bundle.
@@ -314,6 +316,7 @@ void initializeRuntime() {
     if (!table.empty()) ::setenv("GDAL_DATA", table.parent_path().c_str(), 1);
 }
 void lowerThreadPriority() { (void)::nice(10); }
+bool interactiveConsole() { return ::isatty(STDIN_FILENO) && ::isatty(STDOUT_FILENO); }
 std::uint64_t physicalMemory() {
     const auto pages = ::sysconf(_SC_PHYS_PAGES);
     const auto size = ::sysconf(_SC_PAGESIZE);

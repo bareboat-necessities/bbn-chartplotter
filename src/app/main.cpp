@@ -75,6 +75,9 @@ using chart::Navigation;
 using chart::Point;
 
 namespace {
+std::filesystem::path utf8Path(std::string_view name) {
+    return std::u8string_view(reinterpret_cast<const char8_t*>(name.data()),name.size());
+}
 void configurePacks(const std::filesystem::path& root, const std::filesystem::path& cache) {
     bbn::packs::configure(root,bbn::packs::raster,
         [cache](const std::filesystem::path& media, bool offline, std::stop_token stop) {
@@ -124,12 +127,17 @@ int main(int argc, char** argv) {
         bool managePacks=false;
         int kept=1;
         for (int i=1;i<argc;++i) {
-            std::string_view arg(argv[i]);
+            const std::string_view input(argv[i]);
+            const auto arg = input.substr(0,input.find('='));
             if (arg=="--packs-dir") {
-                if (++i>=argc) throw std::invalid_argument("--packs-dir requires a directory");
-                packDirectory=std::filesystem::path(reinterpret_cast<const char8_t*>(argv[i]));
+                if (arg.size()<input.size()) packDirectory=utf8Path(input.substr(arg.size()+1));
+                else {
+                    if (++i>=argc) throw std::invalid_argument("--packs-dir requires a directory");
+                    packDirectory=utf8Path(argv[i]);
+                }
                 continue;
             }
+            if (arg=="--with-3d" || arg=="--with-shapes" || arg=="--with-tides-currents") managePacks=true;
             if (arg.starts_with("--") && arg.find("pack")!=arg.npos &&
                 (arg.starts_with("--pack-") || arg.ends_with("-pack") || arg.ends_with("-packs") ||
                  arg.find("-pack-")!=arg.npos || arg.find("-packs-")!=arg.npos)) managePacks=true;
@@ -139,16 +147,35 @@ int main(int argc, char** argv) {
         argv[argc]=nullptr;
         if (managePacks) {
             auto cache = chart::defaultCacheDirectory();
+            bbn::packs::Console console;
+            const auto useDirectory = [&](std::string_view option, const std::filesystem::path& path) {
+                const auto text = path.u8string();
+                console.viewer += ' ' + std::string(option) + " \"" +
+                    std::string(reinterpret_cast<const char*>(text.data()),text.size()) + '"';
+            };
             std::vector<std::string> commands;
             for (int i=1;i<argc;++i) {
-                if (std::string_view(argv[i])=="--cache-dir") {
+                const std::string_view input(argv[i]);
+                if (input=="--cache-dir") {
                     if (++i>=argc) throw std::invalid_argument("--cache-dir requires a directory");
-                    cache=std::filesystem::path(reinterpret_cast<const char8_t*>(argv[i]));
-                } else commands.emplace_back(argv[i]);
+                    cache=utf8Path(argv[i]);
+                    useDirectory("--cache-dir",cache);
+                } else if (input.starts_with("--cache-dir=")) {
+                    cache=utf8Path(input.substr(input.find('=')+1));
+                    useDirectory("--cache-dir",cache);
+                } else commands.emplace_back(input);
             }
             if (packDirectory.empty()) packDirectory=cache/"packs";
+            else useDirectory("--packs-dir",packDirectory);
+            console.viewer.insert(0,"chartplotter");
+            if (chart::platform::interactiveConsole()) console.agree = [] {
+                std::cout << "Do you agree? Type yes to install: " << std::flush;
+                std::string answer;
+                std::getline(std::cin,answer);
+                return answer=="yes" || answer=="Yes" || answer=="YES" || answer=="y" || answer=="Y";
+            };
             configurePacks(packDirectory,cache);
-            return bbn::packs::run(commands,std::cout);
+            return bbn::packs::run(commands,std::cout,nullptr,console);
         }
         auto options = parse(argc, argv);
         if (packDirectory.empty()) packDirectory=options.sources.cacheDirectory/"packs";

@@ -701,7 +701,49 @@ void install(Registry& registry,Json m,const fs::path& source,bool offline,std::
 fs::path utf8Path(const std::string& name) {
     return fs::path(std::u8string(reinterpret_cast<const char8_t*>(name.data()),name.size()));
 }
-int execute(const std::vector<std::string>& args,std::ostream& out,std::stop_token stop) {
+std::string join(const std::vector<std::string>& names) {
+    std::string text;
+    for (const auto& name:names) text+=(text.empty()?"":", ")+name;
+    return text;
+}
+std::string unknownPack(const std::string& id,const Entries& entries) {
+    std::vector<std::string> similar;
+    for (const auto& [name,m]:entries)
+        if (m.at("type")!="terrain" && name.find(id)!=name.npos) similar.push_back(name);
+    return "Unknown pack "+id+". "+(similar.empty() || similar.size()>8 ? "--list-packs shows the names." :
+                                    "Did you mean "+join(similar)+"?");
+}
+void describeViewing(const std::vector<std::string>& done,const Entries& entries,const Console& console,
+                     std::ostream& out) {
+    if (console.viewer.empty() || done.empty()) return;
+    const auto command="\n  "+console.viewer;
+    std::string view;
+    bool relief=false;
+    for (const auto& id:done) {
+        const auto type=field(entries.at(id),"type");
+        relief|=type=="terrain";
+        if (!view.empty() || (type!="vector" && type!="virtual")) continue;
+        if (const auto home=chart::packHome(directory/id/field(entries.at(id),"revision"))) {
+            std::ostringstream text;
+            text << std::setprecision(8) << " --view=" << home->west << ',' << home->south << ','
+                 << home->east << ',' << home->north;
+            view=text.str();
+        }
+    }
+    out << "\nInstalled " << join(done) << ".\nOpen the charts with" << command << view << '\n';
+    if (relief) out << "For 3D relief, tilt the chart above 60 degrees or start with" << command << view
+                    << " --relief-mode exploration\n";
+    if (std::ranges::find(done,"tides-currents")!=done.end())
+        out << "Press Ctrl+T for tide stations and Ctrl+C for current stations.\n";
+}
+int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_token stop,const Console& console) {
+    // --option=value works as in the viewer.
+    std::vector<std::string> args;
+    for (const auto& arg:input) {
+        const auto split=arg.starts_with("--") ? arg.find('=') : arg.npos;
+        args.push_back(arg.substr(0,split));
+        if (split!=arg.npos) args.push_back(arg.substr(split+1));
+    }
     bool acceptedNoaa=false;
     bool offline=false, json=false, dry=false, terrain=false, all=false, updates=false;
     std::string operation;
@@ -758,10 +800,13 @@ int execute(const std::vector<std::string>& args,std::ostream& out,std::stop_tok
         else if (arg=="--download-packs-osea-europe" || arg=="--download-packs-osea-japan" ||
                  arg=="--download-packs-osea-australia") {
             select("download");groups.insert(arg.substr(arg.rfind('-')+1));
-        } else throw std::invalid_argument("Unknown pack argument "+arg);
+        } else throw std::invalid_argument("Unknown pack argument "+arg+
+            ". Pack commands do not open the viewer, so leave out other options");
     }
-    require((operation=="download" || !terrain) && (!terrain || !ids.empty() ||
-            !groups.empty() || !regions.empty() || !areas.empty() || all),"Invalid --with-3d selection");
+    // The --with options alone complete the packs that are already installed.
+    const bool extras=operation.empty() && (terrain || !ids.empty());
+    if (extras) operation="download";
+    require(operation=="download" || !terrain,"Invalid --with-3d selection");
     require(!operation.empty() && !directory.empty(),"Missing pack operation or directory");
     fs::create_directories(directory);
     chart::CacheLock lock(directory/".pack-lock",stop);
@@ -826,13 +871,29 @@ int execute(const std::vector<std::string>& args,std::ostream& out,std::stop_tok
         if (json) out << Json{{"packs",list},{"available_space",fs::space(directory).available}}.dump();
         return 0;
     }
+    for (const auto& region:regions)
+        require(std::ranges::any_of(entries,[&](const auto& entry) {
+            const auto type=field(entry.second,"type");
+            return (type=="vector" || type=="virtual") && field(entry.second,"region")==region;
+        }),"Unknown region "+region+". --list-pack-regions shows the names.");
+    for (const auto& id:ids) if (!entries.contains(id))
+        throw std::runtime_error(operation=="verify" || operation=="remove" ? "Not installed: "+id :
+                                 unknownPack(id,entries));
     for (auto& [id,m]:entries) {
         if (m.at("type")!="vector" && m.at("type")!="virtual") continue;
         if (groups.contains(field(m,"collection")) || regions.contains(field(m,"region")) ||
             std::ranges::any_of(areas,[&](const Selection& query){return overlaps(query,m);})) ids.insert(id);
     }
-    if (terrain) for (const auto& id:std::set<std::string>(ids))
-        if (entries.at(id).contains("terrain")) ids.insert(field(entries.at(id),"terrain"));
+    const auto addTerrain=[&](const std::string& id) {
+        if (!entries.contains(id) || !entries.at(id).contains("terrain")) return;
+        const auto relief=field(entries.at(id),"terrain");
+        if (entries.contains(relief)) ids.insert(relief);
+        else out << "3D relief for " << id << " is not published yet\n";
+    };
+    if (terrain) for (const auto& id:std::set<std::string>(ids)) addTerrain(id);
+    if (terrain && extras) for (const auto& [id,m]:active) addTerrain(id);
+    require(!extras || !ids.empty(),
+            "No installed pack has 3D relief. Choose one, for example --download-pack osea-japan --with-3d");
     require(all || !ids.empty(),"No matching packs");
     U64 installed=0,downloadBytes=0,temporary=0;
     std::vector<std::string> pending;
@@ -903,20 +964,28 @@ int execute(const std::vector<std::string>& args,std::ostream& out,std::stop_tok
             }
         }
     }
-    if (pending.empty()) return 0;
+    if (pending.empty()) {
+        if (operation=="download" || operation=="local") out << "Everything is installed and current\n";
+        return 0;
+    }
     // Resolve selection first. Check the entire batch before downloading or
     // activating any member, including terrain with overlapping ENC sources.
-    const bool noaa = std::ranges::any_of(pending,[&](const std::string& id) {
+    std::vector<std::string> noaa;
+    std::ranges::copy_if(pending,std::back_inserter(noaa),[&](const std::string& id) {
         return needsNoaaAgreement(entries.at(id));
     });
-    if (noaa && !dry) {
+    if (!noaa.empty() && !dry) {
         out << noaaAgreement <<
             "\nBBN prepares unofficial modified chart data. It does not satisfy official chart carriage requirements. "
             "Use current official charts. Do not extract or use the NOAA contents without accepting the terms above.\n" << std::flush;
-        if (!acceptedNoaa) {
-            out << "Review the NOAA ENC agreement and rerun with --accept-noaa-enc to agree.\n";
+        out << "\nThese packs contain NOAA charts: " << join(noaa) << '\n' << std::flush;
+        if (!acceptedNoaa && !(console.agree && console.agree())) {
+            out << "Nothing was installed. If you agree to the terms above, run the same command again with "
+                   "--accept-noaa-enc\n";
             return agreementRequired;
         }
+    } else if (!noaa.empty()) {
+        out << "Installing asks for the NOAA ENC agreement, or needs --accept-noaa-enc, for " << join(noaa) << '\n';
     }
     auto space=fs::space(directory).available;
     out << "Bytes: download " << downloadBytes << ", install " << installed << ", temporary "
@@ -933,7 +1002,21 @@ int execute(const std::vector<std::string>& args,std::ostream& out,std::stop_tok
                 check(stop);
             }
         }
-        for (auto& id:pending) install(registry,entries.at(id),sources[id],offline,stop,out);
+        std::vector<std::string> done,failed;
+        for (auto& id:pending) {
+            try {
+                install(registry,entries.at(id),sources[id],offline,stop,out);
+                done.push_back(id);
+            } catch (const std::exception& error) {
+                // One unreachable provider must not hold back the other packs.
+                if (pending.size()==1 || stop.stop_requested()) throw;
+                out << "Could not install " << id << ": " << error.what() << '\n' << std::flush;
+                failed.push_back(id+" ("+error.what()+")");
+            }
+        }
+        describeViewing(done,entries,console,out);
+        if (!failed.empty())
+            throw std::runtime_error("Not installed: "+join(failed)+". Run the same command again to retry.");
     }
     return 0;
 }
@@ -945,7 +1028,7 @@ void configure(fs::path root,Acquire handler,EnsurePortrayal ensure) {
     acquireRaster=handler;
     chart::setPackRoot(directory);
 }
-int run(const std::vector<std::string>& args,std::ostream& out,const std::atomic_bool* cancel) {
+int run(const std::vector<std::string>& args,std::ostream& out,const std::atomic_bool* cancel,const Console& console) {
     try {
         std::stop_source source;
         std::jthread watcher;
@@ -953,7 +1036,7 @@ int run(const std::vector<std::string>& args,std::ostream& out,const std::atomic
             while (!stop.stop_requested() && !cancel->load()) std::this_thread::sleep_for(100ms);
             if (cancel->load()) source.request_stop();
         });
-        return execute(args,out,source.get_token());
+        return execute(args,out,source.get_token(),console);
     } catch (const std::exception& error) {
         out << "Pack operation failed: " << error.what() << '\n';
         return 1;

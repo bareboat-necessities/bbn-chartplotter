@@ -4,6 +4,7 @@
 #include "charts/pack_roots.hpp"
 #include "downloader/http_fetch.hpp"
 #include "packs/manager.hpp"
+#include "packs/noaa_agreement.hpp"
 #include "packs/unpack.hpp"
 #include "platform/files.hpp"
 #include "sqlite/sqlite.hpp"
@@ -138,6 +139,7 @@ struct Pack {
 
 // The simulated server.
 const Pack* served{};
+json others = json::array(); // Offered beside the served pack.
 std::function<void(std::string& piece, std::size_t volume, std::uint64_t position)> disturb;
 bool refuseRange{};
 std::uint64_t transferred{};
@@ -175,7 +177,9 @@ namespace chart {
 void fetchHttps(const std::string& url, const fs::path& path, std::uint64_t limit, std::stop_token, long,
                 const char*) {
     expect(url == std::string(origin) + "catalog-v2/catalog.json", "Unexpected catalogue address");
-    const auto text = json{{"version", chart::packVersion}, {"packs", json::array({served->manifest})}}.dump();
+    auto packs = others;
+    packs.push_back(served->manifest);
+    const auto text = json{{"version", chart::packVersion}, {"packs", packs}}.dump();
     expect(text.size() < limit, "Oversize catalogue");
     writeFile(path, text);
 }
@@ -420,6 +424,81 @@ int main() {
             downgraded();
             run({"--remove-pack", std::string(pack), "--offline"});
             expectAbsent(root, good);
+        }
+
+        // Every way of naming the pack downloads it, and the result says so.
+        for (const auto& command : {std::vector<std::string>{"--download-pack=" + std::string(pack)},
+                                    std::vector<std::string>{"--with-tides-currents"}}) {
+            served = &good;
+            root = fresh();
+            std::ostringstream out;
+            expect(bbn::packs::run(command, out, nullptr, {.agree = {}, .viewer = "viewer-command"}) == 0,
+                   "Failed: " + command.front() + ": " + out.str());
+            expect(out.str().find("viewer-command\n") != std::string::npos &&
+                   out.str().find("Ctrl+T") != std::string::npos, "No help with viewing: " + out.str());
+            expectTree(root, good, files);
+            expect(run(command).find("Everything is installed") != std::string::npos, "Silent repeated download");
+        }
+        const auto refused = [&](std::vector<std::string> args, std::string_view reason) {
+            const auto log = run(std::move(args), false);
+            expect(log.find(reason) != std::string::npos, "Expected '" + std::string(reason) + "' in: " + log);
+        };
+        root = fresh();
+        refused({"--download-pack", "tides"}, "Did you mean tides-currents?");
+        refused({"--download-pack", "atlantis", "--with-3d"}, "Unknown pack atlantis. --list-packs");
+        refused({"--download-pack-region", "atlantis"}, "Unknown region atlantis");
+        refused({"--with-3d"}, "No installed pack has 3D relief");
+        refused({"--with-tides-currents", "--view=1,2,3,4"}, "do not open the viewer");
+        expectAbsent(root, good);
+
+        // A provider that cannot be reached does not hold back the other packs.
+        {
+            auto raster = good.manifest;
+            raster.update({{"id", "brazil-raster"}, {"provider", "brazil"}, {"type", "virtual"},
+                {"operation", "brazil-raster"}, {"region", "brazil"}, {"collection", "brazil"},
+                {"indexed_ids", {"brasil:1"}}, {"indexed_sheets", 1}, {"indexed_footprints", 1},
+                {"installed_size", 0}, {"file_count", 0}, {"compressed_size", 0}, {"volumes", json::array()}});
+            others = json::array({raster});
+            root = fresh();
+            bbn::packs::configure(root, [](const std::string&, const fs::path&, std::ostream&, std::stop_token) {
+                throw std::runtime_error("Provider unreachable");
+            });
+            refused({"--download-pack", "brazil-raster", "--with-tides-currents"},
+                    "Not installed: brazil-raster (Provider unreachable)");
+            expectTree(root, good, files);
+            others = json::array();
+        }
+
+        // Nothing is transferred before the NOAA agreement is accepted.
+        {
+            auto noaa = good;
+            noaa.manifest["sources"]["noaa"] = {{"terms_url", bbn::packs::noaaAgreementUrl},
+                                                {"terms_sha256", bbn::packs::noaaAgreementSha256}};
+            served = &noaa;
+            root = fresh();
+            int questions{};
+            const auto answer = [&](std::vector<std::string> args, bool agree, int expected) {
+                std::ostringstream out;
+                const bbn::packs::Console console{.agree = [&] { ++questions; return agree; }, .viewer = {}};
+                expect(bbn::packs::run(args, out, nullptr, console) == expected, "Unexpected answer: " + out.str());
+                return out.str();
+            };
+            const auto declined = answer(download, false, bbn::packs::agreementRequired);
+            expect(declined.find("NOAA charts: " + std::string(pack)) != std::string::npos &&
+                   declined.ends_with("--accept-noaa-enc\n"), "Unclear refusal: " + declined);
+            std::ostringstream unattended;
+            expect(bbn::packs::run(download, unattended) == bbn::packs::agreementRequired, "Agreement was skipped");
+            expect(questions == 1 && !requests, "Downloaded without the agreement");
+            expectAbsent(root, noaa);
+            answer(download, true, 0);
+            expect(questions == 2, "The agreement was not asked for");
+            expectTree(root, noaa, files);
+            root = fresh();
+            auto accepted = download;
+            accepted.emplace_back("--accept-noaa-enc");
+            answer(accepted, false, 0);
+            expect(questions == 2, "Asked again after acceptance");
+            expectTree(root, noaa, files);
         }
 
         std::cout << "Pack installation, damage, interruption, pause and update passed\n";
