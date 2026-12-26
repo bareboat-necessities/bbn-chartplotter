@@ -112,6 +112,8 @@ jobs:
           test -r "$VK_DRIVER_FILES"
           timeout 45s xvfb-run -a -s '-screen 0 1280x800x24 -noreset' \
             build/relief-render-tests 2>&1 | tee "$work_dir/vulkan.log"
+          build/bsb-chart-tests --write-brazil-fixture "$work_dir/brazil"
+          build/chartplotter --cache-dir "$work_dir/facade-cache" --offline --import-brazil-raster "$work_dir/brazil"
           build/relief-datum-tests --write-enc-fixture "$work_dir/US5TESTA.000"
           timeout 45s xvfb-run -a -s '-screen 0 1280x800x24 -noreset' \
             build/facade-window-tests "$work_dir/facade-cache" "$work_dir/US5TESTA.000" 2>&1 | tee -a "$work_dir/vulkan.log"

@@ -123,4 +123,34 @@ int main(int argc, char** argv) {
     auto shot = r.capture();
     CHECK(shot && shot.value().width == 320 && shot.value().height == 200);
     engine->shutdown();
+
+    // Hide the layer before the imported Brazil sheet reaches residency.
+    options.charts.localInputs.clear();
+    options.charts.providers = {Provider::brasil};
+    options.charts.remoteCells = {"brasil:1501"};
+    options.charts.view = GeoBounds{179.25, -0.04, 179.39, 0.04};
+    auto raster = Engine::create(options).value();
+    auto& display = raster->rendering();
+    auto& sheets = raster->layers();
+    CHECK(sheets.hide(Layer::rasterCharts));
+    CHECK(display.attach(sdl::offscreenTarget(320, 200)));
+    CHECK(raster->start());
+    ready.clear();
+    auto loaded = raster->events().subscribe<ChartReady>([&](auto& e) { ready = e.chartId; });
+    auto error = raster->events().subscribe<ChartFailed>([](auto& e) { std::cerr << e.reason << '\n'; });
+    for (int i = 0; i < 500 && ready.empty(); ++i) {
+        CHECK(display.update());
+        raster->processEvents();
+        if (display.needsFrame()) CHECK(display.renderFrame());
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(!ready.empty());
+    CHECK(display.capture());
+    auto hidden = sheets.chartStack();
+    CHECK(!hidden.empty() && !hidden.front().active);
+    CHECK(sheets.show(Layer::rasterCharts));
+    CHECK(display.update() && display.capture());
+    auto visible = sheets.chartStack();
+    CHECK(!visible.empty() && visible.front().active);
+    CHECK(sheets.status(Layer::rasterCharts).effective);
 }

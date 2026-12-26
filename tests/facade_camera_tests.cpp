@@ -49,6 +49,8 @@ int main() {
     CHECK(std::abs(r.screenToGeo({400, 250}).longitude) > 179.99);
     CHECK(a.transitionTo({40, -80}, std::chrono::seconds(1)));
     CHECK(a.execute(ActionId::cancelTransition));
+    std::vector<Layer> notified;
+    auto layerEvents = engine->events().subscribe<LayerChanged>([&](auto& e) { notified.push_back(e.layer); });
     CHECK(l.hide(Layer::nauticalCharts));
     CHECK(l.status(Layer::soundings).reason == VisibilityReason::parentDisabled);
     CHECK(l.hide(Layer::soundings));
@@ -60,6 +62,7 @@ int main() {
     CHECK(!r.needsFrame());
     engine->processEvents();
     CHECK(changes == 1);
+    CHECK((notified == std::vector{Layer::nauticalCharts, Layer::soundings}));
 #ifndef BBN_CHART_CAMERA_ONLY
     GeoPosition path[]{{0, 179}, {0, -179}, {0, -178}};
     auto measurement = measure(path).value();

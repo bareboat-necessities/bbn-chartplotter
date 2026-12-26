@@ -19,16 +19,18 @@ struct Events::Bus {
                      LayerChanged, OverzoomChanged, CoverageChanged, DepthAvailabilityChanged, PortrayalChanged>;
     std::mutex mutex;
     std::condition_variable idle;
-    // A job keeps its slot until dispatch. Only one start and one coalesced
-    // configuration event can accompany the outstanding terminal events.
+    // Terminal notifications have reserved slots even if chart activity is high.
+    // Keep a separate bounded set of per-chart notifications between host ticks.
     static constexpr unsigned capacity = 128;
+    static constexpr unsigned chartCapacity = 256;
+    static constexpr size_t storage = capacity + std::variant_size_v<Event> + chartCapacity + unsigned(Layer::count);
     using Slots = std::vector<std::weak_ptr<Slot>>;
     std::shared_ptr<const Slots> slots = std::make_shared<Slots>();
     std::vector<Event> queue, dispatch;
     Bus() {
         static_assert(std::is_nothrow_move_constructible_v<Event>);
-        queue.reserve(capacity + std::variant_size_v<Event>);
-        dispatch.reserve(capacity + std::variant_size_v<Event>);
+        queue.reserve(storage);
+        dispatch.reserve(storage);
     }
     Wake wake;
     unsigned waking{};
@@ -51,14 +53,30 @@ struct Events::Bus {
                         return;
                     }
             }
-            // Keep the latest state in each category between host ticks.
             if (!std::holds_alternative<OperationCompleted>(event) &&
                 !std::holds_alternative<OperationCancelled>(event) && !std::holds_alternative<OperationFailed>(event)) {
-                for (auto& current : queue)
-                    if (current.index() == event.index()) {
-                        current = std::move(event);
-                        return;
-                    }
+                const auto chartId = [](const Event& e) -> const std::string* {
+                    if (auto ready = std::get_if<ChartReady>(&e)) return &ready->chartId;
+                    if (auto failed = std::get_if<ChartFailed>(&e)) return &failed->chartId;
+                    return nullptr;
+                };
+                unsigned charts{};
+                const auto* id = chartId(event);
+                for (auto& current : queue) {
+                    if (id && chartId(current)) ++charts;
+                    if (current.index() != event.index()) continue;
+                    if (id && *chartId(current) != *id) continue;
+                    if (auto layer = std::get_if<LayerChanged>(&event);
+                        layer && std::get<LayerChanged>(current).layer != layer->layer) continue;
+                    current = std::move(event);
+                    return;
+                }
+                if (id && charts >= chartCapacity) {
+                    // Tell hosts to refresh from chartStack on overflow.
+                    for (auto& current : queue)
+                        if (std::holds_alternative<RenderingLimited>(current)) return;
+                    event = RenderingLimited{"Chart notification limit reached, refresh chart stack"};
+                }
             }
             queue.push_back(std::move(event));
             if (queue.size() == 1 && wake) {

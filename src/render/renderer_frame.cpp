@@ -4,6 +4,7 @@
 
 #include "core/daylight.hpp"
 #include "render/renderer_impl.hpp"
+#include "facade/include/bbn/chart/layers.hpp"
 #include "render/window_scale.hpp"
 
 namespace chart {
@@ -155,18 +156,23 @@ std::size_t Renderer::Impl::recordChart(const Frame& frame, std::uint32_t image,
             draws += recordBackground(commands, view, basis, width, height, coastline, false);
             chartTiles = native.subspan(coastlineTileCount_);
         }
+        constexpr unsigned rasterLayer = 1u << unsigned(bbn::chart::Layer::rasterCharts);
         if (!chartRasterDraws_.empty()) {
+            const auto before = draws;
             vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, rasterPipeline_);
             for (const auto& draw : chartRasterDraws_) {
                 draws += recordRaster(commands, *draw.texture, draw.bounds(), view, basis, width, height,
                                       draw.tile && draw.tile->filtered);
             }
+            if (draws > before) visibilityReport_.visibleLayers |= rasterLayer;
         }
         const auto nativeFills = shaded ? reliefAreaCount_ - (native.size() - chartTiles.size()) : chartTiles.size();
         draws += recordNative(commands, view, basis, width, height, chartTiles.first(nativeFills));
         if (activeRaster_ && !display_.inspecting() && !showsWorldOverview(view, width, height)) {
             vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, rasterPipeline_);
-            draws += recordRaster(commands, *activeRaster_, activeRaster_->bounds, view, basis, width, height);
+            const auto count = recordRaster(commands, *activeRaster_, activeRaster_->bounds, view, basis, width, height);
+            if (count) visibilityReport_.visibleLayers |= rasterLayer;
+            draws += count;
         }
         if (shaded) {
             draws += recordTerrain(commands, view, basis, width, height);

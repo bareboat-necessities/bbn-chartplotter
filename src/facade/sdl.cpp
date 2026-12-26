@@ -30,7 +30,7 @@ Provider sourceOf(const std::string& id) {
 }
 struct Session : native::app::ChartRuntime {
     native::ChartPalette requestedPalette = options.sources.portrayal.palette;
-    bool overzoom{};
+    bool overzoom{}, rasterEligible{true};
     std::uint64_t revision{};
     native::SafetyConfiguration safety{options.sources.portrayalRevision, options.sources.portrayal};
     std::shared_ptr<native::ChartQuilt> quilt = std::make_shared<native::ChartQuilt>();
@@ -70,7 +70,15 @@ struct Session : native::app::ChartRuntime {
             s.stackChanged = true;
         }
         if (stale) {
-            if (activation.update(providers, *quilt))
+            // Apply display policy to every new activation plan. Filtering only
+            // at toggle time misses sheets that have not arrived yet.
+            std::optional<native::ChartQuilt> filtered;
+            if (!rasterEligible) {
+                filtered = *quilt;
+                for (const auto& chart : charts)
+                    if (chart->rasterPage) filtered->hidden.insert(chart->id());
+            }
+            if (activation.update(providers, filtered ? *filtered : *quilt))
                 s.bus->publish(ActiveChartsChanged{});
             native::presentPlan(*loader, activation, renderer, charts, terrain ? &*terrain : nullptr);
             stale = false;
@@ -156,13 +164,10 @@ struct Session : native::app::ChartRuntime {
         if (std::exchange(s.stackChanged, false)) {
             quilt =
                 std::make_shared<native::ChartQuilt>(native::ChartQuilt{s.hidden, s.reference, s.single, s.editions});
-            if (!s.requested[unsigned(Layer::rasterCharts)] || !native::showsRasterCharts(view, display)) {
-                for (auto& c : charts)
-                    if (c->rasterPage)
-                        quilt->hidden.insert(c->id());
-            }
             stale = true;
         }
+        const bool showRaster = s.requested[unsigned(Layer::rasterCharts)] && native::showsRasterCharts(view, display);
+        if (std::exchange(rasterEligible, showRaster) != showRaster) stale = true;
         std::optional<native::ChartProviderSelection> changed;
         if (std::exchange(s.providersChanged, false)) {
             providers.mask = 0;
@@ -315,11 +320,11 @@ struct WindowSurface final : detail::Surface {
         a[unsigned(Layer::graticule)] = true;
         a[unsigned(Layer::nightShadow)] = native::usesWorldOverview(s.camera.view(), s.camera.viewport());
         a[unsigned(Layer::basemap)] = report.visibleBasemapPages != 0;
-        a[unsigned(Layer::rasterCharts)] = report.retainedRasterDraws != 0;
+        a[unsigned(Layer::rasterCharts)] = (report.visibleLayers & (1u << unsigned(Layer::rasterCharts))) != 0;
         a[unsigned(Layer::chartText)] = report.chartText;
         a[unsigned(Layer::lights)] = report.lightFigures;
         a[unsigned(Layer::nauticalCharts)] =
-            (report.visibleLayers & native::nauticalChartLayers) || report.retainedRasterDraws;
+            (report.visibleLayers & native::nauticalChartLayers) || a[unsigned(Layer::rasterCharts)];
         a[unsigned(Layer::underwaterRelief)] = a[unsigned(Layer::terrain)] && s.camera.view().relief.showWater;
         auto depth = [](auto layers) {
             return layers[unsigned(Layer::depthAreas)] || layers[unsigned(Layer::depthContours)] ||
