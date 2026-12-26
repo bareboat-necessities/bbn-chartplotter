@@ -111,7 +111,7 @@ struct LayerMenuOptions {
     bool localInputs{};
     bool importedCm93{};
     bool reliefEnabled{true};
-    bool offline{};
+    bool offline{}; // Of the pack manager.
     bool customCache{}; // Commands on the screen need --cache-dir.
 };
 

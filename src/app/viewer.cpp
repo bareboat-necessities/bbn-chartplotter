@@ -8,6 +8,7 @@
 #include "app/palette_loader.hpp"
 #include "app/viewer_status.hpp"
 #include "charts/basemap_runtime.hpp"
+#include "charts/pack_roots.hpp"
 #include "legacy_cm93v2/cm93.hpp"
 #include "render/screen_layout.hpp"
 #include "scheduler/worker_pool.hpp"
@@ -100,6 +101,7 @@ struct ViewerState {
     bool moved = false;
     bool initialReady = false;
     bool followViewport = startup.followViewport;
+    const std::size_t startupPacks = chart::packGeneration();
     bool reportedRasterError = false;
     bool originalRaster = false;
     std::chrono::steady_clock::time_point nextReliefMemoryReport = std::chrono::steady_clock::time_point::min();
@@ -718,6 +720,10 @@ struct ViewerState {
                 updateActiveCharts(/*centerOnly=*/true);
             }
         }
+        // An offline session without charts starts to follow the view when its
+        // first pack is installed.
+        if (!followViewport && !startup.batchMode && !options.basemapOnly &&
+            chart::packGeneration() != startupPacks && !chart::chartPackRoots().empty()) followViewport = true;
         if (followViewport && (initialReady || moved) && loader.requestViewport(chartViewport(view, logical))) {
             if (auto update = loader.take()) applyLoadUpdate(*update);
         }
@@ -1269,7 +1275,7 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
                  .importedCm93 = status.initialProviders.charts.contains(ChartProvider::cm93) ||
                                  hasCm93Charts(options.sources.cacheDirectory),
                  .reliefEnabled = options.reliefEnabled,
-                 .offline = options.sources.offline,
+                 .offline = options.packsOffline(),
                  .customCache = !cacheDirectoryOption(options.sources.cacheDirectory).empty()}, touchModeOn(window.get(), scale, options.touchMode));
     ui.setButtonScale(fitted.buttons);
     renderer.setSymbolScale(fitted.symbols);

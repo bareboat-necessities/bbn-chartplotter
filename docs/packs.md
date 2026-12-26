@@ -59,6 +59,20 @@ The radius is in nautical miles. The CLI intersects the catalogue polygons with 
 
 The Brazil pack installer streams the snapshot with a 16 MiB XZ decoder budget. It keeps the downloaded snapshot during an interrupted import and removes its private copy after reopening all indexed charts. Ordinary Brazil provider downloads stay in the writable cache. At activation BBN records a local SHA-256 digest of the raster generation manifests and chart members. Offline verification reads those files again and detects missing or altered panels. This local check detects changes since installation. It cannot establish the accuracy or currency of the provider’s charts.
 
+## Use packs only
+
+Start the viewer with `--packs-only` if you want downloads only when you install a pack, for example on a metered connection.
+
+```sh
+chartplotter --packs-only
+```
+
+The viewer then works as with `--offline`. It fetches no charts, NOAA tiles, terrain, basemaps, tides or currents while you move around. Two things still use the network
+- The pack panel lists, installs and updates packs. The Brazil and Peru packs hold no charts of their own, so the installer fetches all their charts from the providers at once. Nothing is left to download later.
+- The IHO S-101 portrayal catalogue is downloaded if it is missing.
+
+Data already in the cache stays visible. Install `world-shapes`, `world-3d` and `tides-currents` for the parts that the viewer otherwise downloads by itself. Pack commands accept the option too and repeat it in the command that they print at the end. It cannot be combined with `--offline` or `--refresh`.
+
 ## USB and offline use
 
 Keep the trusted release manifest and all numbered volumes together. A standalone volume alone is insufficient. Place the [official IHO catalogue](https://registry.iho.int/cmm/downLoad.do?idx=1138) beside the manifest as `Signed101_PC_2.1.0.zip` when the destination has no cached symbols and you have rights to use it. The expected SHA-256 is `33cd0ac8bb883eb4484ab8c7e538f6701247e28ce02abd45326d50412bbbce6c`. Online installation can acquire it directly. This is a shared symbol dependency. Creating the initial palette atlases is separate from feature ingestion and chart mesh preparation.

@@ -221,6 +221,7 @@ Options parse(int argc, char** argv) {
     bool nativeOptions = false;
     bool explicitProviders = false;
     bool explicitCatalogueAge = false;
+    bool explicitOffline = false;
     bool explicitReliefProviders = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view input = argv[i];
@@ -463,7 +464,9 @@ Options parse(int argc, char** argv) {
         } else if (argument == "--hydro-region") {
             options.hydroRegion = chart::parseNoaaArea(next(), argument);
         } else if (argument == "--offline") {
-            options.sources.offline = true;
+            explicitOffline = options.sources.offline = true;
+        } else if (argument == "--packs-only") {
+            options.packsOnly = options.sources.offline = options.sources.downloadPortrayal = true;
         } else if (argument == "--prepare-only") {
             options.prepareOnly = true;
         } else if (argument == "--prepare-cached") {
@@ -598,6 +601,9 @@ Options parse(int argc, char** argv) {
     }
 
     if (options.help) return options;
+    if (options.packsOnly && (explicitOffline || options.sources.refresh)) {
+        throw std::invalid_argument("Choose one of --packs-only, --offline and --refresh");
+    }
     if (options.hydroTides || options.hydroCurrents) {
         if (options.hydroCurrents && options.hydroProvider != "noaa") throw std::invalid_argument("Currents require NOAA");
         if (!options.hydroRegion) throw std::invalid_argument("Specify --hydro-region W,S,E,N");

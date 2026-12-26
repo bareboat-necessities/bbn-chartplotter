@@ -53,6 +53,10 @@ Chart selection and access
                                   Default is $XDG_CACHE_HOME/chartplotter or
                                   ~/.cache/chartplotter.
   --offline                       Use local inputs and cached data only.
+  --packs-only                    Like --offline, but packs can be installed and
+                                  updated online, and a missing IHO portrayal
+                                  catalogue is downloaded. No charts, tiles, terrain
+                                  or tides are fetched in the background.
   --refresh                       Check encountered sources for newer editions.
   --cell-max-age HOURS            Check for newer charts after 0-8760 hours.
   --catalogue-max-age HOURS       Check for newer catalogues after 0-8760 hours.

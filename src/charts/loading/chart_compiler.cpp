@@ -304,7 +304,7 @@ std::shared_ptr<const SymbolAtlas> chargedBasicAtlas(const std::shared_ptr<Resou
 void ChartCompiler::prepareVectorPortrayal(const ChartSources& sources, std::stop_token stop, ChartLoader::Purpose purpose) {
     auto portrayal = std::make_shared<VectorPortrayal>();
     try {
-        portrayal->catalogue.emplace(sources.cacheDirectory, sources.catalogue, sources.offline,
+        portrayal->catalogue.emplace(sources.cacheDirectory, sources.catalogue, sources.portrayalOffline(),
                                      sources.portrayal.palette, stop, purpose == ChartLoader::Purpose::display);
     } catch (const std::exception& error) {
         if (stop.stop_requested() || !sources.catalogue.empty()) throw;

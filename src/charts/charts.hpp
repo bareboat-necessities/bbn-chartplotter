@@ -61,6 +61,7 @@ struct ChartSources {
     std::vector<const ChartInventoryCell*> localCells; // Immutable viewport-selected sources.
     bool refresh{};
     bool offline{};
+    bool downloadPortrayal{}; // Fetch a missing IHO catalogue even while the charts are offline.
     bool refreshCachedCells{true};
     bool profilePreparation{};
     unsigned featureWriters{};
@@ -84,6 +85,8 @@ struct ChartSources {
     bool allowBasicPortrayal{true};
     std::shared_ptr<ResourceManager> resources;
     std::function<void(std::string_view cell, std::string_view reason)> resourceLimited;
+
+    [[nodiscard]] bool portrayalOffline() const { return offline && !downloadPortrayal; }
 
     [[nodiscard]] ChartProviderSelection selectedProviders() const {
         ChartProviderSelection selection{0};

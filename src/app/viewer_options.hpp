@@ -30,6 +30,8 @@ struct RadiusSelection {
 
 struct Options {
     chart::ChartSources sources;
+    // The pack manager and the IHO catalogue may use the network. All else is offline.
+    bool packsOnly{};
     chart::RendererOptions rendering;
     chart::ChartDisplay display;
     std::optional<Portrayal> portrayal;
@@ -101,6 +103,8 @@ struct Options {
     // time of day needs an explicit choice.
     std::optional<bool> showNightShadow;
     bool isolatedLayer{}; // --layer names anything but all.
+
+    [[nodiscard]] bool packsOffline() const { return sources.offline && !packsOnly; }
 
     [[nodiscard]] bool autoInstallBasemap() const {
         return basemapEnabled && basemapAutoDownload && !sources.offline && !frames && snapshot.empty() &&
