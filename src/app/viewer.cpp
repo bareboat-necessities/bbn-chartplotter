@@ -119,8 +119,11 @@ struct ViewerState {
     int presented = 0;
     Activity chartActivity{Activity::idle};
     std::optional<chart::NoaaSession> lastSaved = startup.saved;
-    std::optional<ManOverboardMark> loggedMark{}, savedMark{};
+    std::optional<ManOverboardMark> seenMark{}; // Of the last look, for changes.
+    ManOverboardMark lastMark{}; // The one to save, or to remove once it has ended.
+    bool markPending = false;    // The disk may not agree yet.
     std::chrono::steady_clock::time_point nextMarkSave{};
+    static constexpr std::chrono::seconds markRetry{2};
     bool reportedSaveError = false;
     bool discoveredInventory = false;
     // Chart vertices hold palette tokens, so a palette change only swaps the
@@ -327,28 +330,32 @@ struct ViewerState {
     void keepManOverboard(bool closing = false) {
         if (startup.batchMode) return;
         const auto& mark = ui.manOverboard().mark();
-        const bool changed = mark != loggedMark;
+        const bool changed = mark != seenMark;
         if (changed) {
-            if (!loggedMark) closeSafetyInput();
-            loggedMark = mark;
+            if (!seenMark) closeSafetyInput();
+            if (mark) lastMark = *mark;
+            seenMark = mark;
+            markPending = true;
             std::clog << "Man overboard | " << (mark ? describe(*mark) : "ended") << std::endl;
         }
         const auto now = std::chrono::steady_clock::now();
-        if (mark == savedMark || (!changed && !closing && now < nextMarkSave)) return;
+        if (!markPending || (!changed && !closing && now < nextMarkSave)) return;
         const auto& directory = options.sources.cacheDirectory;
         try {
-            if (mark) writeManOverboard(directory, *mark);
-            else removeManOverboard(directory, *savedMark);
-            savedMark = mark;
+            if (mark) writeManOverboard(directory, lastMark);
+            else removeManOverboard(directory, lastMark);
+            markPending = false;
         } catch (const std::exception& failure) {
             if (changed) std::cerr << "Could not save the man overboard mark: " << failure.what() << '\n';
-            nextMarkSave = now + std::chrono::seconds{2};
+            nextMarkSave = now + markRetry;
         }
     }
 
     void restoreManOverboard() {
-        savedMark = loggedMark = readManOverboard(options.sources.cacheDirectory);
-        if (savedMark) ui.restoreManOverboard(*savedMark);
+        seenMark = readManOverboard(options.sources.cacheDirectory);
+        if (!seenMark) return;
+        lastMark = *seenMark;
+        ui.restoreManOverboard(lastMark);
     }
 
     void handle(SDL_Event event) {
@@ -465,8 +472,9 @@ struct ViewerState {
         const bool rasterUploadBlocked = visible && renderer.visibilityReport().resourceLimitedRasterPages != 0;
         if (!dirty || !visible) {
             const chart::terrain_trace::Scope trace("canvas_event_wait");
-            // The clock of a man overboard mark runs without any event.
-            const auto clock = visible ? ui.manOverboard().wait() : std::nullopt;
+            // The clock of a man overboard mark runs without any event, and so does another try to save it.
+            auto clock = visible ? ui.manOverboard().wait() : std::nullopt;
+            if (markPending) clock = std::min<std::chrono::milliseconds>(clock.value_or(markRetry), markRetry);
             const auto wait = [&](int longest) {
                 return SDL_WaitEventTimeout(&event, clock ? std::min(longest, int(clock->count())) : longest);
             };

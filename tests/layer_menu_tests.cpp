@@ -841,11 +841,14 @@ void testViewerUiManOverboard() {
     expect(mob.mark() && mob.mark()->position == boat && !layers.follow, "One tap did not mark the boat");
     sail(geodesicDirect(boat, 40, 900));
     present();
-    const ChartCoordinates camera(interaction.view(), frame.logical, frame.logical);
-    for (const auto point : {boat, geodesicDirect(boat, 40, 900)}) {
-        const auto at = camera.screenAtGeo(point);
-        expect(at.x > 0 && at.x < frame.logical.x && at.y > 130 && at.y < mob.panel().south, "The boat or the mark is not in view");
-    }
+    const auto inView = [&](GeoPoint other) {
+        const ChartCoordinates camera(interaction.view(), frame.logical, frame.logical);
+        for (const auto point : {boat, other}) {
+            const auto at = camera.screenAtGeo(point);
+            expect(at.x > 0 && at.x < frame.logical.x && at.y > 130 && at.y < mob.panel().south, "The boat or the mark is not in view");
+        }
+    };
+    inView(geodesicDirect(boat, 40, 900));
     // The chart stays where the user moves it, until Show brings both back.
     const auto framed = interaction.view();
     interaction.handle(key(SDLK_LEFT));
@@ -861,7 +864,7 @@ void testViewerUiManOverboard() {
     present();
     expect(mob.placing() && interaction.view() == still, "The chart slipped away while placing the mark");
     tap(mob.control(Mob::back).center());
-    expect(interaction.view().metersPerPixel > still.metersPerPixel, "The chart lost the boat after Move mark");
+    inView(geodesicDirect(boat, 40, 9000));
     // Esc asks to end. It must not close the viewer.
     expect(press(SDLK_ESCAPE) == ViewerUi::Action::redraw && mob.control(Mob::remove).valid(), "Esc closed the viewer");
     expect(press(SDLK_ESCAPE) == ViewerUi::Action::redraw && !mob.control(Mob::remove).valid(), "Esc did not go back");

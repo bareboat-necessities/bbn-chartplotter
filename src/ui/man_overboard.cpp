@@ -538,7 +538,9 @@ void writeManOverboard(const std::filesystem::path& cacheDirectory, const ManOve
 
 void removeManOverboard(const std::filesystem::path& cacheDirectory, const ManOverboardMark& ended) {
     if (const auto stored = readManOverboard(cacheDirectory); stored && stored->pressed != ended.pressed) return;
-    if (std::filesystem::remove(cacheDirectory / fileName)) platform::syncDirectory(cacheDirectory);
+    std::filesystem::remove(cacheDirectory / fileName);
+    // Even if the file was gone already, because an earlier try may have failed after that.
+    platform::syncDirectory(cacheDirectory);
 }
 
 std::string describe(const ManOverboardMark& mark) {
