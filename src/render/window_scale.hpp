@@ -23,8 +23,12 @@ inline constexpr double maximumWindowScale = 4;
 inline constexpr double maximumMagnifiedScale = 4 * maximumWindowScale;
 inline constexpr const char* windowScaleKey = "bbn-window-scale";
 
+[[nodiscard]] inline long windowScaleThousandths(double scale) {
+    return std::lround(std::clamp(scale, 0.5, maximumMagnifiedScale) * 1000);
+}
+
 inline void setWindowScale(SDL_Window* window, double scale) {
-    const auto thousandths = std::lround(std::clamp(scale, 0.5, maximumMagnifiedScale) * 1000);
+    const auto thousandths = windowScaleThousandths(scale);
     SDL_SetWindowData(window, windowScaleKey, reinterpret_cast<void*>(static_cast<std::intptr_t>(thousandths)));
 }
 
@@ -33,13 +37,16 @@ inline void setWindowScale(SDL_Window* window, double scale) {
     return stored ? static_cast<double>(stored) / 1000 : 1;
 }
 
+[[nodiscard]] inline Point logicalWindowSize(int width, int height, double scale) {
+    const auto logical = [&](int size) { return size > 0 ? std::max(1., std::round(size / scale)) : 0.; };
+    return {logical(width), logical(height)};
+}
+
 [[nodiscard]] inline Point windowSize(SDL_Window* window) {
     int width{};
     int height{};
     SDL_GetWindowSize(window, &width, &height);
-    const auto scale = windowScale(window);
-    const auto logical = [&](int size) { return size > 0 ? std::max(1., std::round(size / scale)) : 0.; };
-    return {logical(width), logical(height)};
+    return logicalWindowSize(width, height, windowScale(window));
 }
 
 // Position of the mouse in logical pixels of the window it is over.

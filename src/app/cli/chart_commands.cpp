@@ -29,6 +29,7 @@
 #include "relief/world_relief.hpp"
 #include "render/renderer.hpp"
 #include "render/screen_layout.hpp"
+#include "render/window_scale.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "terrain/terrain_canvas.hpp"
@@ -81,10 +82,12 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
     sources.meshRequest.verifyFrames = !steep;
     const auto& requestedView = options.view ? options.view : options.sources.area;
     // Same logical pixels as the viewer in a window of this size. See show().
-    const auto magnification = fitMagnification({options.magnify.value_or(1), options.symbolScale}, options.uiScale.value_or(1),
-                                                {double(options.width), double(options.height)});
-    const Point size{std::max(1., std::round(options.width / magnification.window)),
-                     std::max(1., std::round(options.height / magnification.window))};
+    // The automatic scale of a phone is unknown here, and leaves the area and NOAA's density alone.
+    const auto magnification = fitMagnification(
+        startupMagnification(options, readMagnification(options.sources.cacheDirectory).value_or(Magnification{})),
+        options.uiScale.value_or(1), {double(options.width), double(options.height)});
+    const auto scale = windowScaleThousandths(magnification.window) / 1000.;
+    const auto size = logicalWindowSize(options.width, options.height, scale);
     const auto fittedView = [&](chart::Bounds initial) {
         Navigation camera;
         camera.setReliefStyle(options.reliefStyle);
@@ -92,7 +95,7 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
         camera.fit(initial, size, options.view ? 1.0 : 0.88,
                    options.rotation.value_or(0), options.tilt.value_or(0));
         if (startsOnRasterCharts(options, sources, requestedView, camera.view(), size)) {
-            camera.zoom(1 / std::max(1., magnification.window), {size.x * .5, size.y * .5});
+            camera.zoom(1 / std::max(1., scale), {size.x * .5, size.y * .5});
         }
         return camera.view();
     };
@@ -166,7 +169,7 @@ void prepare(const Options& options, chart::WorkerPool& preparation) {
             }
         } else {
             // Cache the padded image that a window of this size requests.
-            const auto visible = rasterViewport(view, size, options.width, options.height);
+            const auto visible = rasterViewport(view, size, options.width, options.height, scale);
             const auto [extent, width, height] = chart::padNoaaRaster(visible.bounds, visible.width, visible.height);
             if (!chart::loadNoaaRaster(extent, width, height, visible.dpi, options.sources.cacheDirectory, options.sources.offline,
                                       options.sources.refresh)) {

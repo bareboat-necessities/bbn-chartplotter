@@ -8,6 +8,7 @@
 #include "navigation/state.hpp"
 #include "app/viewer_options.hpp"
 #include "charts/cache.hpp"
+#include "ui/magnification.hpp"
 
 #include <iostream>
 
@@ -53,10 +54,15 @@ struct RasterViewport {
     chart::Bounds bounds;
     std::uint32_t width;
     std::uint32_t height;
-    unsigned dpi; // For the sizes of the logical pixels.
+    unsigned dpi;
 };
 
-RasterViewport rasterViewport(chart::View view, Point logical, int drawableWidth, int drawableHeight);
+// The enlargement is what the user asked for. A dense display that scales the
+// window by itself must not change the density of NOAA's image, because the view
+// then still covers the same area.
+RasterViewport rasterViewport(chart::View view, Point logical, int drawableWidth, int drawableHeight,
+                              double enlargement = 1);
+Magnification startupMagnification(const Options& options, const Magnification& saved);
 chart::Bounds initialBounds(const std::optional<chart::NoaaArea>& area);
 bool hasSources(const chart::ChartSources& sources);
 std::string defaultCell(const chart::ChartSources& sources, bool recoverOffline);

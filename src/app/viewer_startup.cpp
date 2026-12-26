@@ -47,7 +47,7 @@ chart::Bounds initialBounds(const std::optional<chart::NoaaArea>& area) {
     return {-halfWorld, -halfWorld, halfWorld, halfWorld};
 }
 
-RasterViewport rasterViewport(chart::View view, Point logical, int drawableWidth, int drawableHeight) {
+RasterViewport rasterViewport(chart::View view, Point logical, int drawableWidth, int drawableHeight, double enlargement) {
     const auto bounds = chart::viewportBounds(view, logical);
     double imageWidth = drawableWidth;
     double imageHeight = drawableHeight;
@@ -61,7 +61,14 @@ RasterViewport rasterViewport(chart::View view, Point logical, int drawableWidth
     });
     return {bounds, static_cast<std::uint32_t>(std::max(1.0, std::floor(imageWidth * scale))),
             static_cast<std::uint32_t>(std::max(1.0, std::floor(imageHeight * scale))),
-            noaaRasterDensity(scale * std::min(drawableWidth / logical.x, drawableHeight / logical.y))};
+            noaaRasterDensity(scale * enlargement)};
+}
+
+Magnification startupMagnification(const Options& options, const Magnification& saved) {
+    auto result = options.magnify ? Magnification{*options.magnify} : saved;
+    if (options.symbolScale) result.symbols = options.symbolScale;
+    if (options.buttonScale) result.buttons = options.buttonScale;
+    return result;
 }
 
 namespace {
@@ -202,9 +209,10 @@ StartupPlan resolveStartup(const Options& options) {
 }
 
 bool startsOnRasterCharts(const Options& options, const ChartSources& sources,
-                          const std::optional<NoaaArea>& requestedView, View fitted, Point logicalSize) {
+                          const std::optional<NoaaArea>& requestedView, View camera, Point logicalSize) {
     // The renderer leaves raster charts out of a view of single layers.
     if (options.display.inspecting()) return false;
+    const auto fitted = presentationView(camera, options.display);
     if (usesRelief(fitted) && fitted.relief.mode != ReliefPresentation::shaded) return false;
     if (options.portrayal == Portrayal::noaa || std::ranges::any_of(sources.remoteCells, chart::rasterIdentity)) return true;
     return requestedView && std::ranges::any_of(

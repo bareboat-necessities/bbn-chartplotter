@@ -290,6 +290,7 @@ Factors run from 1 to 4. `--magnify 2` is 200% in Layers, with buttons at 150%. 
 - Panels need at least 320 logical pixels on the short side of the window. In a small window they stop growing there, while chart symbols continue to the size you chose.
 - Magnification enlarges what is in view, so less of the chart fits. Zoom out to see more. On vector charts, a start with a fixed `--view` keeps the whole area, with the detail of a smaller window. Soundings may then appear only after you zoom in. Larger symbols alone keep the same area in view, but crowded names and soundings give way to each other.
 - Symbols and text printed on raster charts are part of the picture. They grow with the magnification or when you zoom in, not with the symbol size. A start with `--view`, `--area` or a chart ID that shows Brasil or Perú sheets, or uses `--portrayal noaa`, therefore zooms in by `--magnify` and `--ui-scale` and shows the middle of the area. Zoom out to see all of it. Snapshots do the same.
+- In a small window, raster charts stop growing where the panels do. Zoom in to go further.
 - **NOAA online tiles** also grow with the magnification, not with the symbol size. NOAA draws the image again with larger symbols and text, so it stays sharp. Zooming out at a larger size leaves out buoys and soundings sooner, as in a smaller window.
 
 The viewer remembers a change made with the keys, the menu or Layers for the next start. Options take priority for that run, and are not remembered themselves. Snapshots and batch renders use only the options.

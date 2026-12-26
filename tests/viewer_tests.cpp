@@ -353,12 +353,19 @@ void rasterScale() {
     const View view{.center = mercator(-77.156, -12.05), .metersPerPixel = 10};
     const Point size{640, 400};
     expect(rasterViewport(view, {1280, 800}, 1280, 800).dpi == 96, "An unscaled window changed the NOAA image");
-    const auto scaled = rasterViewport(view, size, 1280, 800);
+    const auto scaled = rasterViewport(view, size, 1280, 800, 2);
     expect(scaled.width == 1280 && scaled.height == 800 && scaled.dpi == 192,
            "A scaled window needs the same pixels with larger symbols");
     auto turned = view;
     turned.rotation = 30;
-    expect(rasterViewport(turned, size, 1280, 800).dpi == 192, "Rotation changed the size of the symbols");
+    expect(rasterViewport(turned, size, 1280, 800, 2).dpi == 192, "Rotation changed the size of the symbols");
+    expect(rasterViewport(view, size, 1280, 800).dpi == 96,
+           "A dense display must not make NOAA leave out buoys and soundings");
+
+    Options sizes;
+    expect(startupMagnification(sizes, {2}).factor == 2, "The saved magnification was ignored");
+    sizes.magnify = 1.5;
+    expect(startupMagnification(sizes, {2}).factor == 1.5, "The option did not replace the saved magnification");
 
     Options options;
     ChartSources sources;
@@ -370,6 +377,10 @@ void rasterScale() {
     relief.relief.mode = ReliefPresentation::exploration;
     relief.tilt = 65;
     expect(!startsOnRasterCharts(options, sources, area, relief, size), "3D relief does not show sheets");
+    options.display.layers = nauticalChartLayers;
+    relief.relief.mode = ReliefPresentation::automatic;
+    expect(startsOnRasterCharts(options, sources, area, relief, size), "Sheets show in a tilted view without relief");
+    options.display = {};
     const View boston{.center = mercator(-71, 42.3), .metersPerPixel = 10};
     expect(!startsOnRasterCharts(options, sources, ChartArea{-71.1, 42.2, -70.9, 42.4}, boston, size),
            "A view of Boston has no Peru sheets");

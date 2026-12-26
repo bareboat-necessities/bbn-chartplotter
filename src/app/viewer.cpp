@@ -94,7 +94,7 @@ struct ViewerState {
     navigation::NavigationState* feed{};
     double displayScale{1};
     double symbolScale{1};
-    double defaultScale{1}; // Of the display without --ui-scale.
+    double automaticScale{1}; // Part of the scale that the user did not ask for.
     bool rasterHome{};      // The home area shows raster charts.
     std::optional<Point> stackCenter{};
     bool rasterKeys{true};
@@ -299,6 +299,8 @@ struct ViewerState {
         return true;
     }
 
+    [[nodiscard]] double rasterEnlargement() const { return windowScale(window.get()) / automaticScale; }
+
     // Fit the magnification to the window, which may have a new size.
     void magnify() {
         const auto before = windowScale(window.get());
@@ -311,7 +313,6 @@ struct ViewerState {
             // Positions of a drag are in the old logical pixels.
             interaction.cancelGesture();
             interaction.rescale();
-            if (rasterHome) interaction.setHomeEnlargement(fitted.window / defaultScale, false);
         }
         ui.invalidate(true);
         dirty = true;
@@ -716,6 +717,7 @@ struct ViewerState {
         // A raster reference must not suppress vector charts when the renderer
         // suspends precomposed imagery in 3D or under a feature filter.
         const bool allowRaster = !status.layers.display.inspecting() && (!reliefActive || planarRelief);
+        if (rasterHome) interaction.setHomeEnlargement(allowRaster ? rasterEnlargement() : 1, false);
         if (!startup.batchMode) {
             if (std::exchange(rasterKeys, allowRaster) != allowRaster) {
                 updateActiveCharts();
@@ -754,7 +756,7 @@ struct ViewerState {
             SDL_Vulkan_GetDrawableSize(window.get(), &drawableWidth, &drawableHeight);
             if (drawableWidth > 0 && drawableHeight > 0) {
                 const auto [visibleBounds, imageWidth, imageHeight, dpi] =
-                    rasterViewport(camera.view, camera.logical, drawableWidth, drawableHeight);
+                    rasterViewport(camera.view, camera.logical, drawableWidth, drawableHeight, rasterEnlargement());
                 if (noaa->request(visibleBounds, imageWidth, imageHeight, dpi)) {
                     status.rasterPending = true;
                 }
@@ -1175,13 +1177,6 @@ double displayScale(SDL_Window* window) {
     return automaticWindowScale({double(bounds.w), double(bounds.h)}, reportedDensity(display) * width / drawable);
 }
 
-Magnification startupMagnification(const Options& options, const Magnification& saved) {
-    auto result = options.magnify ? Magnification{*options.magnify} : saved;
-    if (options.symbolScale) result.symbols = options.symbolScale;
-    if (options.buttonScale) result.buttons = options.buttonScale;
-    return result;
-}
-
 // Some phones report a touchscreen as a mouse, and others only when it is first
 // touched. Nobody uses a mouse on a display this small.
 TouchMode touchModeOn(SDL_Window* window, double scale, TouchMode requested) {
@@ -1217,8 +1212,9 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
         throw std::runtime_error(SDL_GetError());
     }
     const bool batchMode = options.frames != 0 || !options.snapshot.empty();
-    const auto defaultScale = batchMode ? 1 : displayScale(window.get());
-    const auto scale = options.uiScale.value_or(defaultScale);
+    // This scale only makes up for the density of a phone's display. Raster charts grow by what the user asks for.
+    const auto automaticScale = batchMode || options.uiScale ? 1 : displayScale(window.get());
+    const auto scale = options.uiScale.value_or(automaticScale);
     const auto saved = batchMode ? Magnification{} :
         readMagnification(options.sources.cacheDirectory).value_or(Magnification{});
     const auto magnification = startupMagnification(options, saved);
@@ -1237,11 +1233,10 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
                             options.view.has_value() && !options.snapshot.empty(), startup.savedHome,
                             options.rotation.value_or(0), options.tilt.value_or(0), options.reliefEnabled,
                             options.reliefStyle);
-    // The scale of a phone's display only makes up for its density. Raster charts grow by what the user adds to it.
     const bool rasterHome = !startup.savedHome &&
         startsOnRasterCharts(options, startup.sources, startup.requestedView,
                              interaction.view(), windowSize(window.get()));
-    if (rasterHome) interaction.setHomeEnlargement(fitted.window / defaultScale, true);
+    if (rasterHome) interaction.setHomeEnlargement(windowScale(window.get()) / automaticScale, true);
     // Resident decoded charts. The activation plan decides which are drawn,
     // and relief keeps every ENC source it has seen.
     std::list<std::shared_ptr<const chart::Chart>> charts;
@@ -1340,7 +1335,7 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
                            0, 0, {}, {}, {}};
     ViewerState state{options, preparation, window, frameCaptureDirectory, startup, interaction, charts,
                       activation, bounds, renderer, basemapEnabled, basemap, ui, status,
-                      loader, cacheCoverage, terrain, noaa, feed, scale, fitted.symbols, defaultScale, rasterHome};
+                      loader, cacheCoverage, terrain, noaa, feed, scale, fitted.symbols, automaticScale, rasterHome};
 #ifdef BBN_HAS_FEATURE_DATABASE
     if (!startup.batchMode) {
         ui.geoEvent = SDL_RegisterEvents(1);
