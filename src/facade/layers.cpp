@@ -42,29 +42,30 @@ Result<void> Layers::change(Layer l, bool visible) {
     scene.sync();
     if (scene.requested[unsigned(l)] == visible)
         return {};
-    auto o = scene.options.snapshot();
-    if (l <= Layer::terrain) {
-        if (visible)
-            o.display.layers |= 1u << unsigned(l);
-        else
-            o.display.layers &= ~(1u << unsigned(l));
-        if (l == Layer::soundings)
-            o.display.soundings = visible;
-        if (l == Layer::terrain)
-            o.terrain.enabled = visible;
-    } else if (l == Layer::underwaterRelief)
-        o.terrain.showWater = visible;
-    else if (l == Layer::nauticalCharts) {
-        o.display.nautical = visible;
-        if (visible)
-            o.basemap.only = false;
-    } else if (l == Layer::basemap)
-        o.basemap.enabled = visible;
-    else if (l == Layer::graticule)
-        o.display.graticule = visible;
-    else if (l == Layer::nightShadow)
-        o.display.nightShadow = visible;
-    if (auto r = scene.options.apply(std::move(o)); !r)
+    auto r = scene.options.replace([&](EngineOptions& o) {
+        if (l <= Layer::terrain) {
+            if (visible)
+                o.display.layers |= 1u << unsigned(l);
+            else
+                o.display.layers &= ~(1u << unsigned(l));
+            if (l == Layer::soundings)
+                o.display.soundings = visible;
+            if (l == Layer::terrain)
+                o.terrain.enabled = visible;
+        } else if (l == Layer::underwaterRelief)
+            o.terrain.showWater = visible;
+        else if (l == Layer::nauticalCharts) {
+            o.display.nautical = visible;
+            if (visible)
+                o.basemap.only = false;
+        } else if (l == Layer::basemap)
+            o.basemap.enabled = visible;
+        else if (l == Layer::graticule)
+            o.display.graticule = visible;
+        else if (l == Layer::nightShadow)
+            o.display.nightShadow = visible;
+    });
+    if (!r)
         return r.error();
     scene.sync();
     scene.requested[unsigned(l)] = visible;
@@ -80,18 +81,21 @@ Result<void> Layers::hide(Layer l) {
     return change(l, false);
 }
 Result<void> Layers::toggle(Layer l) {
+    scene.sync();
     return change(l, !status(l).requested);
 }
 Result<void> Layers::enableProvider(Provider p, bool enabled) {
     if (unsigned(p) >= providerNames.size())
         return Error{ErrorCode::invalidArgument, "Unknown provider"};
-    auto charts = scene.options.get(&EngineOptions::charts);
-    charts.automaticRegionalProviders = false;
-    if (!enabled)
-        std::erase(charts.providers, p);
-    else if (std::ranges::find(charts.providers, p) == charts.providers.end())
-        charts.providers.push_back(p);
-    if (auto r = scene.options.set(&EngineOptions::charts, std::move(charts)); !r)
+    auto r = scene.options.replace([&](EngineOptions& o) {
+        auto& charts = o.charts;
+        charts.automaticRegionalProviders = false;
+        if (!enabled)
+            std::erase(charts.providers, p);
+        else if (std::ranges::find(charts.providers, p) == charts.providers.end())
+            charts.providers.push_back(p);
+    });
+    if (!r)
         return r.error();
     scene.sync();
     scene.providersChanged = true;

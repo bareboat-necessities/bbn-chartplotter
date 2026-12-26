@@ -76,7 +76,8 @@ struct Session : native::app::ChartRuntime {
             if (!rasterEligible) {
                 filtered = *quilt;
                 for (const auto& chart : charts)
-                    if (chart->rasterPage) filtered->hidden.insert(chart->id());
+                    if (chart->rasterPage)
+                        filtered->hidden.insert(chart->id());
             }
             if (activation.update(providers, filtered ? *filtered : *quilt))
                 s.bus->publish(ActiveChartsChanged{});
@@ -146,10 +147,14 @@ struct Session : native::app::ChartRuntime {
                 return c->atlas && (c->atlas->basic || c->atlas->layout != update->atlas->layout);
             };
             if (update->atlas && !std::ranges::any_of(charts, incompatible)) {
-                renderer.setAtlas(*update->atlas);
-                palette = desired;
-                s.bus->publish(PortrayalChanged{s.settings.portrayal.palette});
-                s.invalidate();
+                if (!renderer.setAtlas(*update->atlas)) {
+                    // Retry on an explicit reload or another palette request, never spin while over budget.
+                    s.bus->publish(RenderingLimited{"Insufficient GPU memory for the symbol atlas"});
+                } else {
+                    palette = desired;
+                    s.bus->publish(PortrayalChanged{s.settings.portrayal.palette});
+                    s.invalidate();
+                }
             } else
                 s.bus->publish(RenderingLimited{update->error.empty() ? "Incompatible palette" : update->error});
         }
@@ -167,7 +172,8 @@ struct Session : native::app::ChartRuntime {
             stale = true;
         }
         const bool showRaster = s.requested[unsigned(Layer::rasterCharts)] && native::showsRasterCharts(view, display);
-        if (std::exchange(rasterEligible, showRaster) != showRaster) stale = true;
+        if (std::exchange(rasterEligible, showRaster) != showRaster)
+            stale = true;
         std::optional<native::ChartProviderSelection> changed;
         if (std::exchange(s.providersChanged, false)) {
             providers.mask = 0;
@@ -194,6 +200,8 @@ struct Session : native::app::ChartRuntime {
         if (auto u = loader->take()) {
             for (auto& chart : u->charts)
                 s.bus->publish(ChartReady{chart.id()});
+            if (u->finished && u->error.empty() && u->failedCells.empty())
+                s.failed = false;
             if (!u->error.empty()) {
                 s.failed = true;
                 s.bus->publish(ChartFailed{{}, u->error});
@@ -293,6 +301,7 @@ struct WindowSurface final : detail::Surface {
             renderer.clearRaster();
             renderer.setTerrainTiles({});
             session.reset();
+            renderer.resetAtlas();
             s.stack.clear();
             s.stackChanged = true;
             session = std::make_unique<Session>(s, std::move(resources));

@@ -47,6 +47,7 @@ void Renderer::Impl::prepareGeometry(Frame& frame, std::vector<RasterTextureKey>
     uploads_.clear();
     uploadBytes_ = 0;
     visibilityReport_.visibleLayers = 0;
+    visibilityReport_.lightFigures = visibilityReport_.chartText = false;
     visibilityReport_.resourceLimitedTiles = 0;
     blockedChartGeometryTerrain_.reset();
     blockedChartGeometryHeadroom_.reset();
@@ -85,7 +86,11 @@ void Renderer::Impl::prepareGeometry(Frame& frame, std::vector<RasterTextureKey>
                 break;
             }
         }
-        if (draw.geometry.page) visibilityReport_.visibleLayers |= layerBit(draw.tile->layer);
+        if (draw.geometry.page) {
+            visibilityReport_.visibleLayers |= layerBit(draw.tile->layer);
+            visibilityReport_.lightFigures |= draw.lightFigure;
+            visibilityReport_.chartText |= draw.chartText;
+        }
     }
     releaseUnusedPages();
     if (options_.resources && chartGeometryLimit_ != ChartGeometryLimit::none) {

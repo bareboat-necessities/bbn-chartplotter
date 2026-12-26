@@ -170,7 +170,8 @@ public:
     // chart with an atlas sets one if none is set. Chart vertices hold palette
     // tokens, so this changes the palette without re-uploading chart geometry.
     // The atlas must have the layout the charts were prepared with.
-    void setAtlas(const SymbolAtlas& atlas);
+    bool setAtlas(const SymbolAtlas& atlas);
+    void resetAtlas();
     // Copy the north-up RGBA image and present it over the native charts.
     void setRaster(const Raster& raster);
     void clearRaster();
