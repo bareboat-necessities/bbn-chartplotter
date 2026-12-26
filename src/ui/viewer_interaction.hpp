@@ -54,8 +54,8 @@ public:
                 std::optional<chart::View> savedHome, double initialRotation, double initialTilt,
                 bool reliefEnabled, chart::ReliefStyle reliefStyle, bbn::chart::EngineOptions config = {})
         : window_(window), home_(home), savedHome_(savedHome), initialRotation_(initialRotation),
-          initialTilt_(initialTilt), exactView_(exactView), fixedSnapshot_(fixedSnapshot),
-          engine_(bbn::chart::Engine::create(std::move(config)).value()) {
+          initialTilt_(initialTilt), engine_(bbn::chart::Engine::create(std::move(config)).value()),
+          exactView_(exactView), fixedSnapshot_(fixedSnapshot) {
         if (auto result=engine_->start(); !result) throw std::runtime_error(result.error().message);
         navigation_.setReliefStyle(reliefStyle);
         navigation_.setReliefEnabled(reliefEnabled);

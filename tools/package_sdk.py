@@ -1,5 +1,6 @@
 """Stage SDK components separately from the existing viewer packages."""
 import argparse
+import os
 from pathlib import Path
 import re
 import shutil
@@ -23,6 +24,8 @@ def stage(build, root, component):
 
 
 def debian(build, output, temp, version):
+    # Package files must remain readable by users other than the builder.
+    os.umask(0o022)
     arch = subprocess.check_output(["dpkg", "--print-architecture"], text=True).strip()
     dependencies = {
         "ChartAssets": "ca-certificates, fonts-dejavu-core, fonts-noto-cjk, proj-data",
