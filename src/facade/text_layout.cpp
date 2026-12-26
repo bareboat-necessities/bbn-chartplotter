@@ -6,6 +6,19 @@
 #include <bbn/chart/drawing.hpp>
 
 #include <algorithm>
+#include <glib.h>
+
+namespace chart {
+// Width of one UTF-8 code point for fixed-column inspection panels.
+unsigned screenCharacterColumns(std::string_view character) {
+    if (character.empty()) return 0;
+    if (static_cast<unsigned char>(character.front()) < 0x80) return 1;
+    const auto value = g_utf8_get_char_validated(character.data(), character.size());
+    if (!g_unichar_validate(value)) return 1;
+    if (g_unichar_iszerowidth(value)) return 0;
+    return g_unichar_iswide(value) ? 2 : 1;
+}
+} // namespace chart
 
 namespace chart::widgets {
 namespace {

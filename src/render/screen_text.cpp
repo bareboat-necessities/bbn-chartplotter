@@ -90,15 +90,6 @@ struct Line {
 
 } // namespace
 
-unsigned screenCharacterColumns(std::string_view character) {
-    if (character.empty()) return 0;
-    if (static_cast<unsigned char>(character.front()) < 0x80) return 1;
-    const auto value = g_utf8_get_char_validated(character.data(), character.size());
-    if (!g_unichar_validate(value)) return 1;
-    if (g_unichar_iszerowidth(value)) return 0;
-    return g_unichar_iswide(value) ? 2 : 1;
-}
-
 ScreenOverlayRaster rasterizeScreenText(const OverlayAnnotation& annotation, double fontSizePixels,
                                         Point pixelsPerLogical, ResourceManager* resources,
                                         Priority priority) {

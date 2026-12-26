@@ -6,6 +6,7 @@
 #include "facade/runtime/cached_coverage_overlay.hpp"
 #include "facade/runtime/viewer_status.hpp"
 #include "charts/pack_roots.hpp"
+#include "ui/viewer_layers.hpp"
 
 #include <cstdlib>
 #include <filesystem>

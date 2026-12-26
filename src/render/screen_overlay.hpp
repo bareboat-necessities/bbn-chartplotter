@@ -22,9 +22,6 @@ struct ScreenOverlayRaster {
     unsigned missingGlyphs{};
 };
 
-// Width of one UTF-8 code point for fixed-column inspection panels.
-unsigned screenCharacterColumns(std::string_view character);
-
 ScreenOverlayRaster rasterizeScreenText(const OverlayAnnotation& annotation, double fontSizePixels,
                                         Point pixelsPerLogical, ResourceManager* resources,
                                         Priority priority);
