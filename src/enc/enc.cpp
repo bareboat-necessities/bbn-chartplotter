@@ -63,7 +63,7 @@ Chart compileEnc(const std::filesystem::path& baseCell, std::stop_token stop, co
              feature.reset(layer->GetNextFeature())) {
             checkStop(stop);
             const auto owner = MeshBuilder::featureLongName(*feature);
-            if (name.starts_with("BOY") || name == "TOPMAR") {
+            if (name.starts_with("BOY") || name.starts_with("BCN") || name == "TOPMAR") {
                 builder.recordAidAnchor(name, feature->GetGeometryRef(), owner);
             }
             const auto referencesIndex = enc_codes::fieldIndex(*feature, "LNAM_REFS");
@@ -188,10 +188,11 @@ Chart compileEnc(const std::filesystem::path& baseCell, const ChartRecordSource&
         const bool hasEquipment = !topmark && std::ranges::any_of(feature.links, [](const FeatureLink& link) {
             return link.kind == RecordKind::feature && link.role == "2";
         });
-        if ((topmark || hasEquipment || feature.sourceType.starts_with("BOY")) && feature.bounds &&
+        const bool body = feature.sourceType.starts_with("BOY") || feature.sourceType.starts_with("BCN");
+        if ((topmark || hasEquipment || body) && feature.bounds &&
             feature.bounds->minX == feature.bounds->maxX && feature.bounds->minY == feature.bounds->maxY) {
             const auto point = makePortrayalRecord(feature);
-            if (topmark || feature.sourceType.starts_with("BOY")) {
+            if (topmark || body) {
                 builder.recordAidAnchor(feature.sourceType, point->GetGeometryRef(), owner);
             }
             if (hasEquipment) builder.recordAidSupportBody(feature.sourceType, *point, owner);

@@ -170,7 +170,7 @@ const BasicSymbols::Part& BasicSymbols::glyph(char32_t code) const {
 }
 
 std::string BasicSymbols::configuration() const {
-    return "basic-depth-v3-" + atlas_->layout;
+    return "basic-depth-v4-" + atlas_->layout;
 }
 
 } // namespace chart

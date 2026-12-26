@@ -10,6 +10,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -56,6 +57,10 @@ private:
 
 namespace basic_enc_detail {
 
+inline constexpr std::uint32_t landFill = color(206, 197, 138);
+inline constexpr std::uint32_t ink = color(25, 46, 56);
+inline constexpr std::uint32_t purple = color(151, 47, 127);
+
 // The outline of one part, in logical pixels with Y up. The origin is the
 // charted position. Every part of the atlas comes from here.
 struct SymbolDrawing {
@@ -92,13 +97,22 @@ enum class LightKind { flare, flood, strip };
 SymbolLayers lightSymbol(LightKind kind, std::uint32_t tint, double bearing = 0);
 SymbolLayers mooringSymbol(int category);
 enum class Hazard { rock, wreck, obstruction };
-SymbolLayers hazardSymbol(Hazard hazard, int waterLevel, int wreckCategory);
+// The category is CATWRK or CATOBS. Water is the fill of a danger that is shoal
+// or of unknown depth, and zero for one that is deep enough.
+SymbolLayers hazardSymbol(Hazard hazard, int waterLevel, int category, std::uint32_t water);
+SymbolLayers isletSymbol();
 SymbolLayers anchorSymbol();
 SymbolLayers berthSymbol();
 SymbolLayers pilotSymbol();
 SymbolLayers radarBeaconSymbol();
 SymbolLayers fogSignalSymbol();
-SymbolLayers restrictedSymbol();
+// What an area or a point warns of or forbids. Several signs stand side by side.
+enum class Sign {
+    noEntry, noAnchoring, noFishing, restricted, information, caution, anchorage, cable, pipeline, fishing,
+    fishStakes, marineFarm, callingPoint, turbulence, sandWaves, weed, spring, floating, ice, magneticAnomaly
+};
+inline constexpr int signCount = static_cast<int>(Sign::magneticAnomaly) + 1;
+SymbolLayers signRow(std::span<const Sign> signs);
 
 } // namespace basic_enc_detail
 

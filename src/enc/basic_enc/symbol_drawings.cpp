@@ -255,7 +255,8 @@ constexpr Shape marks[]{
     {"dolphin", [](cairo_t* c) { box(c, -3.2, -3.2, 6.4, 6.4, 0.6); cairo_fill(c); }},
     {"dolphin:core", [](cairo_t* c) { box(c, -1.8, -1.8, 3.6, 3.6, 0.3); cairo_fill(c); }},
 
-    // A dotted line around a danger, and the danger itself.
+    // A dotted line around a danger, the water inside it, and the danger itself.
+    {"danger:fill", [](cairo_t* c) { disc(c, {}, 8); }},
     {"danger", [](cairo_t* c) {
         for (int i = 0; i < 16; ++i) {
             disc(c, {8 * std::cos(tau * i / 16), 8 * std::sin(tau * i / 16)}, 0.8);
@@ -291,6 +292,70 @@ constexpr Shape marks[]{
         cairo_fill(c);
         line(c, {0.4, 3}, {-1.4, 10}, 1.4);
         line(c, {4.4, 4}, {2.8, 9.6}, 1.4);
+    }},
+    {"foul ground", [](cairo_t* c) {
+        for (const double at : {-2.2, 2.2}) {
+            line(c, {at - 1.4, -5.6}, {at + 1.4, 5.6}, 1.4);
+            line(c, {-5.8, at}, {5.8, at}, 1.4);
+        }
+    }},
+    {"floating", [](cairo_t* c) {
+        line(c, {-8, -2}, {8, -2}, 1.4);
+        for (const double x : {-4.6, 0., 4.6}) disc(c, {x, 0.6}, 1.9);
+    }},
+    {"turbulence", [](cairo_t* c) {
+        for (const double y : {-4., 0., 4.}) {
+            cairo_move_to(c, -7, y);
+            cairo_curve_to(c, -4.6, y + 4, -2.4, y - 4, 0, y);
+            cairo_curve_to(c, 2.4, y + 4, 4.6, y - 4, 7, y);
+            stroke(c, 1.3);
+        }
+    }},
+    {"sand waves", [](cairo_t* c) {
+        cairo_move_to(c, -8, -2.4);
+        for (const double x : {-8., -2.7, 2.6}) {
+            cairo_line_to(c, x + 3.6, 2.6);
+            cairo_line_to(c, x + 5.3, -2.4);
+        }
+        stroke(c, 1.3);
+    }},
+    {"weed", [](cairo_t* c) {
+        for (const double x : {-4.2, 0., 4.2}) {
+            cairo_move_to(c, x, -6);
+            cairo_curve_to(c, x - 3, -2.4, x + 3, 0.8, x, x == 0 ? 6.4 : 3.6);
+            stroke(c, 1.3);
+        }
+    }},
+    {"spring", [](cairo_t* c) {
+        ring(c, {0, -4}, 2.4, 1.3);
+        cairo_move_to(c, 0, -1.4);
+        cairo_curve_to(c, -3.4, 1.4, 3.4, 3.8, 0, 7);
+        stroke(c, 1.3);
+    }},
+    {"ice", [](cairo_t* c) {
+        for (const int bearing : {0, 60, 120, 180, 240, 300}) {
+            const double angle = bearing * tau / 360;
+            const auto at = [&](double along, double across) {
+                return Point{along * std::sin(angle) + across * std::cos(angle),
+                             along * std::cos(angle) - across * std::sin(angle)};
+            };
+            line(c, {}, at(6.6, 0), 1.2);
+            line(c, at(3.4, 0), at(5.4, 1.8), 1);
+            line(c, at(3.4, 0), at(5.4, -1.8), 1);
+        }
+    }},
+    {"magnetic", [](cairo_t* c) {
+        // A compass needle that points away from north.
+        ring(c, {}, 6.8, 1.2);
+        cairo_rotate(c, -tau / 12);
+        polygon(c, {{-1.8, 0}, {1.8, 0}, {0, 5.2}});
+        cairo_fill(c);
+        polygon(c, {{-1.8, 0}, {1.8, 0}, {0, -5.2}});
+        stroke(c, 0.9);
+    }},
+    {"fish stakes", [](cairo_t* c) {
+        line(c, {-7.4, 0}, {7.4, 0}, 1.3);
+        for (const double x : {-5.4, -1.8, 1.8, 5.4}) line(c, {x, -3.6}, {x, 3.6}, 1.3);
     }},
     {"exposed", [](cairo_t* c) { box(c, -2.4, -2.4, 4.8, 4.8, 0.5); cairo_fill(c); }},
 
@@ -328,9 +393,61 @@ constexpr Shape marks[]{
         }
         disc(c, {}, 1.8);
     }},
+
+    // Signs of areas and of what is forbidden there.
     {"restricted", [](cairo_t* c) {
         ring(c, {}, 6.4, 1.3);
         line(c, {-4, -4}, {4, 4}, 1.3);
+    }},
+    {"no entry", [](cairo_t* c) {
+        ring(c, {}, 6.4, 1.3);
+        line(c, {-3.4, 0}, {3.4, 0}, 2.6);
+    }},
+    {"fish", [](cairo_t* c) {
+        cairo_move_to(c, -6.6, 0);
+        cairo_curve_to(c, -3.4, 4, 1.4, 3.6, 3.6, 0);
+        cairo_curve_to(c, 1.4, -3.6, -3.4, -4, -6.6, 0);
+        cairo_close_path(c);
+        stroke(c, 1.3);
+        polygon(c, {{3.2, 0}, {6.8, 3}, {6.8, -3}});
+        cairo_fill(c);
+    }},
+    {"net", [](cairo_t* c) {
+        box(c, -9, -5.6, 18, 11.2, 0.6);
+        for (const double x : {-4.5, 0., 4.5}) {
+            cairo_move_to(c, x, -5.6);
+            cairo_line_to(c, x, -4);
+            cairo_move_to(c, x, 5.6);
+            cairo_line_to(c, x, 4);
+        }
+        stroke(c, 1.1);
+    }},
+    {"forbidden", [](cairo_t* c) { line(c, {-6.6, -6.6}, {6.6, 6.6}, 1.4); }},
+    {"information", [](cairo_t* c) {
+        box(c, -5, -6, 10, 12, 1.4);
+        stroke(c, 1.2);
+        disc(c, {0, 3.1}, 1.2);
+        line(c, {0, 0.6}, {0, -3.6}, 1.7);
+    }},
+    {"caution", [](cairo_t* c) {
+        polygon(c, {{-7.4, -5}, {7.4, -5}, {0, 8}});
+        stroke(c, 1.4);
+        line(c, {0, 3.4}, {0, -0.8}, 1.6);
+        disc(c, {0, -3}, 1);
+    }},
+    {"cable", [](cairo_t* c) {
+        cairo_move_to(c, -8, 0);
+        cairo_curve_to(c, -5.4, 5.4, -2.6, 5.4, 0, 0);
+        cairo_curve_to(c, 2.6, -5.4, 5.4, -5.4, 8, 0);
+        stroke(c, 1.4);
+    }},
+    {"pipeline", [](cairo_t* c) {
+        line(c, {-8, 0}, {3.6, 0}, 1.4);
+        disc(c, {5.6, 0}, 2.2);
+    }},
+    {"calling point", [](cairo_t* c) {
+        ring(c, {}, 6.4, 1.3);
+        disc(c, {}, 1.6);
     }},
 };
 
@@ -594,21 +711,73 @@ SymbolLayers mooringSymbol(int category) {
     return {{"dot", ink}};
 }
 
-SymbolLayers hazardSymbol(Hazard hazard, int waterLevel, int wreckCategory) {
+SymbolLayers isletSymbol() { return {{"position", landFill, {}, 1.6}, {"position:edge", ink, {}, 1.6}}; }
+
+SymbolLayers hazardSymbol(Hazard hazard, int waterLevel, int category, std::uint32_t water) {
     const bool exposed = waterLevel == 1 || waterLevel == 2;
+    SymbolLayers danger;
+    if (water) danger.push_back({"danger:fill", water});
+    danger.push_back({"danger", ink});
     switch (hazard) {
     case Hazard::rock:
+        if (exposed) return isletSymbol();
         if (waterLevel == 4) return {{"rock:uncovers", ink}};
         if (waterLevel == 5) return {{"rock:awash", ink}};
-        return {{"danger", ink}, {"rock", ink}};
+        danger.push_back({"rock", ink});
+        return danger;
     case Hazard::wreck:
-        if (exposed || wreckCategory == 4 || wreckCategory == 5) return {{"hull", ink}};
-        if (wreckCategory == 1) return {{"wreck", ink}};
-        return {{"danger", ink}, {"wreck", ink}};
+        if (exposed || category == 4 || category == 5) return {{"hull", ink}};
+        // A wreck that is called harmless is a danger all the same in shoal water.
+        if (category != 1 || water) {
+            danger.push_back({"wreck", ink});
+            return danger;
+        }
+        return {{"wreck", ink}};
     case Hazard::obstruction: break;
     }
-    if (exposed) return {{"danger", ink}, {"exposed", ink}};
-    return {{"danger", ink}};
+    constexpr int foulGround = 7, iceBoom = 8, boom = 10, floating = 7;
+    if (exposed) {
+        danger.push_back({"exposed", ink});
+    } else if (waterLevel == floating || category == iceBoom || category == boom) {
+        return {{"floating", ink}};
+    } else if (category == foulGround) {
+        return {{"foul ground", ink}}; // Safe to pass, but not to anchor.
+    }
+    return danger;
+}
+
+SymbolLayers signRow(std::span<const Sign> signs) {
+    constexpr double pitch = 18;
+    SymbolLayers result;
+    for (std::size_t i = 0; i < signs.size(); ++i) {
+        const Point at{(static_cast<double>(i) - (static_cast<double>(signs.size()) - 1) / 2) * pitch, 0};
+        const auto add = [&](std::string_view name, Color tint, double scale = 1) {
+            result.push_back({std::string(name), tint, at, scale});
+        };
+        switch (signs[i]) {
+        case Sign::noEntry: add("no entry", purple); break;
+        case Sign::noAnchoring: add("anchor", purple, 0.8); add("forbidden", purple); break;
+        case Sign::noFishing: add("fish", purple); add("forbidden", purple); break;
+        case Sign::restricted: add("restricted", purple); break;
+        case Sign::information: add("information", purple); break;
+        case Sign::caution: add("caution", purple); break;
+        case Sign::anchorage: add("anchor", purple); break;
+        case Sign::cable: add("cable", purple); break;
+        case Sign::pipeline: add("pipeline", purple); break;
+        case Sign::fishing: add("fish", purple); break;
+        case Sign::fishStakes: add("fish stakes", ink); break;
+        case Sign::marineFarm: add("net", ink); add("fish", ink, 0.7); break;
+        case Sign::callingPoint: add("calling point", purple); break;
+        case Sign::turbulence: add("turbulence", ink); break;
+        case Sign::sandWaves: add("sand waves", ink); break;
+        case Sign::weed: add("weed", ink); break;
+        case Sign::spring: add("spring", ink); break;
+        case Sign::floating: add("floating", ink); break;
+        case Sign::ice: add("ice", purple); break;
+        case Sign::magneticAnomaly: add("magnetic", purple); break;
+        }
+    }
+    return result;
 }
 
 SymbolLayers anchorSymbol() { return {{"anchor", purple}}; }
@@ -616,7 +785,6 @@ SymbolLayers berthSymbol() { return {{"berth", purple}}; }
 SymbolLayers pilotSymbol() { return {{"pilot", purple}}; }
 SymbolLayers radarBeaconSymbol() { return {{"radar beacon", purple}}; }
 SymbolLayers fogSignalSymbol() { return {{"fog signal", purple}}; }
-SymbolLayers restrictedSymbol() { return {{"restricted", purple}}; }
 
 } // namespace basic_enc_detail
 

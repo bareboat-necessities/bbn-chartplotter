@@ -52,7 +52,13 @@ void MeshBuilder::read(std::string_view name, const OGRFeature& feature, std::ui
     const Style style = name == "SOUNDG" ? Style{} : styleFor(name, feature, settings_, safetyContour_);
     featureIdentity_ = identity;
     if (!featureIdentity_) featureIdentity_ = sourceRecord ? sourceRecord : ++anonymousFeature_;
-    if (style.mark != Mark::none) markVisibility_ = pointVisibility(name, feature, featureIdentity_);
+    if (style.mark != Mark::none) {
+        markVisibility_ = pointVisibility(name, feature, featureIdentity_);
+        // Where marks collide, other dangers give way to rocks, wrecks and obstructions.
+        constexpr float otherDangerRank = 1000;
+        markRank_ = classifyHazardRank(markRecord(name, feature))
+            .value_or(markVisibility_.category == VisibilityClass::hazard ? otherDangerRank : 0);
+    }
     if (name == "SOUNDG" || style.fill || style.edge || style.mark != Mark::none) {
         readGeometry(*geometry, name, feature, style);
     }

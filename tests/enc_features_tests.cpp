@@ -2106,8 +2106,10 @@ void testBasicAidAssociations(const std::filesystem::path& scratch) {
     add("BOYLAT", "b", -70.96);
     add("TOPMAR", "c", -70.96);
     add("TOPMAR", "d", -70.96001);
+    add("BCNLAT", "e", -70.95);
+    add("TOPMAR", "f", -70.95);
 
-    std::array<std::uint64_t, 14> support{};
+    std::array<std::uint64_t, 16> support{};
     bool boundaryTested = false;
     std::optional<chart::VisibilityMetadata> light;
     std::optional<chart::VisibilityMetadata> lightSupportVisibility;
@@ -2133,8 +2135,8 @@ void testBasicAidAssociations(const std::filesystem::path& scratch) {
     }, scratch, {});
     constexpr auto unresolved = std::numeric_limits<std::uint64_t>::max();
     require(boundaryTested && support[2] == 1 && support[3] == 1 && support[5] == unresolved &&
-            support[6] == unresolved && support[9] == unresolved && support[12] == 10 && support[13] == unresolved,
-            "Only one exactly colocated topmark and buoy may associate without an explicit ENC link");
+            support[6] == unresolved && support[9] == unresolved && support[12] == 10 && support[13] == unresolved && support[15] == 14,
+            "Only one exactly colocated topmark and buoy or beacon may associate without an explicit ENC link");
     require(light && lightSupportVisibility && sector && sector->visibility == *light &&
             sector->support == *lightSupportVisibility && sector->anchor == chart::mercator(-71.0, 42.0),
             "The basic sector must retain its light anchor and the light and linked support visibility limits");
@@ -2178,11 +2180,127 @@ void testBasicSymbolParts() {
         check(landmarkSymbol(code), "landmark");
         check(mooringSymbol(code), "mooring");
         for (const auto hazard : {Hazard::rock, Hazard::wreck, Hazard::obstruction})
-            for (int category = 0; category <= 5; ++category) check(hazardSymbol(hazard, code, category), "danger");
+            for (int category = 0; category <= 10; ++category)
+                for (const std::uint32_t water : {0U, chart::color(130, 189, 255)}) check(hazardSymbol(hazard, code, category, water), "danger");
     }
     for (const auto kind : {LightKind::flare, LightKind::flood, LightKind::strip}) check(lightSymbol(kind, red, 135), "light");
     for (const auto& symbol : {anchorSymbol(), berthSymbol(), pilotSymbol(), radarBeaconSymbol(), fogSignalSymbol(),
-                               restrictedSymbol()}) check(symbol, "single symbol");
+                               isletSymbol()}) check(symbol, "single symbol");
+    std::vector<Sign> signs;
+    for (int sign = 0; sign < signCount; ++sign) {
+        signs.push_back(static_cast<Sign>(sign));
+        check(signRow(std::span(signs).last(1)), "sign");
+    }
+    check(signRow(signs), "row of signs");
+    const std::array pair{Sign::noAnchoring, Sign::noFishing};
+    const auto row = signRow(pair);
+    require(row.front().at.x == -row.back().at.x && row.front().at.x < 0, "Two signs must stand side by side");
+}
+
+// Without the catalogue, every charted danger and every limit must still leave a trace.
+void testBasicCoverage(const std::filesystem::path& scratch) {
+    using Attributes = std::vector<chart::FeatureAttribute>;
+    chart::ChartDataset data;
+    data.metadata.compilationScale = 14'000;
+    data.metadata.usageBand = 5;
+    std::vector<std::string> names;
+    const auto add = [&](std::string_view type, char primitive, Attributes attributes = {}) -> std::size_t {
+        const double west = -71 + 0.01 * static_cast<double>(names.size() % 40);
+        const double south = 42 + 0.01 * static_cast<double>(names.size() / 40), size = 0.004;
+        OGRPoint point(west, south);
+        OGRLineString line;
+        line.addPoint(west, south);
+        line.addPoint(west + size / 2, south + size);
+        line.addPoint(west + size, south);
+        OGRLinearRing ring;
+        for (const auto [x, y] : {std::pair{0., 0.}, {size, 0.}, {size, size}, {0., size}, {0., 0.}}) ring.addPoint(west + x, south + y);
+        OGRPolygon area;
+        area.addRing(&ring);
+        const OGRGeometry& shape = primitive == 'P' ? static_cast<const OGRGeometry&>(point) :
+            primitive == 'L' ? static_cast<const OGRGeometry&>(line) : area;
+        auto& feature = data.features.emplace_back();
+        feature.sourceType = type;
+        feature.sourceId = "F0.0." + std::to_string(data.features.size());
+        feature.sourceAttributes = std::move(attributes);
+        OGREnvelope box;
+        shape.getEnvelope(&box);
+        feature.bounds = chart::FeatureBounds{box.MinX, box.MinY, box.MaxX, box.MaxY};
+        feature.geometry.resize(shape.WkbSize());
+        require(shape.exportToWkb(wkbNDR, feature.geometry.data(), wkbVariantIso) == OGRERR_NONE, "Cannot encode coverage fixture");
+        names.push_back(std::string(type) + ' ' + primitive);
+        return names.size();
+    };
+    // The primitives of the S-57 object catalogue.
+    constexpr std::pair<std::string_view, std::string_view> classes[]{
+        {"OBSTRN", "PLA"}, {"WRECKS", "PA"}, {"UWTROC", "P"}, {"LNDARE", "PLA"}, {"SLCONS", "PLA"}, {"PILPNT", "P"},
+        {"PYLONS", "PA"}, {"DAMCON", "PLA"}, {"BRIDGE", "PLA"}, {"GATCON", "PLA"}, {"MORFAC", "PLA"}, {"PONTON", "LA"},
+        {"HULKES", "PA"}, {"OFSPLF", "PA"}, {"GRIDRN", "PA"}, {"FSHFAC", "PLA"}, {"MARCUL", "PLA"}, {"LOGPON", "PA"},
+        {"OILBAR", "L"}, {"WATTUR", "PLA"}, {"RAPIDS", "PLA"}, {"WATFAL", "PL"}, {"SNDWAV", "PLA"}, {"WEDKLP", "PA"},
+        {"SPRING", "P"}, {"ICEARE", "A"}, {"LOCMAG", "PLA"}, {"NEWOBJ", "PLA"}, {"UNSARE", "A"},
+        {"CBLOHD", "L"}, {"PIPOHD", "L"}, {"CONVYR", "LA"}, {"CBLSUB", "L"}, {"PIPSOL", "PL"}, {"CBLARE", "A"}, {"PIPARE", "PA"},
+        {"RESARE", "A"}, {"CTNARE", "PA"}, {"PRCARE", "PA"}, {"ACHARE", "PA"}, {"ACHBRT", "PA"}, {"MIPARE", "PA"},
+        {"DMPGRD", "PA"}, {"ICNARE", "PA"}, {"OSPARE", "A"}, {"SUBTLN", "A"}, {"CTSARE", "A"}, {"SPLARE", "A"}, {"FSHGRD", "A"},
+        {"TSSLPT", "A"}, {"TSSBND", "L"}, {"TSSCRS", "A"}, {"TSSRON", "A"}, {"TSEZNE", "A"}, {"TSELNE", "L"}, {"ISTZNE", "A"},
+        {"DWRTPT", "A"}, {"DWRTCL", "L"}, {"TWRTPT", "A"}, {"RCTLPT", "A"}, {"RCRTCL", "L"}, {"RECTRC", "LA"}, {"NAVLNE", "L"},
+        {"FAIRWY", "A"}, {"FERYRT", "LA"}, {"RADLNE", "L"}, {"RADRNG", "A"}, {"RDOCAL", "PL"}, {"PILBOP", "PA"}, {"SWPARE", "A"},
+        {"HRBARE", "A"}, {"FSHZNE", "A"}, {"TESARE", "A"}, {"CONZNE", "A"}, {"COSARE", "A"}, {"CUSZNE", "A"}, {"FRPARE", "A"},
+        {"ADMARE", "A"}, {"ARCSLN", "A"}, {"ASLXIS", "L"}, {"STSLNE", "L"}, {"EXEZNE", "A"}, {"TIDEWY", "LA"},
+        {"BOYLAT", "P"}, {"BOYCAR", "P"}, {"BOYISD", "P"}, {"BOYSAW", "P"}, {"BOYSPP", "P"}, {"BOYINB", "P"},
+        {"BCNLAT", "P"}, {"BCNCAR", "P"}, {"BCNISD", "P"}, {"BCNSAW", "P"}, {"BCNSPP", "P"}, {"LITFLT", "P"}, {"LITVES", "P"},
+    };
+    for (const auto& [type, primitives] : classes) {
+        for (const char primitive : primitives) add(type, primitive);
+    }
+    constexpr auto code = [](std::int64_t value) { return chart::AttributeValue(value); };
+    add("SBDARE", 'A', {{"NATSUR", std::string("9")}, {"WATLEV", code(4)}});
+    add("CURENT", 'P', {{"ORIENT", 45.0}, {"CURVEL", 1.5}});
+    add("TS_FEB", 'A', {{"ORIENT", 45.0}});
+    // Restrictions on a class that has no sign of its own.
+    const auto plain = add("FAIRWY", 'A');
+    const auto closed = add("FAIRWY", 'A', {{"RESTRN", std::string("1,7")}});
+    const auto awash = add("UWTROC", 'P', {{"WATLEV", code(5)}});
+    const auto deepRock = add("UWTROC", 'P', {{"VALSOU", 40.0}, {"WATLEV", code(3)}});
+    const auto shoal = add("OBSTRN", 'A', {{"VALSOU", 2.0}});
+    const auto deep = add("OBSTRN", 'A', {{"VALSOU", 40.0}});
+    const auto oneWay = add("TWRTPT", 'A', {{"ORIENT", 90.0}, {"TRAFIC", code(3)}});
+    const auto twoWay = add("TWRTPT", 'A', {{"ORIENT", 90.0}, {"TRAFIC", code(4)}});
+    const auto text = add("NEWOBJ", 'P', {{"CLSNAM", std::string(chart::chartTextClass)}});
+    const auto cable = add("CBLOHD", 'L', {{"VERCLR", 30.0}});
+    const auto bareCable = add("CBLOHD", 'L');
+
+    std::map<std::size_t, std::size_t> drawn, fills, lines, letters;
+    std::map<std::size_t, float> ranks;
+    std::map<std::size_t, chart::VisibilityMetadata> marks;
+    chart::compileEnc(scratch / "TESTALL.000", chart::chartRecords(data), [&](const chart::Tile& tile) {
+        for (const auto& range : tile.featureRanges) {
+            drawn[range.record] += range.vertexCount;
+            if (tile.layer == chart::ChartLayer::areas) fills[range.record] += range.vertexCount;
+            if (tile.layer == chart::ChartLayer::contours) lines[range.record] += range.vertexCount;
+            if (tile.layer == chart::ChartLayer::symbols) letters[range.record] += range.vertexCount;
+            for (const auto& layout : tile.layoutRanges) {
+                if (layout.kind != chart::LayoutKind::symbol || layout.firstVertex < range.firstVertex ||
+                    layout.firstVertex >= range.firstVertex + range.vertexCount) continue;
+                ranks[range.record] = layout.rank;
+                marks[range.record] = layout.visibility;
+            }
+        }
+    }, scratch, {});
+    std::string missing;
+    for (std::size_t record = 1; record <= names.size(); ++record) {
+        if (record != text && !drawn[record]) missing += ' ' + names[record - 1];
+    }
+    require(missing.empty(), ("Charts without the S-101 catalogue hide:" + missing).c_str());
+    require(!drawn[text], "Chart text without a name must not look like a new danger");
+    require(!letters[plain] && letters[closed], "The restrictions of a fairway have no signs");
+    require(fills[shoal] && !fills[deep], "Only the water over a shoal danger is shaded");
+    require(lines[twoWay] > lines[oneWay], "Two-way traffic needs an arrow at both ends");
+    require(letters[cable] && !letters[bareCable], "The clearance of an overhead cable is missing");
+    require(ranks[awash] < ranks[deepRock], "A deep rock must give way to one that is awash");
+    const auto islet = std::ranges::find(names, "LNDARE P") - names.begin() + 1;
+    const auto breakers = std::ranges::find(names, "WATTUR P") - names.begin() + 1;
+    require(marks[islet].mandatory, "An islet that is a point must stay on the chart at any scale");
+    require(marks[breakers].category == chart::VisibilityClass::hazard && ranks[breakers] > ranks[deepRock],
+            "Breakers are a danger, but must not hide a rock");
 }
 
 // Symbols and text stay upright on a turned chart, so they are textured. The
@@ -2539,6 +2657,7 @@ void testColdPreparation(int zonesPerSide, bool benchmark = false) {
     testSoundingObstacleLookup(scratch.path);
     testBasicAidAssociations(scratch.path);
     testBasicSymbolParts();
+    testBasicCoverage(scratch.path);
     testCacheDirectoryOption();
     testBasicSymbolDrawing(scratch.path);
     testCoverageSubdivision(scratch.path);
