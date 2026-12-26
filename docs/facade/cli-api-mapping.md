@@ -1,0 +1,35 @@
+# CLI mapping
+
+Configuration rows name EngineOptions members in the same order as the flags. The separate action and storage rows classify commands still handled by the application. An unprefixed input or one after `--` adds a path to `charts.localInputs`. `-h` aliases `--help`.
+
+| Flags | Destination |
+| --- | --- |
+| `--size` `--rotation` `--tilt` `--symbol-scale` `--pick-tolerance` | display.width and height, rotation, tilt, symbolScale, pickTolerance |
+| `--layer` `--relief-nautical` `--grid` `--night-shadow` `--soundings` `--sounding-units` | display.layers, nautical, graticule, nightShadow, soundings, soundingUnits |
+| `--msaa` `--present` `--declutter` `--symbol-density` `--sounding-density` | display.samples, mailbox, declutter, symbolDensity, soundingDensity |
+| `--chart-provider` `--cell` `--chart-cell` `--area` `--view` `--raster-scaling` | charts.providers and automaticRegionalProviders, noaaCells, remoteCells, area, view, rasterScaling |
+| `--portrayal` `--palette` `--depth-shades` `--label-scale` `--date-range` | portrayal.mode, palette, depthShades, labelScale, dateRange |
+| `--shallow-contour` `--safety-contour` `--deep-contour` `--safety-depth` | portrayal.shallowContour, safetyContour, deepContour, safetyDepth |
+| `--shallow-pattern` `--contour-labels` `--symbols` `--boundaries` `--data-quality` `--shallow-water-dangers` | portrayal.shallowPattern, contourLabels, simplifiedSymbols, plainBoundaries, dataQuality, shallowWaterDangers |
+| `--language` | Application translation and portrayal.language |
+| `--offline` `--packs-only` `--refresh` `--download-jobs` `--prefetch-nm` `--cell-max-age` `--catalogue-max-age` | network.offline, packsOnly, refresh, downloadJobs, prefetchNm, cellAgeHours, catalogueAgeHours |
+| `--cache-dir` `--packs-dir` `--feature-db` `--catalogue` `--disk-cache-mib` | storage.cacheDirectory, packDirectory, featureDatabase, catalogue, diskCacheMiB |
+| `--feature-writers` `--prepare-jobs` `--prepare-memory-mib` `--managed-cpu-mib` `--gpu-memory-mib` `--gpu-cache-mib` `--chart-cache-mib` | resources.featureWriters, preparationJobs, preparationMiB, managedCpuMiB, gpuMemoryMiB, gpuCacheMiB, chartCacheMiB |
+| `--profile` | diagnostics.profile |
+| `--no-basemap` `--no-basemap-auto-download` `--basemap-only` | basemap.enabled, autoDownload, only |
+| `--no-relief` `--relief-mode` `--relief-providers` `--relief-auto-download` `--no-relief-auto-download` | terrain.enabled, mode, providers, autoDownload on or off |
+| `--relief-land` `--relief-water` `--relief-labels` `--relief-aids` | terrain.showLand, showWater, showLabels, showAids |
+| `--relief-tilt-threshold` `--relief-depth-exaggeration` `--relief-land-exaggeration` `--relief-shading` | terrain.tiltThreshold, depthExaggeration, landExaggeration, shadeStrength |
+| `--relief-light-azimuth` `--relief-light-elevation` `--relief-opacity` `--relief-lod-error` | terrain.lightAzimuth, lightElevation, opacity, lodErrorPixels |
+| `--no-tides` `--no-currents` `--hydro-provider` `--hydro-days` `--hydro-tcd` `--hydro-region` | hydro.tides, currents, provider, days, harmonicsFile, region |
+| `--help` `--json` `--touch-controls` `--touch-crosshair` `--ui-scale` `--magnify` `--button-scale` `--frames` `--overlay-demo` `--overlay-benchmark` | Application help, formatting, controls, window settings, frame limit and demos |
+| `--snapshot` `--list-chart-providers` `--list-relief-providers` `--relief-provider-info` | Actions for image capture and provider discovery |
+| `--prepare-tides` `--prepare-currents` `--download-tides` `--download-currents` | Storage for environmental observations and predictions |
+| `--download-brazil-raster-snapshot` `--import-brazil-raster` `--import-cm93` `--apply-cm93-offsets` | Storage for local chart import |
+| `--download-noaa-usa` `--download-osea-europe` `--download-osea-japan` `--download-osea-australia` `--download-radius` | Storage for provider acquisition |
+| `--prepare-only` `--prepare-cached` `--prepare-cell-list` `--prepare-catalogue` `--prune-cache` | Storage for chart preparation and maintenance |
+| `--prepare-relief` `--relief-radius` `--prepare-cached-relief` `--relief-resolution` `--download-relief-world` `--import-relief-world` `--download-relief-bbox` `--download-relief-radius` `--relief-cache-status` `--relief-cache-verify` `--relief-cache-prune` | Storage for terrain acquisition, preparation and maintenance |
+| `--install-basemap` `--prepare-basemap` `--import-basemap` `--wrap-basemap-antimeridian` `--basemap-status` | Storage for basemap acquisition and maintenance |
+| `--list-packs` `--list-installed-packs` `--list-pack-regions` `--pack-info` `--pack-status` `--check-pack-updates` | Storage for prepared pack discovery |
+| `--download-pack` `--download-pack-region` `--download-packs-bbox` `--download-packs-radius` `--download-packs-noaa-usa` `--download-packs-osea-australia` `--download-packs-osea-europe` `--download-packs-osea-japan` `--with-3d` `--with-shapes` `--with-tides-currents` | Storage for pack selection and transfers |
+| `--install-pack` `--install-pack-dir` `--verify-pack` `--verify-packs` `--remove-pack` `--update-pack` `--update-packs` `--prune-packs` `--dry-run` `--accept-noaa-enc` | Storage for pack installation, verification, consent and maintenance |

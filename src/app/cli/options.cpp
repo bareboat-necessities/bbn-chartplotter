@@ -70,7 +70,10 @@
 #include <utility>
 #include <vector>
 
+#include <bbn/chart/options.hpp>
+
 namespace chart::app::cli {
+namespace api = bbn::chart;
 
 
 
@@ -213,6 +216,8 @@ bool importOption(std::string_view argument, const Next& next, Options& options)
 
 Options parse(int argc, char** argv) {
     Options options;
+    auto settings = api::Options::defaults();
+    bool explicitShades = false;
     const auto chooseReliefCommand = [&](ReliefCommand command) {
         if (options.reliefCommand) throw std::invalid_argument("Run one relief maintenance command at a time");
         options.reliefCommand = command;
@@ -250,7 +255,7 @@ Options parse(int argc, char** argv) {
         };
 
         if (positional || !argument.starts_with('-')) {
-            options.sources.localInputs.emplace_back(argument);
+            settings.charts.localInputs.emplace_back(argument);
         } else if (argument == "--") {
             positional = true;
         } else if (importOption(argument, next, options)) {
@@ -259,7 +264,7 @@ Options parse(int argc, char** argv) {
         } else if (argument == "--language") {
             chart::ui::selectLanguage(next());
         } else if (argument == "--cache-dir") {
-            options.sources.cacheDirectory = next();
+            settings.storage.cacheDirectory = next();
         } else if (argument == "--chart-provider") {
             const auto id = next();
             const auto provider = chart::chartProviderById(id);
@@ -275,23 +280,23 @@ Options parse(int argc, char** argv) {
         } else if (argument == "--list-chart-providers") {
             options.listChartProviders = true;
         } else if (argument == "--cell") {
-            options.sources.noaaCells.emplace_back(next());
+            settings.charts.noaaCells.emplace_back(next());
         } else if (argument == "--chart-cell") {
-            options.sources.remoteCells.emplace_back(next());
+            settings.charts.remoteCells.emplace_back(next());
         } else if (argument == "--area") {
             options.sources.area = chart::parseNoaaArea(next());
         } else if (argument == "--view") {
             options.view = chart::parseNoaaArea(next(), argument);
         } else if (argument == "--rotation") {
-            options.rotation = std::remainder(angle(next(), argument), 360.0);
+            settings.display.rotation = std::remainder(angle(next(), argument), 360.0);
         } else if (argument == "--tilt") {
             const auto tilt = angle(next(), argument);
             if (tilt < 0 || tilt > chart::maximumViewTilt) {
                 throw std::invalid_argument("--tilt requires an angle from 0 to 80 degrees");
             }
-            options.tilt = tilt;
+            settings.display.tilt = tilt;
         } else if (argument == "--no-relief") {
-            options.reliefEnabled = false;
+            settings.terrain.enabled = false;
         } else if (argument == "--relief-mode") {
             const auto mode = std::ranges::find(terrainModes, next(), &TerrainPresentationOption::option);
             if (mode == terrainModes.end()) {
@@ -303,21 +308,21 @@ Options parse(int argc, char** argv) {
             if (threshold < 0 || threshold >= chart::maximumViewTilt) {
                 throw std::invalid_argument("--relief-tilt-threshold requires an angle in [0, 80) degrees");
             }
-            options.reliefStyle.tiltThreshold = threshold;
+            settings.terrain.tiltThreshold = threshold;
         } else if (argument == "--relief-land-exaggeration" || argument == "--relief-depth-exaggeration") {
-            (argument == "--relief-land-exaggeration" ? options.reliefStyle.landExaggeration :
-                options.reliefStyle.depthExaggeration) = terrainSetting(next(), argument, 0.1F, 50.0F);
+            (argument == "--relief-land-exaggeration" ? settings.terrain.landExaggeration :
+                settings.terrain.depthExaggeration) = terrainSetting(next(), argument, 0.1F, 50.0F);
         } else if (argument == "--relief-shading") {
-            options.reliefStyle.shadeStrength = terrainSetting(next(), argument, 0, 2);
+            settings.terrain.shadeStrength = terrainSetting(next(), argument, 0, 2);
         } else if (argument == "--relief-light-azimuth") {
             const auto degrees = std::fmod(angle(next(), argument), 360.0);
-            options.reliefStyle.lightAzimuth = static_cast<float>(degrees < 0 ? degrees + 360.0 : degrees);
+            settings.terrain.lightAzimuth = static_cast<float>(degrees < 0 ? degrees + 360.0 : degrees);
         } else if (argument == "--relief-light-elevation") {
-            options.reliefStyle.lightElevation = terrainSetting(next(), argument, 0, 90);
+            settings.terrain.lightElevation = terrainSetting(next(), argument, 0, 90);
         } else if (argument == "--relief-opacity") {
-            options.reliefStyle.opacity = terrainSetting(next(), argument, 0, 1);
+            settings.terrain.opacity = terrainSetting(next(), argument, 0, 1);
         } else if (argument == "--relief-lod-error") {
-            options.reliefStyle.lodErrorPixels = terrainSetting(next(), argument, 1, 24);
+            settings.terrain.lodErrorPixels = terrainSetting(next(), argument, 1, 24);
         } else if (argument == "--relief-land" || argument == "--relief-water" ||
                    argument == "--relief-nautical" || argument == "--relief-labels" ||
                    argument == "--relief-aids") {
@@ -326,7 +331,7 @@ Options parse(int argc, char** argv) {
                 throw std::invalid_argument(std::string(argument) + " requires on or off");
             }
             if (argument == "--relief-nautical") {
-                options.display.nautical = value == "on";
+                settings.display.nautical = value == "on";
             } else {
                 const auto option = std::ranges::find(terrainLayers, argument, &TerrainLayerOption::option);
                 options.reliefStyle.*(option->enabled) = value == "on";
@@ -348,102 +353,104 @@ Options parse(int argc, char** argv) {
                 throw std::invalid_argument("--portrayal requires noaa or native");
             }
         } else if (argument == "--catalogue") {
-            options.sources.catalogue = nativeValue();
+            settings.storage.catalogue = nativeValue();
         } else if (argument == "--feature-db") {
-            options.sources.featureDatabase = next();
+            settings.storage.featureDatabase = next();
         } else if (argument == "--pick-tolerance") {
-            options.pickTolerance = integer(next(), argument, 0, 32);
+            settings.display.pickTolerance = integer(next(), argument, 0, 32);
         } else if (argument == "--palette") {
             options.sources.portrayal.palette = palette(nativeValue());
         } else if (argument == "--safety-depth") {
-            options.sources.portrayal.safety_depth = depth(nativeValue(), argument);
+            settings.portrayal.safetyDepth = depth(nativeValue(), argument);
         } else if (argument == "--safety-contour") {
-            options.sources.portrayal.safety_contour = depth(nativeValue(), argument);
+            settings.portrayal.safetyContour = depth(nativeValue(), argument);
         } else if (argument == "--shallow-contour") {
-            options.sources.portrayal.shallow_contour = depth(nativeValue(), argument);
+            settings.portrayal.shallowContour = depth(nativeValue(), argument);
         } else if (argument == "--deep-contour") {
-            options.sources.portrayal.deep_contour = depth(nativeValue(), argument);
+            settings.portrayal.deepContour = depth(nativeValue(), argument);
         } else if (argument == "--depth-shades") {
-            options.sources.portrayal.two_shades = selection(nativeValue(), argument, "2", "4");
+            explicitShades = true;
+            settings.portrayal.depthShades = selection(nativeValue(), argument, "2", "4")
+                ? api::DepthShades::two : api::DepthShades::four;
         } else if (argument == "--shallow-pattern") {
-            options.sources.portrayal.shallow_pattern = selection(nativeValue(), argument);
+            settings.portrayal.shallowPattern = selection(nativeValue(), argument);
         } else if (argument == "--contour-labels") {
-            options.sources.portrayal.show_contour_labels = selection(nativeValue(), argument);
+            settings.portrayal.contourLabels = selection(nativeValue(), argument);
         } else if (argument == "--symbols") {
-            options.sources.portrayal.simplified_symbols = selection(nativeValue(), argument, "simplified", "traditional");
+            settings.portrayal.simplifiedSymbols = selection(nativeValue(), argument, "simplified", "traditional");
         } else if (argument == "--boundaries") {
-            options.sources.portrayal.plain_boundaries = selection(nativeValue(), argument, "plain", "symbolized");
+            settings.portrayal.plainBoundaries = selection(nativeValue(), argument, "plain", "symbolized");
         } else if (argument == "--data-quality") {
-            options.sources.portrayal.data_quality = selection(nativeValue(), argument);
+            settings.portrayal.dataQuality = selection(nativeValue(), argument);
         } else if (argument == "--shallow-water-dangers") {
-            options.sources.portrayal.shallow_water_dangers = selection(nativeValue(), argument);
+            settings.portrayal.shallowWaterDangers = selection(nativeValue(), argument);
         } else if (argument == "--date-range") {
             options.sources.portrayal.date_range = dateRange(nativeValue());
         } else if (argument == "--label-scale") {
-            options.sources.portrayal.labelScale = integer(nativeValue(), argument, 0, 100);
+            settings.portrayal.labelScale = integer(nativeValue(), argument, 0, 100);
         } else if (argument == "--declutter") {
             options.display.visibility.mode = declutterMode(next());
         } else if (argument == "--symbol-density") {
-            options.display.visibility.symbolDensity = integer(next(), argument, 25, 200) / 100.0F;
+            settings.display.symbolDensity = integer(next(), argument, 25, 200) / 100.0F;
         } else if (argument == "--sounding-density") {
-            options.display.visibility.soundingDensity = integer(next(), argument, 25, 200) / 100.0F;
+            settings.display.soundingDensity = integer(next(), argument, 25, 200) / 100.0F;
         } else if (argument == "--soundings") {
-            options.showSoundings = selection(nativeValue(), argument);
+            settings.display.soundings = selection(nativeValue(), argument);
         } else if (argument == "--grid") {
-            options.showGraticule = selection(next(), argument);
+            settings.display.graticule = selection(next(), argument);
         } else if (argument == "--night-shadow") {
-            options.showNightShadow = selection(next(), argument);
+            settings.display.nightShadow = selection(next(), argument);
         } else if (argument == "--sounding-units") {
             options.display.soundingUnit = soundingUnit(nativeValue());
         } else if (argument == "--layer") {
             const auto layer = next();
-            options.display.layers = inspectionMask(layer);
+            settings.display.layers = inspectionMask(layer);
             options.isolatedLayer = layer != "all";
             if (layer != "relief" && layer != "nautical" && layer != "all") nativeOptions = true;
         } else if (argument == "--msaa") {
             const auto samples = integer(next(), argument, 1, 4);
             if (samples == 3) throw std::invalid_argument("--msaa requires 1, 2 or 4");
-            options.rendering.samples = samples;
+            settings.display.samples = samples;
         } else if (argument == "--gpu-cache-mib") {
-            options.rendering.cacheMiB = integer(next(), argument, 8, 2048);
+            settings.resources.gpuCacheMiB = integer(next(), argument, 8, 2048);
         } else if (argument == "--chart-cache-mib") {
-            options.chartCacheMiB = integer(next(), argument, 8, 2048);
+            settings.resources.chartCacheMiB = integer(next(), argument, 8, 2048);
         } else if (argument == "--feature-writers") {
-            options.sources.featureWriters = integer(next(), argument, 1, 8);
+            settings.resources.featureWriters = integer(next(), argument, 1, 8);
         } else if (argument == "--prepare-memory-mib") {
-            options.preparationMiB = integer(next(), argument, 8, 1024);
+            settings.resources.preparationMiB = integer(next(), argument, 8, 1024);
         } else if (argument == "--managed-cpu-mib") {
-            options.managedCpuMiB = integer(next(), argument, 32, 3072);
+            settings.resources.managedCpuMiB = integer(next(), argument, 32, 3072);
         } else if (argument == "--gpu-memory-mib") {
-            options.gpuMemoryMiB = integer(next(), argument, 24, 3072);
+            settings.resources.gpuMemoryMiB = integer(next(), argument, 24, 3072);
         } else if (argument == "--disk-cache-mib") {
-            options.diskCacheMiB = integer(next(), argument, 32, 2048);
+            settings.storage.diskCacheMiB = integer(next(), argument, 32, 2048);
         } else if (argument == "--present") {
             const auto mode = next();
             if (mode == "mailbox") {
-                options.rendering.mailbox = true;
+                settings.display.mailbox = true;
             } else if (mode == "fifo") {
-                options.rendering.mailbox = false;
+                settings.display.mailbox = false;
             } else {
                 throw std::invalid_argument("--present requires fifo or mailbox");
             }
         } else if (argument == "--profile") {
-            options.rendering.profile = true;
+            settings.diagnostics.profile = true;
         } else if (argument == "--download-jobs") {
-            options.sources.downloadJobs = integer(next(), argument, 1, 8);
+            settings.network.downloadJobs = integer(next(), argument, 1, 8);
         } else if (argument == "--prepare-jobs") {
-            options.preparationJobs = integer(next(), argument, 1, std::numeric_limits<int>::max());
+            settings.resources.preparationJobs = integer(next(), argument, 1, std::numeric_limits<int>::max());
         } else if (argument == "--prefetch-nm") {
-            options.sources.prefetchNm = integer(next(), argument, 0, 500);
+            settings.network.prefetchNm = integer(next(), argument, 0, 500);
         } else if (argument == "--refresh") {
-            options.sources.refresh = true;
+            settings.network.refresh = true;
             options.sources.cellRefresh.manualSince = chart::refreshNow();
             options.sources.catalogueRefresh.manualSince = options.sources.cellRefresh.manualSince;
         } else if (argument == "--cell-max-age") {
-            options.sources.cellRefresh.maxAge = std::chrono::hours(integer(next(), argument, 0, 8760));
+            settings.network.cellAgeHours = integer(next(), argument, 0, 8760);
         } else if (argument == "--catalogue-max-age") {
             explicitCatalogueAge = true;
-            options.sources.catalogueRefresh.maxAge = std::chrono::hours(integer(next(), argument, 0, 8760));
+            settings.network.catalogueAgeHours = integer(next(), argument, 0, 8760);
         } else if (argument == "--download-tides" || argument == "--prepare-tides") {
             options.hydroTides = true;
         } else if (argument == "--download-currents" || argument == "--prepare-currents") {
@@ -453,20 +460,20 @@ Options parse(int argc, char** argv) {
         } else if (argument == "--no-currents") {
             options.noCurrents = true;
         } else if (argument == "--hydro-days") {
-            options.hydroDays = integer(next(), argument, 1, 28);
+            settings.hydro.days = integer(next(), argument, 1, 28);
         } else if (argument == "--hydro-provider") {
             options.hydroProvider = next();
             if (options.hydroProvider != "noaa" && options.hydroProvider != "canada" && options.hydroProvider != "xtide" &&
                 options.hydroProvider != "norway")
                 throw std::invalid_argument("Unknown --hydro-provider");
         } else if (argument == "--hydro-tcd") {
-            options.harmonicsFile = next();
+            settings.hydro.harmonicsFile = next();
         } else if (argument == "--hydro-region") {
             options.hydroRegion = chart::parseNoaaArea(next(), argument);
         } else if (argument == "--offline") {
-            explicitOffline = options.sources.offline = true;
+            explicitOffline = settings.network.offline = true;
         } else if (argument == "--packs-only") {
-            options.packsOnly = options.sources.offline = options.sources.downloadPortrayal = true;
+            settings.network.packsOnly = true;
         } else if (argument == "--prepare-only") {
             options.prepareOnly = true;
         } else if (argument == "--prepare-cached") {
@@ -487,11 +494,11 @@ Options parse(int argc, char** argv) {
         } else if (argument == "--basemap-status") {
             options.basemapStatus = true;
         } else if (argument == "--basemap-only") {
-            options.basemapOnly = true;
+            settings.basemap.only = true;
         } else if (argument == "--no-basemap-auto-download") {
-            options.basemapAutoDownload = false;
+            settings.basemap.autoDownload = false;
         } else if (argument == "--no-basemap") {
-            options.basemapEnabled = false;
+            settings.basemap.enabled = false;
         } else if (argument == "--prepare-cached-relief") {
             options.prepareCachedRelief = true;
         } else if (argument == "--list-relief-providers") {
@@ -505,9 +512,9 @@ Options parse(int argc, char** argv) {
             options.reliefProviders = chart::parseReliefProviders(next());
             explicitReliefProviders = true;
         } else if (argument == "--relief-auto-download") {
-            options.reliefAutoDownload = true;
+            settings.terrain.autoDownload = true;
         } else if (argument == "--no-relief-auto-download") {
-            options.reliefAutoDownload = false;
+            settings.terrain.autoDownload = false;
         } else if (argument == "--download-relief-world") {
             chooseReliefCommand(ReliefCommand::world);
         } else if (argument == "--import-relief-world") {
@@ -567,7 +574,7 @@ Options parse(int argc, char** argv) {
         } else if (argument == "--magnify") {
             options.magnify = terrainSetting(next(), argument, 1, float(maximumMagnification));
         } else if (argument == "--symbol-scale") {
-            options.symbolScale = terrainSetting(next(), argument, 1, float(maximumMagnification));
+            settings.display.symbolScale = terrainSetting(next(), argument, 1, float(maximumMagnification));
         } else if (argument == "--button-scale") {
             options.buttonScale = terrainSetting(next(), argument, 1, float(maximumMagnification));
         } else if (argument == "--overlay-demo") {
@@ -575,7 +582,7 @@ Options parse(int argc, char** argv) {
         } else if (argument == "--overlay-benchmark") {
             options.overlayDemo = true;
             options.overlayBenchmark = true;
-            options.rendering.profile = true;
+            settings.diagnostics.profile = true;
         } else if (argument == "--frames") {
             options.frames = integer(next(), argument, 1, 100000);
         } else if (argument == "--snapshot") {
@@ -589,8 +596,8 @@ Options parse(int argc, char** argv) {
             if (separator == std::string_view::npos) {
                 throw std::invalid_argument("Window size must be WIDTHxHEIGHT");
             }
-            options.width = integer(value.substr(0, separator), argument, 160, 16384);
-            options.height = integer(value.substr(separator + 1), argument, 160, 16384);
+            settings.display.width = integer(value.substr(0, separator), argument, 160, 16384);
+            settings.display.height = integer(value.substr(separator + 1), argument, 160, 16384);
             options.explicitSize = true;
         } else {
             throw std::invalid_argument("Unknown option " + std::string(argument) + ". See --help.");
@@ -600,10 +607,115 @@ Options parse(int argc, char** argv) {
         }
     }
 
+
     if (options.help) return options;
-    if (options.packsOnly && (explicitOffline || options.sources.refresh)) {
+    if (settings.network.packsOnly && (explicitOffline || settings.network.refresh)) {
         throw std::invalid_argument("Choose one of --packs-only, --offline and --refresh");
     }
+    if (settings.network.offline && settings.network.refresh)
+        throw std::invalid_argument("Choose one of --refresh and --offline");
+    // Translate parsed provider and portrayal vocabulary before validating the transaction.
+    const auto bounds = [](const chart::ChartArea& b) { return api::GeoBounds{b.west, b.south, b.east, b.north}; };
+    if (options.sources.area) settings.charts.area = bounds(*options.sources.area);
+    if (options.view) settings.charts.view = bounds(*options.view);
+    if (options.hydroRegion) settings.hydro.region = bounds(*options.hydroRegion);
+    settings.hydro.provider = options.hydroProvider == "canada" ? api::HydroProvider::canada :
+        options.hydroProvider == "xtide" ? api::HydroProvider::xtide :
+        options.hydroProvider == "norway" ? api::HydroProvider::norway : api::HydroProvider::noaa;
+    settings.hydro.tides = !options.noTides;
+    settings.hydro.currents = !options.noCurrents;
+    settings.charts.automaticRegionalProviders = !explicitProviders && settings.charts.localInputs.empty() &&
+        options.portrayal != Portrayal::noaa;
+    if (!options.sources.enableNoaa) settings.charts.providers.clear();
+    for (auto provider : options.sources.providers)
+        settings.charts.providers.push_back(static_cast<api::Provider>(provider));
+    settings.charts.rasterScaling = static_cast<api::RasterScaling>(options.sources.meshRequest.rasterScaling);
+    settings.display.soundingUnits = static_cast<api::Units>(options.display.soundingUnit);
+    settings.display.declutter = static_cast<api::Density>(options.display.visibility.mode);
+    settings.portrayal.mode = options.portrayal == Portrayal::noaa ? api::Portrayal::noaa :
+        (nativeOptions || options.portrayal) ? api::Portrayal::native : api::Portrayal::automatic;
+    settings.portrayal.palette = static_cast<api::Palette>(options.sources.portrayal.palette);
+    settings.portrayal.language = chart::s101Language(chart::ui::language());
+    if (auto range = options.sources.portrayal.date_range)
+        settings.portrayal.dateRange = api::DateRange{range->first, range->last};
+    settings.terrain.mode = static_cast<api::TerrainMode>(options.reliefStyle.mode);
+    settings.terrain.showLand = options.reliefStyle.showLand;
+    settings.terrain.showWater = options.reliefStyle.showWater;
+    settings.terrain.showLabels = options.reliefStyle.showLabels;
+    settings.terrain.showAids = options.reliefStyle.showAids;
+    if (explicitReliefProviders) {
+        auto& providers = settings.terrain.providers.emplace();
+        for (std::size_t i = 0; i < options.reliefProviders.size(); ++i)
+            if (options.reliefProviders[i]) providers.push_back(static_cast<api::ReliefProvider>(i));
+    }
+    if (auto valid = api::Options::validate(settings); !valid)
+        throw std::invalid_argument(valid.error().message);
+
+    options.sources.offline = settings.network.chartsOffline();
+    options.packsOnly = options.sources.downloadPortrayal = settings.network.packsOnly;
+    options.sources.refresh = settings.network.refresh;
+    options.sources.cellRefresh.maxAge = std::chrono::hours(settings.network.cellAgeHours);
+    options.sources.catalogueRefresh.maxAge = std::chrono::hours(settings.network.catalogueAgeHours);
+    if (explicitShades)
+        options.sources.portrayal.two_shades = settings.portrayal.depthShades == api::DepthShades::two;
+    options.width = settings.display.width;
+    options.height = settings.display.height;
+    options.rotation = settings.display.rotation;
+    options.tilt = settings.display.tilt;
+    options.symbolScale = settings.display.symbolScale;
+    options.pickTolerance = settings.display.pickTolerance;
+    options.display.nautical = settings.display.nautical;
+    options.display.layers = settings.display.layers;
+    options.showSoundings = settings.display.soundings;
+    options.showGraticule = settings.display.graticule;
+    options.showNightShadow = settings.display.nightShadow;
+    options.rendering.samples = settings.display.samples;
+    options.rendering.mailbox = settings.display.mailbox;
+    options.display.visibility.symbolDensity = settings.display.symbolDensity;
+    options.display.visibility.soundingDensity = settings.display.soundingDensity;
+    options.sources.cacheDirectory = std::move(settings.storage.cacheDirectory);
+    options.sources.catalogue = std::move(settings.storage.catalogue);
+    options.sources.featureDatabase = std::move(settings.storage.featureDatabase);
+    options.diskCacheMiB = settings.storage.diskCacheMiB;
+    options.sources.localInputs = std::move(settings.charts.localInputs);
+    options.sources.noaaCells = std::move(settings.charts.noaaCells);
+    options.sources.remoteCells = std::move(settings.charts.remoteCells);
+    options.sources.downloadJobs = settings.network.downloadJobs;
+    options.sources.prefetchNm = settings.network.prefetchNm;
+    options.rendering.profile = settings.diagnostics.profile;
+    options.chartCacheMiB = settings.resources.chartCacheMiB;
+    options.preparationMiB = settings.resources.preparationMiB;
+    options.managedCpuMiB = settings.resources.managedCpuMiB;
+    options.gpuMemoryMiB = settings.resources.gpuMemoryMiB;
+    options.rendering.cacheMiB = settings.resources.gpuCacheMiB;
+    options.sources.featureWriters = settings.resources.featureWriters;
+    options.preparationJobs = settings.resources.preparationJobs;
+    options.basemapEnabled = settings.basemap.enabled;
+    options.basemapOnly = settings.basemap.only;
+    options.basemapAutoDownload = settings.basemap.autoDownload;
+    options.reliefEnabled = settings.terrain.enabled;
+    options.reliefAutoDownload = settings.terrain.autoDownload;
+    options.reliefStyle.tiltThreshold = settings.terrain.tiltThreshold;
+    options.reliefStyle.landExaggeration = settings.terrain.landExaggeration;
+    options.reliefStyle.depthExaggeration = settings.terrain.depthExaggeration;
+    options.reliefStyle.shadeStrength = settings.terrain.shadeStrength;
+    options.reliefStyle.lightAzimuth = settings.terrain.lightAzimuth;
+    options.reliefStyle.lightElevation = settings.terrain.lightElevation;
+    options.reliefStyle.opacity = settings.terrain.opacity;
+    options.reliefStyle.lodErrorPixels = settings.terrain.lodErrorPixels;
+    options.hydroDays = settings.hydro.days;
+    options.harmonicsFile = std::move(settings.hydro.harmonicsFile);
+    options.sources.portrayal.safety_depth = settings.portrayal.safetyDepth;
+    options.sources.portrayal.safety_contour = settings.portrayal.safetyContour;
+    options.sources.portrayal.shallow_contour = settings.portrayal.shallowContour;
+    options.sources.portrayal.deep_contour = settings.portrayal.deepContour;
+    options.sources.portrayal.shallow_pattern = settings.portrayal.shallowPattern;
+    options.sources.portrayal.show_contour_labels = settings.portrayal.contourLabels;
+    options.sources.portrayal.simplified_symbols = settings.portrayal.simplifiedSymbols;
+    options.sources.portrayal.plain_boundaries = settings.portrayal.plainBoundaries;
+    options.sources.portrayal.data_quality = settings.portrayal.dataQuality;
+    options.sources.portrayal.shallow_water_dangers = settings.portrayal.shallowWaterDangers;
+    options.sources.portrayal.labelScale = settings.portrayal.labelScale;
     if (options.hydroTides || options.hydroCurrents) {
         if (options.hydroCurrents && options.hydroProvider != "noaa") throw std::invalid_argument("Currents require NOAA");
         if (!options.hydroRegion) throw std::invalid_argument("Specify --hydro-region W,S,E,N");
@@ -690,7 +802,7 @@ Options parse(int argc, char** argv) {
     } else if (!explicitProviders && (options.prepareCached || options.prepareCachedRelief)) {
         std::ranges::copy_if(chart::activeChartProviders, std::back_inserter(options.sources.providers),
             [](auto provider) { return provider != chart::ChartProvider::noaa && !chart::isRasterProvider(provider); });
-    } else if (!explicitProviders && options.sources.localInputs.empty() && options.portrayal != Portrayal::noaa) {
+    } else if (settings.charts.automaticRegionalProviders) {
         options.sources.automaticRegionalProviders = true;
         options.sources.providers.assign(chart::automaticChartProviders.begin(), chart::automaticChartProviders.end());
         if (chart::hasCm93Charts(options.sources.cacheDirectory)) {
@@ -707,9 +819,6 @@ Options parse(int argc, char** argv) {
     }
     if (!options.sources.providers.empty() && options.portrayal == Portrayal::noaa) {
         throw std::invalid_argument("Additional chart providers require native portrayal");
-    }
-    if (options.sources.refresh && options.sources.offline) {
-        throw std::invalid_argument("Choose one of --refresh and --offline");
     }
     if ((options.downloadRadius || !options.downloadProviders.empty()) &&
         (hasSources(options.sources) || options.view || options.prepareOnly ||
@@ -812,7 +921,7 @@ Options parse(int argc, char** argv) {
     }
     options.sources.allowBasicPortrayal = options.portrayal != Portrayal::native;
     options.sources.profilePreparation = options.rendering.profile;
-    options.sources.textLanguage = chart::s101Language(chart::ui::language());
+    options.sources.textLanguage = std::move(settings.portrayal.language);
     return options;
 }
 

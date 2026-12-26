@@ -1,0 +1,13 @@
+add_library(ChartEngine STATIC engine.cpp options.cpp)
+add_library(BBN::ChartEngine ALIAS ChartEngine)
+target_include_directories(ChartEngine PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>")
+target_compile_features(ChartEngine PUBLIC cxx_std_20)
+target_compile_definitions(ChartEngine PRIVATE
+    "BBN_ENGINE_VERSION=${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_PATCH}")
+target_link_libraries(ChartEngine PRIVATE chart-scheduler)
+if(BUILD_TESTING)
+    add_executable(facade-tests ../../tests/facade_tests.cpp)
+    target_link_libraries(facade-tests PRIVATE BBN::ChartEngine Threads::Threads)
+    add_test(NAME facade COMMAND facade-tests)
+    set_tests_properties(facade PROPERTIES TIMEOUT 30)
+endif()
