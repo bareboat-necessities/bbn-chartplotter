@@ -1,4 +1,5 @@
 #include "navigation/geography.hpp"
+#include "facade/pin.hpp"
 #include <bbn/chart/chartplotter.hpp>
 /*
   Copyright (c) 2026 Mikhail Grushinskiy
@@ -257,7 +258,7 @@ void testRepeatedCorridorAndLocalDatums(FeatureStore& writer, const FeatureStore
     auto modeled = feature("modeled-depth", "DepthArea", "osea:DepthArea", rectangle(9, 40, 9.02, 40.02));
     modeled.sourceAttributes = {{"osea:kind", std::string("modeled")}, {"DRVAL1", 1.0}, {"DRVAL2", 3.0}};
     cell.features.push_back(std::move(modeled));
-    writer.replace("repeat-route", "repeat-route.000", "rr-1-0", cell);
+    writer.replace("repeat-route", "repeat-route.000", std::string(64, 'a'), cell);
 
     NavigationQuery query;
     query.kind = NavigationQueryKind::corridor;
@@ -288,6 +289,19 @@ void testRepeatedCorridorAndLocalDatums(FeatureStore& writer, const FeatureStore
                 charted = f.depths.front().value == 2 && f.depths.front().datum == "12" &&
                     f.depths.front().kind == api::DepthKind::area;
                 require(!q.feature(f.id).value().geometryWkb.empty(), "Cannot look up facade feature");
+                auto leased = f.id;
+                auto generation = std::make_shared<DatasetGeneration>(path.parent_path() / "packed",
+                    DatasetVersionRef{leased.source,leased.member,leased.fingerprint},path,std::stop_token{},true);
+                leased.lease = std::make_shared<api::detail::Pin>(generation);
+                leased.ordinal = 1;
+                auto elsewhere = options;
+                elsewhere.storage.featureDatabase = path.parent_path() / "not-the-pack.sqlite";
+                auto host = api::Engine::create(elsewhere).value();
+                host->start().value();
+                auto picked = host->queries().feature(leased);
+                require(picked && picked.value().objectClass == f.objectClass, "Lost packed feature database");
+                leased.fingerprint = "wrong";
+                require(!host->queries().feature(leased), "Accepted a mismatched feature lease");
             }
         }
         require(model && charted, "Lost provenance in public depth results");

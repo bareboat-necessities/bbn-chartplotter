@@ -42,6 +42,13 @@ Result<void> Navigation::update(NavigationState s) {
                 s.position->latitude, s.position->longitude,
                 std::chrono::time_point_cast<std::chrono::milliseconds>(s.timestamp),
                 std::max(nav::Seconds::zero(), nav::Seconds(std::chrono::system_clock::now() - s.timestamp))};
+        // The feed retains its steady-clock receipt time for the same UTC fix.
+        // Preserve the original offset too, including for heading-only changes.
+        if (n.position) {
+            const auto previous = data.feed.get().state.position;
+            if (previous && previous->utc == n.position->utc)
+                n.position->ageAtReceipt = previous->ageAtReceipt;
+        }
         if (s.fix == FixQuality::absent)
             n.position.reset();
         if (s.fix == FixQuality::lost)
