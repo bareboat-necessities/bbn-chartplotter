@@ -44,7 +44,7 @@ jobs:
     needs: gdal
     runs-on: ${{ matrix.runner }}
     container: ${{ github.run_attempt == '1' && 'docker.io/library/debian:trixie' || 'public.ecr.aws/docker/library/debian:trixie' }}
-    timeout-minutes: 20
+    timeout-minutes: 30 # A pull request also builds the German point survey, and takes about 20 on a slow runner.
     strategy:
       fail-fast: false
       matrix:
