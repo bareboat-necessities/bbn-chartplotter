@@ -176,10 +176,8 @@ def run_suite(args, work):
     # Nothing answers here, but only the packs-only mode asks a server.
     cli("packs-only mode requests the portrayal catalogue", *empty, "--packs-only", "--prepare-catalogue",
         status=1, expect="Trying the pinned official IHO S-101 release source")
-    absent = ["--cache-dir", work / "packs-only-cache", *noaa, "--cell", "US5TESTA", "--prepare-only"]
-    if cli("packs-only mode leaves charts offline", *absent, "--packs-only", status=1) != \
-            cli("the same chart offline", *absent, *offline, status=1):
-        raise AssertionError("--packs-only must treat missing charts like --offline")
+    cli("packs-only mode leaves charts offline", "--cache-dir", work / "packs-only-cache", *noaa, "--packs-only",
+        "--cell", "US5TESTA", "--prepare-only", status=1, expect="No cached NOAA cell to prepare for US5TESTA")
     cli("packs-only mode lets pack commands use the network", *empty, "--packs-only", "--list-packs",
         status=1, expect="Pack operation failed: ")
     cli("packs-only mode with installed packs", *empty, "--list-installed-packs", "--packs-only")

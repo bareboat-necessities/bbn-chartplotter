@@ -111,7 +111,7 @@ struct LayerMenuOptions {
     bool localInputs{};
     bool importedCm93{};
     bool reliefEnabled{true};
-    bool packsOffline{};
+    bool offline{}; // Of the pack manager.
 };
 
 // Applied settings. LayerMenuModel owns the draft until the user presses Apply.

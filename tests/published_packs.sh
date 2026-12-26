@@ -64,7 +64,7 @@ downloads() {
 "$plotter" "${paths[@]}" --packs-only --with-3d | tee "$root/current.log"
 grep -Fxq 'Everything is installed and current' "$root/current.log"
 show packs-only "$plotter" "${paths[@]}" --packs-only
-timeout 60s xvfb-run -a -s '-screen 0 1280x800x24 -noreset' timeout --preserve-status -s INT 15s \
+timeout 60s xvfb-run -a -s '-screen 0 1280x800x24 -noreset' timeout --preserve-status 15s \
     "$plotter" "${paths[@]}" --packs-only --view=-74.1,40.5,-73.9,40.8 --size 640x400 || true
 if downloads | grep .; then
     echo 'The viewer downloaded data other than packs' >&2

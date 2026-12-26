@@ -1275,7 +1275,7 @@ void show(const Options& options, chart::WorkerPool& preparation, navigation::Na
                  .importedCm93 = status.initialProviders.charts.contains(ChartProvider::cm93) ||
                                  hasCm93Charts(options.sources.cacheDirectory),
                  .reliefEnabled = options.reliefEnabled,
-                 .packsOffline = options.packsOffline()}, touchModeOn(window.get(), scale, options.touchMode));
+                 .offline = options.packsOffline()}, touchModeOn(window.get(), scale, options.touchMode));
     ui.setButtonScale(fitted.buttons);
     renderer.setSymbolScale(fitted.symbols);
     renderer.setChartDisplay(status.layers.display);
