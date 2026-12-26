@@ -1,6 +1,8 @@
 #pragma once
 #include "bus.hpp"
 #include "core/coordinates.hpp"
+#include "navigation_state.hpp"
+#include "overlay_state.hpp"
 #include <atomic>
 #include <deque>
 #include <set>
@@ -12,6 +14,11 @@ struct Surface {
     virtual SurfaceSize size() const = 0;
     virtual void resize() = 0;
     virtual void update(Scene&) = 0;
+    virtual std::vector<OverlayHit> pick(Point, double) = 0;
+    virtual OverlayBatchResult apply(Scene&, OverlayBatch) = 0;
+#ifdef BBN_CHART_QUERIES
+    virtual PickResult features(Point, double) = 0;
+#endif
     virtual bool present(Scene&, Image*) = 0;
     virtual void save(const std::filesystem::path&, Image) = 0;
     virtual std::string name() const = 0;
@@ -28,6 +35,18 @@ struct Transition {
 struct Scene {
     Actions actions{*this};
     Rendering rendering{*this};
+    Engine* engine{};
+#ifdef BBN_CHART_QUERIES
+
+    std::shared_ptr<QueryState> queryState;
+    Queries queries{*this};
+    void sample() { queries.sample(); }
+#endif
+    NavigationData nav;
+    Navigation navigation{*this};
+    void navigate(OverlayBatch&);
+    OverlayState overlayState;
+    Overlays overlays{*this};
     Layers layers{*this};
     std::shared_ptr<Events::Bus> bus;
     Options& options;
@@ -43,7 +62,7 @@ struct Scene {
     View home;
     FrameStatistics stats;
     std::optional<Transition> transition;
-    std::optional<Clock::time_point> settle;
+    std::optional<Clock::time_point> settle, stationDeadline;
     std::vector<ChartEntry> stack;
     std::set<std::string, std::less<>> hidden, editions;
     std::string reference;

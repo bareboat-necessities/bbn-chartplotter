@@ -1,4 +1,6 @@
 #include "navigation/geography.hpp"
+#include "facade/pin.hpp"
+#include <bbn/chart/chartplotter.hpp>
 /*
   Copyright (c) 2026 Mikhail Grushinskiy
 */
@@ -245,7 +247,7 @@ void testUnknownHazardEvidence(FeatureStore& writer, const FeatureStore& store) 
         result.depth == NavigationDepthStatus::unknown, "A raw hazard number became a known charted depth");
 }
 
-void testRepeatedCorridorAndLocalDatums(FeatureStore& writer, const FeatureStore& store) {
+void testRepeatedCorridorAndLocalDatums(FeatureStore& writer, const FeatureStore& store, const std::filesystem::path& path) {
     ChartDataset cell;
     cell.metadata.depthDatum = "12";
     cell.metadata.depthUnits = "m";
@@ -256,7 +258,7 @@ void testRepeatedCorridorAndLocalDatums(FeatureStore& writer, const FeatureStore
     auto modeled = feature("modeled-depth", "DepthArea", "osea:DepthArea", rectangle(9, 40, 9.02, 40.02));
     modeled.sourceAttributes = {{"osea:kind", std::string("modeled")}, {"DRVAL1", 1.0}, {"DRVAL2", 3.0}};
     cell.features.push_back(std::move(modeled));
-    writer.replace("repeat-route", "repeat-route.000", "rr-1-0", cell);
+    writer.replace("repeat-route", "repeat-route.000", std::string(64, 'a'), cell);
 
     NavigationQuery query;
     query.kind = NavigationQueryKind::corridor;
@@ -267,6 +269,66 @@ void testRepeatedCorridorAndLocalDatums(FeatureStore& writer, const FeatureStore
         query.points.push_back({i % 2 ? 9.018 : 9.002, 40.01});
     }
     const auto repeated = queryNavigation(store, query);
+    {
+        namespace api = bbn::chart;
+        api::EngineOptions options;
+        options.storage.featureDatabase = path;
+        options.network.offline = true;
+        options.hydro.tides = options.hydro.currents = false;
+        auto engine = api::Engine::create(options).value();
+        engine->start().value();
+        auto& q = engine->queries();
+        const api::GeoPosition p{40.01,9.01};
+        auto result = q.depthAt(p).value();
+        bool model{}, charted{};
+        for (auto& f : result.features) {
+            if (f.modeled) {
+                model = f.depths.size() == 1 && f.depths.front().kind == api::DepthKind::modeled &&
+                        !f.depths.front().value;
+            } else if (f.id.sourceId == "repeat-depth") {
+                charted = f.depths.front().value == 2 && f.depths.front().datum == "12" &&
+                    f.depths.front().kind == api::DepthKind::area;
+                require(!q.feature(f.id).value().geometryWkb.empty(), "Cannot look up facade feature");
+                auto leased = f.id;
+                auto generation = std::make_shared<DatasetGeneration>(path.parent_path() / "packed",
+                    DatasetVersionRef{leased.source,leased.member,leased.fingerprint},path,std::stop_token{},true);
+                leased.lease = std::make_shared<api::detail::Pin>(generation);
+                leased.ordinal = 1;
+                auto elsewhere = options;
+                elsewhere.storage.featureDatabase = path.parent_path() / "not-the-pack.sqlite";
+                auto host = api::Engine::create(elsewhere).value();
+                host->start().value();
+                auto picked = host->queries().feature(leased);
+                require(picked && picked.value().objectClass == f.objectClass, "Lost packed feature database");
+                leased.fingerprint = "wrong";
+                require(!host->queries().feature(leased), "Accepted a mismatched feature lease");
+            }
+        }
+        require(model && charted, "Lost provenance in public depth results");
+        const api::GeoPosition route[]{{40.01,9.005},{40.01,9.015}};
+        require(q.chartCoverageAlongRoute(route).value().coverage == api::Coverage::covered, "No route coverage");
+        auto task = q.async<api::Observations>([p](auto& queries, std::stop_token token) {
+            return queries.coverageAt(p, token);
+        }).value();
+        for (int i=0; i<200 && task.operation.state()!=api::OperationState::completed; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        require(task.result().value()->coverage == api::Coverage::covered, "Async coverage query failed");
+        engine->navigation().update({.position=p, .fix=api::FixQuality::differential}).value();
+        engine->navigation().setCursor(p).value();
+        engine->actions().centerOn(p).value();
+        q.enableContexts();
+        engine->rendering().update().value();
+        for (auto which : {api::Context::screenCenter, api::Context::cursor, api::Context::ownBoat}) {
+            auto info=engine->navigation().context(which);
+            require(info.position && std::abs(info.position->latitude-p.latitude)<1.e-6, "Context position missing");
+        }
+        auto pending=q.async<api::Observations>([p](auto& queries, std::stop_token token) {
+            while (!token.stop_requested()) std::this_thread::yield();
+            return queries.depthAt(p,0,token);
+        }).value();
+        engine->shutdown();
+        require(pending.operation.state()==api::OperationState::cancelled, "Pending query survived shutdown");
+    }
     const auto& grid = match(repeated, "modeled-depth");
     require(grid.chartedValues.empty() &&
             std::ranges::find(grid.roles, NavigationFeatureRole::shallowDepthArea) == grid.roles.end(),
@@ -614,7 +676,7 @@ void run(const std::filesystem::path& path) {
     const auto store = std::make_shared<FeatureStore>(path, FeatureStore::Mode::readOnly);
     testUnknownHazardEvidence(*writer, *store);
     testRouteMetadata(*writer, *store);
-    testRepeatedCorridorAndLocalDatums(*writer, *store);
+    testRepeatedCorridorAndLocalDatums(*writer, *store, path);
     testLinkedQuality(*writer, *store);
     testMetricSourceEdges(*writer, *store);
     testInlandReferences(*writer, *store);

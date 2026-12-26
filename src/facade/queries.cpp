@@ -1,0 +1,509 @@
+#include "charts/charts.hpp"
+#include "charts/supporting_text.hpp"
+#include "navigation/contexts.hpp"
+#include "pin.hpp"
+#include "scene.hpp"
+#include <format>
+#include <numbers>
+namespace bbn::chart {
+namespace native = ::chart;
+namespace hydro = native::hydro;
+namespace nav = native::navigation;
+namespace {
+using Path = std::filesystem::path;
+Path cache(const EngineOptions& o) {
+    return o.storage.cacheDirectory.empty() ? native::defaultCacheDirectory() : o.storage.cacheDirectory;
+}
+Path database(const EngineOptions& o) {
+    return o.storage.featureDatabase.empty() ? cache(o) / "features.sqlite" : o.storage.featureDatabase;
+}
+Error unavailable(std::string reason = "Data unavailable") {
+    return {ErrorCode::unavailable, std::move(reason)};
+}
+Error invalid() {
+    return {ErrorCode::invalidArgument, "Invalid query"};
+}
+Error cancelled() {
+    return {ErrorCode::cancelled, "Query cancelled"};
+}
+GeoPosition geo(GeoPoint p) {
+    return {p.latitude, p.longitude};
+}
+GeoPoint point(GeoPosition p) {
+    if (!(std::abs(p.latitude) <= 90 && std::abs(p.longitude) <= 180))
+        throw std::invalid_argument("Invalid geographic position");
+    return {p.longitude, p.latitude};
+}
+template <class T, class Fn> Result<T> guard(Fn fn) {
+    try {
+        return fn();
+    } catch (const std::invalid_argument& e) {
+        return Error{ErrorCode::invalidArgument, e.what()};
+    } catch (const std::bad_alloc&) {
+        return Error{ErrorCode::resourceLimit, "Query allocation failed"};
+    } catch (const std::exception& e) {
+        return unavailable(e.what());
+    }
+}
+Source source(const native::StoredDatasetMetadata& d) {
+    auto& v = d.version;
+    auto& m = d.metadata;
+    return {v.source,   v.member,        v.fingerprint, m.cell,       m.edition,         m.update,
+            m.producer, m.horizontalCrs, m.depthDatum,  m.depthUnits, m.compilationScale};
+}
+FeatureId id(const native::FeatureSearchResult& s) {
+    return {s.source, s.member, s.fingerprint, s.sourceId, s.sourceType, {}, {}};
+}
+DepthEvidence depth(const native::ChartedValue& v) {
+    DepthEvidence d{DepthKind(v.kind), v.value, v.upperValue, {}, v.datum, v.units, v.sourceAttribute, v.uncertain};
+    if (v.position)
+        d.position = geo(*v.position);
+    return d;
+}
+Feature featureInfo(const native::ChartFeature& f, const native::StoredDatasetMetadata& d, FeatureId key) {
+    Feature out;
+    out.chart = source(d);
+    out.id = std::move(key);
+    out.id.sourceId = f.sourceId;
+    out.id.type = f.sourceType.text();
+    out.objectClass = f.type.text();
+    out.geometryWkb = f.geometry;
+    for (auto& a : f.attributes)
+        out.attributes.push_back({a.code.text(), native::attributeText(a.value())});
+    for (auto& a : f.sourceAttributes) {
+        auto& entry = out.sourceAttributes.emplace_back(a.code.text(), native::attributeText(a.value()));
+        if (entry.name == "osea:kind" && entry.value == "modeled")
+            out.modeled = true;
+    }
+    for (auto& l : f.links)
+        out.associations.push_back({l.targetLayer.text(), l.targetId, l.association.text(), l.role.text()});
+    if (out.modeled)
+        out.depths.push_back({DepthKind::modeled, {}, {}, {}, out.chart.datum, out.chart.units, "osea:kind", true});
+    return out;
+}
+Station station(const hydro::Station& s) {
+    static constexpr std::array names{"NOAA", "Canada IWLS", "XTide", "Norway"};
+    return {s.id,
+            s.name,
+            geo(s.position),
+            Product(s.product),
+            s.bin,
+            s.depthMetres,
+            s.subordinate,
+            s.distance,
+            s.bearing,
+            s.reference,
+            names.at(unsigned(s.provider))};
+}
+Sample sampleValue(hydro::Sample s) {
+    return {s.utc, s.value, s.north};
+}
+Prediction prediction(const hydro::Series& series, hydro::Time when, bool history) {
+    Prediction out;
+    out.station = station(series.station);
+    out.harmonic = series.kind == hydro::Kind::harmonic;
+    out.observation = series.kind == hydro::Kind::observation;
+    if (history)
+        for (auto& s : series.samples)
+            out.samples.push_back(sampleValue(s));
+    if (auto s = series.at(when)) {
+        out.atTime = sampleValue(*s);
+        if (series.station.product == hydro::Product::current) {
+            out.speedMetersPerSecond = std::hypot(s->value, s->north);
+            if (*out.speedMetersPerSecond > 0.025)
+                out.directionTrue = std::fmod(360 + std::atan2(s->value, s->north) * 180 / std::numbers::pi, 360.);
+        }
+    }
+    if (auto tide = hydro::tide(series, when)) {
+        if (tide->nextHigh)
+            out.nextHigh = sampleValue(*tide->nextHigh);
+        if (tide->nextLow)
+            out.nextLow = sampleValue(*tide->nextLow);
+    }
+    return out;
+}
+hydro::Request request(const EngineOptions& o, GeoPosition p, Product product) {
+    return {hydro::Product(product),          point(p), o.hydro.days, o.network.chartsOffline(), 4, 50000,
+            hydro::Provider(o.hydro.provider)};
+}
+Result<Station> nearest(const EngineOptions& o, GeoPosition p, Product product) {
+    return guard<Station>([&]() -> Result<Station> {
+        auto list = hydro::StationIndex(cache(o)).nearby(request(o, p, product));
+        if (list.empty())
+            return unavailable("No station within 50 km");
+        return station(*std::ranges::min_element(list, {}, &hydro::Station::distance));
+    });
+}
+Result<Prediction> forecast(const EngineOptions& o, GeoPosition p, UtcTime when, Product product,
+                            std::stop_token stop) {
+    return guard<Prediction>([&]() -> Result<Prediction> {
+        if (stop.stop_requested())
+            return cancelled();
+        auto result = hydro::prepare(cache(o), request(o, p, product), stop);
+        if (stop.stop_requested())
+            return cancelled();
+        if (result.stations.empty())
+            return unavailable("No station data");
+        auto chosen =
+            std::ranges::min_element(result.stations, {}, [](auto& series) { return series.station.distance; });
+        return prediction(*chosen, std::chrono::floor<std::chrono::seconds>(when), true);
+    });
+}
+} // namespace
+struct detail::QueryState {
+    std::mutex mutex;
+    std::shared_ptr<native::FeatureStore> store;
+    Path path;
+    std::shared_ptr<const hydro::Scene> painted;
+    bool tideLayer{}, currentLayer{};
+    unsigned markers{};
+    void draw(detail::Scene& s, std::shared_ptr<const hydro::Scene> latest) {
+        auto tides = s.requested[unsigned(Layer::tides)];
+        auto currents = s.requested[unsigned(Layer::currents)];
+        if (!s.surface) {
+            painted.reset();
+            markers = 0;
+            return;
+        }
+        if (s.stats.presented && painted == latest && tides == tideLayer && currents == currentLayer &&
+            (!s.stationDeadline || detail::Clock::now() < *s.stationDeadline))
+            return;
+        s.stationDeadline.reset();
+        OverlayBatch batch;
+        constexpr OverlayId first = 1ULL << 60;
+        auto when = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
+        auto draw = [&](const hydro::Report& report, bool current) {
+            auto before = batch.upsert.size();
+            for (auto& series : report.stations) {
+                if (auto sample = series.at(when)) {
+                    auto p = series.station.position;
+                    auto speed = std::hypot(sample->value, sample->north);
+                    auto color = current ? 0xff5eacfcU : 0xffdcc625U;
+                    auto label = current ? std::format("{:.1f} m/s", speed) : std::format("{:.2f} m", sample->value);
+                    auto symbol =
+                        current && speed > .025
+                            ? OverlaySymbol{p, std::atan2(sample->value, sample->north) * 180 / std::numbers::pi}
+                            : OverlaySymbol{p, 0, OverlayGlyph::diamond};
+                    batch.upsert.push_back({first + batch.upsert.size(),
+                                            symbol,
+                                            {0xff221912U, color, 1, 16},
+                                            {.pickable = false, .zOrder = 80}});
+                    batch.upsert.push_back({first + batch.upsert.size(),
+                                            OverlayText{p, std::move(label), {0, 16}},
+                                            {color, 0xff221912U, 1, 12},
+                                            {.pickable = false, .zOrder = 81, .collision = OverlayCollision::avoid}});
+                }
+            }
+            return before != batch.upsert.size();
+        };
+        auto tide = latest && tides && draw(latest->tides, false);
+        auto current = latest && currents && draw(latest->currents, true);
+        auto count = unsigned(batch.upsert.size());
+        for (auto i = count; i < markers; ++i)
+            batch.remove.push_back(first + i);
+        if (count || markers) {
+            s.surface->apply(s, std::move(batch));
+            s.invalidate();
+        }
+        s.available[unsigned(Layer::tides)] = tide;
+        s.available[unsigned(Layer::currents)] = current;
+        markers = count;
+        tideLayer = tides;
+        currentLayer = currents;
+        painted = std::move(latest);
+        if (painted)
+            s.stationDeadline = detail::Clock::now() + std::chrono::minutes(1);
+    }
+
+    std::shared_ptr<nav::Contexts> contexts;
+    std::unique_ptr<hydro::Worker> water;
+    std::array<nav::Utc, 3> sampled{};
+    std::shared_ptr<native::FeatureStore> open(const EngineOptions& o) {
+        return open(database(o));
+    }
+    std::shared_ptr<native::FeatureStore> open(const Path& db) {
+        std::lock_guard lock(mutex);
+        if (!store || db != path) {
+            store = std::make_shared<native::FeatureStore>(db, native::FeatureStore::Mode::readOnly);
+            path = db;
+        }
+        return store;
+    }
+};
+Queries::Queries(detail::Scene& s) : scene(s) {
+    s.queryState = std::make_shared<detail::QueryState>();
+}
+Result<Operation> Queries::submit(Work work) {
+    return scene.engine->schedule(std::move(work), true);
+}
+Result<PickResult> Queries::pick(Pixel p, double tolerance) {
+    if (!scene.surface)
+        return Error{ErrorCode::invalidState, "No attached surface"};
+    if (!std::isfinite(p.x) || !std::isfinite(p.y) || !(tolerance >= 0 && std::isfinite(tolerance)))
+        return invalid();
+    auto r = scene.surface->features(scene.local(p), tolerance);
+    if (!r.features.empty())
+        scene.bus->publish(FeaturePicked{r.features.front()});
+    return r;
+}
+Result<Feature> Queries::feature(const FeatureId& key, std::stop_token stop) const {
+    return guard<Feature>([&]() -> Result<Feature> {
+        if (stop.stop_requested())
+            return cancelled();
+        auto settings = scene.options.snapshot();
+        native::DatasetVersionRef version{key.source, key.member, key.fingerprint};
+        // Ordinals are local to the generation that was actually drawn. A
+        // prepared chart can have its own store even in a mixed quilt.
+        if (key.lease && (!key.lease->generation || key.lease->generation->version() != version))
+            return invalid();
+        auto db = scene.queryState->open(key.lease ? key.lease->generation->featureDatabase() : database(settings));
+        auto metadata = db->metadata(version);
+        if (!metadata)
+            return unavailable();
+        auto f = key.ordinal ? db->recordAtOrdinal(version, *key.ordinal)
+                             : db->record(version, {native::RecordKind::feature, key.sourceId, key.type});
+        if (!f)
+            return unavailable();
+        auto out = featureInfo(*f, *metadata, key);
+        if (key.lease && native::hasSupportingTextReferences(*f)) {
+            auto docs = native::readSupportingText(*key.lease->generation, metadata->metadata, *f,
+                                                   {.language = settings.portrayal.language}, stop);
+            for (auto& d : docs.documents)
+                out.supportingText.push_back({d.reference, d.text});
+        }
+        if (stop.stop_requested())
+            return cancelled();
+        return out;
+    });
+}
+Result<std::vector<FeatureSummary>> Queries::search(const SearchRequest& request) const {
+    return guard<std::vector<FeatureSummary>>([&] {
+        native::FeatureSearch search{request.text, request.objectClass, {}, request.limit};
+        if (auto b = request.bounds)
+            search.extent = native::FeatureQueryExtent{b->west, b->south, b->east, b->north};
+        auto list = scene.queryState->open(scene.options.snapshot())->search(search);
+        std::vector<FeatureSummary> output;
+        for (auto& s : list) {
+            auto& entry = output.emplace_back(id(s), s.cell, s.type, s.name, std::nullopt);
+            if (auto b = s.extent)
+                entry.bounds = GeoBounds{b->west, b->south, b->east, b->north};
+        }
+        return output;
+    });
+}
+namespace {
+using Kind = native::NavigationQueryKind;
+using Subset = native::NavigationSubset;
+Result<Observations> survey(detail::Scene& scene, Kind kind, std::span<const GeoPosition> pts, double radius,
+                            std::stop_token stop, Subset subset = Subset::full, bool onlyDepth = false) {
+    if (!(radius >= 0 && radius <= 100000) || pts.empty() || pts.size() > 100000)
+        return invalid();
+    return guard<Observations>([&]() -> Result<Observations> {
+        if (stop.stop_requested())
+            return cancelled();
+        native::NavigationQuery request;
+        request.kind = kind;
+        request.radiusMetres = radius;
+        request.subset = subset;
+        for (auto p : pts)
+            request.points.push_back(point(p));
+        auto db = scene.queryState->open(scene.options.snapshot());
+        auto results = native::queryNavigation(*db, request, stop);
+        if (stop.stop_requested())
+            return cancelled();
+        Observations out;
+        out.coverage = Coverage(results.coverage);
+        out.complete = results.complete() && !results.next;
+        for (auto& c : results.coverageSources)
+            out.coverageSources.push_back(source(c));
+        for (auto& g : results.coverageGaps)
+            out.gaps.push_back(geo(g));
+        for (auto& match : results.matches) {
+            auto entry = featureInfo(match.record, match.dataset, id(match.feature));
+            entry.description = match.feature.name;
+            entry.distanceMeters = match.distanceMetres;
+            if (!entry.modeled)
+                for (auto& v : match.chartedValues)
+                    entry.depths.push_back(depth(v));
+            if (!onlyDepth || !entry.depths.empty())
+                out.features.push_back(std::move(entry));
+        }
+        return out;
+    });
+}
+Land land(const nav::Land& l) {
+    return {geo(l.point), l.metres, l.bearingTrue, l.inside, source(l.source)};
+}
+} // namespace
+Result<Observations> Queries::depthAt(GeoPosition p, double r, std::stop_token t) const {
+    return survey(scene, r ? Kind::nearest : Kind::point, {&p, 1}, r, t, Subset::full, true);
+}
+Result<Observations> Queries::coverageAt(GeoPosition p, std::stop_token t) const {
+    return survey(scene, Kind::point, {&p, 1}, 0, t, Subset::coverage);
+}
+Result<Land> Queries::nearestLand(GeoPosition p, std::stop_token t) const {
+    return guard<Land>([&]() -> Result<Land> {
+        if (t.stop_requested())
+            return cancelled();
+        auto result = nav::nearestLand(*scene.queryState->open(scene.options.snapshot()), point(p), t);
+        if (t.stop_requested())
+            return cancelled();
+        if (!result.land)
+            return unavailable();
+        return land(*result.land);
+    });
+}
+Result<Observations> Queries::featuresWithin(GeoBounds b, std::stop_token t) const {
+    if (!(b.north > b.south) || b.east == b.west)
+        return invalid();
+    GeoPosition pts[]{{b.south, b.west}, {b.south, b.east}, {b.north, b.east}, {b.north, b.west}};
+    return survey(scene, Kind::polygon, pts, 0, t);
+}
+Result<Observations> Queries::featuresAlongRoute(std::span<const GeoPosition> p, double r, std::stop_token t) const {
+    return survey(scene, r ? Kind::corridor : Kind::polyline, p, r, t);
+}
+Result<Observations> Queries::depthEvidenceAlongRoute(std::span<const GeoPosition> p, double r,
+                                                      std::stop_token t) const {
+    return survey(scene, r ? Kind::corridor : Kind::polyline, p, r, t, Subset::full, true);
+}
+Result<Observations> Queries::chartCoverageAlongRoute(std::span<const GeoPosition> p, std::stop_token t) const {
+    return survey(scene, Kind::polyline, p, 0, t, Subset::coverage);
+}
+Result<Station> Queries::nearestTideStation(GeoPosition p) const {
+    return nearest(scene.options.snapshot(), p, Product::tide);
+}
+Result<Station> Queries::nearestCurrentStation(GeoPosition p) const {
+    return nearest(scene.options.snapshot(), p, Product::current);
+}
+Result<Prediction> Queries::tideAt(GeoPosition p, UtcTime when, std::stop_token t) const {
+    return forecast(scene.options.snapshot(), p, when, Product::tide, t);
+}
+Result<Prediction> Queries::currentAt(GeoPosition p, UtcTime when, std::stop_token t) const {
+    return forecast(scene.options.snapshot(), p, when, Product::current, t);
+}
+Result<Sample> Queries::nextHighWater(GeoPosition p, UtcTime when, std::stop_token t) const {
+    auto r = tideAt(p, when, t);
+    if (!r)
+        return r.error();
+    if (!r.value().nextHigh)
+        return unavailable();
+    return *r.value().nextHigh;
+}
+Result<Sample> Queries::nextLowWater(GeoPosition p, UtcTime when, std::stop_token t) const {
+    auto r = tideAt(p, when, t);
+    if (!r)
+        return r.error();
+    if (!r.value().nextLow)
+        return unavailable();
+    return *r.value().nextLow;
+}
+void Queries::enableContexts(bool enabled) {
+    auto& q = *scene.queryState;
+    std::shared_ptr<nav::Contexts> old;
+    std::unique_ptr<hydro::Worker> hydroWorker;
+    if (enabled && !scene.closed) {
+        auto options = scene.options.snapshot();
+        auto wake = [&s = scene] { s.wake(); };
+        old = std::make_shared<nav::Contexts>(database(options), wake);
+        hydroWorker =
+            std::make_unique<hydro::Worker>(cache(options), options.network.chartsOffline(), options.hydro.days,
+                                            hydro::Provider(options.hydro.provider), wake);
+    }
+    {
+        std::lock_guard lock(q.mutex);
+        q.contexts.swap(old);
+        q.water.swap(hydroWorker);
+        q.sampled = {};
+    }
+    if (!scene.closed)
+        scene.invalidate();
+}
+void Queries::sample() {
+    auto& q = *scene.queryState;
+    auto contexts = q.contexts;
+    if (!contexts) {
+        if (q.markers)
+            q.draw(scene, {});
+        return;
+    }
+    auto center = point(scene.rendering.screenToGeo(scene.middle()));
+    auto fix = scene.nav.feed.get();
+    std::optional<GeoPoint> cursor, boat;
+    {
+        std::lock_guard lock(scene.nav.mutex);
+        if (auto p = scene.nav.cursor)
+            cursor = point(*p);
+    }
+    if (fix.state.position)
+        boat = GeoPoint{fix.state.position->longitude, fix.state.position->latitude};
+    contexts->submit(nav::Context::center, center);
+    contexts->submit(nav::Context::cursor, cursor);
+    contexts->boat(fix);
+    if (q.water) {
+        q.water->request(center, scene.requested[unsigned(Layer::tides)], scene.requested[unsigned(Layer::currents)],
+                         !scene.loading, boat);
+        auto water = q.water->read();
+        contexts->stations(water);
+        q.draw(scene, std::move(water));
+    }
+    for (unsigned i = 0; i < 3; i++) {
+        auto r = contexts->read(nav::Context(i));
+        if (std::exchange(q.sampled[i], r.sampled) != r.sampled)
+            scene.bus->publish(ContextUpdated{Context(i)});
+    }
+}
+ContextInfo Queries::read(Context which) const {
+    ContextInfo info;
+    auto& q = *scene.queryState;
+    std::shared_ptr<nav::Contexts> contexts;
+    {
+        std::lock_guard lock(q.mutex);
+        contexts = q.contexts;
+    }
+    if (!contexts || unsigned(which) > 2) {
+        info.unavailable = true;
+        return info;
+    }
+    auto r = contexts->read(nav::Context(which));
+    if (r.position)
+        info.position = geo(*r.position);
+    if (r.lastKnown)
+        info.lastKnown = geo(*r.lastKnown);
+    if (r.fromBoat) {
+        info.distanceMeters = r.fromBoat->distanceMetres;
+        info.bearingTrue = r.fromBoat->initialBearingDegrees;
+    }
+    info.unavailable = r.unavailable;
+    info.sampled = r.sampled;
+    info.stale = r.fix == nav::Fix::stale;
+    info.incomplete = !r.details || r.details->incomplete || !r.shore || r.shore->incomplete;
+    if (r.shore && r.shore->land)
+        info.nearestLand = land(*r.shore->land);
+    if (r.details) {
+        info.coverage = Coverage(r.details->coverage);
+        for (auto& c : r.details->charts) {
+            auto& d = info.depths.emplace_back();
+            d.chart = source(c.chart);
+            if (!info.scale && d.chart.scale)
+                info.scale = d.chart.scale;
+            for (auto& s : c.soundings)
+                d.depths.push_back(
+                    {DepthKind::sounding, s.depth, {}, geo(s.position), s.datum, s.units, "Z", s.uncertain});
+            for (auto& v : c.areas)
+                d.depths.push_back(depth(v));
+            for (auto& v : c.hazards)
+                d.depths.push_back(depth(v));
+        }
+    }
+    if (r.water) {
+        if (auto& ref = r.water->applicable; ref && ref->series)
+            info.water = prediction(*ref->series, r.water->evaluated, false);
+        info.currentMetersPerSecond = r.water->current.speed;
+        info.currentTrue = r.water->current.towardsTrue;
+    }
+    return info;
+}
+ContextInfo Navigation::context(Context which) const {
+    return scene.queries.read(which);
+}
+} // namespace bbn::chart

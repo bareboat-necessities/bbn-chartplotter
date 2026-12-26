@@ -591,6 +591,7 @@ bool Renderer::Impl::draw(View view) {
     geometryActivity_.overlayRebuiltMeshes = overlays_.scene.rebuiltMeshes() + ui_.scene.rebuiltMeshes();
     geometryActivity_.overlayRebuiltVertices = overlays_.scene.rebuiltVertices() + ui_.scene.rebuiltVertices();
     visibilityReport_.uiGeneration = ui_.generation;
+    visibilityReport_.visibleOverlays = overlays_.scene.draws().size();
     visibilityReport_.uiElements = ui_.scene.draws().size();
     visibilityReport_.resourceLimitedUi = ui_.limited.size();
     visibilityReport_.rejectedUiUpdates = ui_.scene.rejectedUpdates();

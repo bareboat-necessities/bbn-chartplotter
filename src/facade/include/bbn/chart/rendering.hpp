@@ -2,6 +2,7 @@
 #include "actions.hpp"
 #include "layers.hpp"
 #include "target.hpp"
+#include "activity.hpp"
 namespace bbn::chart {
 struct Image {
     unsigned width, height;
@@ -11,6 +12,8 @@ struct FrameStatistics {
     std::uint64_t presented{};
     double lastFrameMilliseconds{};
     std::string device;
+    GeometryActivity activity;
+    std::size_t limitedOverlays{};
     std::optional<View> lastPresented;
 };
 struct FramePresented {

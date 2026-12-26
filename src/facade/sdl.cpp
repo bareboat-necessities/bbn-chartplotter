@@ -9,6 +9,9 @@
 #include "residency.hpp"
 #include "runtime.hpp"
 #include "scene.hpp"
+#ifdef BBN_CHART_QUERIES
+#include "pin.hpp"
+#endif
 #include "scheduler/worker_pool.hpp"
 #include "util/png_snapshot.hpp"
 #include "viewer_surface.hpp"
@@ -308,6 +311,31 @@ struct WindowSurface final : detail::Surface {
         }
         session->update(s, renderer);
     }
+#ifdef BBN_CHART_QUERIES
+    PickResult features(Point p, double tolerance) override {
+        auto result = renderer.pick(p, tolerance);
+        PickResult hits;
+        hits.truncated = result.truncated;
+        hits.raster = result.rasterCoversChart;
+        if (result.chartPlane)
+            hits.position = GeoPosition{result.chartPlane->latitude, result.chartPlane->longitude};
+        for (auto& f : result.chartFeatures) {
+            if (!f.generation)
+                continue;
+            auto& v = f.generation->version();
+            hits.features.push_back(
+                {v.source, v.member, v.fingerprint, {}, {}, f.ordinal, std::make_shared<detail::Pin>(f.generation)});
+        }
+        return hits;
+    }
+#endif
+    std::vector<OverlayHit> pick(Point p, double tolerance) override { return renderer.pickOverlays(p, tolerance); }
+    OverlayBatchResult apply(Scene& s, OverlayBatch batch) override {
+        auto result = renderer.applyOverlayBatch(std::move(batch));
+        if (!result.rejected.empty())
+            s.bus->publish(OverlayUnavailable{result.rejected});
+        return result;
+    }
     bool present(Scene& s, Image* capture) override {
         renderer.setViewport(s.customRect ? std::optional{s.rect} : std::nullopt);
         if (capture)
@@ -315,6 +343,8 @@ struct WindowSurface final : detail::Surface {
         if (!renderer.draw(s.camera.view()))
             return false;
         auto report = renderer.visibilityReport();
+        s.stats.activity = renderer.geometryActivity();
+        s.stats.limitedOverlays = report.resourceLimitedOverlays;
         s.animating = report.terrainTransitionPending || renderer.terrainHierarchyMayAdvance() ||
                       (renderer.chartGeometryUploadPending() && renderer.chartGeometryUploadMayRetry()) ||
                       (report.resourceLimitedRasterPages && renderer.chartRasterUploadMayRetry()) ||
@@ -323,6 +353,11 @@ struct WindowSurface final : detail::Surface {
         auto& a = s.available;
         auto old = a;
         a.fill(false);
+        a[unsigned(Layer::tides)] = old[unsigned(Layer::tides)];
+        a[unsigned(Layer::currents)] = old[unsigned(Layer::currents)];
+        a[unsigned(Layer::ownship)] = old[unsigned(Layer::ownship)];
+        a[unsigned(Layer::rangeRings)] = old[unsigned(Layer::rangeRings)];
+        a[unsigned(Layer::userOverlays)] = report.visibleOverlays != 0;
         a[unsigned(Layer::terrain)] = report.submittedTerrainTriangles != 0;
         for (unsigned i = 0; i < unsigned(Layer::terrain); ++i)
             a[i] = (report.visibleLayers & (1u << i)) != 0;

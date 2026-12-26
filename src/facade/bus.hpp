@@ -16,14 +16,22 @@ struct Events::Bus {
         std::variant<EngineStarted, OptionsChanged, OperationCompleted, OperationCancelled, OperationFailed,
                      ViewChanged, ViewSettled, FramePresented, RedrawRequested, RenderingLimited, DeviceLost,
                      ChartLoading, ChartReady, ChartFailed, ChartStackChanged, ActiveChartsChanged, ChartSelected,
-                     LayerChanged, OverzoomChanged, CoverageChanged, DepthAvailabilityChanged, PortrayalChanged>;
+                     LayerChanged, OverzoomChanged, CoverageChanged, DepthAvailabilityChanged, PortrayalChanged,
+                     OverlayChanged, OverlayUnavailable, OverlayPicked, NavigationChanged, FixChanged, FixLost,
+                     FixRestored, OrientationChanged, FollowModeChanged, CursorChanged, ContextUpdated
+#ifdef BBN_CHART_QUERIES
+                     ,
+                     FeaturePicked
+#endif
+                     >;
     std::mutex mutex;
     std::condition_variable idle;
     // Terminal notifications have reserved slots even if chart activity is high.
     // Keep a separate bounded set of per-chart notifications between host ticks.
     static constexpr unsigned capacity = 128;
     static constexpr unsigned chartCapacity = 256;
-    static constexpr size_t storage = capacity + std::variant_size_v<Event> + chartCapacity + unsigned(Layer::count);
+    static constexpr size_t storage =
+        capacity + std::variant_size_v<Event> + chartCapacity + unsigned(Layer::count) + 3;
     using Slots = std::vector<std::weak_ptr<Slot>>;
     std::shared_ptr<const Slots> slots = std::make_shared<Slots>();
     std::vector<Event> queue, dispatch;
@@ -56,25 +64,35 @@ struct Events::Bus {
             if (!std::holds_alternative<OperationCompleted>(event) &&
                 !std::holds_alternative<OperationCancelled>(event) && !std::holds_alternative<OperationFailed>(event)) {
                 const auto chartId = [](const Event& e) -> const std::string* {
-                    if (auto ready = std::get_if<ChartReady>(&e)) return &ready->chartId;
-                    if (auto failed = std::get_if<ChartFailed>(&e)) return &failed->chartId;
+                    if (auto ready = std::get_if<ChartReady>(&e))
+                        return &ready->chartId;
+                    if (auto failed = std::get_if<ChartFailed>(&e))
+                        return &failed->chartId;
                     return nullptr;
                 };
                 unsigned charts{};
                 const auto* id = chartId(event);
                 for (auto& current : queue) {
-                    if (id && chartId(current)) ++charts;
-                    if (current.index() != event.index()) continue;
-                    if (id && *chartId(current) != *id) continue;
+                    if (id && chartId(current))
+                        ++charts;
+                    if (current.index() != event.index())
+                        continue;
+                    if (id && *chartId(current) != *id)
+                        continue;
                     if (auto layer = std::get_if<LayerChanged>(&event);
-                        layer && std::get<LayerChanged>(current).layer != layer->layer) continue;
+                        layer && std::get<LayerChanged>(current).layer != layer->layer)
+                        continue;
+                    if (auto context = std::get_if<ContextUpdated>(&event);
+                        context && std::get<ContextUpdated>(current).context != context->context)
+                        continue;
                     current = std::move(event);
                     return;
                 }
                 if (id && charts >= chartCapacity) {
                     // Tell hosts to refresh from chartStack on overflow.
                     for (auto& current : queue)
-                        if (std::holds_alternative<RenderingLimited>(current)) return;
+                        if (std::holds_alternative<RenderingLimited>(current))
+                            return;
                     event = RenderingLimited{"Chart notification limit reached, refresh chart stack"};
                 }
             }

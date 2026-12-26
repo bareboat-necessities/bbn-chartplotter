@@ -5,18 +5,13 @@
 #pragma once
 
 #include "core/navigation.hpp"
+#include "facade/include/bbn/chart/geographic.hpp"
 
 #include <vector>
 
 namespace chart {
 
-// WGS84 longitude and latitude, in decimal degrees.
-struct GeoPoint {
-    double longitude{};
-    double latitude{};
-
-    bool operator==(const GeoPoint&) const = default;
-};
+using bbn::chart::GeoPoint;
 
 // Web Mercator in metres. Forward projection preserves unwrapped longitude
 // and clamps latitude at the Mercator limit. Inverse projection returns

@@ -2,6 +2,7 @@
 #include "hydro/civil_time.hpp"
 #include "charts/pack_roots.hpp"
 #include "hydro/hydro.hpp"
+#include <bbn/chart/chartplotter.hpp>
 #include "hydro/iwls.hpp"
 #include "app/forecast_availability.hpp"
 #include "downloader/pack_retry.hpp"
@@ -351,6 +352,19 @@ int main(int argc, char** argv) {
     auto report = prepare(dir,request);
     check(report.catalogue == 1 && report.stations.size()==1 && report.stations.front().station.distance<200);
     check(report.stations.front().at(now)->value == 1.5);
+#ifdef BBN_CHART_QUERIES
+    {
+        bbn::chart::EngineOptions options;
+        options.storage.cacheDirectory = dir;
+        options.network.offline = true;
+        auto engine=bbn::chart::Engine::create(options).value();
+        engine->start().value();
+        const bbn::chart::GeoPosition p{45,-179.999};
+        check(engine->queries().nearestTideStation(p).value().distanceMeters < 200);
+        auto prediction = engine->queries().tideAt(p, now).value();
+        check(prediction.atTime && prediction.atTime->value == 1.5);
+    }
+#endif
     {
         // Chart read-ahead starts and stops the loader many times a second.
         // A pass must still start, and finish, while idle keeps changing.
