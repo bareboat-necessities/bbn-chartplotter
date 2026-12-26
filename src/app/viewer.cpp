@@ -657,10 +657,10 @@ struct ViewerState {
             const auto prepared = std::ranges::find_if(charts, [](const auto& entry) {
                 return entry->atlas != nullptr;
             });
-            if (update->atlas && prepared != charts.end() && (*prepared)->atlas->layout != update->atlas->layout) {
-                update->error = "its symbol layout does not match the prepared charts";
-            } else if (update->atlas && !charts.empty() && prepared == charts.end()) {
+            if (update->atlas && !charts.empty() && (prepared == charts.end() || (*prepared)->atlas->basic)) {
                 update->error = "the charts use basic portrayal, which has no palettes";
+            } else if (update->atlas && prepared != charts.end() && (*prepared)->atlas->layout != update->atlas->layout) {
+                update->error = "its symbol layout does not match the prepared charts";
             }
             if (update->error.empty()) {
                 renderer.setAtlas(*update->atlas);

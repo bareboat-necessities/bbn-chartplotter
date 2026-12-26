@@ -289,6 +289,7 @@ void ViewerUi::drawMeasure(const UiFrame& frame) {
         if (layers_.showUnits) badges.push_back({box.right - 190, box.unitsTop(), box.right, box.unitsTop() + 36});
         if (layers_.showZoom) badges.push_back({10, 6, 280, 36});
     }
+    if (const auto notice = portrayalNotice(size); notice.valid()) badges.push_back(notice);
     const auto fits = [&](const Bounds& area) {
         const auto covers = [&](const Bounds& other) { return other.intersects(area); };
         return area.west >= 4 && area.north + 4 <= next.bottom &&
@@ -497,6 +498,8 @@ void ViewerUi::draw(UiFrame frame, const ActivePlan& plan) {
     nightDrawn_.reset();
     if (layers_.nightShadow && nightShadowStrength(frame.view, frame.logical) > 0) nightDrawn_ = utcNow();
     renderer_.setNightShadow(nightDrawn_ ? std::optional{subsolarPoint(*nightDrawn_)} : std::nullopt);
+    basicPortrayal_ = !frame.batchMode && !frame.worldOverview && !frame.official && layers_.display.showsNautical() &&
+        std::ranges::any_of(plan.charts, [](const auto& entry) { return entry.chart->atlas && entry.chart->atlas->basic; });
     drawMeasure(frame);
     const bool community = layers_.display.showsNautical() && std::ranges::any_of(plan.charts,
         [](const auto& entry) { return chart::isCommunityChart(entry.chart->id()); });
@@ -557,6 +560,7 @@ void ViewerUi::reportVisibility(const VisibilityReport& report, Point center) co
               << " | status bar " << (!statusHeight() ? "off" : statusBar_.expanded() ? "expanded" : "on")
               << " | piano " << (!piano_.enabled() ? "off" : !piano_.height() ? "hidden" :
                   piano_.current(center) ? "current" : "updating")
+              << " | basic portrayal notice " << (indicators_ && std::get<Bounds>(*indicators_).valid() ? "shown" : "hidden")
               << " | layers panel " << (layerMenu_.open() ? "open" : "closed")
               << " | object details " << (crosshair_.detailsOpen() ? "open" : "closed") << '\n';
     std::clog << "Chart status | " << statusBar_.content().describe() << '\n';

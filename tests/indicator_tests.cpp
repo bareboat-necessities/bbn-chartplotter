@@ -29,6 +29,21 @@ int main() {
             check(b.hit(b.left,b.unitsTop()) == Layout::Target::none);
         }
     }
+    for (double width : {240., 320., 420., 480., 490., 640., 800., 1280., 2560.}) {
+        for (int bits = 0; bits < 16; ++bits) {
+            const Layout b(width, bits & 1, bits & 2);
+            const bool badge = bits & 4;
+            const chart::Bounds geography = bits & 8 ? chart::Bounds{8, 40, 290, 540} : chart::Bounds{};
+            const auto notice = b.notice(badge, geography, 700);
+            check(notice.valid() || width < (geography.valid() ? 800 : 320));
+            if (!notice.valid()) continue;
+            check(notice.west >= 10 && notice.east <= b.right && notice.south >= 6 && notice.north <= 700);
+            check(!geography.valid() || !notice.intersects(geography));
+            check(!badge || !notice.intersects({10, 6, 280, 36}));
+            check(b.left >= b.right || !notice.intersects({b.left, b.top, b.right, b.top + 70}));
+            check(!b.notice(badge, geography, notice.north - 1).valid());
+        }
+    }
     Units u;
     check(u.label().empty());
     u.add(printedUnit("METROS"));

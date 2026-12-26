@@ -179,15 +179,17 @@ struct PickAlpha {
     }
 };
 
-inline std::shared_ptr<const PickAlpha> makePickAlpha(VkExtent2D extent, std::span<const std::uint8_t> rgba,
-                                               const RendererOptions& options, ResourceKind kind) {
-    const auto pixels = rgba.size() / 4;
+// The last of the channels of each pixel is its opacity.
+inline std::shared_ptr<const PickAlpha> makePickAlpha(VkExtent2D extent, std::span<const std::uint8_t> image,
+                                               const RendererOptions& options, ResourceKind kind,
+                                               std::size_t channels = 4) {
+    const auto pixels = image.size() / channels;
     if (!pixels) return {};
     auto alpha = std::make_shared<PickAlpha>();
     alpha->extent = extent;
     alpha->opaque = true;
-    for (std::size_t i = 3; i < rgba.size(); i += 4) {
-        if (rgba[i] != 255) {
+    for (std::size_t i = channels - 1; i < image.size(); i += channels) {
+        if (image[i] != 255) {
             alpha->opaque = false;
             break;
         }
@@ -199,7 +201,7 @@ inline std::shared_ptr<const PickAlpha> makePickAlpha(VkExtent2D extent, std::sp
             alpha->reservation = std::move(*reserved);
         }
         alpha->texels.resize(pixels);
-        for (std::size_t i = 0; i < pixels; ++i) alpha->texels[i] = rgba[4 * i + 3];
+        for (std::size_t i = 0; i < pixels; ++i) alpha->texels[i] = image[channels * i + channels - 1];
     }
     return alpha;
 }
@@ -827,6 +829,8 @@ private:
     [[nodiscard]] std::unique_ptr<Texture> createTexture(VkExtent2D extent, std::span<const std::uint8_t> rgba,
                                                         const SymbolAtlas* symbols = nullptr,
                                                         Priority priority = currentJobPriority()) const;
+    // White pixels with the opacity of the atlas.
+    [[nodiscard]] std::unique_ptr<Texture> createWhiteTexture(VkExtent2D extent, const SymbolAtlas& atlas) const;
     [[nodiscard]] std::optional<std::uint32_t> memoryType(std::uint32_t allowed,
                                                           VkMemoryPropertyFlags flags) const;
     void selectTiles(View view, int width, int height);

@@ -5,6 +5,7 @@
 #include "enc/enc_text.hpp"
 #include "enc/enc_codes.hpp"
 #include "enc/enc_signals.hpp"
+#include "enc/s57_crosswalk.hpp"
 
 #include <cairo.h>
 #include <cpl_string.h>
@@ -116,6 +117,11 @@ std::optional<EncLabel> encLabel(std::string_view layer, const OGRFeature& featu
         if (!text.empty()) {
             return EncLabel{std::move(text), 4, 1.3, false};
         }
+    }
+
+    if (layer == "NEWOBJ" && textField(feature, "CLSNAM") == chartTextClass) {
+        auto text = textField(feature, "OBJNAM");
+        if (!text.empty()) return EncLabel{std::move(text), 2, 2.25, false}; // Like the name of a region.
     }
 
     constexpr std::array areas{"SEAARE", "FAIRWY", "ACHARE", "LNDRGN", "LNDARE", "DOCARE", "RESARE",

@@ -2,6 +2,7 @@
 
 #include "core/chart.hpp"
 
+#include <algorithm>
 #include <cstddef>
 
 namespace chart::app {
@@ -28,6 +29,20 @@ struct NavigationLayout {
         if (below + Details::spacing * (double(rows) - 1) < bottom) place.y = below;
         else place.width = ruler.west - 8 - place.x;
         return place;
+    }
+    // The warning about the missing S-101 portrayal in the upper left corner,
+    // below the scale badge or beside the geography panel. In a narrow window it
+    // goes below the GPS box and the units. Invalid if there is no room.
+    [[nodiscard]] Bounds notice(bool scaleBadge, const Bounds& geography, double bottom) const {
+        constexpr double height = 60, widest = 330, narrowest = 170;
+        const double west = geography.valid() ? geography.east + 8 : 10;
+        double y = scaleBadge && !geography.valid() ? 40 : 6;
+        double east = std::min(west + widest, left < right && y + height > top ? left - 10 : right);
+        if (east - west < narrowest) {
+            y = unitsTop() + 42;
+            east = std::min(west + widest, right - 56); // Beside the ruler button.
+        }
+        return east - west < narrowest || y + height > bottom ? Bounds{} : Bounds{west, y, east, y + height};
     }
     enum class Target { none, gps, compass };
     Target hit(double x, double y) const {

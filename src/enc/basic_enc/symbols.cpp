@@ -120,19 +120,18 @@ BasicSymbols::BasicSymbols() {
     if (height > maximumAtlasHeight) throw std::logic_error("The built-in chart symbols need too large an atlas");
 
     SymbolAtlas atlas;
+    atlas.basic = true;
+    atlas.background = color(218, 226, 226);
     atlas.width = atlasWidth;
     atlas.height = static_cast<std::uint32_t>(height);
-    atlas.rgba.assign(std::size_t{atlasWidth} * height * 4, 255);
-    for (std::size_t i = 3; i < atlas.rgba.size(); i += 4) atlas.rgba[i] = 0;
+    atlas.opacity.resize(std::size_t{atlasWidth} * height);
     std::string layout;
     for (std::size_t i = 0; i < masks.size(); ++i) {
         auto& mask = masks[i];
         const auto x = static_cast<int>(places[i].x), y = static_cast<int>(places[i].y);
         for (int row = 0; row < mask.height; ++row) {
-            for (int column = 0; column < mask.width; ++column) {
-                atlas.rgba[((std::size_t(y) + row) * atlasWidth + x + column) * 4 + 3] =
-                    mask.alpha[std::size_t(row) * mask.width + column];
-            }
+            std::copy_n(mask.alpha.begin() + std::ptrdiff_t{row} * mask.width, mask.width,
+                        atlas.opacity.begin() + (std::ptrdiff_t{y} + row) * atlasWidth + x);
         }
         auto& part = mask.part;
         part.u0 = static_cast<float>(x) / atlasWidth;

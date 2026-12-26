@@ -75,9 +75,9 @@ Chart compileEnc(const std::filesystem::path& baseCell, std::stop_token stop, co
             if (!roles || CSLCount(references) != count) continue;
             bool hasEquipment = false;
             for (int i = 0; i < count; ++i) {
-                if (name == "TOPMAR" && roles[i] == 1) builder.linkAid(owner, longNameIdentity(references[i]));
+                if (name == "TOPMAR" && roles[i] == 1) builder.linkAid(owner, featureIdentity(references[i]));
                 if (name != "TOPMAR" && roles[i] == 2) {
-                    builder.linkAid(longNameIdentity(references[i]), owner);
+                    builder.linkAid(featureIdentity(references[i]), owner);
                     hasEquipment = true;
                 }
             }
@@ -126,7 +126,8 @@ Chart compileEnc(const std::filesystem::path& baseCell, std::stop_token stop, co
                 (feature->IsFieldSetAndNotNull(feature->GetFieldIndex("RCID"))
                     ? feature->GetFieldAsString("RCID") : std::to_string(feature->GetFID())) : std::string{};
             const auto record = sourceRecords.find({name, longName.empty() ? std::string_view(localName) : longName});
-            builder.read(name, *feature, record == sourceRecords.end() ? 0 : record->second);
+            builder.read(name, *feature, record == sourceRecords.end() ? 0 : record->second,
+                         MeshBuilder::featureLongName(*feature));
         }
     }
     return builder.finish();
@@ -182,7 +183,7 @@ Chart compileEnc(const std::filesystem::path& baseCell, const ChartRecordSource&
     MeshBuilder builder(std::move(chart), coverage ? *coverage : *fallback, stop, workspace,
                         settings, safetyContour, inland, sink);
     records.replaySourceTypes(aidAssociationSources, ChartRecordLinks::required, [&](const ChartFeature& feature, std::size_t) {
-        const auto owner = longNameIdentity(feature.sourceId);
+        const auto owner = featureIdentity(feature.sourceId);
         const bool topmark = feature.sourceType == "TOPMAR";
         const bool hasEquipment = !topmark && std::ranges::any_of(feature.links, [](const FeatureLink& link) {
             return link.kind == RecordKind::feature && link.role == "2";
@@ -197,8 +198,8 @@ Chart compileEnc(const std::filesystem::path& baseCell, const ChartRecordSource&
         }
         for (const auto& link : feature.links) {
             if (link.kind != RecordKind::feature) continue;
-            if (topmark && link.role == "1") builder.linkAid(owner, longNameIdentity(link.targetId));
-            if (!topmark && link.role == "2") builder.linkAid(longNameIdentity(link.targetId), owner);
+            if (topmark && link.role == "1") builder.linkAid(owner, featureIdentity(link.targetId));
+            if (!topmark && link.role == "2") builder.linkAid(featureIdentity(link.targetId), owner);
         }
     }, stop);
     records.replaySourceTypes(reliefAidSources, ChartRecordLinks::optional, [&](const ChartFeature& feature, std::size_t) {
@@ -215,7 +216,7 @@ Chart compileEnc(const std::filesystem::path& baseCell, const ChartRecordSource&
         const auto name = std::string_view(feature.sourceType);
         if (feature.geometry.empty() || (!renderedLayer(name) && name != "M_COVR" && name != "SOUNDG")) return;
         const auto row = makePortrayalRecord(feature);
-        builder.read(name, *row, static_cast<std::uint32_t>(ordinal));
+        builder.read(name, *row, static_cast<std::uint32_t>(ordinal), featureIdentity(feature.sourceId));
     });
     return builder.finish();
 }

@@ -122,6 +122,13 @@ constexpr Shape marks[]{
     {"position:edge", [](cairo_t* c) { ring(c, {}, 2.4, 1.2); }},
     {"dot", [](cairo_t* c) { disc(c, {}, 2); }},
 
+    // Lines around a depth. The bar is stretched to the width of the digits.
+    {"bar", [](cairo_t* c) {
+        cairo_set_line_cap(c, CAIRO_LINE_CAP_BUTT);
+        line(c, {-symbolBarLength / 2, 0}, {symbolBarLength / 2, 0}, 1);
+    }},
+    {"dash", [](cairo_t* c) { line(c, {0, -0.9}, {0, 0.9}, 0.9); }},
+
     {"super:mast", [](cairo_t* c) {
         line(c, {0, 6}, {0, 15}, 1.5);
         line(c, {-3.6, 12}, {3.6, 12}, 1.3);
@@ -497,7 +504,7 @@ std::vector<SymbolDrawing> symbolDrawings() {
 }
 
 SymbolLayers buoySymbol(int shape, const AidColors& colors) {
-    constexpr std::array<std::string_view, 9> names{"can", "cone", "can", "sphere", "pillar", "spar", "barrel", "super", "ice"};
+    constexpr std::array<std::string_view, 9> names{"pillar", "cone", "can", "sphere", "pillar", "spar", "barrel", "super", "ice"};
     const auto name = shape > 0 && static_cast<std::size_t>(shape) < names.size() ? names[shape] : names[0];
     SymbolLayers result;
     if (name == "super" || name == "barrel") result.push_back({std::string(name) + ":mast", ink});

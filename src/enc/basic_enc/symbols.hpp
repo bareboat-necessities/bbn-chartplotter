@@ -64,6 +64,8 @@ struct SymbolDrawing {
 };
 std::vector<SymbolDrawing> symbolDrawings();
 
+inline constexpr double symbolBarLength = 16;
+
 // One tinted part of a symbol, painted over the earlier ones.
 struct SymbolLayer {
     std::string part;

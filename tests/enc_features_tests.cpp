@@ -8,6 +8,7 @@
 #include "charts/inventory_store.hpp"
 #include "charts/inland_overview.hpp"
 #include "charts/supporting_text.hpp"
+#include "enc/basic_enc/symbols.hpp"
 #include "enc/catalogue_mark_spool.hpp"
 #include "enc/coverage_spool.hpp"
 #include "enc/enc.hpp"
@@ -26,6 +27,7 @@
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "cache/cache_lock.hpp"
+#include "core/tile_vertices.hpp"
 #include "iso8211_record.hpp"
 
 #include <algorithm>
@@ -1024,7 +1026,7 @@ void testExplicitSafetyDefaultsReuseMesh(const std::filesystem::path& base, char
         // The compact key combines the canonical profile with the member
         // selector. Switching back to implicit defaults must reuse the file.
         const auto selector = chart::encSourcesFingerprint({}, {});
-        const auto digest = chart::encSourcesFingerprint({}, {}, "basic-depth-v2:" + selector);
+        const auto digest = chart::encSourcesFingerprint({}, {}, chart::BasicSymbols::get().configuration() + ":" + selector);
         require(mesh.filename() == digest + ".mesh" && mesh.parent_path().filename() == "m",
                 "The mesh filename lost the canonical configuration or archive selector");
         sources.portrayal = {};
@@ -1430,7 +1432,8 @@ void testGeometryScale(bool safetyBenchmark = false) {
     std::size_t charts{};
     chart::streamCharts(sources, [&](chart::Chart) { ++charts; }, {}, {}, &workers);
     require(charts == 1, "A symlinked cache root prevented chart publication");
-    const auto basicMesh = chart::encSourcesFingerprint({}, {}, "basic-depth-v2:" + chart::encSourcesFingerprint({}, {})) + ".mesh";
+    const auto basicMesh = chart::encSourcesFingerprint({}, {},
+        chart::BasicSymbols::get().configuration() + ":" + chart::encSourcesFingerprint({}, {})) + ".mesh";
     const auto prepared = std::ranges::count_if(
         std::filesystem::recursive_directory_iterator(root / "storage" / "dataset-generations"),
         [&](const auto& entry) { return entry.path().filename() == basicMesh; });
@@ -2137,6 +2140,106 @@ void testBasicAidAssociations(const std::filesystem::path& scratch) {
             "The basic sector must retain its light anchor and the light and linked support visibility limits");
 }
 
+// Every symbol for charts without the S-101 catalogue must find its parts.
+void testBasicSymbolParts() {
+    using namespace chart::basic_enc_detail;
+    const auto& symbols = chart::BasicSymbols::get();
+    const auto& atlas = symbols.atlas();
+    require(atlas && atlas->basic && atlas->width && atlas->height &&
+            atlas->opacity.size() == std::size_t{atlas->width} * atlas->height && atlas->rgba.empty(), "The basic atlas has no image");
+    const auto check = [&](const SymbolLayers& layers, std::string_view name) {
+        require(!layers.empty(), ("An empty basic symbol: " + std::string(name)).c_str());
+        for (const auto& layer : layers) {
+            const auto& part = symbols.part(layer.part);
+            require(part.size.x > 0 && part.size.y > 0 && part.u0 >= 0 && part.v0 >= 0 && part.u1 <= 1 && part.v1 <= 1 &&
+                    part.u0 < part.u1 && part.v0 < part.v1 && layer.scale > 0, "A part without a place in the atlas");
+        }
+    };
+    const auto red = chart::color(200, 30, 40), white = chart::color(250, 250, 250), black = chart::color(20, 20, 20);
+    const std::vector<std::vector<std::uint32_t>> palettes{{}, {red}, {red, white}, {black, red, black},
+                                                           {red, white, red, white}};
+    for (const auto& tints : palettes) {
+        for (int pattern = 0; pattern <= 6; ++pattern) {
+            const AidColors colors{tints, pattern};
+            for (int shape = 0; shape <= 9; ++shape) {
+                check(buoySymbol(shape, colors), "buoy");
+                check(beaconSymbol(shape, colors), "beacon");
+            }
+            for (int shape = 0; shape <= 34; ++shape) {
+                check(topmarkSymbol(shape, colors, true), "topmark");
+                check(topmarkSymbol(shape, colors, false), "separate topmark");
+            }
+            check(lightFloatSymbol(colors), "light float");
+            check(lightVesselSymbol(colors), "light vessel");
+            check(lighthouseSymbol(colors), "lighthouse");
+        }
+    }
+    for (int code = 0; code <= 30; ++code) {
+        check(landmarkSymbol(code), "landmark");
+        check(mooringSymbol(code), "mooring");
+        for (const auto hazard : {Hazard::rock, Hazard::wreck, Hazard::obstruction})
+            for (int category = 0; category <= 5; ++category) check(hazardSymbol(hazard, code, category), "danger");
+    }
+    for (const auto kind : {LightKind::flare, LightKind::flood, LightKind::strip}) check(lightSymbol(kind, red, 135), "light");
+    for (const auto& symbol : {anchorSymbol(), berthSymbol(), pilotSymbol(), radarBeaconSymbol(), fogSignalSymbol(),
+                               restrictedSymbol()}) check(symbol, "single symbol");
+}
+
+// Symbols and text stay upright on a turned chart, so they are textured. The
+// ring of a light turns with its sectors and keeps smooth edges as a pen.
+void testBasicSymbolDrawing(const std::filesystem::path& scratch) {
+    chart::ChartDataset data;
+    data.metadata.compilationScale = 14'000;
+    data.metadata.usageBand = 5;
+    const auto add = [&](std::string_view type, std::string id, const OGRGeometry& shape) -> chart::ChartFeature& {
+        auto& feature = data.features.emplace_back();
+        feature.sourceType = type;
+        feature.sourceId = std::move(id);
+        OGREnvelope box;
+        shape.getEnvelope(&box);
+        feature.bounds = chart::FeatureBounds{box.MinX, box.MinY, box.MaxX, box.MaxY};
+        feature.geometry.resize(shape.WkbSize());
+        require(shape.exportToWkb(wkbNDR, feature.geometry.data(), wkbVariantIso) == OGRERR_NONE,
+                "Cannot encode basic symbol fixture");
+        return feature;
+    };
+    // Names like those of CM93 objects, which are not S-57 long names.
+    auto& buoy = add("BOYLAT", "F0.0.1", OGRPoint(-71.00, 42.0)); // 1
+    buoy.sourceAttributes = {{"BOYSHP", std::int64_t{4}}, {"OBJNAM", std::string("Reef")}};
+    buoy.links.push_back({chart::RecordKind::feature, {}, "F0.0.2", {}, "2"});
+    add("TOPMAR", "F0.0.2", OGRPoint(-71.00, 42.0)).sourceAttributes.push_back({"TOPSHP", std::int64_t{1}}); // 2
+    auto& lighthouse = add("LNDMRK", "F0.0.3", OGRPoint(-70.99, 42.0));                                        // 3
+    lighthouse.links.push_back({chart::RecordKind::feature, {}, "F0.0.4", {}, "2"});
+    add("LIGHTS", "F0.0.4", OGRPoint(-70.99, 42.0)).sourceAttributes = {{"VALNMR", 20.0}, {"COLOUR", std::string("1")}}; // 4
+    add("PILBOP", "F0.0.5", OGRPoint(-70.98, 42.0)); // 5
+    add("GATCON", "F0.0.6", OGRPoint(-70.97, 42.0)); // 6
+    auto& text = add("NEWOBJ", "F0.0.7", OGRPoint(-70.96, 42.0)); // 7
+    text.sourceAttributes = {{"CLSNAM", std::string(chart::chartTextClass)}, {"OBJNAM", std::string("Academy Bay")}};
+    OGRLineString route;
+    route.addPoint(-70.95, 42.0);
+    route.addPoint(-70.94, 42.005);
+    add("NEWOBJ", "F0.0.8", route).sourceAttributes.push_back({"SYMINS", std::string("LS(DASH,1,CHMGD)")}); // 8
+
+    std::map<std::size_t, std::size_t> textured, figures, solid;
+    chart::compileEnc(scratch / "TESTMARK.000", chart::chartRecords(data), [&](const chart::Tile& tile) {
+        for (const auto& range : tile.featureRanges) {
+            for (auto i = range.firstVertex; i < range.firstVertex + range.vertexCount; ++i) {
+                const auto& vertex = tile.vertices[i];
+                if (vertex.u >= 0) {
+                    require(vertex.u <= 1 && vertex.v >= 0 && vertex.v <= 1, "A basic symbol points outside the atlas");
+                    ++textured[range.record];
+                } else ++(chart::isDisplayFigure(vertex) ? figures : solid)[range.record];
+            }
+        }
+    }, scratch, {});
+    for (const std::size_t record : {1, 2, 3, 4, 5, 6, 7})
+        require(textured[record], ("A basic symbol or label is not drawn from the atlas: " + std::to_string(record)).c_str());
+    for (const std::size_t record : {1, 2, 3, 5, 6, 7})
+        require(!figures[record] && !solid[record], ("A basic symbol turns with the chart: " + std::to_string(record)).c_str());
+    require(figures[4], "The ring of a light has no smooth pen");
+    require(solid[8] || textured[8], "The line of a new object is missing");
+}
+
 void testCoverageSubdivision(const std::filesystem::path& scratch) {
     chart::CoverageSpool coverage(scratch, {});
     const std::unique_ptr<std::remove_pointer_t<GEOSContextHandle_t>, decltype(&GEOS_finish_r)>
@@ -2310,6 +2413,8 @@ void testColdPreparation(int zonesPerSide, bool benchmark = false) {
     const auto first = page(zoneBounds(0, 0));
     const auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - started);
     const auto usage = sources.resources->snapshot();
+    require(first.atlas && first.atlas->basic && first.atlas->hasPixels(),
+            "The prepared chart does not say that its symbols are simplified");
     const auto vertices = [](const chart::Chart& loaded) {
         return std::accumulate(loaded.tiles.begin(), loaded.tiles.end(), std::size_t{},
             [](std::size_t total, const chart::Tile& tile) { return total + tile.vertices.size(); });
@@ -2422,6 +2527,8 @@ void testColdPreparation(int zonesPerSide, bool benchmark = false) {
     testCoincidentMotifBatches(scratch.path);
     testSoundingObstacleLookup(scratch.path);
     testBasicAidAssociations(scratch.path);
+    testBasicSymbolParts();
+    testBasicSymbolDrawing(scratch.path);
     testCoverageSubdivision(scratch.path);
     testChartOneLabelSpool(scratch.path);
     testSurroundingDepth(scratch.path);
