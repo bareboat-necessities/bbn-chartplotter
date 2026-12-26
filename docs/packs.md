@@ -2,7 +2,7 @@
 
 Use **Ctrl+K**, **Layers → Packs**, or the expanded status bar. The panel shows installed revisions, matching terrain, space and update information. Use **View**, **Center** or **Boat** to narrow the choices. Boat selection requires a current position from the host. Tap a pack for the footprint preview. During a download, **Pause** keeps partial volumes and **Resume** retries the operation. Reopen the viewer if the chart list has not refreshed.
 
-This feature is under validation. The [pack repository](https://github.com/bareboat-necessities/bbn-charts-packs) lists planned coverage. Only published revisions appear in online discovery. Before first publication the catalogue request can return 404. Ordinary chart downloads and local preparation remain available.
+Prepared packs are published for NOAA, Japan, Australia and Europe, each with matching 3D relief. Worldwide shorelines, worldwide relief and tide stations have packs of their own. The Brazil and Peru packs contain instructions only, and Chartplotter fetches those charts from the providers. The [pack repository](https://github.com/bareboat-necessities/bbn-charts-packs) shows the coverage. The packs are unofficial evaluation data. Ordinary chart downloads and local preparation remain available.
 
 The panel and CLI read the [published v2 catalogue](https://github.com/bareboat-necessities/bbn-charts-packs/releases/download/catalog-v2/catalog.json) from GitHub Releases. New regions for supported NOAA and OSEA readers appear on the next online refresh. Use `--list-pack-regions` for current names. USB installation and offline startup use the same manifest rules without a catalogue request.
 
@@ -10,7 +10,7 @@ Chartplotter reads version 2 packs only. A version 1 pack that an earlier releas
 
 ## NOAA agreement
 
-For a new NOAA vector installation or a pack that lists NOAA ENC input, Chartplotter displays the [NOAA ENC User Agreement](https://charts.noaa.gov/ENCs/Agreement.shtml) and identifies [NOAA's original download site](https://charts.noaa.gov/ENCs/ENCs.shtml). The agreement is bundled for offline USB use. Read all pages and choose **I agree** to proceed or **Decline** to cancel the whole batch. The CLI prints the terms and returns status 3 before transferring any volumes. If you agree, repeat that command with `--accept-noaa-enc`. Acceptance covers that operation only. BBN checks the manifest's NOAA agreement URL and SHA-256 against the bundled display text before transferring or extracting any volume. An unknown edition of the terms requires an updated reader. The same gate covers NOAA-derived terrain and mixed installation batches. Public release assets are transport containers. Read and accept NOAA's agreement before extracting or otherwise using the NOAA data, including outside BBN. Keep the source and licence notices with every copy. Planning, verification and removal do not require acceptance. NOAA tide and current products have separate terms.
+For a new NOAA vector installation or a pack that lists NOAA ENC input, Chartplotter displays the [NOAA ENC User Agreement](https://charts.noaa.gov/ENCs/Agreement.shtml) and identifies [NOAA's original download site](https://charts.noaa.gov/ENCs/ENCs.shtml). The agreement is bundled for offline USB use. Read all pages and choose **I agree** to proceed or **Decline** to cancel the whole batch. The CLI prints the terms, names the packs and asks before transferring any volumes. Type `yes` to agree. A script without a terminal gets status 3 instead, and `--accept-noaa-enc` agrees in advance. All `noaa-*` packs, `osea-japan-3d` and `osea-australia-other-3d` need the agreement. Acceptance covers that operation only. BBN checks the manifest's NOAA agreement URL and SHA-256 against the bundled display text before transferring or extracting any volume. An unknown edition of the terms requires an updated reader. The same gate covers NOAA-derived terrain and mixed installation batches. Public release assets are transport containers. Read and accept NOAA's agreement before extracting or otherwise using the NOAA data, including outside BBN. Keep the source and licence notices with every copy. Planning, verification and removal do not require acceptance. NOAA tide and current products have separate terms.
 
 BBN's regional selections and derived display are unofficial. They do not meet federal chart carriage requirements. Source surveys can be decades old. Check editions and corrections directly with NOAA. Never rely on this display for navigation or safety at sea.
 
@@ -22,8 +22,19 @@ chartplotter --list-pack-regions
 chartplotter --pack-info osea-japan
 chartplotter --download-pack-region japan --with-3d --with-shapes --with-tides-currents --dry-run
 chartplotter --download-pack-region japan --with-3d --with-shapes --with-tides-currents
-chartplotter --offline
+chartplotter
 ```
+
+Pack commands install and exit. They do not open the viewer. At the end they print the command that opens the new charts at a main port of the region. A first start without a saved view opens there too. Later starts restore the last view, so use the printed command after adding another region.
+
+What the `--with` options add
+- `--with-3d` installs the matching relief. Tilt the chart above 60 degrees to see it, or start with `--relief-mode exploration`.
+- `--with-shapes` installs the worldwide shorelines for the areas between and around the charts.
+- `--with-tides-currents` installs the station data. Press **Ctrl+T** for tides and **Ctrl+C** for currents.
+
+You can also use these options alone, for example `chartplotter --with-3d` to add relief for the packs that are already installed.
+
+The viewer uses installed charts online and offline. Online, it downloads a chart again only after its provider has published a newer one.
 
 On a 4 GB Raspberry Pi, start with the region you need. A fast USB SSD or NVMe drive gives room for both the current version and its replacement. Check the dry run before using a microSD card. Allow additional room for filesystem overhead, provider downloads and alternative portrayals.
 
@@ -41,6 +52,8 @@ chartplotter --download-pack brazil-raster --download-pack peru-raster --with-3d
 chartplotter --download-packs-radius -74.0445,40.6892,150 --dry-run
 chartplotter --download-packs-bbox 3,51,8,54 --dry-run
 ```
+
+If one pack of a batch fails, the others still install. The last line names the failed ones. Run the same command again to retry them.
 
 The radius is in nautical miles. The CLI intersects the catalogue polygons with the requested box or spherical radius, including shared boundaries and excluding holes. A box with west greater than east crosses the date line. Radius checks include contacts within one metre. Brazil and Peru fetch original charts directly from the providers and prepare them once. Direct acquisition needs network access. The November 2025 Brazil archive has 550 supported chart IDs covering 616 panel footprints. Six other sheets lack a supported horizontal datum and stay outside the geographic index. Installation and offline verification check every indexed Brazil and Peru ID. Additional live Peru sheets can supplement the 104 indexed charts. A missing size estimate for a virtual pack means the transfer size is unknown. The dry run budgets at least 560 MiB for Brazil and 336 MiB for Peru. Brazil also reserves room for the original snapshot and a staging copy on filesystems without hard links. These estimates allow for the pilot inventories and may change as providers update their charts.
 

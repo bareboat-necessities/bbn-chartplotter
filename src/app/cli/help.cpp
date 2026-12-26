@@ -18,11 +18,13 @@ Prepared packs
   --list-installed-packs | --pack-status
   --download-pack ID               Repeat for multiple packs, e.g. world-3d.
   --download-pack-region REGION    Example: japan
-  --accept-noaa-enc               Accept the displayed NOAA ENC agreement for this operation.
+  --accept-noaa-enc                Agree to the NOAA ENC terms without the question.
+                                   NOAA packs, osea-japan-3d and osea-australia-other-3d need it.
   --download-packs-noaa-usa | --download-packs-osea-europe
   --download-packs-osea-japan | --download-packs-osea-australia
   --download-packs-radius LON,LAT,NM | --download-packs-bbox W,S,E,N
   --with-3d --with-shapes --with-tides-currents --dry-run
+                                   Without a pack, --with-3d completes the installed ones.
   --install-pack MANIFEST          Keep all volumes beside the manifest.
   --install-pack-dir DIR           Install all manifests from DIR.
   --check-pack-updates | --update-packs | --update-pack ID
@@ -251,7 +253,8 @@ Viewer controls
   Touchscreens show + and - buttons and a menu with these commands.
   F9 reports chart visibility and cache usage. Esc closes the panel, ruler or viewer.
 
-Without inputs, the viewer reopens the last view or starts at US5NYCBG.
+Without inputs, the viewer reopens the last view. The first start shows the
+latest installed pack, or US5NYCBG without packs.
 OSM basemap and OpenSeaMap © OpenStreetMap contributors, ODbL.
 OpenSeaMap is evaluation data only. Water depth is unknown.
   https://www.openstreetmap.org/copyright

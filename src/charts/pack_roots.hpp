@@ -8,6 +8,7 @@
 #include <map>
 #include <list>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -110,6 +111,21 @@ inline std::vector<std::filesystem::path> chartPackRoots() {
         return id.ends_with("-3d") || id == "world-shapes" || id == "tides-currents";
     });
     return roots;
+}
+
+// A place worth opening first. The approach or harbour chart with the most
+// data is usually the main port of the region.
+inline std::optional<pack_roots_detail::Box> packHome(const std::filesystem::path& root) {
+    const auto file = (root / "chart-inventory.sqlite").u8string();
+    const auto db = sqlite::open(reinterpret_cast<const char*>(file.c_str()), SQLITE_OPEN_READONLY);
+    sqlite::Statement row(db.get(),
+        "SELECT p.west,p.east,p.south,p.north FROM head h JOIN revision r ON h.active=r.id "
+        "JOIN part p ON p.revision=r.id WHERE h.collection='installed' AND r.generation_manifest<>'' "
+        "AND p.excluded=0 AND p.east>p.west AND p.north>p.south AND p.south>-85 AND p.north<85 "
+        "AND p.east-p.west<=2 AND p.north-p.south<=2 "
+        "ORDER BY r.band IN (4,5) DESC,r.source_bytes DESC,r.band,h.identity LIMIT 1");
+    if (!row.row()) return {};
+    return pack_roots_detail::Box{row.real(0),row.real(1),row.real(2),row.real(3)};
 }
 
 inline bool hasNoaaPacks() { return !vectorPackRoots("noaa-").empty(); }

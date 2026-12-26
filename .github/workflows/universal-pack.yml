@@ -49,7 +49,7 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           repository: bareboat-necessities/bbn-charts-packs
-          ref: 0efe9f91a97cb1bb53b507e2c11821538b0ce8bb
+          ref: fdaaa4640d36bee8f40e416488c456b167b1e742
           path: writer
           persist-credentials: false
       - name: Compile four synthetic packs once on Linux amd64
@@ -61,7 +61,7 @@ jobs:
           build/terrain-store-tests --pack-reference noaa-east-3d
           build/hydro-tests --pack-reference tides-currents
           build/basemap-mesh-tests --pack-reference world-shapes
-          test "$(git -c safe.directory='*' -C writer rev-parse HEAD)" = "0efe9f91a97cb1bb53b507e2c11821538b0ce8bb"
+          test "$(git -c safe.directory='*' -C writer rev-parse HEAD)" = "fdaaa4640d36bee8f40e416488c456b167b1e742"
           echo "Reference pack writer $(git -c safe.directory='*' -C writer rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
           # bbn-pack does not use libtcd, but the configuration asks for it.
           cmake -S writer -B writer-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DTCD_LIBRARY=tcd

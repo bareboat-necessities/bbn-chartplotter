@@ -5,6 +5,7 @@
 #include "app/viewer.hpp"
 #include "app/cached_coverage_overlay.hpp"
 #include "app/viewer_status.hpp"
+#include "charts/pack_roots.hpp"
 
 #include <cstdlib>
 #include <filesystem>
@@ -157,6 +158,62 @@ void startup() {
            !basemap.nativeSession && !basemap.expectInitialCharts, "Basemap only should disable chart providers");
 }
 
+// The first start after installing packs opens the main port of the latest one.
+void installedPackHome() {
+    Cache cache;
+    const auto packs = cache.path / "packs";
+    const auto execute = [](const fs::path& path, const char* sql) {
+        const auto db = sqlite::open(path.c_str(), SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
+        sqlite::execute(db.get(), sql);
+    };
+    for (const auto* id : {"noaa-west", "osea-japan"}) {
+        const auto root = packs / id / "r1";
+        fs::create_directories(root);
+        execute(root / "chart-inventory.sqlite", R"(
+            CREATE TABLE head(identity,collection,active);
+            CREATE TABLE revision(id INTEGER PRIMARY KEY,generation_manifest,band,source_bytes);
+            CREATE TABLE part(revision,west,south,east,north,excluded);
+            INSERT INTO revision VALUES(1,'m',3,900),(2,'m',4,100),(3,'m',5,500),(4,'',5,999);
+            INSERT INTO head VALUES('a','installed',1),('b','installed',2),('c','installed',3),('d','installed',4);
+        )");
+    }
+    execute(packs / "noaa-west/r1/chart-inventory.sqlite",
+            "INSERT INTO part SELECT id,-120-id,30+id,-119.5-id,30.5+id,0 FROM revision;");
+    execute(packs / "osea-japan/r1/chart-inventory.sqlite",
+            "INSERT INTO part SELECT id,130+id,30+id,130.5+id,30.5+id,0 FROM revision;");
+    execute(packs / "registry.sqlite", R"(
+        CREATE TABLE active(id,revision,manifest);
+        CREATE TABLE footprints(id,n);
+        CREATE TABLE extent(n,w,e,s,north);
+        INSERT INTO active VALUES('noaa-west','r1','{"version":2}'),('osea-japan','r1','{"version":2}');
+    )");
+    const auto now = fs::file_time_type::clock::now();
+    const auto latest = [&](const char* id, int minutes) {
+        fs::last_write_time(packs / id / "r1", now + std::chrono::minutes(minutes));
+    };
+    setPackRoot(packs);
+    Options options;
+    options.sources.cacheDirectory = cache.path / "fresh";
+    options.sources.providers = {ChartProvider::openseamap};
+    for (const bool offline : {false, true}) {
+        options.sources.offline = offline;
+        latest("osea-japan", 1);
+        latest("noaa-west", 0);
+        const auto japan = resolveStartup(options).requestedView;
+        expect(japan && japan->west == 133 && japan->south == 33, "The start view must show the installed charts");
+        latest("noaa-west", 2);
+        const auto west = resolveStartup(options).requestedView;
+        expect(west && west->west == -123 && west->south == 33, "The latest pack must open first");
+    }
+    options.view = ChartArea{1, 2, 3, 4};
+    expect(resolveStartup(options).requestedView == options.view, "An explicit view must win over packs");
+    options.view.reset();
+    options.sources.offline = false;
+    writeNoaaSession(options.sources.cacheDirectory, {{.center = {120, 300}, .metersPerPixel = 2}, {}});
+    expect(!resolveStartup(options).requestedView, "The last view must win over packs");
+    setPackRoot({});
+}
+
 void providerLayers() {
     Options options;
     options.sources.providers.assign(automaticChartProviders.begin(), automaticChartProviders.end());
@@ -291,6 +348,7 @@ void viewerStatus() {
 int main() {
     try {
         startup();
+        installedPackHome();
         providerLayers();
         coveragePublication();
         viewerStatus();

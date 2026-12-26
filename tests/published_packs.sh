@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Live test of the public pack catalogue. Install one small published region
+# with its 3D relief and the tide stations, then use it offline and online.
+set -euo pipefail
+plotter=${1:-chartplotter}
+root=$(mktemp -d)
+trap 'rm -rf -- "$root"' EXIT
+export VK_DRIVER_FILES="${VK_DRIVER_FILES:-$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)}"
+test -r "$VK_DRIVER_FILES"
+export SDL_VIDEODRIVER=x11
+export XDG_RUNTIME_DIR="$root/runtime"
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+region=osea-australia-east
+paths=(--cache-dir "$root/cache" --packs-dir "$root/packs")
+offline=(env HTTPS_PROXY=http://127.0.0.1:1 https_proxy=http://127.0.0.1:1 ALL_PROXY=http://127.0.0.1:1
+         "$plotter" "${paths[@]}" --offline)
+
+# Each chart region is on offer together with its relief, beside the base packs.
+"$plotter" "${paths[@]}" --list-packs | tee "$root/list.log"
+for id in noaa-{east,gulf,lakes-rivers,north,pacific,west} osea-australia-{east,other,west} osea-japan \
+    osea-europe-{britain,finland,north-sea,norway,norway-north,southeast,southwest,straits}; do
+    grep -Eq "^$id  .* [1-9][0-9]* bytes " "$root/list.log"
+    grep -Eq "^$id-3d  .* [1-9][0-9]* bytes " "$root/list.log"
+done
+for id in world-3d world-shapes tides-currents; do grep -Eq "^$id  .* [1-9][0-9]* bytes " "$root/list.log"; done
+# These two hold instructions only. The charts come from the providers.
+for id in brazil-raster peru-raster; do grep -Eq "^$id  .* 0 bytes " "$root/list.log"; done
+
+# NOAA data need consent. Nothing may be transferred before that.
+code=0
+"$plotter" "${paths[@]}" --download-pack noaa-lakes-rivers --with-3d < /dev/null > "$root/declined.log" 2>&1 || code=$?
+test "$code" = 3
+tail -n 1 "$root/declined.log" | grep -Fq -- --accept-noaa-enc
+test ! -d "$root/packs/noaa-lakes-rivers"
+
+timeout 600s "$plotter" "${paths[@]}" --download-pack "$region" --with-3d --with-tides-currents 2>&1 |
+    tee "$root/install.log"
+"${offline[@]}" --verify-packs | tee "$root/verify.log"
+for id in "$region" "$region-3d" tides-currents; do grep -Fxq "Verified $id" "$root/verify.log"; done
+
+# Follow the printed advice. Online and offline, the installed charts must
+# appear without another download or preparation.
+view=$(grep -Eom1 -- '--view=[-0-9.,]+' "$root/install.log")
+show() {
+    local name=$1
+    shift
+    timeout 150s xvfb-run -a -s '-screen 0 1280x800x24 -noreset' "$@" \
+        "$view" --size 960x640 --snapshot "$root/$name.png" --profile 2>&1 | tee "$root/$name.log"
+    grep -Eq 'Ready with [1-9][0-9]* ENC cell' "$root/$name.log"
+    if grep -Fq 'Preprocessing ' "$root/$name.log"; then
+        echo 'The viewer rebuilt an installed chart' >&2
+        exit 1
+    fi
+    test "$(od -An -N8 -tx1 "$root/$name.png" | tr -d '[:space:]')" = 89504e470d0a1a0a
+}
+show offline "${offline[@]}"
+show online "$plotter" "${paths[@]}" --no-relief-auto-download
+if find "$root/cache/providers/openseamap/packages" -name '*.pack*' 2>/dev/null | grep .; then
+    echo 'The viewer downloaded an installed chart' >&2
+    exit 1
+fi
