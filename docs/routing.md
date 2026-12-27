@@ -12,7 +12,7 @@ if (result && result.value()->hasValidatedRoute()) {
 }
 ```
 
-SDK coordinates above are latitude then longitude in degrees. These synthetic coordinates have no navigational significance. Supply all four positive dimensions. Allowances default to zero. Set them for the vessel, survey and operating conditions. Call `cancel()` on the task to request cancellation. Inspect the operation handle for scheduling errors. Wait on the host thread, outside engine worker callbacks. Drain completion events with `processEvents()` between batches of operations in a long-running host.
+SDK coordinates above are latitude then longitude in degrees. These synthetic coordinates have no navigational significance. Supply all four positive dimensions. Allowances default to zero. Set them for the vessel, survey and operating conditions. Call `cancel()` on the task to request cancellation. Inspect the operation handle for scheduling errors. Wait on the host thread, outside engine worker callbacks. In a long-running host subscribe to OperationCompleted, OperationFailed and OperationCancelled and dispatch with `processEvents()` until the batch has received its terminal events. Waiting for a result can return before event publication. If the queue fills, wait for notification, dispatch and retry scheduling.
 
 ```sh
 chartplotter --validate-route test.gpx --cache-dir ./cache \
@@ -20,7 +20,7 @@ chartplotter --validate-route test.gpx --cache-dir ./cache \
   --minimum-ukc 0.5 --minimum-lateral-clearance 3 --route-report report.json
 ```
 
-The routing command must come first. Supply one GPX route with 2–2048 points. Output uses longitude then latitude. Exit 0 indicates a candidate, 3 indicates rejection, and other nonzero codes indicate errors.
+The routing command must come first. Supply one GPX route with 2–2048 points. Output uses longitude then latitude. Exit 0 indicates a candidate. Exit 3 means no candidate was verified and includes validation errors and exhausted searches. Inspect the report status and issues to distinguish them. Other nonzero codes indicate command or I/O errors. This CLI example assumes zero squat, motion, turning radius and position, depth and height allowances. Use RoutingProfile to configure those allowances. Resolved chart accuracy still applies.
 
 ## Interpretation
 

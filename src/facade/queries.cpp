@@ -302,9 +302,10 @@ Result<Feature> Queries::feature(const FeatureId& key, std::stop_token stop) con
         native::DatasetVersionRef version{key.source, key.member, key.fingerprint};
         // Ordinals are local to the generation that was actually drawn. A
         // prepared chart can have its own store even in a mixed quilt.
-        if (key.lease && (!key.lease->generation || key.lease->generation->version() != version))
+        const auto evidence = key.lease ? key.lease->evidence : nullptr;
+        if (!evidence && key.lease && (!key.lease->generation || key.lease->generation->version() != version))
             return invalid();
-        auto db = scene.queryState->open(key.lease ? key.lease->generation->featureDatabase() : database(settings));
+        auto db = evidence ? evidence : scene.queryState->open(key.lease ? key.lease->generation->featureDatabase() : database(settings));
         auto metadata = db->metadata(version);
         if (!metadata)
             return unavailable();
@@ -313,7 +314,7 @@ Result<Feature> Queries::feature(const FeatureId& key, std::stop_token stop) con
         if (!f)
             return unavailable();
         auto out = featureInfo(*f, *metadata, key);
-        if (key.lease && native::hasSupportingTextReferences(*f)) {
+        if (key.lease && key.lease->generation && native::hasSupportingTextReferences(*f)) {
             auto docs = native::readSupportingText(*key.lease->generation, metadata->metadata, *f,
                                                    {.language = settings.portrayal.language}, stop);
             for (auto& d : docs.documents)
@@ -364,9 +365,13 @@ Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const Geo
         if (!routing || std::filesystem::exists(local))
             stores.push_back(scene.queryState->open(local));
         if (routing) {
+            if (!settings.storage.featureDatabase.empty() && !std::filesystem::is_regular_file(local))
+                return unavailable("Configured feature database is missing");
             for (const auto &root : native::chartPackRoots()) {
                 auto file = root / "features.sqlite";
-                if (file != local && std::filesystem::exists(file))
+                if (!std::filesystem::is_regular_file(file))
+                    return unavailable("Installed chart pack is missing features.sqlite: " + root.string());
+                if (file != local)
                     stores.push_back(
                         std::make_shared<native::FeatureStore>(file, native::FeatureStore::Mode::readOnly));
             }
@@ -379,6 +384,11 @@ Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const Geo
         std::size_t bytes{};
         request.limit = 1000;
         for (auto &db : stores) {
+            std::shared_ptr<detail::Pin> origin;
+            if (routing) {
+                origin = std::make_shared<detail::Pin>();
+                origin->evidence = db;
+            }
             do {
                 auto results = native::queryNavigation(*db, request, stop);
                 if (stop.stop_requested())
@@ -401,6 +411,7 @@ Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const Geo
                     if (bytes > (64U << 20))
                         return Error{ErrorCode::resourceLimit, "Spatial query exceeds geometry budget"};
                     auto entry = featureInfo(match.record, match.dataset, id(match.feature));
+                    entry.id.lease = origin;
                     using enum native::NavigationFeatureRole;
                     auto has = [&](auto role) {
                         return std::find(match.roles.begin(), match.roles.end(), role) != match.roles.end();

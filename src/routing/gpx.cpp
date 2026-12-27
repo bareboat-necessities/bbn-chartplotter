@@ -3,6 +3,7 @@
 #include <charconv>
 #include <cmath>
 #include <format>
+#include <stdexcept>
 
 namespace bbn::chart {
 Result<std::vector<GeoPosition>> readRouteGpx(std::string_view bytes) {
@@ -50,8 +51,15 @@ Result<std::vector<GeoPosition>> readRouteGpx(std::string_view bytes) {
 std::string writeRouteGpx(const RouteCandidate &route) {
     std::string xml =
         R"(<gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1" creator="BBN Chartplotter"><rte>)";
+    // The shortest round-tripping decimal without exponent notation (xsd:decimal).
+    auto decimal = [](double value) {
+        char buffer[768];
+        auto [end, error] = std::to_chars(buffer, buffer + sizeof buffer, value, std::chars_format::fixed);
+        if (error != std::errc{}) throw std::runtime_error("Cannot format GPX coordinate");
+        return std::string(buffer, end);
+    };
     for (auto p : route.waypoints)
-        xml += std::format(R"(<rtept lat="{:.12f}" lon="{:.12f}"/>)", p.latitude, p.longitude);
+        xml += std::format(R"(<rtept lat="{}" lon="{}"/>)", decimal(p.latitude), decimal(p.longitude));
     return xml + "</rte></gpx>";
 }
 } // namespace bbn::chart

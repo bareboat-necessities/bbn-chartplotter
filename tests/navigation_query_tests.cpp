@@ -1,5 +1,6 @@
 #include "navigation/geography.hpp"
 #include "facade/pin.hpp"
+#include "sqlite/sqlite.hpp"
 #include <bbn/chart/chartplotter.hpp>
 /*
   Copyright (c) 2026 Mikhail Grushinskiy
@@ -669,6 +670,48 @@ void testDisplayDepth() {
 }
 
 // Routing uses the public SDK against the same feature database schema.
+void testRoutingStoreIntegrity(const std::filesystem::path& directory) {
+    namespace api=bbn::chart;
+    auto root=directory/"packs"/"noaa-fixture"/"v1";
+    std::filesystem::create_directories(root);
+    {
+        auto file=(directory/"packs"/"registry.sqlite").u8string();
+        auto db=sqlite::open(reinterpret_cast<const char*>(file.c_str()),SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE);
+        sqlite::execute(db.get(),R"(
+          CREATE TABLE active(id TEXT PRIMARY KEY,revision TEXT,manifest TEXT);
+          CREATE TABLE footprints(n INTEGER PRIMARY KEY,id TEXT);
+          CREATE VIRTUAL TABLE extent USING rtree(n,w,e,s,north);
+          INSERT INTO active VALUES('noaa-fixture','v1','{"version":2}');
+        )");
+    }
+    auto cell=coarseCell();
+    const auto box=rectangle(-.03,-.03,.03,.03);
+    auto water=feature("water","DepthArea","DEPARE",box);
+    water.sourceAttributes={{"DRVAL1",3.0},{"DRVAL2",10.0}};
+    cell.features={coverage("coverage",box),water};
+    FeatureStore local(directory/"features.sqlite");
+    local.replace("local","test.000","depth",cell);
+    api::EngineOptions options;
+    options.network.offline=true;
+    options.storage.cacheDirectory=directory;
+    auto engine=api::Engine::create(options).value();
+    engine->start().value();
+    std::vector<api::GeoPosition> points{{0,-.01},{0,.01}};
+    api::RoutingProfile profile{.lengthMeters=10,.beamMeters=3,.draftMeters=2,.airDraftMeters=14};
+    auto check=[&]{return engine->routing().validate(points,profile).waitForResult().value();};
+    require(!check()->hasValidatedRoute(),"Missing active pack ignored");
+    {
+        FeatureStore pack(root/"features.sqlite");
+        cell.features={feature("land","LandArea","LNDARE",box)};
+        pack.replace("pack","pack.000","obstacle",cell);
+    }
+    auto blocked=check();
+    require(!blocked->issues.empty() && blocked->issues.front().feature.has_value(),"Missing pack feature ID");
+    auto detail=engine->queries().feature(*blocked->issues.front().feature);
+    require(detail && detail.value().id.fingerprint=="obstacle","Pack feature lookup opened local database");
+    engine->shutdown();
+}
+
 void testRouting(const std::filesystem::path& path) {
     namespace api = bbn::chart;
     using enum api::RouteStatus;
@@ -702,6 +745,9 @@ void testRouting(const std::filesystem::path& path) {
         return result.value();
     };
     auto direct = validate(validatedCandidate);
+    auto precise=direct->preferred();
+    precise.waypoints.back().longitude=.0100000000004;
+    require(api::readRouteGpx(api::writeRouteGpx(precise)).value()==precise.waypoints,"Lost GPX precision");
     require(direct->preferred().minimumUnderKeelClearanceMeters == 1, "Wrong minimum UKC");
     require(api::readRouteGpx(api::writeRouteGpx(direct->preferred())).value() == points, "GPX round trip");
     require(!api::readRouteGpx("<gpx><rte/></gpx>"), "Empty GPX accepted");
@@ -724,6 +770,12 @@ void testRouting(const std::filesystem::path& path) {
     validate(incompleteCoverage);
     points.back().longitude=.01;
     cell.features.back()=water;
+    auto gap=coverage("gap",rectangle(-.001,-.001,.001,.001));
+    gap.sourceAttributes={{"categoryOfCoverage",std::int64_t{2}}};
+    cell.features.push_back(gap);
+    writer.replace("local","test.000","gap",cell);
+    validate(incompleteCoverage);
+    cell.features.pop_back();
     // The accuracy is inherited from a spatial survey, not encoded on DEPARE.
     auto accuracy = feature("accuracy","QualityOfBathymetricData","M_QUAL",rectangle(-.003,-.002,.003,.002));
     accuracy.sourceAttributes={{"SOUACC",2.0}};
@@ -950,6 +1002,7 @@ int main() {
     if (!mkdtemp(directory.data())) return 1;
     int code = 0;
     try {
+        testRoutingStoreIntegrity(std::filesystem::path(directory)/"pack-integrity");
         testRouting(std::filesystem::path(directory) / "routing-test.sqlite");
         testGeographicSummary(std::filesystem::path(directory) / "channel.sqlite");
         testStableSpatialPages(std::filesystem::path(directory) / "pages.sqlite");
