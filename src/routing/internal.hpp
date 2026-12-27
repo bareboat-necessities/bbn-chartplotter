@@ -4,6 +4,7 @@
 #include <array>
 
 namespace bbn::chart::routing {
+std::span<const std::filesystem::path> observedPacks(const Observations &);
 using Mesh = std::vector<std::array<GeoPosition, 3>>;
 Result<void> prepareGeometry(Observations &, const StorageOptions &, std::stop_token, Mesh * = nullptr);
 // A cell that excludes the whole query can still supersede an older edition.

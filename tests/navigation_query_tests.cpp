@@ -743,6 +743,8 @@ void testRoutingPacks(const std::filesystem::path& path) {
         auto water=feature("water","DepthArea","DEPARE",box);
         water.sourceAttributes={{"DRVAL1",3.0},{"DRVAL2",10.0}};
         cell.features.push_back(water);
+        if (left)
+            cell.features.push_back(feature("pier","LandArea","LNDARE",rectangle(-.0002,.0055,.0002,.0065)));
         writer.replace(name,"test.000",name,cell);
     }
     api::EngineOptions options;
@@ -774,6 +776,33 @@ void testRoutingPacks(const std::filesystem::path& path) {
     require(!invalid && invalid.error().code == api::ErrorCode::invalidArgument,"Invalid region prepared");
     auto route=engine->routing().calculate(request).waitForResult().value();
     require(route->hasValidatedRoute() && route->sources.size()==2,"Cross-pack validation failed");
+    {
+        // Split the prepared index by source generation, then empty the
+        // local graph. This also exercises the older outline-only path
+        // above before the supplements are present.
+        for (auto side : {"west","east"}) {
+            auto file=packs/side/"v1"/"routing.sqlite";
+            std::filesystem::copy_file(path/"routing.sqlite",file);
+            auto name=file.u8string();
+            auto db=sqlite::open(reinterpret_cast<const char*>(name.c_str()), SQLITE_OPEN_READWRITE);
+            sqlite::Statement keep(db.get(),"DELETE FROM mesh_v1 WHERE substr(key,1,4) != ?");
+            keep.bind(1,std::string(side));
+            keep.run();
+            sqlite::Statement count(db.get(),"SELECT count(*) FROM mesh_v1");
+            require(count.row() && count.integer(0)==1,"Missing pack mesh record");
+        }
+        auto name=(path/"routing.sqlite").u8string();
+        auto db=sqlite::open(reinterpret_cast<const char*>(name.c_str()),SQLITE_OPEN_READWRITE);
+        sqlite::execute(db.get(),"DELETE FROM mesh_v1");
+        auto cross=request;
+        cross.start.latitude=cross.destination.latitude=.006;
+        cross.visibilityVertexBudget=2;
+        auto passage=engine->routing().calculate(cross).waitForResult().value();
+        require(passage->hasValidatedRoute() && passage->preferred().waypoints.size()>2 &&
+                passage->sources.size()==2 && passage->statistics.meshTriangles>=4,
+                "Missing sparse cross-pack detour");
+        require(engine->routing().indexStatus(true).value().triangles==0,"Rebuilt valid pack connectivity locally");
+    }
     auto cell=coarseCell();
     cell.features.clear();
     cell.features.push_back(feature("land","LandArea","LNDARE",rectangle(-.02,-.02,.02,.02)));
