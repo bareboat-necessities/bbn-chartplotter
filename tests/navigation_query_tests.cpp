@@ -380,6 +380,50 @@ void testRepeatedCorridorAndLocalDatums(FeatureStore& writer, const FeatureStore
             "Several pieces of the same local datum lost their common source reference");
 }
 
+// S-57 has separate records for endpoints and intermediate edge vertices.
+// Test a ring with more edges than the direct-quality association cap.
+void testConnectedEdges(FeatureStore& writer, const FeatureStore& store) {
+    ChartDataset cell;
+    cell.metadata.depthDatum = "23";
+    cell.metadata.depthUnits = "m";
+    const OGRPoint vertices[]{{1, 2}, {1, 3}, {1, 4}, {1, 5}, {2, 5}, {3, 5},
+                              {4, 5}, {4, 4}, {4, 3}, {4, 2}, {3, 2}, {2, 2}};
+    auto water = feature("linked-depth", "DepthArea", "DEPARE", rectangle(1, 2, 4, 5));
+    water.sourceAttributes = {{"DRVAL1", 2.0}, {"DRVAL2", 5.0}};
+    for (std::size_t i = 0; i < std::size(vertices); ++i) {
+        const auto id = std::to_string(i + 1);
+        auto node = feature("ConnectedNode:" + id, "ConnectedNode", "ConnectedNode", vertices[i]);
+        node.kind = RecordKind::spatial;
+        cell.features.push_back(std::move(node));
+        ChartFeature edge;
+        edge.sourceId = "Edge:" + id;
+        edge.sourceType = "Edge";
+        edge.type = "Edge";
+        edge.kind = RecordKind::spatial;
+        edge.sourceAttributes = {{"RCNM", std::int64_t{130}}, {"NAME_RCNM_0", std::int64_t{120}},
+            {"NAME_RCNM_1", std::int64_t{120}}, {"TOPI_0", std::int64_t{1}}, {"TOPI_1", std::int64_t{2}},
+            {"NAME_RCID_0", std::int64_t(i + 1)}, {"NAME_RCID_1", std::int64_t((i + 1) % std::size(vertices) + 1)}};
+        if (!i) edge.sourceAttributes.push_back({"QUASOU", std::int64_t{4}});
+        water.links.push_back({RecordKind::spatial, "Edge", edge.sourceId, {}, "1"});
+        cell.features.push_back(std::move(edge));
+    }
+    cell.features.push_back(std::move(water));
+    writer.replace("edge-query", "test-edge.000", "edge-ok", cell);
+    NavigationQuery query;
+    query.points = {{1.1, 2.5}};
+    const auto uncertain = [&] {
+        auto result = queryNavigation(store, query);
+        return match(result, "linked-depth").chartedValues.at(0).uncertain;
+    };
+    require(!uncertain(), "Straight boundary edges invalidated interior area depth");
+    query.points = {{1, 2.5}};
+    require(uncertain(), "Failed to inherit quality on a straight edge");
+    query.points = {{1.1, 2.5}};
+    cell.features.erase(cell.features.begin());
+    writer.replace("edge-query", "test-edge.000", "edge-missing", cell);
+    require(uncertain(), "Missing connected node left apparently certain depth");
+}
+
 void testLinkedQuality(FeatureStore& writer, const FeatureStore& store) {
     ChartDataset cell;
     cell.metadata.depthDatum = "12";
@@ -1281,6 +1325,7 @@ void run(const std::filesystem::path& path) {
     testRouteMetadata(*writer, *store);
     testRepeatedCorridorAndLocalDatums(*writer, *store, path);
     testLinkedQuality(*writer, *store);
+    testConnectedEdges(*writer, *store);
     testMetricSourceEdges(*writer, *store);
     testInlandReferences(*writer, *store);
     testCursorScope(*store);

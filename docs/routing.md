@@ -118,7 +118,7 @@ chartplotter --route-from 7.59382932764072,50.307 --route-to 7.59118766586484,50
   --cache-dir ./live-elwis --offline --route-report rhine.json
 ```
 
-Cell 1W7RH580 edition 11 update 0 returned insufficient evidence at departure for DEPARE 1F306A6B70FF0088. The SDK reported DRVAL1 of 2.10 m against inland datum 34 and marked the observation uncertain. No route was accepted. A fairway alone cannot establish water depth. This run used a Debian amd64 development build. The command took 0.45 seconds with peak RSS 46,764 KiB. Bulk preparation of the three cached cells took 0.40 seconds and produced 269 reusable outlines in 909,312 bytes. Two malformed rings could not be simplified. The cache passed the SQLite and checksum checks. Source geometry remains mandatory for validation.
+Cell 1W7RH580 edition 11 update 0 returned insufficient evidence at departure for DEPARE 1F306A6B70FF0088. The SDK reported DRVAL1 of 2.10 m against inland datum 34 and marked the observation uncertain. No route was accepted. A fairway alone cannot establish water depth. This run used a Debian amd64 development build. The command took 0.60 seconds with peak RSS 47,220 KiB. Bulk preparation of the three cached cells took 0.40 seconds and produced 269 reusable outlines in 909,312 bytes. Two malformed rings could not be simplified. The cache passed the SQLite and checksum checks. Source geometry remains mandatory for validation.
 
 ## Planning tools and local evidence
 
@@ -213,6 +213,23 @@ chartplotter --route-from -90.183826,38.615241 --route-to -90.18201,38.620146 \
   --cache-dir ./live-usace --offline --route-report mississippi.json
 ```
 
-The engine rejected departure on DEPARE 02296070AC2F0001 because the query marked DRVAL1 of 2.74 m against inland datum 31 uncertain. These are raw chart attributes, not verified available depths. Local Debian amd64 preparation took 2.70 s with 89,732 KiB peak RSS. The verified outline file was 12,095,488 bytes for 1,629 outlines. The negative passage check took 3.43 s and 58,384 KiB. Neither this nor the Rhine run establishes real-world clearance.
+The engine rejected departure on DEPARE 02296070AC2F0001 because the query marked DRVAL1 of 2.74 m against inland datum 31 uncertain. These are raw chart attributes, not verified available depths. Local Debian amd64 preparation took 2.70 s with 89,732 KiB peak RSS. The verified outline file was 12,095,488 bytes for 1,629 outlines. The negative passage check took 4.65 s and 58,896 KiB. Neither this nor the Rhine run establishes real-world clearance.
 
 The [IHO S-164 test data](https://github.com/iho-ohi/S-101-Test-Datasets/tree/main/S-164/TestDataSets) were indexed separately with the released Trixie 1178 build of Chartplotter because the system GDAL 3.10 lacks its S-101 driver. The routing build then read those SQLite shards offline. On 10100AA_SAFCO edition 1 update 0 a short artificial passage from (-104.93, 39.611) to (-104.92, 39.611) returned unresolved DepthArea 270 at departure. The SDK query showed a 50 m lower bound but no resolved sounding reference. With the same longitudes and latitude 39.91, 10100AA_NAVHZ edition 1 update 0 returned UnsurveyedArea 335. These are conformance test coordinates, not real geographic passages. No IHO data are included here.
+
+### Local S-57 topology check
+
+The [GDAL 1B5X02NE test cell](https://github.com/OSGeo/gdal/blob/master/autotest/ogr/data/s57/1B5X02NE.000) has SHA-256 `ec45b93ffaf90d62f24ee698b867f549f9e566371a6236b783a96d343971a3dc` for the version tested. With the portrayal catalogue already installed, prepare that local file, disconnect and use only the resulting cache.
+
+```sh
+chartplotter --prepare-only --cache-dir ./sample --offline ./1B5X02NE.000
+chartplotter --route-from 60.9812,-32.494 --route-to 60.9827,-32.4964 \
+  --cache-dir ./sample --offline --vessel-beam 3 --vessel-length 10 \
+  --vessel-draft 1 --vessel-air-draft 5 --minimum-ukc .5 --route-export sample.gpx
+chartplotter --validate-route sample.gpx --cache-dir ./sample --offline \
+  --vessel-beam 3 --vessel-length 10 --vessel-draft 1 --vessel-air-draft 5 --minimum-ukc .5
+```
+
+Both commands returned a 0.163 NM candidate. Edition 1 update 0 has a lower bound of 2 m in DEPARE FFFF7F4F0F8002D3, referenced to datum 23. The test vessel had 1 m under the keel. This is a software test cell from 1998 and has no navigational use.
+
+S-57 stores the intermediate vertices of an edge separately from its two connected nodes. The query resolves the endpoints in the same chart generation, including straight edges with no intermediate vertices. Missing nodes or ambiguous quality prevent validation. At most 1,024 distinct S-57 boundary edges per feature can be resolved in one query, subject to the available memory budget.

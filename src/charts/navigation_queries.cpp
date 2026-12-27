@@ -17,6 +17,7 @@
 #include <numbers>
 #include <numeric>
 #include <ranges>
+#include <set>
 #include <stdexcept>
 #include <thread>
 #include <tuple>
@@ -983,12 +984,62 @@ struct MetadataAssociations {
     }
 };
 
+// GDAL's S-57 Edge WKB contains the intermediate vertices only. A straight
+// segment has no WKB at all. Restore both TOPI endpoints in the same snapshot
+// before testing an edge's quality against the query geometry.
+struct EdgeNodes {
+    std::map<std::string, GeoPoint> positions;
+
+    Shape assemble(const ChartFeature& edge, const FeatureStore& store, const DatasetVersionRef& version,
+                   ResourceReservation& scratch, std::stop_token stop) {
+        GeoPoint endpoints[2]{};
+        bool found[2]{};
+        for (const auto* suffix : {"_0", "_1"}) {
+            const auto read = [&](std::string key) {
+                const auto* value = featureAttribute(edge.sourceAttributes, key + suffix);
+                return value ? attributeText(*value) : std::string{};
+            };
+            const auto role = read("TOPI");
+            const auto id = read("NAME_RCID");
+            if ((role != "1" && role != "2") || read("NAME_RCNM") != "120" || id.empty()) return {};
+            const auto index = role == "1" ? 0 : 1;
+            if (found[index]) return {};
+            const auto name = "ConnectedNode:" + id;
+            auto it = positions.find(name);
+            if (it == positions.end()) {
+                const auto node = store.metadataRecord(version, {RecordKind::spatial, name, "ConnectedNode"},
+                                                       scratch, stop);
+                auto geometry = node ? parseShape(node->geometry) : nullptr;
+                if (!geometry || wkbFlatten(geometry->getGeometryType()) != wkbPoint) return {};
+                const auto* point = geometry->toPoint();
+                if (!(std::abs(point->getX()) <= 180 && std::abs(point->getY()) <= 90)) return {};
+                it = positions.emplace(name, GeoPoint{point->getX(), point->getY()}).first;
+            }
+            endpoints[index] = it->second;
+            found[index] = true;
+        }
+        auto line = std::make_unique<OGRLineString>();
+        line->addPoint(endpoints[0].longitude, endpoints[0].latitude);
+        if (!edge.geometry.empty()) {
+            const auto interior = parseShape(edge.geometry);
+            if (!interior || wkbFlatten(interior->getGeometryType()) != wkbLineString) return {};
+            line->addSubLineString(interior->toLineString());
+        }
+        line->addPoint(endpoints[1].longitude, endpoints[1].latitude);
+        if (!line->IsValid()) return {};
+        return line;
+    }
+};
+
 MetadataAssociations metadataAssociations(const Geos& geos, const FeatureStore& store, const NavigationMatch& match,
     FeatureQueryExtent extent, ResourceReservation& scratch, NavigationQueryResult& result, std::stop_token stop) {
-    constexpr std::size_t limit = 8;
+    // Cells can have hundreds of boundary segments for one depth area.
+    // Keep the separate limit on direct metadata and other associations.
+    constexpr std::size_t edgeLimit = 1024;
+    std::size_t edges{}, others{};
     MetadataAssociations associated;
     associated.reference = std::midpoint(extent.west, extent.west <= extent.east ? extent.east : extent.east + 360);
-    std::vector<ChartRecordKey> seen;
+    std::set<std::tuple<RecordKind, std::string, std::string>> seen;
     for (const auto& link : match.links) {
         if (stop.stop_requested()) {
             associated.complete = false;
@@ -999,12 +1050,15 @@ MetadataAssociations metadataAssociations(const Geos& geos, const FeatureStore& 
             associated.complete = false;
             continue;
         }
-        if (std::ranges::find(seen, *link.target) != seen.end()) continue;
-        if (seen.size() == limit) {
+        const auto& key = *link.target;
+        if (!seen.emplace(key.kind, key.sourceType, key.sourceId).second) continue;
+        const bool edge = match.dataset.metadata.standard == EncStandard::s57 &&
+            key.kind == RecordKind::spatial && key.sourceType == "Edge";
+        if (edge ? ++edges > edgeLimit : ++others > 8) {
+            if (edge) issue(result, NavigationQueryIssue::resourcePressure);
             associated.complete = false;
             break;
         }
-        seen.push_back(*link.target);
         try {
             if (auto record = store.metadataRecord(match.dataset.version, *link.target, scratch, stop)) {
                 associated.records.push_back(std::move(*record));
@@ -1022,8 +1076,25 @@ MetadataAssociations metadataAssociations(const Geos& geos, const FeatureStore& 
         return record.kind != RecordKind::spatial;
     });
     associated.direct = static_cast<std::size_t>(split - associated.records.begin());
+    EdgeNodes nodes;
     for (auto record = split; record != associated.records.end(); ++record) {
-        const auto geometry = parseShape(record->geometry);
+        if (stop.stop_requested()) {
+            associated.complete = false;
+            break;
+        }
+        Shape geometry;
+        if (match.dataset.metadata.standard == EncStandard::s57 && record->sourceType == "Edge" &&
+            featureAttribute(record->sourceAttributes, "RCNM")) {
+            try {
+                geometry = nodes.assemble(*record, store, match.dataset.version, scratch, stop);
+            } catch (const ResourcePressure&) {
+                issue(result, NavigationQueryIssue::resourcePressure);
+            } catch (const std::runtime_error&) {
+                associated.complete = false;
+            }
+        } else {
+            geometry = parseShape(record->geometry);
+        }
         const auto unwrapped = geometry ? unwrapSpatialGeometry(*geometry, associated.reference) : nullptr;
         auto shape = unwrapped ? geos.read(*unwrapped) : geos.own(nullptr);
         associated.complete &= static_cast<bool>(shape);
@@ -1206,6 +1277,9 @@ void applyMetadata(const Geos& geos, const FeatureStore& store, const std::vecto
     };
 
     std::unique_ptr<SpatialMetadataResolver> resolver;
+    // Even standalone queries without an engine budget must bound decoded
+    // associations, including nodes fetched while reconstructing edges.
+    std::optional<ResourceManager> localBudget;
     const StoredDatasetMetadata* last = nullptr;
     for (const auto index : order) {
         auto& match = result.matches[index];
@@ -1220,8 +1294,10 @@ void applyMetadata(const Geos& geos, const FeatureStore& store, const std::vecto
             ResourceReservation associationWorkspace;
             MetadataAssociations associated;
             if (std::ranges::any_of(match.links, metadataAssociation)) {
-                auto scratch = query.resources ? query.resources->tryReserve(ResourceKind::query, 2048,
-                    Priority::visibleChart) : std::optional{ResourceReservation{}};
+                if (!query.resources && !localBudget)
+                    localBudget.emplace(ResourceBudgets{.cpuBytes = 32U << 20, .temporaryBytes = 16U << 20});
+                auto& budget = query.resources ? *query.resources : *localBudget;
+                auto scratch = budget.tryReserve(ResourceKind::query, 2048, Priority::visibleChart);
                 if (scratch) {
                     associated = metadataAssociations(geos, store, match, combinedExtent(parts), *scratch, result, stop);
                     // Keep the decoded associated records and GEOS primitives charged through resolution.
