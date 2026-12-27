@@ -314,11 +314,40 @@ void verifyTree(const fs::path& root,const Json& m,std::stop_token stop,bool reh
             require(fs::is_regular_file(root/name),"Missing vector database");
     }
 }
+using Stage = api::PackInstallStage;
+struct Progress {
+    const api::PackRequest* request;
+    api::PackInstallProgress event{};
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point last{};
+    U64 previous{}, prefix{};
+    void send(Stage stage, std::string message = {}) {
+        if (!request || !request->onProgress || request->preview) return;
+        auto now = Clock::now();
+        if (stage == event.stage && now-last < 200ms) return;
+        auto& e=event;
+        e.remaining.reset();
+        e.bytesPerSecond=0;
+        if (stage==Stage::downloading && stage==e.stage && e.bytesDownloaded>previous) {
+            e.bytesPerSecond=(e.bytesDownloaded-previous)/std::chrono::duration<double>(now-last).count();
+            if (e.bytesToDownload>=e.bytesDownloaded)
+                e.remaining=std::chrono::seconds(static_cast<long long>((e.bytesToDownload-e.bytesDownloaded)/e.bytesPerSecond));
+        }
+        last=now;
+        previous=e.bytesDownloaded;
+        e.stage=stage;
+        e.message=std::move(message);
+        if(stage==Stage::installed) e.overallFraction=1;
+        else if(auto total=e.bytesToExtract+e.bytesToDownload)
+            e.overallFraction=std::min(.99,double(e.bytesDownloaded+e.bytesExtracted)/total);
+        request->onProgress(e);
+    }
+};
 // Bytes go to the extractor as they arrive. A retry repeats the prefix that is
 // already on disk, but the extractor sees every byte once. Sets damaged if it
 // consumed bytes that were then discarded.
 void download(const std::string& url,const fs::path& dest,const Json& part,
-              std::stop_token stop,std::ostream& out,Unpacker& files,bool& damaged) {
+              std::stop_token stop,std::ostream& out,Unpacker& files,bool& damaged,Progress& meter) {
     auto size=part.at("size").get<U64>();
     U64 extracted=0;
     auto discard=[&] {
@@ -348,13 +377,22 @@ void download(const std::string& url,const fs::path& dest,const Json& part,
         };
         options.resumeFrom=fs::exists(dest)?fs::file_size(dest):0;
         chart::HttpFetchResult result;
-        chart::DownloadProgress report=[&](U64 n,U64){out << n << "/" << size << " bytes\n" << std::flush;};
+        chart::DownloadProgress report=[&](U64 n,U64){
+            meter.event.bytesDownloaded=meter.prefix+n;
+            meter.event.bytesExtracted=files.extracted();
+            meter.send(Stage::downloading);
+            out << n << "/" << size << " bytes\n" << std::flush;};
         options.progress=&report;
         try {
             // Hash a resumed prefix once. Fresh volumes need no extra read from microSD.
             if (options.resumeFrom && options.resumeFrom<=size) blocks(dest,stop,options.onWrite);
             if (options.resumeFrom<size) chart::fetchHttps(url,dest,size,stop,options,result);
-            if (fs::file_size(dest)==size && digest.finish()==field(part,"sha256")) return;
+            meter.event.bytesDownloaded=meter.prefix+position;
+            meter.send(Stage::verifyingDownload);
+            if (fs::file_size(dest)==size && digest.finish()==field(part,"sha256")) {
+                meter.prefix+=size;
+                return;
+            }
             discard();
             throw std::runtime_error("Volume checksum mismatch");
         } catch (...) {
@@ -364,10 +402,11 @@ void download(const std::string& url,const fs::path& dest,const Json& part,
         }
     }
 }
-void unpack(const Json& m,const fs::path& stage,const fs::path& source,std::stop_token stop,std::ostream& out) {
+void unpack(const Json& m,const fs::path& stage,const fs::path& source,std::stop_token stop,std::ostream& out,Progress& meter) {
     const auto id=field(m,"id");
     const auto bytes=m.at("installed_size").get<U64>(), count=m.at("file_count").get<U64>();
     auto finish=[&](Unpacker& files) {
+        meter.send(Stage::extracting);
         require(files.finish()==field(m,"content_sha256"),"Incomplete or damaged pack");
     };
     auto volume=[&](const Json& part) {
@@ -383,7 +422,7 @@ void unpack(const Json& m,const fs::path& stage,const fs::path& source,std::stop
         for (const auto& part:m.at("volumes")) {
             auto name=field(part,"name");
             out << name << '\n' << std::flush;
-            download(std::string(base)+id+"-v2-"+field(m,"revision")+"/"+name,volume(part),part,stop,out,files,damaged);
+            download(std::string(base)+id+"-v2-"+field(m,"revision")+"/"+name,volume(part),part,stop,out,files,damaged,meter);
             if (!damaged) files.check();
         }
         if (!damaged) finish(files);
@@ -403,12 +442,16 @@ void unpack(const Json& m,const fs::path& stage,const fs::path& source,std::stop
                 hash.add(data,n);
                 cache.advance(n);
                 if (!files.add(data,n)) files.check();
+                meter.event.bytesExtracted=files.extracted();
+                meter.send(Stage::extracting);
             });
             require(hash.finish()==field(part,"sha256"),"Incorrect volume hash");
         }
         finish(files);
     }
     out << "Checking " << id << '\n' << std::flush;
+    meter.event.bytesExtracted=bytes;
+    meter.send(Stage::validating);
     verifyTree(stage,m,stop,false);
 }
 struct Box { double west=180,south=90,east=-180,north=-90; };
@@ -657,7 +700,7 @@ void verify(const Json& m,const fs::path& path,std::stop_token stop) {
         require(rasterDigest(m,path,stop)==field(m,"local_raster_sha256"),"Raster contents changed");
     } else verifyTree(path,m,stop,true);
 }
-void install(Registry& registry,Json m,const fs::path& source,bool offline,std::stop_token stop,std::ostream& out) {
+void install(Registry& registry,Json m,const fs::path& source,bool offline,std::stop_token stop,std::ostream& out,Progress& meter) {
     auto id=field(m,"id"), rev=field(m,"revision");
     auto acquireRaster = registry.session.acquireRaster;
     auto parent=registry.directory/id, dest=parent/rev, stage=parent/(".stage-"+rev);
@@ -688,7 +731,7 @@ void install(Registry& registry,Json m,const fs::path& source,bool offline,std::
             require(!offline && acquireRaster && m.at("operation")==id,"Virtual packs need original provider access");
             acquireRaster(id,stage,out,stop);
             recordRaster(stage);
-        } else unpack(m,stage,source,stop,out);
+        } else unpack(m,stage,source,stop,out,meter);
         check(stop);
         // The registry commit is durable at once. After a power cut it must
         // not refer to files that had only reached the page cache.
@@ -701,6 +744,7 @@ void install(Registry& registry,Json m,const fs::path& source,bool offline,std::
     chart::platform::syncDirectory(parent);
     // A pause while saving keeps the complete revision for the next run.
     check(stop);
+    meter.send(Stage::registering);
     registry.change(id,&m);
     removeVolumes();
     out << "Activated " << id << ' ' << rev << '\n';
@@ -761,6 +805,7 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
     std::set<std::string> ids,groups,regions;
     std::vector<Selection> areas;
     std::map<std::string,fs::path> sources;
+    std::set<fs::path> mediaRoots;
     Entries entries;
     auto select=[&](std::string op) {
         require(operation.empty() || operation==op,"Conflicting pack commands");
@@ -775,7 +820,15 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
         auto id=field(m,"id");
         require(entries.emplace(id,m).second,"Multiple revisions supplied for "+id);
         sources[id]=fs::absolute(path).parent_path();
+        mediaRoots.insert(sources.at(id));
         ids.insert(id);
+    };
+    auto localDirectory=[&](const fs::path& path) {
+        mediaRoots.insert(fs::absolute(path));
+        for (auto& file:fs::directory_iterator(path)) {
+            check(stop);
+            if (file.path().filename().u8string().ends_with(u8".manifest.json")) local(file.path());
+        }
     };
     for (size_t i=0;i<args.size();++i) {
         const auto& arg=args[i];
@@ -801,8 +854,7 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
         else if (arg=="--install-pack") {select("local");local(utf8Path(next()));}
         else if (arg=="--install-pack-dir") {
             select("local");
-            for (auto& file:fs::directory_iterator(utf8Path(next())))
-                if (file.path().filename().u8string().ends_with(u8".manifest.json")) local(file.path());
+            localDirectory(utf8Path(next()));
         } else if (arg=="--download-pack") {select("download");ids.insert(next());}
         else if (arg=="--download-pack-region") {select("download");regions.insert(next());}
         else if (arg=="--download-packs-radius" || arg=="--download-packs-bbox") {
@@ -849,12 +901,8 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
         for (auto b:r.bounds) areas.push_back(makeSelection({b.west,b.south,b.east,b.north},false));
         for (auto c:r.radii) areas.push_back(makeSelection({c.center.longitude,c.center.latitude,c.nauticalMiles,0},true));
         for (const auto& path:r.media) {
-            if (fs::is_directory(path)) {
-                for (auto& f:fs::directory_iterator(path)) {
-                    check(stop);
-                    if (f.path().filename().u8string().ends_with(u8".manifest.json")) local(f.path());
-                }
-            } else local(path);
+            if (fs::is_directory(path)) localDirectory(path);
+            else local(path);
         }
     }
     // The --with options alone complete the packs that are already installed.
@@ -992,6 +1040,11 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
     require(!extras || !ids.empty(),
             "No installed pack has 3D relief. Choose one, for example --download-pack osea-japan --with-3d");
     require(all || !ids.empty(),"No matching packs");
+    if(request && request->onProgress) for(auto& id:ids) {
+        Progress meter{request};
+        meter.event.packId=id;
+        meter.send(Stage::checkingStorage);
+    }
     U64 installed=0,downloadBytes=0,temporary=0;
     std::vector<std::string> pending;
     for (const auto& id:ids) {
@@ -1017,6 +1070,9 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
                 << " dependencies " << m.at("dependencies") << '\n';
             if (old==field(m,"revision")) {
                 require(active.at(id).at("content_sha256")==m.at("content_sha256"),"Revision content conflict");
+                Progress meter{request};
+                meter.event.packId=id;
+                meter.send(Stage::installed);
                 continue;
             }
             if (m.at("type")=="vector" && ensurePortrayal)
@@ -1067,7 +1123,29 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
         report->temporaryBytes=temporary;
         report->installationBytes=installed;
     }
+    const auto prepareSymbols=[&] {
+        if (!ensurePortrayal || dry) return;
+        const auto vectorPack=std::ranges::find_if(pending,[&](const auto& id) {
+            return entries.at(id).at("type")=="vector";
+        });
+        if (vectorPack==pending.end() && !(request && request->ensurePortrayal)) return;
+        // One shared catalogue serves the whole batch, even when the USB
+        // bundle is on a different volume from the vector manifests.
+        fs::path media;
+        if (vectorPack!=pending.end() && sources.contains(*vectorPack)) media=sources.at(*vectorPack);
+        for (const auto& root:mediaRoots) {
+            check(stop);
+            if (fs::is_regular_file(root/portrayalBundleName)) {
+                media=root;
+                break;
+            }
+        }
+        out << "Checking IHO S-101 symbol catalogue and palette atlases\n" << std::flush;
+        ensurePortrayal(media,offline || operation=="verify",stop);
+        check(stop);
+    };
     if (pending.empty()) {
+        if (operation=="download" || operation=="local" || operation=="verify") prepareSymbols();
         if (operation=="download" || operation=="local") out << "Everything is installed and current\n";
         return 0;
     }
@@ -1077,6 +1155,7 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
     std::ranges::copy_if(pending,std::back_inserter(noaa),[&](const std::string& id) {
         return needsNoaaAgreement(entries.at(id));
     });
+    if (report) report->requiresNoaaAgreement=!noaa.empty();
     if (!noaa.empty() && !dry) {
         out << noaaAgreement <<
             "\nBBN prepares unofficial modified chart data. It does not satisfy official chart carriage requirements. "
@@ -1094,25 +1173,28 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
     out << "Bytes: download " << downloadBytes << ", install " << installed << ", temporary "
         << temporary << ", available " << space << '\n';
     if (!dry) {
+        if(auto it=std::ranges::find(pending,"world-shapes");it!=pending.end())
+            std::rotate(pending.begin(),it,it+1);
         require(installed+temporary+(16<<20)<space,"Not enough space for pack installation");
         // Resolve symbols after consent, before writing any member of a
         // mixed install. A missing USB catalogue must not strand a whole pack.
-        if (ensurePortrayal) {
-            for (const auto& id:pending) {
-                if (entries.at(id).at("type")!="vector") continue;
-                out << "Checking IHO S-101 symbol catalogue and palette atlases\n" << std::flush;
-                ensurePortrayal(sources[id],offline,stop);
-                check(stop);
-            }
-        }
+        prepareSymbols();
         std::vector<std::string> done,failed;
         for (auto& id:pending) {
+            Progress meter{request};
+            meter.event.packId=id;
+            auto& manifest=entries.at(id);
+            if(sources[id].empty()) meter.event.bytesToDownload=manifest.value("compressed_size",U64{});
+            meter.event.bytesToExtract=manifest.value("installed_size",U64{});
             try {
-                install(registry,entries.at(id),sources[id],offline,stop,out);
+                meter.send(sources[id].empty()?Stage::downloading:Stage::extracting);
+                install(registry,manifest,sources[id],offline,stop,out,meter);
+                meter.send(Stage::installed);
                 done.push_back(id);
                 if(report) report->activated.push_back(id);
                 if(progress) progress(double(done.size())/pending.size());
             } catch (const std::exception& error) {
+                meter.send(stop.stop_requested()?Stage::cancelled:Stage::failed,error.what());
                 // One unreachable provider must not hold back the other packs.
                 if (pending.size()==1 || stop.stop_requested()) throw;
                 out << "Could not install " << id << ": " << error.what() << '\n' << std::flush;
@@ -1135,6 +1217,13 @@ api::PackReport manage(const Session& session,const api::PackRequest& request,bo
     } discard;
     std::ostream out(&discard);
     api::PackReport report;
+    if(request.onProgress && !request.preview)
+        for(auto& id:request.ids) {
+            Progress meter{&request};
+            meter.event.packId=id;
+            meter.send(Stage::queued);
+            meter.send(Stage::resolvingDependencies);
+        }
     auto code=execute({},log?*log:out,stop,{},session,&request,&report,progress,offline);
     if (code==agreementRequired) throw std::invalid_argument(std::string(noaaAgreement));
     require(!code,"Pack operation failed");

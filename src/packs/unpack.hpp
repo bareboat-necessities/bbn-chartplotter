@@ -5,6 +5,7 @@
 
 #include <openssl/evp.h>
 
+#include <atomic>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -69,6 +70,7 @@ public:
     // stop request. check() and finish() report the reason.
     bool add(const char* data, std::size_t size);
     void check();
+    std::uint64_t extracted() const { return written_.load(); }
     // Waits for the last file and returns the SHA-256 of the decoded stream.
     std::string finish();
 
@@ -111,6 +113,7 @@ private:
     std::shared_ptr<Block> incoming_;
     Queue compressed_, hashing_, writing_;
     std::string digest_;
+    std::atomic_uint64_t written_{};
     std::vector<std::jthread> stages_;
 };
 

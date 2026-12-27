@@ -44,6 +44,8 @@ int main() {
                "Network in offline mode");
         Pack packFile("r1", {{"hydro/hydro.sqlite", database(root / "sample.sqlite")}, {"source", noise(1200000, 1)}});
         api::PackRequest usb{.action = api::PackAction::installMedia, .media = {packFile.save(root / "usb")}};
+        std::vector<api::PackInstallProgress> events;
+        usb.onProgress = [&](const auto& event) { events.push_back(event); };
         std::promise<void> gate;
         auto wait = gate.get_future();
         auto hold = engine
@@ -60,6 +62,10 @@ int main() {
         task.operation.resume().value();
         auto report = finish(*engine, task);
         expect(report->activated.size() == 1 && report->activated.front() == pack, "Media installation");
+        expect(!events.empty() && events.back().stage == api::PackInstallStage::installed &&
+               events.back().overallFraction == 1 && events.back().packId == pack &&
+               events.back().bytesExtracted > 0 && events.back().bytesExtracted == events.back().bytesToExtract &&
+               events.back().bytesDownloaded == 0, "Structured USB progress");
         if (std::getenv("BBN_FACADE_TIMING"))
             std::cout << "media_install_ms="
                       << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count()

@@ -59,8 +59,8 @@ PackReport managePacks(const EngineOptions& settings, const PackRequest& request
         root = dir / "packs";
     packs::Session session{root, packs::raster, [&](const fs::path& media, bool offline, std::stop_token stop) {
                                auto catalogue = settings.storage.catalogue;
-                               if (!media.empty() && fs::is_regular_file(media / "Signed101_PC_2.1.0.zip"))
-                                   catalogue = media / "Signed101_PC_2.1.0.zip";
+                               if (!media.empty() && fs::is_regular_file(media / packs::portrayalBundleName))
+                                   catalogue = media / packs::portrayalBundleName;
                                native::prepareCatalogue(dir, catalogue, offline, stop);
                            }};
     session.activate = true;

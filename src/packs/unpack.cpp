@@ -133,11 +133,12 @@ public:
         : root_(root), index_(root / ".bbn-index", std::ios::binary), bytes_(bytes), files_(files) {
         index_.exceptions(std::ios::failbit | std::ios::badbit);
     }
-    void accept(std::string_view input) {
+    void accept(std::string_view input, std::atomic_uint64_t& written) {
         while (!input.empty()) {
             if (phase_ == Phase::body) {
                 const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(remaining_, input.size()));
                 file_.write(input.data(), size);
+                written += size;
                 input.remove_prefix(size);
                 if (!(remaining_ -= size)) complete();
                 continue;
@@ -328,7 +329,7 @@ void Unpacker::hash() {
 void Unpacker::write() {
     RecordWriter records(root_, bytes_, files_);
     const auto stop = halt_.get_token();
-    while (const auto block = writing_.pop(stop)) records.accept({block->data.get(), block->size});
+    while (const auto block = writing_.pop(stop)) records.accept({block->data.get(), block->size}, written_);
     if (!stop.stop_requested()) records.finish();
 }
 
