@@ -83,6 +83,11 @@ def run_suite(args, work):
     if cli("short help", "-h", expect="\nUsage\n") != help_text:
         raise AssertionError("The help aliases returned different text")
 
+    cli("setup flags conflict", "--setup", "--skip-setup", status=1, expect="Choose --setup")
+    cli("online conflict", "--online", "--offline", status=1, expect="Conflicting network")
+    cli("missing profile", "--config", status=1, expect="--config requires")
+    cli("headless ignores wizard", "--setup", "--config", work / "profile.json", "--list-chart-providers")
+    assert not (work / "profile.json").exists()
     cache = ["--cache-dir", work / "cache"]
     empty = ["--cache-dir", work / "empty-cache"]
     packs = ["--packs-dir", work / "packs", "--offline"]
@@ -141,9 +146,28 @@ def run_suite(args, work):
             "--minimum-ukc", ".5", "--minimum-overhead-clearance", "1", "--minimum-lateral-clearance", "1",
             "--minimum-turning-radius", "0", "--cruising-speed", "6", "--save-vessel-profile", "test",
             "--route-alternatives", "2", "--route-export", route, "--route-report", report, *db)
-        cli("recheck GPX", "--validate-route", route, "--vessel-profile", "test", *db, expect='"validated": true')
+        cli("activate the saved vessel and recheck GPX", "--validate-route", route, "--vessel-profile", "test",
+            "--activate-vessel-profile", *db, expect='"validated": true')
+        preview = work / "route.png"
+        cli("require offline GPX preview", "--snapshot-route", route, "--snapshot", preview,
+            status=1, expect="Use --snapshot-route with --offline")
+        cli("preserve the GPX input", *db, "--snapshot-route", route, "--snapshot", route,
+            status=1, expect="separate --snapshot")
+        # A snapshot must validate the GPX with the active routing profile,
+        # even on a fresh installation with no interactive setup profile.
+        preview_args = [*db, "--setup", "--config", work / "profile.json", "--snapshot", preview,
+                        "--basemap-only", "--no-basemap", "--no-relief", "--view=-.02,-.01,.02,.01",
+                        "--size", "320x200", "--frames", "2"]
+        cli("reject a missing preview GPX", *preview_args, "--snapshot-route", work / "missing.gpx",
+            status=1, expect="Cannot open preview GPX", headless=False)
+        cli("preview GPX without starting setup", *preview_args, "--snapshot-route", route,
+            expect="Presented 2 frame(s)", headless=False)
+        png(preview)
+        assert not (work / "profile.json").exists()
         cli("timed route via waypoint", "--route-from", "-.01,0", "--route-to", ".01,0", "--route-via", "0,.005",
             "--vessel-profile", "test", "--routing-mode", "fastestPassage", "--routing-data", "localCacheOnly",
+            "--routing-algorithm", "astar", "--routing-visibility-vertices", "2048",
+            "--routing-edge-budget", "500000", "--routing-portal-budget", "12",
             "--departure-utc", "1750000000", "--conditions-until-utc", "1750003600",
             "--current-east", ".1", "--current-north", "0", "--minimum-water-level", ".2",
             "--sounding-datum", "MLLW", "--maximum-crossing-level", ".4", "--clearance-datum", "MHW",
@@ -280,6 +304,10 @@ def run_suite(args, work):
     cli("no CM93 provider without an import", *cache, "--list-chart-providers", expect="cm93-v2  disabled")
     cli("CM93 is never downloaded", *cache, "--chart-provider", "cm93", "--download-radius=-73.9,40.1,5",
         status=1, expect="--import-cm93")
+    cli("wrapping needs a basemap import", *cache, "--wrap-basemap-antimeridian",
+        status=1, expect="requires --import-basemap")
+    cli("world resolution needs a relief command", *cache, "--relief-resolution", "medium",
+        status=1, expect="requires a world relief install or import")
     cli("CM93 offsets need an import", *cache, "--apply-cm93-offsets", status=1, expect="requires --import-cm93")
     cli("import CM93 cells", *cache, *offline, "--import-cm93", cm93,
         expect="imported 4 | retained 0 | rejected 0\nPrepare all imported cells with: "
@@ -503,10 +531,11 @@ def run_suite(args, work):
     src = args.main.parents[2]
     manager = (src / "packs" / "manager.cpp").read_text()
     parser_options.update(re.findall(r'\barg\s*==\s*"(--[a-z0-9-]+)"', manager))
-    parser_options.add("--packs-dir")
+    parser_options.update({"--packs-dir", "--setup", "--skip-setup", "--config", "--online"})
     pack_help = help_text.split("Prepared packs", 1)[1].split("Examples", 1)[0]
     help_options.update(re.findall(r"--[a-z0-9-]+", pack_help))
     if not args.without_feature_database:
+        parser_options.add("--snapshot-route")
         routing = (src / "app" / "cli" / "routing.cpp").read_text()
         parser_options.update(re.findall(r'\b(?:arg|action)\s*==\s*"(--[a-z0-9-]+)"', routing))
         routing_help = help_text.split("Passage planning", 1)[1].split("Prepared packs", 1)[0]

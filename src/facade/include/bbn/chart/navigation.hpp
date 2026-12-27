@@ -20,6 +20,8 @@ struct NavigationState {
 struct Vessel {
     std::optional<double> lengthMeters, beamMeters, antennaForwardMeters, antennaStarboardMeters, draftMeters,
         airDraftMeters;
+    // Signed vertical distance from the vessel waterline, positive upward.
+    std::optional<double> antennaElevationMeters{};
 };
 struct OwnshipStyle {
     std::uint32_t color{0xffd6691e};

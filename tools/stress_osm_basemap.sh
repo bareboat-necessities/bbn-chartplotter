@@ -9,7 +9,7 @@ fi
 viewer=$1
 cache=$2
 log=$3
-"$viewer" --cache-dir "$cache" --offline --basemap-only --no-relief --profile \
+"$viewer" --skip-setup --cache-dir "$cache" --offline --basemap-only --no-relief --profile \
   --view 23.24,59.54,26.76,60.70 --size 1000x700 --prepare-jobs 4 \
   --managed-cpu-mib 64 --chart-cache-mib 16 --gpu-memory-mib 64 --gpu-cache-mib 16 >"$log" 2>&1 &
 plotter_pid=$!

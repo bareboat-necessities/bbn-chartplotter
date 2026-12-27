@@ -17,6 +17,8 @@ import subprocess
 import tempfile
 import time
 
+from viewer_options import viewer_options
+
 
 @dataclass
 class Frame:
@@ -106,7 +108,7 @@ def replay(binary, args, keys):
                     with path.open("rb") as f:
                         os.fsync(f.fileno())
                         os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
-        command = [binary, "--cache-dir", cache, "--chart-provider", provider,
+        command = [binary, *viewer_options(binary), "--cache-dir", cache, "--chart-provider", provider,
                    "--chart-cell", f"{provider}:{cell}", "--view", box, "--size", "960x600",
                    "--no-relief", "--msaa", "1", "--prepare-jobs", "4", "--profile"]
         if not args.online:

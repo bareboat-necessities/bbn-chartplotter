@@ -517,10 +517,11 @@ endif()
 if(BBN_BUILD_CHARTPLOTTER)
 add_executable(chartplotter src/app/main.cpp src/app/viewer.cpp src/app/viewer_overlay_demo.cpp
     ${CLI_SOURCES})
+target_sources(chartplotter PRIVATE src/app/config/profile.cpp src/ui/setup/wizard.cpp)
+target_include_directories(chartplotter PRIVATE "${NLOHMANN_INCLUDE_DIR}")
 target_link_libraries(chartplotter PRIVATE BBN::ChartEngineSDL chart-ui)
 if(BBN_FEATURE_DATABASE)
     target_sources(chartplotter PRIVATE src/app/cli/routing.cpp)
-    target_include_directories(chartplotter PRIVATE "${NLOHMANN_INCLUDE_DIR}")
 endif()
 set_property(DIRECTORY PROPERTY LINK_LIBRARIES "${bbn_legacy_links}")
 if(BUILD_TESTING)
@@ -857,6 +858,14 @@ if(BUILD_TESTING)
                 $<TARGET_FILE:chartplotter> $<TARGET_FILE_DIR:chartplotter> "${CMAKE_CURRENT_SOURCE_DIR}/src/app/cli/options.cpp"
                 ${cli_smoke_options})
         set_tests_properties(chartplotter-cli-smoke PROPERTIES TIMEOUT 180)
+        find_program(XDOTOOL xdotool)
+        if(XDOTOOL)
+            add_test(NAME setup-wizard-cli
+                COMMAND "${XVFB_RUN}" -a -s "-screen 0 800x480x24 -noreset"
+                    "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/setup_wizard_cli.py"
+                    $<TARGET_FILE:chartplotter>)
+            set_tests_properties(setup-wizard-cli PROPERTIES TIMEOUT 90)
+        endif()
     endif()
     add_executable(relief-constraint-tests tests/relief_constraint_tests.cpp)
     target_link_libraries(relief-constraint-tests PRIVATE chart-data deps::chart-data)

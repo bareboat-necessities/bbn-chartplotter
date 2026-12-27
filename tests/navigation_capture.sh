@@ -7,7 +7,7 @@ mkdir -p evidence
 run_view() {
     local name=$1 size=$2 box=$3
     shift 3
-    build/chartplotter --cache-dir cache --offline --size "$size" --view="$box" --no-relief "$@" >"evidence/$name.log" 2>&1 &
+    build/chartplotter --skip-setup --cache-dir cache --offline --size "$size" --view="$box" --no-relief "$@" >"evidence/$name.log" 2>&1 &
     local pid=$!
     sleep 8
     if kill -0 "$pid" 2>/dev/null; then

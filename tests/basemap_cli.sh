@@ -92,7 +92,7 @@ if [[ "$mode" == visual ]]; then
     done
     "$plotter" --offline --import-basemap "$work/shapefiles" --cache-dir "$cache" --prepare-jobs 1
     rm -f "$cache"/basemap/prepared/*/mesh.sqlite
-    "$plotter" --basemap-only --no-relief --cache-dir "$cache" --prepare-jobs 1 --profile \
+    "$plotter" --skip-setup --basemap-only --no-relief --cache-dir "$cache" --prepare-jobs 1 --profile \
         --view=0.098,0.098,0.102,0.102 --size 640x400 > "$work/live.log" 2>&1 &
     viewer=$!
     window=$(timeout 10s xdotool search --sync --limit 1 --onlyvisible --name '^BBN Chartplotter')

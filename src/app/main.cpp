@@ -4,29 +4,30 @@
 #include <bbn/chart/language.hpp>
 #include "cli/arguments.hpp"
 #include "host.hpp"
+#include "../ui/setup/wizard.hpp"
 #include <SDL.h>
 #include <bbn/chart/console.hpp>
 #include <iostream>
 namespace {
 namespace api = bbn::chart;
 std::filesystem::path utf8Path(std::string_view name) {
-    return std::u8string_view(reinterpret_cast<const char8_t*>(name.data()), name.size());
+    return std::u8string_view(reinterpret_cast<const char8_t *>(name.data()), name.size());
 }
 
 } // namespace
 #ifdef BBN_CHART_QUERIES
-int routeCommand(int, char**);
+int routeCommand(int, char **);
 #endif
-int main(int argc, char** argv) {
+int main(int argc, char **argv) {
     try {
         api::initializeRuntime();
 #ifdef BBN_CHART_QUERIES
-        if (argc > 1 && (std::string_view(argv[1]) == "--validate-route" || std::string_view(argv[1]) == "--route-from" ||
-                         std::string_view(argv[1]) == "--prepare-routing" ||
-                         std::string_view(argv[1]) == "--prepare-routing-radius" ||
-                         std::string_view(argv[1]) == "--prepare-routing-cached" ||
-                         std::string_view(argv[1]) == "--routing-status" ||
-                         std::string_view(argv[1]) == "--verify-routing"))
+        if (argc > 1 &&
+            (std::string_view(argv[1]) == "--validate-route" || std::string_view(argv[1]) == "--route-from" ||
+             std::string_view(argv[1]) == "--prepare-routing" ||
+             std::string_view(argv[1]) == "--prepare-routing-radius" ||
+             std::string_view(argv[1]) == "--prepare-routing-cached" ||
+             std::string_view(argv[1]) == "--routing-status" || std::string_view(argv[1]) == "--verify-routing"))
             return routeCommand(argc, argv);
 #endif
 #ifdef _WIN32
@@ -34,11 +35,43 @@ int main(int argc, char** argv) {
 #endif
         chart::ui::selectLanguage();
         std::filesystem::path packDirectory, routePreview;
+        namespace setup = chart::app::setup;
+        setup::Overrides flags;
+        std::filesystem::path file;
+        bool force = false, skip = false, online = false, positional = false;
         bool managePacks = false;
         int kept = 1;
         for (int i = 1; i < argc; ++i) {
             const std::string_view input(argv[i]);
             const auto arg = input.substr(0, input.find('='));
+            if (input == "--")
+                positional = true;
+            if (positional) {
+                argv[kept++] = argv[i];
+                continue;
+            }
+            if (input == "--setup") {
+                force = true;
+                continue;
+            }
+            if (input == "--skip-setup") {
+                skip = true;
+                continue;
+            }
+            if (input == "--online") {
+                online = true;
+                continue;
+            }
+            if (arg == "--config") {
+                if (input == arg && ++i >= argc)
+                    throw std::invalid_argument("--config requires a file");
+                file = utf8Path(input == arg ? std::string_view(argv[i]) : input.substr(arg.size() + 1));
+                if (file.empty())
+                    throw std::invalid_argument("--config requires a file");
+                continue;
+            }
+            flags.language |= arg == "--language";
+            flags.depth |= arg == "--sounding-units";
 #ifdef BBN_CHART_QUERIES
             if (arg == "--snapshot-route") {
                 if (!routePreview.empty() || (arg.size() == input.size() && ++i >= argc))
@@ -50,6 +83,7 @@ int main(int argc, char** argv) {
             }
 #endif
             if (arg == "--packs-dir") {
+                flags.directory = true;
                 if (arg.size() < input.size())
                     packDirectory = utf8Path(input.substr(arg.size() + 1));
                 else {
@@ -79,10 +113,10 @@ int main(int argc, char** argv) {
         if (managePacks) {
             auto cache = chart::defaultCacheDirectory();
             api::PackConsole console;
-            const auto useDirectory = [&](std::string_view option, const std::filesystem::path& path) {
+            const auto useDirectory = [&](std::string_view option, const std::filesystem::path &path) {
                 const auto text = path.u8string();
                 console.viewer += ' ' + std::string(option) + " \"" +
-                                  std::string(reinterpret_cast<const char*>(text.data()), text.size()) + '"';
+                                  std::string(reinterpret_cast<const char *>(text.data()), text.size()) + '"';
             };
             std::vector<std::string> commands;
             for (int i = 1; i < argc; ++i) {
@@ -121,15 +155,54 @@ int main(int argc, char** argv) {
             return 0;
         }
         request.configuration.storage.packDirectory = std::move(packDirectory);
+        auto &net = request.configuration.network;
+        if (online && (net.offline || net.packsOnly))
+            throw std::invalid_argument("Conflicting network modes");
+        if (force && skip)
+            throw std::invalid_argument("Choose --setup or --skip-setup");
+        flags.network = online || net.offline || net.packsOnly || net.refresh;
         if (!routePreview.empty() && (request.snapshot.empty() || !request.configuration.network.offline ||
                                       request.overlayDemo || request.snapshot == routePreview ||
                                       (std::filesystem::exists(request.snapshot) &&
                                        std::filesystem::equivalent(request.snapshot, routePreview))))
             throw std::invalid_argument("Use --snapshot-route with --offline and a separate --snapshot PNG");
-        return api::sdl::run(
-            std::move(request), [routePreview](auto plan) { chart::app::show(std::move(plan), nullptr, routePreview); },
-            chart::app::showOverlayDemo);
-    } catch (const std::exception& error) {
+        if (!setup::interactive(request))
+            return api::sdl::run(
+                std::move(request),
+                [routePreview](auto plan) { chart::app::show(std::move(plan), nullptr, nullptr, routePreview); },
+                chart::app::showOverlayDemo);
+        if (file.empty())
+            file = setup::defaultFile();
+        auto profile = setup::Profile::read(file);
+        int step = force ? 0 : -1;
+        if (!skip && !force) {
+            if (!profile.complete())
+                step = std::clamp(profile.data["setup"].value("step", 0), 0, 3);
+            else {
+                auto candidate = request;
+                profile.apply(candidate, flags);
+                if (!setup::ready(candidate.configuration))
+                    step = 3;
+            }
+        }
+        for (;;) {
+            if (step >= 0 && !setup::wizard(profile, file, request, flags, step))
+                return 0;
+            auto job = request;
+            if (profile.complete())
+                profile.apply(job, flags);
+            bool settings = false;
+            auto code = api::sdl::run(
+                std::move(job),
+                [&](auto plan) {
+                    settings = chart::app::show(std::move(plan), nullptr, profile.complete() ? &profile : nullptr);
+                },
+                chart::app::showOverlayDemo);
+            if (!settings || code)
+                return code;
+            step = profile.complete() ? 6 : 0;
+        }
+    } catch (const std::exception &error) {
         std::cerr << "chartplotter: " << error.what() << '\n';
         return 1;
     }

@@ -22,7 +22,10 @@ R"(Passage planning with indexed charts
   --minimum-ukc M --minimum-overhead-clearance M --minimum-lateral-clearance M
   --route-export FILE.gpx --route-report FILE.json --route-alternatives N
   --minimum-turning-radius M --cruising-speed KN --save-vessel-profile NAME
+  --activate-vessel-profile       Make the named or newly saved profile active for routing.
   --routing-mode MODE --routing-data POLICY
+  --routing-algorithm astar|dijkstra
+  --routing-visibility-vertices N --routing-edge-budget N --routing-portal-budget N
   --departure-utc SECONDS --conditions-until-utc SECONDS
   --current-east M/S --current-north M/S
   --minimum-water-level M --sounding-datum REFERENCE
@@ -74,10 +77,13 @@ Chart selection and access
   --cache-dir DIR                 Store charts, terrain and settings in DIR.
                                   Default is $XDG_CACHE_HOME/chartplotter or
                                   ~/.cache/chartplotter.
+  --setup                         Open setup before viewing charts.
+  --skip-setup                    Skip setup and repair checks.
+  --config FILE                   Select a viewer profile.
+  --online                        Override the saved network mode for this run.
   --offline                       Use local inputs and cached data only.
   --packs-only                    Like --offline, but packs can be installed and
-                                  updated online, and a missing IHO portrayal
-                                  catalogue is downloaded. No charts, tiles, terrain
+                                  updated online on demand. No charts, tiles, terrain
                                   or tides are fetched in the background.
   --refresh                       Check encountered sources for newer editions.
   --cell-max-age HOURS            Check for newer charts after 0-8760 hours.

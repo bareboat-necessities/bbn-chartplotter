@@ -4,6 +4,7 @@
 
 #include "../ui/viewer_ui.hpp"
 #include "host.hpp"
+#include "config/profile.hpp"
 #ifdef BBN_CHART_QUERIES
 #include "route_planner.hpp"
 #endif
@@ -35,7 +36,7 @@ struct ViewerState {
     bool& dirty = session.dirty;
     bool& moved = session.moved;
     bool& originalRaster = session.originalRaster;
-    bool running = true;
+    bool running = true, settings=false;
     bool typingByTouch = false;
     std::optional<ManOverboardMark> seenMark;
     ManOverboardMark lastMark{}; // The one to save, or to remove once it has ended.
@@ -236,6 +237,11 @@ struct ViewerState {
     }
 
     void dispatch(const SDL_Event& event) {
+        if (!options.batchMode && event.type==SDL_KEYDOWN && event.key.keysym.sym==SDLK_F6) {
+            settings=true;
+            running=false;
+            return;
+        }
         // Keep diagnostics reachable while a modal panel owns key input.
         const auto size = windowSize(window.get());
         if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_F9 && !event.key.repeat) {
@@ -441,8 +447,8 @@ TouchMode touchModeOn(SDL_Window* window, double scale, TouchMode requested) {
 
 } // namespace
 
-void show(bbn::chart::sdl::SessionPlan plan, navigation::NavigationState* feed,
-          const std::filesystem::path& routePreview) {
+bool show(bbn::chart::sdl::SessionPlan plan, navigation::NavigationState* feed,
+          const setup::Profile* profile, const std::filesystem::path& routePreview) {
     const auto& options = plan.settings;
     const Sdl sdl;
     int width = options.width;
@@ -565,7 +571,24 @@ void show(bbn::chart::sdl::SessionPlan plan, navigation::NavigationState* feed,
         ui.orientation.mode = navigation::Mode::manual;
     if (!options.batchMode)
         state.restoreManOverboard();
+    if(profile){
+        auto vessel=profile->vessel();
+        interaction.engine().navigation().setVessel(vessel).value();
+        ui.vessel.state.lengthMetres=vessel.lengthMeters;
+        ui.vessel.state.beamMetres=vessel.beamMeters;
+        ui.vessel.state.antennaForwardMetres=vessel.antennaForwardMeters;
+        ui.vessel.state.antennaStarboardMetres=vessel.antennaStarboardMeters;
+#ifdef BBN_CHART_QUERIES
+        // Routing treats numeric zero allowances as confirmed. Do not
+        // promote blank wizard fields to explicit routing instructions.
+        const auto& margins = profile->data.at("routing");
+        if (vessel.lengthMeters && vessel.beamMeters && vessel.draftMeters && vessel.airDraftMeters &&
+            margins.contains("underKeelClearanceMeters") && margins.contains("overheadClearanceMeters"))
+            state.planner.useBoat(profile->routing());
+#endif
+    }
     state.run();
+    return state.settings;
 }
 
 } // namespace chart::app
