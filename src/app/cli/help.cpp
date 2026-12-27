@@ -16,6 +16,7 @@ Usage
 #ifdef BBN_CHART_QUERIES
 R"(Passage planning with indexed charts
   --route-from LON,LAT --route-to LON,LAT [--route-via LON,LAT]
+  --snapshot-route FILE.gpx       Recheck a GPX with the selected vessel for an offline snapshot.
   --validate-route ROUTE.gpx       Use a vessel profile or supply dimensions in metres.
   --vessel-profile NAME | --vessel-length M --vessel-beam M --vessel-draft M --vessel-air-draft M
   --minimum-ukc M --minimum-overhead-clearance M --minimum-lateral-clearance M

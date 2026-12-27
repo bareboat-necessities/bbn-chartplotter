@@ -34,7 +34,7 @@ int main(int argc, char **argv) {
         SDL_SetMainReady();
 #endif
         chart::ui::selectLanguage();
-        std::filesystem::path packDirectory;
+        std::filesystem::path packDirectory, routePreview;
         namespace setup = chart::app::setup;
         setup::Overrides flags;
         std::filesystem::path file;
@@ -72,6 +72,16 @@ int main(int argc, char **argv) {
             }
             flags.language |= arg == "--language";
             flags.depth |= arg == "--sounding-units";
+#ifdef BBN_CHART_QUERIES
+            if (arg == "--snapshot-route") {
+                if (!routePreview.empty() || (arg.size() == input.size() && ++i >= argc))
+                    throw std::invalid_argument("Expected one --snapshot-route GPX file");
+                routePreview = utf8Path(arg.size() == input.size() ? std::string_view(argv[i]) : input.substr(arg.size()+1));
+                if (routePreview.empty())
+                    throw std::invalid_argument("Empty preview route path");
+                continue;
+            }
+#endif
             if (arg == "--packs-dir") {
                 flags.directory = true;
                 if (arg.size() < input.size())
@@ -98,6 +108,8 @@ int main(int argc, char **argv) {
         }
         argc = kept;
         argv[argc] = nullptr;
+        if (managePacks && !routePreview.empty())
+            throw std::invalid_argument("Cannot combine a route preview with pack management");
         if (managePacks) {
             auto cache = chart::defaultCacheDirectory();
             api::PackConsole console;
@@ -149,9 +161,16 @@ int main(int argc, char **argv) {
         if (force && skip)
             throw std::invalid_argument("Choose --setup or --skip-setup");
         flags.network = online || net.offline || net.packsOnly || net.refresh;
+        if (!routePreview.empty() && (request.snapshot.empty() || !request.configuration.network.offline ||
+                                      request.overlayDemo || request.snapshot == routePreview ||
+                                      (std::filesystem::exists(request.snapshot) &&
+                                       std::filesystem::equivalent(request.snapshot, routePreview))))
+            throw std::invalid_argument("Use --snapshot-route with --offline and a separate --snapshot PNG");
         if (!setup::interactive(request))
             return api::sdl::run(
-                std::move(request), [](auto plan) { chart::app::show(std::move(plan)); }, chart::app::showOverlayDemo);
+                std::move(request),
+                [routePreview](auto plan) { chart::app::show(std::move(plan), nullptr, nullptr, routePreview); },
+                chart::app::showOverlayDemo);
         if (file.empty())
             file = setup::defaultFile();
         auto profile = setup::Profile::read(file);

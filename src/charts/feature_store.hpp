@@ -266,6 +266,10 @@ public:
     // Preflight the decoded payload and geometry against a bounded workspace.
     [[nodiscard]] std::optional<ChartFeature> metadataRecord(const DatasetVersionRef& version,
         const ChartRecordKey& key, ResourceReservation& workspace, std::stop_token stop = {}) const;
+    // Batch exact record lookups in one snapshot. Empty slots distinguish
+    // missing or ambiguous targets without reordering the association list.
+    [[nodiscard]] std::vector<std::optional<ChartFeature>> metadataRecords(const DatasetVersionRef& version,
+        std::span<const ChartRecordKey> keys, ResourceReservation& workspace, std::stop_token stop = {}) const;
     // Zero-based normalized record order within this immutable source version.
     [[nodiscard]] std::optional<ChartFeature> recordAtOrdinal(const DatasetVersionRef& version,
                                                               std::size_t ordinal) const;
