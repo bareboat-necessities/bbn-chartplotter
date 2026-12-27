@@ -2,6 +2,7 @@
 #include "common.hpp"
 #include "view.hpp"
 #include <filesystem>
+#include <functional>
 #include <vector>
 namespace bbn::chart {
 enum class PackAction {
@@ -22,6 +23,19 @@ struct Radius {
     double nauticalMiles{};
 };
 enum class PackCollection { noaa, europe, japan, australia };
+enum class PackInstallStage {
+    queued, resolvingDependencies, checkingStorage, downloading, verifyingDownload, extracting,
+    validating, registering, installed, paused, cancelled, failed
+};
+struct PackInstallProgress {
+    std::string packId;
+    PackInstallStage stage{};
+    std::uint64_t bytesDownloaded{}, bytesToDownload{}, bytesExtracted{}, bytesToExtract{};
+    double bytesPerSecond{};
+    std::optional<double> overallFraction;
+    std::optional<std::chrono::seconds> remaining;
+    std::string message;
+};
 struct PackRequest {
     PackAction action{PackAction::installed};
     std::vector<std::string> ids, regions;
@@ -30,6 +44,9 @@ struct PackRequest {
     std::vector<Radius> radii;
     std::vector<std::filesystem::path> media;
     bool matchingTerrain{}, shapes{}, tidesCurrents{}, preview{}, acceptNoaaAgreement{}, allInstalled{};
+    // Invoked on the storage worker. Copy events before posting to a UI thread.
+    std::function<void(const PackInstallProgress&)> onProgress{};
+    bool ensurePortrayal{};
 };
 struct PackInfo {
     std::string id, name, type, region, collection, revision, installedRevision, terrain;
@@ -42,6 +59,7 @@ struct PackInfo {
     std::vector<std::vector<std::vector<Point>>> coverage;
 };
 struct PackReport {
+    bool requiresNoaaAgreement{};
     std::vector<PackInfo> packs;
     std::vector<std::string> activated, removed, verified;
     std::uint64_t availableBytes{}, downloadBytes{}, installationBytes{}, temporaryBytes{};
