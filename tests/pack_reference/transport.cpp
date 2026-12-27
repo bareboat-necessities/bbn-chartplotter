@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <mutex>
 #include <stdexcept>
 
 namespace fs=std::filesystem;
@@ -43,6 +44,8 @@ void fetchHttps(const std::string& url,const fs::path& path,std::uint64_t limit,
 
 void fetchHttps(const std::string& url,const fs::path& path,std::uint64_t limit,
                 std::stop_token,const HttpFetchOptions& options,HttpFetchResult&) {
+    static std::mutex server;
+    std::lock_guard lock(server);
     ++bodies;
     const auto name=url.substr(url.rfind('/')+1);
     check(url==std::string(origin)+"noaa-east-v2-ci-1/"+name,"Unexpected volume origin");

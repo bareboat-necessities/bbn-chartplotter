@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.22)
 project(pack_reader LANGUAGES CXX)
 set(src "${CMAKE_CURRENT_SOURCE_DIR}/../../src")
 add_library(pack-core STATIC ${src}/packs/manager.cpp ${src}/packs/unpack.cpp ${src}/packs/integrity_vfs.cpp
-    ${src}/platform/files.cpp
+    ${src}/platform/files.cpp ${src}/scheduler/scheduler.cpp
     ${src}/charts/cache.cpp ${src}/cache/cache_file.cpp ${src}/noaa/noaa_cell.cpp)
 target_compile_features(pack-core PUBLIC cxx_std_20)
 find_package(OpenSSL REQUIRED)

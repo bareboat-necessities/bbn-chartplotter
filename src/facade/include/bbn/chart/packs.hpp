@@ -3,6 +3,7 @@
 #include "view.hpp"
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <vector>
 namespace bbn::chart {
 enum class PackAction {
@@ -37,6 +38,7 @@ struct PackInstallProgress {
     std::string message;
     unsigned activeTransfers{};
 };
+struct PackCatalogue;
 struct PackRequest {
     PackAction action{PackAction::installed};
     std::vector<std::string> ids, regions;
@@ -48,6 +50,9 @@ struct PackRequest {
     // Invoked serially by storage and transfer workers. Copy events before posting to a UI thread.
     std::function<void(const PackInstallProgress&)> onProgress{};
     bool ensurePortrayal{};
+    // Pass the available or preview report's snapshot to install the exact
+    // published revisions reviewed by the user. Other actions ignore it.
+    std::shared_ptr<const PackCatalogue> catalogue{};
 };
 struct PackInfo {
     std::string id, name, type, region, collection, revision, installedRevision, terrain;
@@ -68,6 +73,8 @@ struct PackReport {
     std::vector<PackInfo> packs;
     std::vector<std::string> activated, removed, verified;
     std::uint64_t availableBytes{}, downloadBytes{}, installationBytes{}, temporaryBytes{};
+
+    std::shared_ptr<const PackCatalogue> catalogue{};
 
     [[nodiscard]] bool fitsStorage() const {
         constexpr std::uint64_t reserve = 16ULL << 20;

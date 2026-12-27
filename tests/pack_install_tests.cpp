@@ -7,7 +7,7 @@ json others = json::array(); // Offered beside the served pack.
 std::function<void(std::string& piece, std::size_t volume, std::uint64_t position)> disturb;
 bool refuseRange{};
 std::uint64_t transferred{};
-int requests{}, resumes{};
+int requests{}, resumes{}, catalogues{};
 
 std::string run(std::vector<std::string> args, bool success = true, const std::atomic_bool* cancel = nullptr) {
     std::ostringstream out;
@@ -41,6 +41,7 @@ namespace chart {
 void fetchHttps(const std::string& url, const fs::path& path, std::uint64_t limit, std::stop_token, long,
                 const char*) {
     expect(url == std::string(origin) + "catalog-v2/catalog.json", "Unexpected catalogue address");
+    ++catalogues;
     auto packs = others;
     packs.push_back(served->manifest);
     const auto text = json{{"version", chart::packVersion}, {"packs", packs}}.dump();
@@ -49,6 +50,11 @@ void fetchHttps(const std::string& url, const fs::path& path, std::uint64_t limi
 }
 void fetchHttps(const std::string& url, const fs::path& path, std::uint64_t limit, std::stop_token stop,
                 const HttpFetchOptions& options, HttpFetchResult& result) {
+    // The fixture injects one fault at a time. The transport integration test
+    // exercises real concurrent requests without serializing them.
+    static std::mutex server;
+    std::lock_guard lock(server);
+    if (stop.stop_requested()) throw DownloadCanceled();
     ++requests;
     if (options.resumeFrom) ++resumes;
     if (options.resumeFrom && std::exchange(refuseRange, false)) {
@@ -169,6 +175,117 @@ int main() {
         expect(requests == static_cast<int>(good.volumes.size()) && transferred == total, "Unexpected transfers");
         expectTree(root, good, files);
 
+        // Repeated content-addressed volumes must never be concurrently
+        // written to the same path. Inconsistent lengths are invalid.
+        {
+            root = fresh();
+            auto repeated = good;
+            auto& parts = repeated.manifest["volumes"];
+            auto extra = parts.front();
+            std::ostringstream name;
+            name << pack << ".bbnpak." << std::setw(3) << std::setfill('0') << (parts.size() + 1);
+            extra["name"] = name.str();
+            parts.push_back(extra);
+            const auto compressed = total + good.volumes.front().size();
+            repeated.manifest["compressed_size"] = compressed;
+            served = &repeated;
+            const std::vector<std::string> plan{"--download-pack", std::string(pack), "--dry-run"};
+            expect(run(plan).find("download " + std::to_string(total) + ",") != std::string::npos,
+                   "Repeated volume counted twice");
+            repeated.manifest["compressed_size"] = compressed + 1;
+            parts.back()["size"] = good.volumes.front().size() + 1;
+            expect(run(plan, false).find("Inconsistent sizes") != std::string::npos && !requests,
+                   "Ambiguous volume lengths passed planning");
+            served = &good;
+        }
+
+        // Catalogue, preview and progress count the same remaining bytes.
+        // Interrupt the serialized extraction after the volumes were checked.
+        {
+            using namespace bbn::chart;
+            root = fresh();
+            bbn::packs::Session session{root, nullptr, {}};
+            const auto prefix = good.volumes[0].substr(0, 1536);
+            fs::create_directories(root / pack);
+            writeFile(root / pack / (sha256(good.volumes[0]) + ".part"), prefix);
+            PackRequest request;
+            request.action = PackAction::available;
+            const auto catalog = bbn::packs::manage(session, request, false, {}, {});
+            const auto left = total - prefix.size();
+            expect(catalog.packs.at(0).remainingBytes == left, "Catalogue ignored a partial download");
+            const auto reads = catalogues;
+            request.catalogue = catalog.catalogue;
+            request.action = PackAction::install;
+            request.ids = {std::string(pack), std::string(pack)};
+            request.preview = true;
+            const auto plan = bbn::packs::manage(session, request, false, {}, {});
+            expect(plan.packs.size() == 1 && plan.packs.front().remainingBytes == left &&
+                       plan.downloadBytes == left && plan.temporaryBytes == left && !requests,
+                   "Preview disagrees with catalogue");
+            expect(plan.catalogue && plan.catalogue == catalog.catalogue && catalogues == reads,
+                   "Preview fetched another catalogue");
+            try {
+                bbn::packs::manage(session, request, true, {}, {});
+                throw std::runtime_error("Offline preview accepted an online catalogue");
+            } catch (const std::exception& error) {
+                expect(std::string(error.what()).find("unavailable in offline mode") != std::string::npos,
+                       "Offline install used a saved catalogue");
+            }
+            request.preview = false;
+            std::stop_source stop;
+            std::vector<PackInstallProgress> events;
+            request.onProgress = [&](const auto& event) {
+                events.push_back(event); // The contract serializes callbacks.
+                if (event.stage == PackInstallStage::extracting) stop.request_stop();
+            };
+            try {
+                bbn::packs::manage(session, request, false, stop.get_token(), {});
+                throw std::runtime_error("Unpacking ignored cancellation");
+            } catch (const chart::DownloadCanceled&) {}
+            bool waited = false, active = false;
+            for (const auto& event : events) {
+                expect(event.bytesDownloaded <= event.bytesToDownload && event.activeTransfers <= 4,
+                       "Invalid multipart progress");
+                if (event.activeTransfers) active = true;
+                if (event.stage == PackInstallStage::waitingForInstall) {
+                    waited = true;
+                    expect(!event.activeTransfers && event.bytesDownloaded == left && event.bytesToDownload == left,
+                           "Waiting pack did not report the verified transfer");
+                }
+            }
+            expect(active && waited && events.back().stage == PackInstallStage::cancelled &&
+                       !fs::exists(root / pack / ".stage-r1"), "Incomplete cancellation");
+            expectAbsent(root, good);
+            request.onProgress = {};
+            bbn::packs::manage(session, request, false, {}, {});
+            expect(transferred == left && catalogues == reads, "Retry downloaded a verified archive or catalogue");
+            expectTree(root, good, files);
+            request.preview = true;
+            const auto current = bbn::packs::manage(session, request, false, {}, {});
+            expect(current.packs.at(0).installedRevision == "r1" && !current.downloadBytes &&
+                       !current.temporaryBytes && !current.installationBytes, "Current pack counted twice");
+
+            // A transaction failure must leave the previous revision active.
+            const Pack replacement("r2", files);
+            served = &replacement;
+            auto change = [&](const char* sql) {
+                const auto dbPath = (root / "registry.sqlite").u8string();
+                const auto db = sqlite::open(reinterpret_cast<const char*>(dbPath.c_str()), SQLITE_OPEN_READWRITE);
+                sqlite::execute(db.get(), sql);
+            };
+            change("CREATE TRIGGER reject BEFORE INSERT ON active BEGIN SELECT RAISE(ABORT,'test failure'); END;");
+            expect(run(download, false).find("test failure") != std::string::npos, "Registration did not fail");
+            expect(run({"--list-installed-packs", "--offline"}).find("r1") != std::string::npos,
+                   "Failed registration lost the old revision");
+            run({"--verify-packs", "--offline"});
+            change("DROP TRIGGER reject");
+            const auto before = transferred;
+            run(download);
+            expect(transferred == before, "Registration retry repeated transfer");
+            expectTree(root, replacement, files);
+            served = &good;
+        }
+
         // A broken connection resumes without repeating or skipping bytes.
         root = fresh();
         disturb = [broken = false](std::string&, std::size_t volume, std::uint64_t at) mutable {
@@ -179,7 +296,7 @@ int main() {
         expect(resumes == 1 && transferred == total, "Interrupted volume was not resumed");
         expectTree(root, good, files);
 
-        // Damaged bytes reach the extractor before the volume checksum.
+        // Reject damaged bytes before they enter the extractor.
         root = fresh();
         disturb = [damaged = false](std::string& piece, std::size_t volume, std::uint64_t at) mutable {
             if (volume == 1 && at > 300'000 && !std::exchange(damaged, true)) piece[0] ^= 1;
@@ -188,7 +305,7 @@ int main() {
         expect(!resumes && transferred == total + good.volumes[1].size(), "Damaged volume was not repeated once");
         expectTree(root, good, files);
 
-        // A refused range discards bytes that the extractor has consumed.
+        // A refused range discards the unverified prefix.
         root = fresh();
         refuseRange = true;
         disturb = [broken = false](std::string& piece, std::size_t volume, std::uint64_t at) mutable {
@@ -355,7 +472,11 @@ int main() {
             media.media = {usb, symbols};
             media.ensurePortrayal = true;
             media.preview = true;
-            expect(bbn::packs::manage(session, media, true, {}, {}).requiresNoaaAgreement && checks.empty(),
+            const auto preview = bbn::packs::manage(session, media, true, {}, {});
+            expect(preview.packs.size() == 1 && preview.packs.front().id == pack &&
+                   preview.packs.front().remainingBytes == 0 && !preview.downloadBytes,
+                   "USB review must identify the selected pack without downloading it");
+            expect(preview.requiresNoaaAgreement && checks.empty(),
                    "Preview should report consent without preparing symbols");
             media.preview = false;
             try {
