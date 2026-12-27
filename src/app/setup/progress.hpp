@@ -16,15 +16,21 @@ struct BatchProgress {
 
     static int priority(Stage stage) {
         switch (stage) {
-        case Stage::failed: return 0;
+        case Stage::failed:
+            return 0;
         case Stage::extracting:
         case Stage::registering:
-        case Stage::validating: return 1;
-        case Stage::downloading: return 2;
+        case Stage::validating:
+            return 1;
+        case Stage::downloading:
+            return 2;
         case Stage::verifyingDownload:
-        case Stage::waitingForInstall: return 3;
-        case Stage::installed: return 5;
-        default: return 4;
+        case Stage::waitingForInstall:
+            return 3;
+        case Stage::installed:
+            return 5;
+        default:
+            return 4;
         }
     }
 
@@ -42,9 +48,8 @@ struct BatchProgress {
                 rate += e.bytesPerSecond;
             }
         }
-        std::stable_sort(rows.begin(), rows.end(), [](const Event &a, const Event &b) {
-            return priority(a.stage) < priority(b.stage);
-        });
+        std::stable_sort(rows.begin(), rows.end(),
+                         [](const Event &a, const Event &b) { return priority(a.stage) < priority(b.stage); });
     }
     std::optional<std::chrono::seconds> downloadTime() const {
         if (!active || rate < 1 || received >= total || !received)
