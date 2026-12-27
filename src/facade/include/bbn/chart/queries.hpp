@@ -47,12 +47,22 @@ struct Attribute {
 struct Association {
     std::string layer, id, association, role;
 };
+struct LocalDatumOrigin {
+    std::string source, member, fingerprint;
+    int method{};
+    std::optional<std::size_t> ordinal;
+    std::optional<int> kind;
+    std::string sourceType, sourceId;
+    bool operator==(const LocalDatumOrigin&) const = default;
+};
 struct DepthEvidence {
     DepthKind kind{DepthKind::unknown};
     std::optional<double> value, upperValue;
     std::optional<GeoPosition> position;
     std::string datum, units, attribute;
     bool uncertain{true};
+    std::optional<double> verticalAccuracyMeters, horizontalAccuracyMeters;
+    std::optional<LocalDatumOrigin> localOrigin;
 };
 struct Feature {
     FeatureId id;

@@ -152,6 +152,9 @@ std::optional<RouteIssue> exclusion(const Feature &f, const RoutingProfile &p, c
     if (type(f, {"UNSARE", "UnsurveyedArea"}) || number(f, "CATZOC").value_or(0) >= 5 ||
         number(f, "POSACC").value_or(0) > p.chartPositionUncertaintyMeters)
         return issue(insufficientEvidence, "Unsurveyed or position accuracy outside allowance");
+    for (const auto &d : f.depths)
+        if (d.horizontalAccuracyMeters.value_or(0.) > p.chartPositionUncertaintyMeters)
+            return issue(insufficientEvidence, "Resolved position uncertainty exceeds corridor allowance");
     if (f.overhead) {
         auto width = number(f, "horizontalClearanceFixed.horizontalClearanceValue");
         if (!width)
@@ -172,7 +175,8 @@ std::optional<RouteIssue> exclusion(const Feature &f, const RoutingProfile &p, c
                 return issue(insufficientEvidence, "Unknown crossing height or vertical reference");
             double available = *h - (water ? *water->maximumLevelAtCrossingsMeters : 0.);
             if (available < *p.airDraftMeters + p.minimumOverheadClearanceMeters + p.motionAllowanceMeters +
-                                std::max(p.heightUncertaintyMeters, number(f, "VERACC").value_or(0.)))
+                                std::max({p.heightUncertaintyMeters, d.verticalAccuracyMeters.value_or(0.),
+                                          number(f, "VERACC").value_or(0.)}))
                 return issue(insufficientHeight, "Insufficient overhead clearance");
         }
         // Never treat a bridge aggregate or an opening span as an individually located fixed span.
@@ -202,7 +206,8 @@ std::optional<RouteIssue> exclusion(const Feature &f, const RoutingProfile &p, c
             return issue(missingEnvironmentalData, "Water level reference does not match depth datum");
         if (*depth + (water ? *water->minimumWaterLevelMeters : 0.) <
             *p.draftMeters + p.minimumUnderKeelClearanceMeters + p.squatAllowanceMeters + p.motionAllowanceMeters +
-                std::max(p.depthUncertaintyMeters, number(f, "SOUACC").value_or(0)))
+                std::max({p.depthUncertaintyMeters, d.verticalAccuracyMeters.value_or(0.),
+                          number(f, "SOUACC").value_or(0.)}))
             return issue(insufficientDepth, "Lower depth bound below requirement");
     }
     return {};
@@ -325,6 +330,7 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
         return ::chart::corridorLegs(corridor, f.geometryWkb, stop);
     };
     std::string datum;
+    std::optional<LocalDatumOrigin> localOrigin;
     for (auto &f : data.features) {
         if (auto problem = exclusion(f, p, water)) {
             result.issues.push_back(std::move(*problem));
@@ -367,9 +373,10 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
         }
         for (auto &d : f.depths)
             if (d.kind == DepthKind::area && type(f, {"DEPARE", "DepthArea", "DRGARE", "DredgedArea"})) {
-                if (!datum.empty() && datum != d.datum)
+                if (!datum.empty() && (datum != d.datum || localOrigin != d.localOrigin))
                     return fail(insufficientEvidence, "Incompatible depth references");
                 datum = d.datum;
+                localOrigin = d.localOrigin;
                 auto depth = metres(d);
                 if (!depth)
                     return fail(insufficientEvidence, "Unknown lower depth bound");
@@ -411,7 +418,7 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
             return fail(insufficientEvidence, "Incomplete leg depth report");
         leg.coverage = Coverage::covered;
     }
-    route.revision=data.revision;
+    route.revision = data.revision;
     route.sources = result.sources;
     if (route.assumptions && route.duration)
         route.departureWindow = DepartureWindow{route.assumptions->from, route.assumptions->until - *route.duration};
@@ -447,6 +454,7 @@ Result<QueryTask<RouteSurvey>> Routing::survey(RoutingRequest r, bool evaluate) 
             out.gaps = std::move(data.gaps);
             std::vector<::chart::CorridorEvidence> areas(out.sources.size());
             std::string reference;
+            std::optional<LocalDatumOrigin> origin;
             bool compatible = true;
             for (const auto &f : data.features) {
                 if (stop.stop_requested())
@@ -470,9 +478,10 @@ Result<QueryTask<RouteSurvey>> Routing::survey(RoutingRequest r, bool evaluate) 
                 if (routing::type(f, {"DEPARE", "DepthArea", "DRGARE", "DredgedArea"}))
                     for (const auto &d : f.depths)
                         if (d.kind == DepthKind::area && routing::metres(d)) {
-                            if (!reference.empty() && d.datum != reference)
+                            if (!reference.empty() && (d.datum != reference || d.localOrigin != origin))
                                 compatible = false;
                             reference = d.datum;
+                            origin = d.localOrigin;
                             area.depths.push_back(f.geometryWkb);
                         }
                 if (evaluate) {
