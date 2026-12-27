@@ -14,9 +14,16 @@ std::filesystem::path utf8Path(std::string_view name) {
 }
 
 } // namespace
+#ifdef BBN_CHART_QUERIES
+int routeCommand(int, char**);
+#endif
 int main(int argc, char** argv) {
     try {
         api::initializeRuntime();
+#ifdef BBN_CHART_QUERIES
+        if (argc > 1 && std::string_view(argv[1]) == "--validate-route")
+            return routeCommand(argc, argv);
+#endif
 #ifdef _WIN32
         SDL_SetMainReady();
 #endif

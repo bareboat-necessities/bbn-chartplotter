@@ -14,6 +14,7 @@ public:
     OperationId id() const noexcept;
     OperationState state() const;
     double progress() const noexcept;
+    Result<void> wait() const;
     void cancel() const noexcept;
     OperationCapabilities capabilities() const noexcept;
     Result<void> pause() const;

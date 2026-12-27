@@ -45,12 +45,22 @@ struct Attribute {
 struct Association {
     std::string layer, id, association, role;
 };
+struct LocalDatumOrigin {
+    std::string source, member, fingerprint;
+    int method{};
+    std::optional<std::size_t> ordinal;
+    std::optional<int> kind;
+    std::string sourceType, sourceId;
+    bool operator==(const LocalDatumOrigin&) const = default;
+};
 struct DepthEvidence {
     DepthKind kind{DepthKind::unknown};
     std::optional<double> value, upperValue;
     std::optional<GeoPosition> position;
     std::string datum, units, attribute;
     bool uncertain{true};
+    std::optional<double> verticalAccuracyMeters, horizontalAccuracyMeters;
+    std::optional<LocalDatumOrigin> localOrigin;
 };
 struct Feature {
     FeatureId id;
@@ -61,7 +71,7 @@ struct Feature {
     std::vector<std::uint8_t> geometryWkb;
     std::vector<DepthEvidence> depths;
     std::optional<double> distanceMeters;
-    bool modeled{};
+    bool modeled{}, barrier{}, restricted{}, overhead{};
 };
 struct SearchRequest {
     std::string text, objectClass;
@@ -155,10 +165,12 @@ public:
     Result<Observations> coverageAt(GeoPosition, std::stop_token = {}) const;
     Result<Land> nearestLand(GeoPosition, std::stop_token = {}) const;
     Result<Observations> featuresWithin(GeoBounds, std::stop_token = {}) const;
+    Result<Observations> routingEvidence(std::span<const GeoPosition>, double radiusMeters, std::stop_token = {}) const;
     Result<Observations> featuresAlongRoute(std::span<const GeoPosition>, double corridorMeters = 0,
                                             std::stop_token = {}) const;
     Result<Observations> depthEvidenceAlongRoute(std::span<const GeoPosition>, double corridorMeters = 0,
                                                  std::stop_token = {}) const;
+    Result<Observations> chartCoverageAlongRoute(std::span<const GeoPosition>, double radiusMeters, std::stop_token = {}) const;
     Result<Observations> chartCoverageAlongRoute(std::span<const GeoPosition>, std::stop_token = {}) const;
     Result<Station> nearestTideStation(GeoPosition) const;
     Result<Station> nearestCurrentStation(GeoPosition) const;

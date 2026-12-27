@@ -1,8 +1,10 @@
 #include "charts/charts.hpp"
+#include "charts/pack_roots.hpp"
 #include "charts/supporting_text.hpp"
 #include "navigation/contexts.hpp"
 #include "pin.hpp"
 #include "scene.hpp"
+#include <charconv>
 #include <format>
 #include <numbers>
 namespace bbn::chart {
@@ -54,8 +56,54 @@ Source source(const native::StoredDatasetMetadata& d) {
 FeatureId id(const native::FeatureSearchResult& s) {
     return {s.source, s.member, s.fingerprint, s.sourceId, s.sourceType, {}, {}};
 }
-DepthEvidence depth(const native::ChartedValue& v) {
-    DepthEvidence d{DepthKind(v.kind), v.value, v.upperValue, {}, v.datum, v.units, v.sourceAttribute, v.uncertain};
+DepthEvidence depth(const native::ChartedValue& v, std::span<const native::NavigationMetadataRegion> regions = {}) {
+    DepthEvidence d{DepthKind(v.kind), v.value, v.upperValue, {}, v.datum, v.units, v.sourceAttribute, v.uncertain, {}, {}, {}};
+    // Resolve inherited quality at a sounding, or conservatively over every
+    // part of the corridor intersecting an area, line or structure.
+    auto include = [&](const native::SpatialMetadata& metadata) {
+        using enum native::MetadataCategory;
+        const bool overhead = d.kind == DepthKind::verticalClearance;
+        auto accuracy = [&](native::MetadataCategory category, std::optional<double>& target) {
+            const auto* field = metadata.find(category);
+            if (!field) return;
+            if (field->incomplete || field->ambiguous || !field->value()) {
+                d.uncertain = true;
+                return;
+            }
+            const auto encoded = native::attributeText(*field->value());
+            double value{};
+            auto end = encoded.data() + encoded.size();
+            auto parsed = std::from_chars(encoded.data(), end, value);
+            if (parsed.ec != std::errc{} || parsed.ptr != end || !std::isfinite(value) || value < 0) {
+                d.uncertain = true;
+                return;
+            }
+            target = std::max(target.value_or(0.), value);
+        };
+        accuracy(overhead ? clearanceAccuracy : verticalAccuracy, d.verticalAccuracyMeters);
+        accuracy(horizontalAccuracy, d.horizontalAccuracyMeters);
+        if (d.datum != "24") return;
+        auto field = metadata.find(overhead ? clearanceDatum : soundingDatum);
+        if (!field || !field->value() || field->observations.empty()) {
+            d.uncertain = true;
+            return;
+        }
+        const auto& origin = field->observations.front();
+        const auto& g = metadata.generation;
+        LocalDatumOrigin key{g.source, g.member, g.fingerprint, int(origin.method), origin.ordinal, {}, {}, {}};
+        if (origin.record) {
+            key.kind = int(origin.record->kind);
+            key.sourceType = origin.record->sourceType;
+            key.sourceId = origin.record->sourceId;
+        } else if (origin.method != native::MetadataMethod::datasetDefault && !origin.ordinal) {
+            d.uncertain = true;
+        }
+        if (d.localOrigin && *d.localOrigin != key) d.uncertain = true;
+        d.localOrigin = std::move(key);
+    };
+    if (v.metadata) include(*v.metadata);
+    for (const auto& region : regions) include(region.metadata);
+    if (d.datum == "24" && !d.localOrigin) d.uncertain = true;
     if (v.position)
         d.position = geo(*v.position);
     return d;
@@ -78,7 +126,7 @@ Feature featureInfo(const native::ChartFeature& f, const native::StoredDatasetMe
     for (auto& l : f.links)
         out.associations.push_back({l.targetLayer.text(), l.targetId, l.association.text(), l.role.text()});
     if (out.modeled)
-        out.depths.push_back({DepthKind::modeled, {}, {}, {}, out.chart.datum, out.chart.units, "osea:kind", true});
+        out.depths.push_back({DepthKind::modeled, {}, {}, {}, out.chart.datum, out.chart.units, "osea:kind", true, {}, {}, {}});
     return out;
 }
 Station station(const hydro::Station& s) {
@@ -254,9 +302,10 @@ Result<Feature> Queries::feature(const FeatureId& key, std::stop_token stop) con
         native::DatasetVersionRef version{key.source, key.member, key.fingerprint};
         // Ordinals are local to the generation that was actually drawn. A
         // prepared chart can have its own store even in a mixed quilt.
-        if (key.lease && (!key.lease->generation || key.lease->generation->version() != version))
+        const auto evidence = key.lease ? key.lease->evidence : nullptr;
+        if (!evidence && key.lease && (!key.lease->generation || key.lease->generation->version() != version))
             return invalid();
-        auto db = scene.queryState->open(key.lease ? key.lease->generation->featureDatabase() : database(settings));
+        auto db = evidence ? evidence : scene.queryState->open(key.lease ? key.lease->generation->featureDatabase() : database(settings));
         auto metadata = db->metadata(version);
         if (!metadata)
             return unavailable();
@@ -265,7 +314,7 @@ Result<Feature> Queries::feature(const FeatureId& key, std::stop_token stop) con
         if (!f)
             return unavailable();
         auto out = featureInfo(*f, *metadata, key);
-        if (key.lease && native::hasSupportingTextReferences(*f)) {
+        if (key.lease && key.lease->generation && native::hasSupportingTextReferences(*f)) {
             auto docs = native::readSupportingText(*key.lease->generation, metadata->metadata, *f,
                                                    {.language = settings.portrayal.language}, stop);
             for (auto& d : docs.documents)
@@ -294,8 +343,9 @@ Result<std::vector<FeatureSummary>> Queries::search(const SearchRequest& request
 namespace {
 using Kind = native::NavigationQueryKind;
 using Subset = native::NavigationSubset;
-Result<Observations> survey(detail::Scene& scene, Kind kind, std::span<const GeoPosition> pts, double radius,
-                            std::stop_token stop, Subset subset = Subset::full, bool onlyDepth = false) {
+Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const GeoPosition> pts, double radius,
+                            std::stop_token stop, Subset subset = Subset::full, bool onlyDepth = false,
+                            bool routing = false) {
     if (!(radius >= 0 && radius <= 100000) || pts.empty() || pts.size() > 100000)
         return invalid();
     return guard<Observations>([&]() -> Result<Observations> {
@@ -307,33 +357,90 @@ Result<Observations> survey(detail::Scene& scene, Kind kind, std::span<const Geo
         request.subset = subset;
         for (auto p : pts)
             request.points.push_back(point(p));
-        auto db = scene.queryState->open(scene.options.snapshot());
-        auto results = native::queryNavigation(*db, request, stop);
-        if (stop.stop_requested())
-            return cancelled();
+        native::PackScope packScope(scene.mounts);
+        const auto generation = native::packGeneration();
+        std::vector<std::shared_ptr<native::FeatureStore>> stores;
+        auto settings = scene.options.snapshot();
+        auto local = database(settings);
+        if (!routing || std::filesystem::exists(local))
+            stores.push_back(scene.queryState->open(local));
+        if (routing) {
+            if (!settings.storage.featureDatabase.empty() && !std::filesystem::is_regular_file(local))
+                return unavailable("Configured feature database is missing");
+            for (const auto &root : native::chartPackRoots()) {
+                auto file = root / "features.sqlite";
+                if (!std::filesystem::is_regular_file(file))
+                    return unavailable("Installed chart pack is missing features.sqlite: " + root.string());
+                if (file != local)
+                    stores.push_back(
+                        std::make_shared<native::FeatureStore>(file, native::FeatureStore::Mode::readOnly));
+            }
+        }
+        std::vector<native::FeatureStore::Revision> revisions;
+        for (auto &store : stores)
+            revisions.push_back(store->revision());
         Observations out;
-        out.coverage = Coverage(results.coverage);
-        out.complete = results.complete() && !results.next;
-        for (auto& c : results.coverageSources)
-            out.coverageSources.push_back(source(c));
-        for (auto& g : results.coverageGaps)
-            out.gaps.push_back(geo(g));
-        for (auto& match : results.matches) {
-            auto entry = featureInfo(match.record, match.dataset, id(match.feature));
-            entry.description = match.feature.name;
-            entry.distanceMeters = match.distanceMetres;
-            if (!entry.modeled)
-                for (auto& v : match.chartedValues)
-                    entry.depths.push_back(depth(v));
-            if (!onlyDepth || !entry.depths.empty())
-                out.features.push_back(std::move(entry));
+        out.complete = true;
+        std::size_t bytes{};
+        request.limit = 1000;
+        for (auto &db : stores) {
+            std::shared_ptr<detail::Pin> origin;
+            if (routing) {
+                origin = std::make_shared<detail::Pin>();
+                origin->evidence = db;
+            }
+            do {
+                auto results = native::queryNavigation(*db, request, stop);
+                if (stop.stop_requested())
+                    return cancelled();
+                using Issue = native::NavigationQueryIssue;
+                for (auto issue : results.issues)
+                    if (!(routing && issue == Issue::coverageGap) &&
+                        (!results.next || (issue != Issue::resultLimit && issue != Issue::candidateLimit)))
+                        out.complete = false;
+                if (!request.cursor) {
+                    if (out.coverage != Coverage::covered)
+                        out.coverage = Coverage(results.coverage);
+                    for (auto &c : results.coverageSources)
+                        out.coverageSources.push_back(source(c));
+                    for (auto &g : results.coverageGaps)
+                        out.gaps.push_back(geo(g));
+                }
+                for (auto &match : results.matches) {
+                    bytes += match.record.geometry.size() + 1024;
+                    if (bytes > (64U << 20))
+                        return Error{ErrorCode::resourceLimit, "Spatial query exceeds geometry budget"};
+                    auto entry = featureInfo(match.record, match.dataset, id(match.feature));
+                    entry.id.lease = origin;
+                    using enum native::NavigationFeatureRole;
+                    auto has = [&](auto role) {
+                        return std::find(match.roles.begin(), match.roles.end(), role) != match.roles.end();
+                    };
+                    entry.barrier = has(land) || has(underwaterDanger) || has(prohibitedArea);
+                    entry.restricted = has(restrictedArea) || has(trafficSeparation);
+                    entry.overhead = has(overhead);
+                    entry.description = match.feature.name;
+                    entry.distanceMeters = match.distanceMetres;
+                    if (!entry.modeled)
+                        for (auto &v : match.chartedValues)
+                            entry.depths.push_back(depth(v, match.metadataRegions));
+                    if (!onlyDepth || !entry.depths.empty())
+                        out.features.push_back(std::move(entry));
+                }
+                request.cursor = std::move(results.next);
+            } while (request.cursor);
+        }
+        if (routing) {
+            for (std::size_t i = 0; i < stores.size(); ++i)
+                if (stores[i]->revision() != revisions[i])
+                    out.complete = false;
+            if (native::packGeneration() != generation)
+                out.complete = false;
         }
         return out;
     });
 }
-Land land(const nav::Land& l) {
-    return {geo(l.point), l.metres, l.bearingTrue, l.inside, source(l.source)};
-}
+Land land(const nav::Land &l) { return {geo(l.point), l.metres, l.bearingTrue, l.inside, source(l.source)}; }
 } // namespace
 Result<Observations> Queries::depthAt(GeoPosition p, double r, std::stop_token t) const {
     return survey(scene, r ? Kind::nearest : Kind::point, {&p, 1}, r, t, Subset::full, true);
@@ -359,12 +466,18 @@ Result<Observations> Queries::featuresWithin(GeoBounds b, std::stop_token t) con
     GeoPosition pts[]{{b.south, b.west}, {b.south, b.east}, {b.north, b.east}, {b.north, b.west}};
     return survey(scene, Kind::polygon, pts, 0, t);
 }
+Result<Observations> Queries::routingEvidence(std::span<const GeoPosition> p, double r, std::stop_token t) const {
+    return survey(scene, Kind::corridor, p, r, t, Subset::full, false, true);
+}
 Result<Observations> Queries::featuresAlongRoute(std::span<const GeoPosition> p, double r, std::stop_token t) const {
     return survey(scene, r ? Kind::corridor : Kind::polyline, p, r, t);
 }
 Result<Observations> Queries::depthEvidenceAlongRoute(std::span<const GeoPosition> p, double r,
                                                       std::stop_token t) const {
     return survey(scene, r ? Kind::corridor : Kind::polyline, p, r, t, Subset::full, true);
+}
+Result<Observations> Queries::chartCoverageAlongRoute(std::span<const GeoPosition> p, double r, std::stop_token t) const {
+    return survey(scene, r ? Kind::corridor : Kind::polyline, p, r, t, Subset::coverage);
 }
 Result<Observations> Queries::chartCoverageAlongRoute(std::span<const GeoPosition> p, std::stop_token t) const {
     return survey(scene, Kind::polyline, p, 0, t, Subset::coverage);
@@ -493,7 +606,7 @@ ContextInfo Queries::read(Context which) const {
                 info.scale = d.chart.scale;
             for (auto& s : c.soundings)
                 d.depths.push_back(
-                    {DepthKind::sounding, s.depth, {}, geo(s.position), s.datum, s.units, "Z", s.uncertain});
+                    {DepthKind::sounding, s.depth, {}, geo(s.position), s.datum, s.units, "Z", s.uncertain, {}, {}, {}});
             for (auto& v : c.areas)
                 d.depths.push_back(depth(v));
             for (auto& v : c.hazards)

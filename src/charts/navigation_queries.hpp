@@ -106,6 +106,12 @@ struct NavigationQueryResult {
 
 // Indexed WGS84 analysis independent of viewport, portrayal and relief.
 // Results retain their source observations, datums and quality attributes.
+// Require the union of qualifying WKB polygons to cover every metric section.
+struct CorridorEvidence {
+    std::vector<std::span<const std::uint8_t>> coverage, exclusions, depths;
+};
+[[nodiscard]] bool coversCorridor(const NavigationQuery&, std::span<const CorridorEvidence>, bool requireDepth,
+                                  std::stop_token);
 [[nodiscard]] NavigationQueryResult queryNavigation(const FeatureStore& store,
     const NavigationQuery& query, std::stop_token stop = {});
 // One background query worker uses the existing bounded scheduler. Saturation is reported in issues.

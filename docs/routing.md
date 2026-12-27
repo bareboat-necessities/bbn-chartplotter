@@ -1,0 +1,29 @@
+# Offline passage planning
+
+Build with the SQLite feature database enabled. Start an engine with the local cache directory or an explicit feature database. A validation task needs no surface, display or event loop.
+
+```cpp
+bbn::chart::RoutingProfile vessel{.lengthMeters = 10, .beamMeters = 3, .draftMeters = 2,
+    .airDraftMeters = 14, .minimumUnderKeelClearanceMeters = 0.5};
+auto task = engine->routing().validate({{0, -0.01}, {0, 0.01}}, vessel);
+auto result = task.waitForResult();
+if (result && result.value()->hasValidatedRoute()) {
+    auto xml = bbn::chart::writeRouteGpx(result.value()->preferred());
+}
+```
+
+SDK coordinates above are latitude then longitude in degrees. These synthetic coordinates have no navigational significance. Supply all four positive dimensions. Allowances default to zero. Set them for the vessel, survey and operating conditions. Call `cancel()` on the task to request cancellation. Inspect the operation handle for scheduling errors. Wait on the host thread, outside engine worker callbacks. In a long-running host subscribe to OperationCompleted, OperationFailed and OperationCancelled and dispatch with `processEvents()` until the batch has received its terminal events. Waiting for a result can return before event publication. If the queue fills, wait for notification, dispatch and retry scheduling.
+
+```sh
+chartplotter --validate-route test.gpx --cache-dir ./cache \
+  --vessel-length 10 --vessel-beam 3 --vessel-draft 2 --vessel-air-draft 14 \
+  --minimum-ukc 0.5 --minimum-lateral-clearance 3 --route-report report.json
+```
+
+The routing command must come first. Supply one GPX route with 2–2048 points. Output uses longitude then latitude. Exit 0 indicates a candidate. Exit 3 means no candidate was verified and includes validation errors and exhausted searches. Inspect the report status and issues to distinguish them. Other nonzero codes indicate command or I/O errors. This CLI example assumes zero squat, motion, turning radius and position, depth and height allowances. Use RoutingProfile to configure those allowances. Resolved chart accuracy still applies.
+
+## Interpretation
+
+The validator uses the mounted chart packs and local feature store, including shards. It checks the geodesic corridor against the original indexed vector features. It intersects depth areas with their own cell coverage after removing exclusions. It retains adverse observations across overlaps. Modeled data, CM93 and individual soundings cannot establish continuous depth. The minimum reported UKC subtracts draft, squat and motion from the lower charted bound. Required clearance and depth uncertainty are additional acceptance thresholds. For each observation the validator takes the maximum of the configured vertical allowance and the resolved chart accuracy, including applicable survey areas. It rejects ambiguous accuracy and horizontal uncertainty outside the configured corridor allowance. A local datum (code 24) is scoped to its source generation and metadata origin. Equal codes from unrelated local references cannot establish continuous clearance.
+
+The footprint encloses all headings about the vessel centre using the half diagonal plus allowances, turning radius and geometric tolerance. Turn tangent distances must fit adjacent legs. This conservative bound can reject narrow passages. A restriction, bridge without independently verified span, or unconfirmed gate blocks acceptance. Water levels, currents and operational windows are outside this static assessment. Only charted conditions and supported feature classes are checked. Survey metadata and regional restrictions may be incomplete. Revalidate after updates and before use. A candidate is for planning only and cannot guarantee safe passage.
