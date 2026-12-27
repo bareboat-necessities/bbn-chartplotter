@@ -1349,6 +1349,18 @@ void testRouting(const std::filesystem::path& path) {
                 bypass->preferred().waypoints.size()>2,"Available lock bypass not selected");
         engine->processEvents();
     }
+    {
+        // Only the middle 2.5% of this route needs to change to avoid the lock.
+        auto longRoute=accessRequest;
+        longRoute.mode=api::RoutingMode::avoidLocks;
+        longRoute.start={0,-.024};
+        longRoute.destination={0,.024};
+        longRoute.via={{0,-.00055},{0,.00055}};
+        auto bypass=engine->routing().calculate(longRoute).waitForResult().value();
+        require(bypass->hasValidatedRoute() && bypass->preferred().locks.empty() &&
+                bypass->preferred().waypoints.size()>4, "Overlap filter discarded short lock bypass");
+        engine->processEvents();
+    }
     permit.transitAllowance=std::chrono::hours(1);
     require(recheck()->status==missingEnvironmentalData,"Used expired lock confirmation");
     permit.minimumSillDepthMeters=1.9;

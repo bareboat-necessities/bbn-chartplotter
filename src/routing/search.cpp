@@ -684,7 +684,13 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
                 break;
             if (path == points && report.candidates.size() >= request.alternatives)
                 break;
-            if (path == points || std::ranges::any_of(report.candidates, [&](auto &r) { return equivalent(r.waypoints, path, std::max(1., *profile.beamMeters / 2)); }))
+            auto overlap = std::ranges::find_if(report.candidates, [&](const auto &r) {
+                return equivalent(r.waypoints, path, std::max(1., *profile.beamMeters / 2));
+            });
+            // A short bypass between mandatory stops can avoid the only
+            // scheduled crossing on a long and otherwise identical track.
+            if (path == points || (overlap != report.candidates.end() &&
+                (!preferUnscheduled || overlap->waypoints == path)))
                 continue;
             ++stats.validationPasses;
             auto checked = validate(q, path, profile, stop, &request);
@@ -701,7 +707,13 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
                         transit += leg.transitAllowance;
                     return transit.count();
                 };
-                report.candidates.push_back(std::move(checked.candidates.front()));
+                if (overlap != report.candidates.end()) {
+                    if (cost(checked.preferred()) >= cost(*overlap))
+                        continue;
+                    *overlap = std::move(checked.candidates.front());
+                } else {
+                    report.candidates.push_back(std::move(checked.candidates.front()));
+                }
                 std::ranges::stable_sort(report.candidates, {}, cost);
                 if (report.candidates.size() > request.alternatives)
                     report.candidates.pop_back();
