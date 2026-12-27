@@ -214,9 +214,8 @@ def run_suite(args, work):
         status=1, expect="Official NOAA portrayal is unavailable for the initial view")
     cli("missing offline portrayal catalogue", *empty, *offline, "--prepare-catalogue",
         status=1, expect="catalogue")
-    # Nothing answers here, but only the packs-only mode asks a server.
-    cli("packs-only mode requests the portrayal catalogue", *empty, "--packs-only", "--prepare-catalogue",
-        status=1, expect="Trying the pinned official IHO S-101 release source")
+    cli("packs-only mode leaves portrayal offline", *empty, "--packs-only", "--prepare-catalogue",
+        status=1, expect="catalogue is absent from the offline cache")
     cli("packs-only mode leaves charts offline", "--cache-dir", work / "packs-only-cache", *noaa, "--packs-only",
         "--cell", "US5TESTA", "--prepare-only", status=1, expect="No cached NOAA cell to prepare for US5TESTA")
     cli("packs-only mode lets pack commands use the network", *empty, "--packs-only", "--list-packs",

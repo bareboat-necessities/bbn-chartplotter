@@ -29,8 +29,9 @@ int main() {
     auto parsed = parseArgs({"chartplotter", "--cache-dir=.", "--packs-only", "--depth-shades", "2", "--size=900x700",
                              "--chart-provider=noaa", "--gpu-cache-mib=80", "--prepare-jobs=3", "--safety-depth=7.5",
                              "--grid=off", "--tilt=80"});
-    if (!parsed.sources.offline || !parsed.sources.downloadPortrayal || parsed.packsOffline() ||
-        parsed.sources.portrayal.two_shades != true || parsed.width != 900 || parsed.height != 700 ||
+    if (!parsed.sources.portrayalOffline() || parsed.packsOffline())
+        throw std::runtime_error("Packs-only must keep portrayal offline and permit explicit pack requests");
+    if (parsed.sources.portrayal.two_shades != true || parsed.width != 900 || parsed.height != 700 ||
         !parsed.sources.enableNoaa || !parsed.sources.providers.empty() || parsed.rendering.cacheMiB != 80 ||
         parsed.preparationJobs != 3 || parsed.sources.portrayal.safety_depth != 7.5 || parsed.showGraticule != false ||
         parsed.tilt != 80)
@@ -52,6 +53,8 @@ int main() {
     if (cached.reliefProviders != chart::allCachedReliefProviders || !cached.prepareCachedRelief)
         throw std::runtime_error("Untargeted cached preparation omitted providers");
     auto offline = parseArgs({"chartplotter", "--cache-dir=.", "--offline", "--prepare-relief"});
+    if (!offline.sources.portrayalOffline() || !offline.packsOffline())
+        throw std::runtime_error("Offline must disable both portrayal and pack downloads");
     if (!offline.prepareCachedRelief || offline.reliefProviders != cached.reliefProviders)
         throw std::runtime_error("Implicit offline relief selection differs from cached preparation");
     custom.terrain.providers = std::vector{api::ReliefProvider::etopo};
