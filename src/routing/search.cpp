@@ -374,7 +374,7 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
     points.insert(points.begin(), request.start);
     points.push_back(request.destination);
     const auto &profile = request.vessel;
-    auto report = validate(q, points, profile, stop, &request);
+    auto report = validate(q, points, profile, stop, &request, false, &storage);
     const bool optimize =
         request.mode == RoutingMode::preferredChannels || request.mode == RoutingMode::greatestClearance;
     // A missing crossing observation blocks that feature, not every path.

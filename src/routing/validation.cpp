@@ -282,7 +282,8 @@ std::optional<RouteIssue> exclusion(const Feature &f, const RoutingProfile &p, c
 }
 
 RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points, const RoutingProfile &p,
-                       std::stop_token stop, const RoutingRequest *request, bool endpoint) {
+                       std::stop_token stop, const RoutingRequest *request, bool endpoint,
+                       const StorageOptions *cache) {
     RoutingResult result;
     auto fail = [&](RouteStatus status, std::string message) {
         result.status = status;
@@ -541,6 +542,10 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
     }
     if (route.duration)
         *route.duration += totalDelay;
+    // Keep every predicate above on original WKB. Only after acceptance
+    // may preparation replace the working copy with simplified outlines.
+    if (cache && !stop.stop_requested())
+        (void)prepareGeometry(data, *cache, stop);
     route.revision = data.revision;
     route.sources = result.sources;
     if (route.assumptions && route.duration)

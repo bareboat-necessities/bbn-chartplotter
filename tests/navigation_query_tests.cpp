@@ -723,6 +723,51 @@ void testRoutingPacks(const std::filesystem::path& path) {
     engine->shutdown();
 }
 
+void testRoutingShards(const std::filesystem::path& directory) {
+    namespace api=bbn::chart;
+    auto path=directory/"features.sqlite";
+    {
+        FeatureStore writer(path,FeatureStore::Mode::readWrite,{.shards=4});
+        auto cell=coarseCell();
+        auto box=rectangle(-.03,-.03,.03,.03);
+        auto water=feature("water","DepthArea","DEPARE",box);
+        water.sourceAttributes={{"DRVAL1",3.},{"DRVAL2",10.}};
+        cell.features={coverage("chart",box),water};
+        for(int i=0;i<1010;++i)
+            cell.features.push_back(feature("mark"+std::to_string(i),"BuoyLateral","BOYLAT",OGRPoint(0,0)));
+        writer.replace("local","test.000","paged",cell);
+    }
+    api::EngineOptions options;
+    options.network.offline=true;
+    options.storage.cacheDirectory=directory;
+    auto calculate=[&](bool missing){
+        auto e=api::Engine::create(options).value();
+        e->start().value();
+        api::RoutingProfile p{.lengthMeters=10,.beamMeters=3,.draftMeters=2,.airDraftMeters=14};
+        auto r=e->routing().calculate({0,-.01},{0,.01},p).waitForResult().value();
+        if(missing) require(!r->hasValidatedRoute() && !r->issues.empty(),"Ignored missing feature shard");
+        else {
+            require(r->hasValidatedRoute(),"Paged four-shard routing failed");
+            require(bool(e->routing().indexStatus(true)),"No automatic direct-route preparation");
+        }
+        e->shutdown();
+    };
+    calculate(false);
+    {
+        auto name=(directory/"routing.sqlite").u8string();
+        auto db=sqlite::open(reinterpret_cast<const char*>(name.c_str()),SQLITE_OPEN_READWRITE);
+        sqlite::execute(db.get(),"INSERT INTO outlines_v1 VALUES('invalid',X'00',0)");
+    }
+    {
+        auto e=api::Engine::create(options).value();
+        e->start().value();
+        require(!e->routing().indexStatus(true),"Failed to detect corrupt outline");
+        e->shutdown();
+    }
+    std::filesystem::rename(directory/"features.sqlite.part-2.sqlite",directory/"unmounted");
+    calculate(true);
+}
+
 void testRoutingStoreIntegrity(const std::filesystem::path& directory) {
     namespace api=bbn::chart;
     auto root=directory/"packs"/"noaa-fixture"/"v1";
@@ -1464,6 +1509,7 @@ int main(int argc,char** argv) {
     if (!mkdtemp(directory.data())) return 1;
     int code = 0;
     try {
+        testRoutingShards(std::filesystem::path(directory)/"shards");
         testRoutingPacks(std::filesystem::path(directory)/"cross");
         testRoutingStoreIntegrity(std::filesystem::path(directory)/"pack-integrity");
         testRouting(std::filesystem::path(directory) / "routing-test.sqlite");
