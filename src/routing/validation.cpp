@@ -180,28 +180,40 @@ std::optional<double> spanWidth(const Feature &f, const PassageConditions *water
 
 // An earlier edition cannot fill holes left by an observed replacement.
 // Never discard an adverse observation based on this ordering.
-bool superseded(const Source &current, std::span<const Source> candidates) {
-    if (current.producer.empty() || current.cell.empty())
-        return false;
-    auto parse = [](const std::string &text) -> std::optional<unsigned> {
-        unsigned v{};
-        auto end = text.data() + text.size();
-        auto read = std::from_chars(text.data(), end, v);
-        if (read.ec != std::errc{} || read.ptr != end)
-            return {};
-        return v;
+namespace {
+std::optional<unsigned> versionNumber(const std::string &text) {
+    unsigned v{};
+    auto end = text.data() + text.size();
+    auto read = std::from_chars(text.data(), end, v);
+    if (read.ec != std::errc{} || read.ptr != end)
+        return {};
+    return v;
+}
+} // namespace
+
+Generations::Generations(const Observations &data) {
+    auto observe = [&](const Source &s) {
+        if (s.producer.empty() || s.cell.empty())
+            return;
+        if (auto edition = versionNumber(s.edition)) {
+            auto &current = latest[{s.producer, s.cell}];
+            current = std::max(current, std::pair{*edition, versionNumber(s.update)});
+        }
     };
-    const auto edition = parse(current.edition), update = parse(current.update);
-    if (!edition)
+    for (const auto &s : data.coverageSources)
+        observe(s);
+    for (const auto &f : data.features)
+        observe(f.chart);
+}
+
+bool Generations::superseded(const Source &s) const {
+    auto it = latest.find({s.producer, s.cell});
+    auto edition = versionNumber(s.edition);
+    if (it == latest.end() || !edition)
         return false;
-    for (auto &other : candidates) {
-        if (current.producer != other.producer || current.cell != other.cell)
-            continue;
-        auto next = parse(other.edition), revision = parse(other.update);
-        if (next && (*next > *edition || (*next == *edition && update && revision && *revision > *update)))
-            return true;
-    }
-    return false;
+    auto [next, revision] = it->second;
+    auto update = versionNumber(s.update);
+    return next > *edition || (next == *edition && update && revision && *revision > *update);
 }
 
 bool excludedCoverage(const Feature &f) { return number(f, "CATCOV") == 2 || number(f, "categoryOfCoverage") == 2; }
@@ -343,8 +355,8 @@ std::vector<OverviewReplacement> selectDetail(Observations &data, std::span<cons
         return decisions;
     const auto official = [](const Source &s) {
         return s.producer == "550" && s.cell.starts_with("US") && s.cell.size() == 8 &&
-               s.source == "noaa/" + s.cell + ".zip" && !s.fingerprint.empty() && !s.edition.empty() &&
-               !s.update.empty() && (s.datum == "12" || s.datum == "25") && s.units == "m";
+               s.source == "noaa/" + s.cell + ".zip" && !s.fingerprint.empty() && versionNumber(s.edition) &&
+               versionNumber(s.update) && (s.datum == "12" || s.datum == "25") && s.units == "m";
     };
     const auto belongs = [](const Feature &f, const Source &s) {
         return !f.modeled && f.id.source == s.source && f.id.member == s.member && f.id.fingerprint == s.fingerprint;
@@ -397,13 +409,14 @@ std::vector<OverviewReplacement> selectDetail(Observations &data, std::span<cons
         cell.depths = std::move(depths);
         return covers(cell);
     };
+    const Generations generations(data);
     for (const auto &overview : data.coverageSources) {
-        if (!official(overview) || overview.scale < 350000 || superseded(overview, data.coverageSources) ||
+        if (!official(overview) || overview.scale < 350000 || generations.superseded(overview) ||
             !mask(overview, true))
             continue;
         for (const auto &detail : data.coverageSources) {
             if (!official(detail) || detail.scale == 0 || detail.scale > 90000 || detail.cell == overview.cell ||
-                detail.datum != overview.datum || superseded(detail, data.coverageSources) || !mask(detail, false))
+                detail.datum != overview.datum || generations.superseded(detail) || !mask(detail, false))
                 continue;
             OverviewReplacement decision{detail, {}};
             std::erase_if(data.features, [&](const Feature &f) {
@@ -552,6 +565,7 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
         return fail(survey.error().code == ErrorCode::resourceLimit ? searchLimitReached : failed,
                     survey.error().message);
     auto &data = survey.value();
+    const Generations generations(data);
     route.overviewReplacements = selectDetail(data, points, corridor.radiusMetres, p, water, stop);
     result.sources = std::move(data.coverageSources);
     result.gaps = std::move(data.gaps);
@@ -575,7 +589,7 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
             result.issues.push_back(std::move(*problem));
             continue;
         }
-        if ((f.overhead || type(f, {"LOKBSN", "LockBasin"})) && superseded(f.chart, result.sources))
+        if ((f.overhead || type(f, {"LOKBSN", "LockBasin"})) && generations.superseded(f.chart))
             return fail(insufficientEvidence, "Superseded passage needs verification against the current chart");
         bool opening = type(f, {"SpanOpening"});
         bool lock = type(f, {"LOKBSN", "LockBasin"});
@@ -630,7 +644,7 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
             continue;
         auto &area = areas[source - result.sources.begin()];
         if (type(f, {"M_COVR", "DataCoverage"})) {
-            if (superseded(f.chart, result.sources))
+            if (generations.superseded(f.chart))
                 continue;
             if (excludedCoverage(f))
                 area.exclusions.push_back(f.geometryWkb);
@@ -740,6 +754,7 @@ Result<QueryTask<RouteSurvey>> Routing::survey(RoutingRequest r, bool evaluate) 
                 return observed.error();
             auto &data = observed.value();
             RouteSurvey out;
+            const routing::Generations generations(data);
             out.overviewReplacements =
                 routing::selectDetail(data, points, corridor.radiusMetres, r.vessel,
                                       r.accountForTides && r.conditions ? &*r.conditions : nullptr, stop);
@@ -763,7 +778,7 @@ Result<QueryTask<RouteSurvey>> Routing::survey(RoutingRequest r, bool evaluate) 
                     continue;
                 auto &area = areas[s - out.sources.begin()];
                 if (routing::type(f, {"M_COVR", "DataCoverage"})) {
-                    if (routing::superseded(f.chart, out.sources))
+                    if (generations.superseded(f.chart))
                         continue;
                     if (routing::excludedCoverage(f))
                         area.exclusions.push_back(f.geometryWkb);

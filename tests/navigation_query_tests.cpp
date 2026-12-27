@@ -755,6 +755,18 @@ void testRoutingPacks(const std::filesystem::path& path) {
     request.dataPolicy=api::RoutingDataPolicy::installedOnly;
     auto engine=api::Engine::create(options).value();
     engine->start().value();
+    // Another process changes the registry after the engine has mounted
+    // both packs. Preparation must use this engine's retained selection.
+    {
+        auto file = (packs / "registry.sqlite").u8string();
+        auto registry = sqlite::open(reinterpret_cast<const char *>(file.c_str()), SQLITE_OPEN_READWRITE);
+        sqlite::execute(registry.get(), "DELETE FROM active");
+    }
+    std::filesystem::create_directory(path / "routing.sqlite");
+    auto failure = engine->routing().prepare({-.01,-.01,.01,.01}).value().wait();
+    require(!failure && failure.error().code == api::ErrorCode::storage, "Lost final preparation error code");
+    std::filesystem::remove(path / "routing.sqlite");
+    engine->routing().prepareCached().value().wait().value();
     engine->routing().prepare({-.01,-.01,.01,.01}).value().wait().value();
     auto empty = engine->routing().prepare({10,10,11,11}).value().wait();
     require(!empty && empty.error().code == api::ErrorCode::noCoverage,"Empty pack region prepared");
@@ -996,6 +1008,26 @@ void testOverviewReferral(const std::filesystem::path &path) {
     test.features.back().sourceAttributes = {{"RESTRN", std::vector<std::int64_t>{16, 7}}};
     install(test);
     require(check(false)->status == api::RouteStatus::prohibitedPassage, "Lost prohibition in mixed restriction list");
+    install(overview);
+    check(true);
+    // A replacement can be visible only through its exclusion. It cannot
+    // authorize older observations to establish positive coverage.
+    for (auto replacement : {detail, overview}) {
+        replacement.metadata.update = "10";
+        replacement.features = {coverage("excluded", box, 2)};
+        writer.replace("replacement", "", "newer-" + replacement.metadata.cell, replacement);
+        auto evidence = engine->queries().routingEvidence(
+            std::array{request.start, request.destination}, 6).value();
+        require(evidence.coverageSources.size() == 2 &&
+                    std::ranges::any_of(evidence.features, [](const auto &f) {
+                        return f.chart.update == "10" && f.id.source == "replacement";
+                    }), "Missing exclusion-only generation in regression fixture");
+        check(false);
+        auto required = engine->routing().requiredData(request).value();
+        required.operation.wait().value();
+        require(required.result().value()->overviewReplacements.empty(),
+                "Superseded source authorized an overview referral");
+    }
     engine->shutdown();
 }
 

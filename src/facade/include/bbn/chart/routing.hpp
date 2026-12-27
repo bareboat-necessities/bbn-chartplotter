@@ -119,10 +119,10 @@ struct RouteCandidate {
     std::optional<UtcTime> estimatedArrival;
     std::optional<PassageConditions> assumptions;
     std::vector<OverheadPassage> crossings;
-    std::vector<OverviewReplacement> overviewReplacements;
     std::vector<PassageAccess> locks;
     std::optional<double> minimumOverheadClearanceMeters;
     std::vector<Source> sources;
+    std::vector<OverviewReplacement> overviewReplacements;
 };
 struct RoutingStatistics {
     std::size_t graphVertices{}, visibilityTests{}, regions{}, validationPasses{};
@@ -175,10 +175,10 @@ struct RoutingEstimate {
 struct RouteSurvey {
     Coverage coverage{Coverage::unknown};
     bool continuousChartedDepth{};
-    std::vector<OverviewReplacement> overviewReplacements;
     std::vector<Source> sources;
     std::vector<GeoPosition> gaps;
     std::vector<RouteIssue> issues;
+    std::vector<OverviewReplacement> overviewReplacements;
 };
 class RouteEditor {
 public:

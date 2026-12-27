@@ -73,6 +73,7 @@ struct Graph {
             OGRGeometryCollection depth, coverage, gaps;
         };
         std::map<std::tuple<std::string, std::string, std::string>, Cell> cells;
+        const Generations generations(data);
         for (auto &f : data.features) {
             if (stop.stop_requested())
                 return false;
@@ -108,7 +109,7 @@ struct Graph {
                     return false;
                 continue;
             }
-            if (coverage && superseded(f.chart, data.coverageSources))
+            if (coverage && generations.superseded(f.chart))
                 continue;
             auto &cell = cells[{f.id.source, f.id.member, f.id.fingerprint}];
             auto &shapes = depth ? cell.depth : excludedCoverage(f) ? cell.gaps : cell.coverage;

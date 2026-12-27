@@ -1,9 +1,18 @@
 #pragma once
 #include <bbn/chart/engine.hpp>
+#include <map>
 
 namespace bbn::chart::routing {
 Result<void> prepareGeometry(Observations &, const StorageOptions &, std::stop_token);
-bool superseded(const Source &, std::span<const Source>);
+// A cell that excludes the whole query can still supersede an older edition.
+class Generations {
+public:
+    explicit Generations(const Observations &);
+    bool superseded(const Source &) const;
+
+private:
+    std::map<std::pair<std::string, std::string>, std::pair<unsigned, std::optional<unsigned>>> latest;
+};
 bool excludedCoverage(const Feature &);
 double radius(const RoutingProfile &);
 bool valid(const RoutingProfile &);

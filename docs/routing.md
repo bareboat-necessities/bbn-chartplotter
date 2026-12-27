@@ -98,7 +98,7 @@ chartplotter --routing-status --cache-dir ./fixture
 chartplotter --verify-routing --cache-dir ./fixture
 ```
 
-Without a bounding box, `--prepare-routing` runs the same bulk operation as `--prepare-routing-cached`. Bulk preparation scans indexed candidates, batches geometry and reuses unchanged outlines. Search can also read optional routing.sqlite components of mounted vector packs. Unsupported index tables do not authorize clearance. Verification checks local SQLite integrity and individual outline checksums.
+Without a bounding box, `--prepare-routing` runs the same bulk operation as `--prepare-routing-cached`. Bulk and regional preparation scan indexed candidates from the local store and the running engine’s mounted chart packs. Both batch geometry and reuse unchanged outlines. Search can also read optional routing.sqlite components of mounted vector packs. Unsupported index tables do not authorize clearance. Verification checks local SQLite integrity and individual outline checksums.
 
 An isolated straight two-vertex SpanFixed feature can qualify if its fixed height is resolved, the encoded horizontal clearance covers the whole span, the full vessel corridor stays off the ends and no operating conditions or associations are pending. The validator accepts an overhead cable only with a resolved safe clearance. Unconfirmed openings and aggregate bridge features remain blocked. Inspect the candidate's crossings for feature identities and clearance references.
 
@@ -236,7 +236,7 @@ S-57 stores the intermediate vertices of an edge separately from its two connect
 
 ## NOAA survey referrals and activity restrictions
 
-A NOAA overview can explicitly refer the navigator to a more detailed ENC. The router recognizes the exact M_QUAL instruction `Use Larger Scale ENCs` with CATZOC 6. The overview must be at 1:350,000 or smaller scale. One more detailed cell at 1:90,000 or larger scale must independently cover the whole corridor with chart coverage, CATZOC 1–3 survey areas and qualifying depth areas. The overview referral must also cover the whole corridor. Coverage exclusions apply. Both cells need NOAA cache provenance, producer 550, version and fingerprint, depths in metres and the same supported sounding datum (12 or 25). Superseded cells are ineligible.
+A NOAA overview can explicitly refer the navigator to a more detailed ENC. The router recognizes the exact M_QUAL instruction `Use Larger Scale ENCs` with CATZOC 6. The overview must be at 1:350,000 or smaller scale. One more detailed cell at 1:90,000 or larger scale must independently cover the whole corridor with chart coverage, CATZOC 1–3 survey areas and qualifying depth areas. The overview referral must also cover the whole corridor. Coverage exclusions apply. Both cells need NOAA cache provenance, producer 550, version and fingerprint, depths in metres and the same supported sounding datum (12 or 25). Superseded cells are ineligible. A newer edition or update still counts when its coverage exclusions remove the entire corridor.
 
 Only the referral and eligible generalized zero-based depth bands whose upper limit exceeds the vessel requirement can yield to that detail. Drying areas, isolated hazards, soundings, contours and restrictions remain in force. Each candidate and required-data survey reports the affected feature identities and the selected detailed cell in `overviewReplacements`. The CLI includes these decisions in the candidate JSON. Recheck after changing the vessel, corridor, chart data or water level.
 
