@@ -129,3 +129,28 @@ In the 12 pairs tested, A* and Dijkstra agreed to relative tolerance
 1e-8 on distances of 1.20957 to 1.23106 NM. A* expanded 132 nodes in
 total and Dijkstra 438. All 24 GPX rechecks passed. This is a deterministic
 synthetic check of these graphs only.
+
+## Integrated build rerun
+
+The final local CMake build with metadata batching and forecast ranking
+passed 14 local test targets and repeated all 12 search comparisons with
+identical distances and expansion counts. The detour script including
+GPX revalidation reported these uninstrumented observations.
+
+| Synthetic detour | Engine ms | Wall s | Peak KiB |
+| --- | ---: | ---: | ---: |
+| 5 NM | 213 | 0.33 | 45400 |
+| 20 NM | 225 | 0.37 | 45132 |
+| 100 NM | 369 | 0.50 | 45012 |
+| 300 NM | 1139 | 1.27 | 45488 |
+
+The following uninstrumented probes used the same cached inland charts
+and 0.5 m vertical and 2 m lateral allowances as the trace comparison.
+They measure time to reject a proposal for insufficient evidence. CPU
+seconds include process startup and shutdown. The initial runs already
+had local indexes, and preparation refreshed them before the next runs.
+
+| Probe | Direct ms | Initial auto ms | Prepared ms | Repeat ms | Prepared CPU s | Prepared peak KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| St. Louis | 2483 | 5570 | 4352 | 4561 | 4.46 | 59616 |
+| Rhine | 227 | 571 | 421 | 434 | 0.75 | 47320 |
