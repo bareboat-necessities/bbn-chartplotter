@@ -11,6 +11,14 @@ struct RoutingProfile {
         heightUncertaintyMeters{}, squatAllowanceMeters{}, motionAllowanceMeters{};
 };
 
+enum class RoutingMode { balanced, shortestDistance, fewestTurns };
+struct RoutingRequest {
+    GeoPosition start, destination;
+    std::vector<GeoPosition> via;
+    RoutingProfile vessel;
+    RoutingMode mode{RoutingMode::balanced};
+    unsigned alternatives{1};
+};
 enum class RouteStatus {
     validatedCandidate,
     conditional,
@@ -70,6 +78,11 @@ private:
 };
 class Routing {
 public:
+    RoutingTask calculate(RoutingRequest) const;
+    RoutingTask calculate(GeoPosition, GeoPosition, RoutingProfile) const;
+    RoutingTask calculate(GeoPosition, GeoPosition) const;
+    RoutingTask calculateTo(GeoPosition) const;
+    RoutingTask calculateVia(GeoPosition, std::vector<GeoPosition>, GeoPosition) const;
     RoutingTask validate(std::vector<GeoPosition>, RoutingProfile) const;
 
 private:

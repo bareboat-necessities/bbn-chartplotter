@@ -15,12 +15,20 @@ double number(std::string_view s) {
         throw std::invalid_argument("Invalid routing number");
     return d;
 }
+GeoPosition position(std::string_view arg) {
+    auto sep = arg.find(',');
+    if (sep == arg.npos)
+        throw std::invalid_argument("Expected longitude,latitude");
+    return {number(arg.substr(sep + 1)), number(arg.substr(0, sep))};
+}
 } // namespace
 int routeCommand(int argc, char **argv) {
     EngineOptions options;
     options.network.offline = true;
-    RoutingProfile p;
-    std::string input, report;
+    RoutingRequest request;
+    auto &p = request.vessel;
+    bool from = false, to = false;
+    std::string input, report, output;
     for (int i = 1; i < argc; ++i) {
         std::string_view arg = argv[i];
         if (++i == argc)
@@ -28,6 +36,30 @@ int routeCommand(int argc, char **argv) {
         std::string value = argv[i];
         if (arg == "--validate-route")
             input = value;
+        else if (arg == "--route-from") {
+            request.start = position(value);
+            from = true;
+        } else if (arg == "--route-to") {
+            request.destination = position(value);
+            to = true;
+        } else if (arg == "--route-via")
+            request.via.push_back(position(value));
+        else if (arg == "--route-export")
+            output = value;
+        else if (arg == "--route-alternatives") {
+            double count = number(value);
+            if (count < 1 || count > 5 || std::floor(count) != count)
+                throw std::invalid_argument("Expected 1-5 alternatives");
+            request.alternatives = static_cast<unsigned>(count);
+        } else if (arg == "--routing-mode") {
+            if (value == "shortestDistance")
+                request.mode = RoutingMode::shortestDistance;
+            else if (value == "fewestTurns")
+                request.mode = RoutingMode::fewestTurns;
+            else if (value != "balanced")
+                throw std::invalid_argument("Unknown routing mode");
+        } else if (arg == "--minimum-turning-radius")
+            p.minimumTurningRadiusMeters = number(value);
         else if (arg == "--route-report")
             report = value;
         else if (arg == "--cache-dir")
@@ -59,6 +91,10 @@ int routeCommand(int argc, char **argv) {
     if (!started)
         throw std::runtime_error(started.error().message);
     auto run = [&] {
+        if (from && to && input.empty())
+            return engine->routing().calculate(request);
+        if (input.empty() || from || to || !request.via.empty())
+            throw std::invalid_argument("Specify a GPX route or both endpoints");
         std::ifstream file(input, std::ios::binary | std::ios::ate);
         auto size = file.tellg();
         if (size < 0 || size > (8 << 20))
@@ -83,6 +119,18 @@ int routeCommand(int argc, char **argv) {
             {{"cell", s.cell}, {"fingerprint", s.fingerprint}, {"edition", s.edition}, {"update", s.update}});
     if (r.hasValidatedRoute()) {
         auto &route = r.preferred();
+        if (!output.empty()) {
+            std::ofstream gpx(output);
+            gpx.exceptions(std::ios::badbit | std::ios::failbit);
+            gpx << writeRouteGpx(route);
+            gpx.close();
+        }
+        for (auto &candidate : r.candidates) {
+            nlohmann::json item = {{"distanceNM", candidate.distanceNauticalMiles}};
+            for (auto point : candidate.waypoints)
+                item["lonLat"].push_back({point.longitude, point.latitude});
+            json["candidates"].push_back(std::move(item));
+        }
         json["distanceNM"] = route.distanceNauticalMiles;
         json["minimumWaterDepthMeters"] = route.minimumWaterDepthMeters.value();
         for (auto pt : route.waypoints)
