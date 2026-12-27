@@ -6,16 +6,20 @@
 
 #include <SDL.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <iostream>
 #include <map>
 #include <stdexcept>
 #include <thread>
+#include <vector>
 
 namespace {
 using namespace chart;
 std::map<std::string, Point> buttons;
+std::vector<DynamicOverlay> shapes;
 std::atomic_int downloads{}, installs{}, onlineRequests{}, offlineRequests{};
 std::atomic_bool checked{};
 
@@ -68,12 +72,70 @@ struct TestCanvas final : bbn::chart::ScreenCanvas {
 };
 chart::OverlayBatchResult TestCanvas::applyUiBatch(OverlayBatch batch) {
     buttons.clear();
-    for (const auto& d : batch.upsert)
+    shapes.clear();
+    for (const auto& d : batch.upsert) {
         if (auto p = std::get_if<OverlayAnnotation>(&d.geometry)) buttons[p->text] = p->position;
+        else shapes.push_back(d);
+    }
     return {};
 }
 
 namespace {
+// The footprint means little without the land around it.
+void checkMap() {
+    const auto points = [](const DynamicOverlay& shape) -> const std::vector<Point>& {
+        return std::get<OverlayScreenPath>(shape.geometry).points;
+    };
+    const auto contains = [&](const DynamicOverlay& shape, Point at) {
+        bool inside = false;
+        auto a = points(shape).back();
+        for (const auto b : points(shape)) {
+            if ((a.y > at.y) != (b.y > at.y) && at.x < a.x + (b.x - a.x) * (at.y - a.y) / (b.y - a.y)) inside = !inside;
+            a = b;
+        }
+        return inside;
+    };
+    const auto footprint = std::ranges::find_if(shapes, [&](const auto& shape) {
+        return !(shape.style.fill >> 24U) && points(shape).size() == 5;
+    });
+    expect(footprint != shapes.end(), "Missing pack footprint");
+    // The Japan fixture spans 135 to 142 east and 30 to 40 north.
+    const auto& corners = points(*footprint);
+    const double scale = (corners[1].x - corners[0].x) / 7;
+    const auto at = [&](double longitude, double latitude) {
+        return Point{corners[0].x + (longitude - 135) * scale, corners[0].y - (latitude - 30) * scale};
+    };
+    const auto northWest = at(-180, 90), southEast = at(180, -90);
+    const DynamicOverlay* map{};
+    std::vector<const DynamicOverlay*> outlines;
+    for (const auto& shape : shapes) {
+        if (!(shape.style.fill >> 24U)) continue;
+        const auto& path = points(shape);
+        if (path.size() == 4 && std::abs(path[0].x - northWest.x) < 0.01 && std::abs(path[2].x - southEast.x) < 0.01) {
+            map = &shape;
+        } else if (map && shape.policy.zOrder == map->policy.zOrder && shape.style.lineWidthPixels == 0) {
+            outlines.push_back(&shape);
+            for (const auto p : path) {
+                expect(p.x >= northWest.x - 0.01 && p.x <= southEast.x + 0.01 &&
+                       p.y >= northWest.y - 0.01 && p.y <= southEast.y + 0.01, "Land leaves the pack map");
+            }
+        }
+    }
+    expect(map && footprint->policy.zOrder > map->policy.zOrder, "Land covers the pack footprint");
+    // The topmost shape decides whether a place looks like land.
+    const auto isLand = [&](double longitude, double latitude) {
+        bool land = false;
+        for (const auto* outline : outlines) {
+            if (contains(*outline, at(longitude, latitude))) land = outline->style.fill != map->style.fill;
+        }
+        return land;
+    };
+    expect(isLand(138.5, 36) && isLand(-100, 40) && isLand(134, -25) && isLand(20, 5) && isLand(0, -85),
+           "Missing land on the pack map");
+    expect(!isLand(-30, 30) && !isLand(-150, 0) && !isLand(80, -30) && !isLand(51, 41),
+           "Water drawn as land on the pack map");
+}
+
 void exercise() {
     app::PackManager panel(false,process,bbn::packs::noaaAgreement);
     TestCanvas renderer;
@@ -112,6 +174,7 @@ void exercise() {
     tap("Center");
     expect(!buttons.contains("Other · Saved"), "Center selection included an unrelated region");
     tap("Japan · Update");
+    checkMap();
     tap("Charts + 3D");
     tap("Pause");
     pump();

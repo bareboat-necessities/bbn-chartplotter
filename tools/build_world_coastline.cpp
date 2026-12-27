@@ -11,13 +11,67 @@
 #include <geos_c.h>
 
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 using namespace chart;
 
+namespace {
+
+// Outlines for the small world map of the pack panel, which draws at most
+// three framebuffer pixels per degree. Drop everything it could not show.
+void writeOverview(GEOSContextHandle_t ctx, const GEOSGeometry* land, std::ostream& output) {
+    constexpr double grid = 0.1, tolerance = 0.3, minimumArea = 0.8;
+    const auto release = [ctx](GEOSGeometry* shape) { GEOSGeom_destroy_r(ctx, shape); };
+    using Geometry = std::unique_ptr<GEOSGeometry, decltype(release)>;
+    const auto ring = [&](const GEOSGeometry* line, bool water) {
+        const auto* coordinates = GEOSGeom_getCoordSeq_r(ctx, line);
+        unsigned count{};
+        if (!coordinates || !GEOSCoordSeq_getSize_r(ctx, coordinates, &count) || count < 4) {
+            throw std::runtime_error("Invalid ring in the world overview");
+        }
+        const Geometry area(GEOSGeom_createPolygon_r(ctx, GEOSGeom_clone_r(ctx, line), nullptr, 0), release);
+        double size{};
+        if (!area || !GEOSArea_r(ctx, area.get(), &size)) throw std::runtime_error("Cannot measure the world overview");
+        if (size < minimumArea) return;
+        --count; // The closing vertex repeats the first one.
+        output << (water ? -static_cast<int>(count) : static_cast<int>(count)) << ',';
+        for (unsigned i = 0; i < count; ++i) {
+            double longitude{}, latitude{};
+            if (!GEOSCoordSeq_getXY_r(ctx, coordinates, i, &longitude, &latitude)) {
+                throw std::runtime_error("Invalid vertex in the world overview");
+            }
+            output << (i % 12 ? "" : "\n") << std::lround(longitude / grid) << ',' << std::lround(latitude / grid) << ',';
+        }
+        output << '\n';
+    };
+
+    output << "// Natural Earth 1:50m land, written by build-world-coastline --overview\n"
+              "// assets/ne_50m_land.geojson src/ui/world_overview.inc\n"
+              "// A vertex count, negative for water inside the land before it, then\n"
+              "// longitude and latitude pairs in tenths of a degree.\n";
+    for (int i = 0, count = GEOSGetNumGeometries_r(ctx, land); i < count; ++i) {
+        const Geometry simple(GEOSTopologyPreserveSimplify_r(ctx, GEOSGetGeometryN_r(ctx, land, i), tolerance), release);
+        const Geometry snapped(simple ? GEOSGeom_setPrecision_r(ctx, simple.get(), grid, 0) : nullptr, release);
+        if (!snapped) throw std::runtime_error("Cannot simplify the world overview");
+        for (int j = 0, parts = GEOSGetNumGeometries_r(ctx, snapped.get()); j < parts; ++j) {
+            const auto* polygon = GEOSGetGeometryN_r(ctx, snapped.get(), j);
+            if (GEOSisEmpty_r(ctx, polygon) || GEOSGeomTypeId_r(ctx, polygon) != GEOS_POLYGON) continue;
+            ring(GEOSGetExteriorRing_r(ctx, polygon), false);
+            for (int k = 0, holes = GEOSGetNumInteriorRings_r(ctx, polygon); k < holes; ++k) {
+                ring(GEOSGetInteriorRingN_r(ctx, polygon, k), true);
+            }
+        }
+    }
+}
+
+} // namespace
+
 // Precompute the fixed land mesh once, off the viewer's startup path.
 int main(int argc, char** argv) try {
-    if (argc != 3) throw std::runtime_error("Expected land GeoJSON and output header paths");
+    const bool overview = argc == 4 && std::string_view(argv[1]) == "--overview";
+    if (overview) ++argv;
+    else if (argc != 3) throw std::runtime_error("Expected [--overview], land GeoJSON and output header paths");
     std::ifstream input(argv[1], std::ios::binary);
     input.exceptions(std::ios::badbit);
     const std::string json{std::istreambuf_iterator<char>(input), {}};
@@ -37,6 +91,12 @@ int main(int argc, char** argv) try {
     const Geometry land(GEOSGeoJSONReader_readGeometry_r(ctx, reader.get(), json.c_str()),
                         releaseGeometry);
     if (!land) throw std::runtime_error("Cannot read the bundled world coastline");
+
+    if (overview) {
+        writeOverview(ctx, land.get(), output);
+        output.close();
+        return 0;
+    }
 
     output << "#pragma once\nnamespace chart {\ninline constexpr int worldLand[] = {\n";
     // Clip before triangulating so even continent-sized polygons have useful culling bounds.

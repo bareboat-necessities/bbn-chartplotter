@@ -1,6 +1,6 @@
 # Installing prepared charts
 
-Use **Ctrl+K**, **Layers → Packs**, or the expanded status bar. The panel shows installed revisions, matching terrain, space and update information. Use **View**, **Center** or **Boat** to narrow the choices. Boat selection requires a current position from the host. Tap a pack for the footprint preview. During a download, **Pause** keeps partial volumes and **Resume** retries the operation. Reopen the viewer if the chart list has not refreshed.
+Use **Ctrl+K**, **Layers → Packs**, or the expanded status bar. The panel shows installed revisions, matching terrain, space and update information. Use **View**, **Center** or **Boat** to narrow the choices. Boat selection requires a current position from the host. Tap a pack to see its footprint on a small world map. During a download, **Pause** keeps partial volumes and **Resume** retries the operation. Reopen the viewer if the chart list has not refreshed.
 
 Prepared packs are published for NOAA, Japan, Australia and Europe, each with matching 3D relief. Worldwide shorelines, worldwide relief and tide stations have packs of their own. The Brazil and Peru packs contain instructions only, and Chartplotter fetches those charts from the providers. The [pack repository](https://github.com/bareboat-necessities/bbn-charts-packs) shows the coverage. The packs are unofficial evaluation data. Ordinary chart downloads and local preparation remain available.
 

@@ -10,8 +10,10 @@
 
 
 #include <atomic>
+#include <cstdlib>
 #include <format>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <mutex>
 #include <sstream>
@@ -26,6 +28,11 @@ using api::PackAction;
 using api::PackRequest;
 using Request = std::optional<PackRequest>;
 using Ring = std::vector<Point>;
+
+// Outlines of the bundled base map, see the comment in the file.
+constexpr short worldOverview[] = {
+#include "world_overview.inc"
+};
 
 struct Item {
     std::string id, name, type, installed, revision, date, terrain;
@@ -375,6 +382,7 @@ void PackManager::Panel::paint(bbn::chart::ScreenCanvas& renderer) {
     const bool dusk = palette == ChartPalette::dusk;
     const auto base = night ? color(31,15,21) : dusk ? color(16,27,41) : color(11,34,49);
     const auto row = night ? color(54,25,31) : dusk ? color(31,46,61) : color(25,56,74);
+    const auto land = night ? color(92,45,47) : dusk ? color(66,83,95) : color(74,104,114);
     const auto accent = night ? color(223,124,103) : dusk ? color(127,193,190) : color(112,223,217);
     const auto ink = night ? color(237,167,146) : dusk ? color(240,217,189) : color(239,247,252);
     const auto w = std::min(560., size.x - 8.), h = std::min(650., size.y - 8.);
@@ -461,6 +469,14 @@ void PackManager::Panel::paint(bbn::chart::ScreenCanvas& renderer) {
                 const auto cx = size.x/2;
                 const auto cy = t+(footer+2*unit)/2;
                 box({cx-mapH,cy-mapH/2,cx+mapH,cy+mapH/2},row,row,251);
+                // Land from the bundled base map, below the grid and the footprint.
+                for (auto it = std::begin(worldOverview); it != std::end(worldOverview);) {
+                    const int count = *it++;
+                    OverlayScreenPath shape{{},true};
+                    for (int i=0; i<std::abs(count); ++i, it+=2)
+                        shape.points.push_back({cx+it[0]*mapH/1800,cy-it[1]*mapH/1800});
+                    paint.add(std::move(shape), {0,count>0 ? land : row,0},251);
+                }
                 paint.add(OverlayScreenPath{{{cx-mapH,cy},{cx+mapH,cy}},false},{base,0,1},252);
                 paint.add(OverlayScreenPath{{{cx,cy-mapH/2},{cx,cy+mapH/2}},false},{base,0,1},252);
                 for (const auto& polygon : p.coverage) for (const auto& ring : polygon) {
