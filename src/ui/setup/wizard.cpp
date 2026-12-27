@@ -1296,7 +1296,8 @@ bool wizard(Profile &profile, const fs::path &file, const api::JobRequest &job, 
                 continue;
             if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
                 scale();
-                engine->rendering().update().value();
+                if (auto updated = engine->rendering().update(); !updated)
+                    throw std::runtime_error(updated.error().message);
             }
             toLogicalPixels(event, windowScale(window.get()));
             try {

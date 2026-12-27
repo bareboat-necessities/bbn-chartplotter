@@ -39,6 +39,12 @@ def launch(binary, work, title):
                 if process.poll() is not None or time.monotonic() > deadline:
                     raise AssertionError(f"Expected {title} on launch, got {log.read_text()}")
                 time.sleep(.05)
+            # A window manager may resize the window as soon as it opens.
+            for width in (640, 800):
+                xdo("windowsize", "--sync", window, width, 480)
+            time.sleep(.5)
+            if process.poll() is not None:
+                raise AssertionError(f"Setup closed after a resize: {log.read_text()}")
             yield tap
             if process.poll() is not None:
                 raise AssertionError("Setup closed unexpectedly")
