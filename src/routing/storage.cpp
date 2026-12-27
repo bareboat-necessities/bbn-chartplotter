@@ -874,10 +874,9 @@ namespace routing {
 // Only reduce geometry for graph construction. The validator always reads original features.
 Result<void> prepareGeometry(Observations &data, const StorageOptions &settings, std::stop_token stop, Mesh *mesh) {
     try {
-        auto base = cacheRoot(settings);
-        ::chart::PackScope scope(std::make_shared<::chart::pack_roots_detail::Registry>());
-        ::chart::setPackRoot(settings.packDirectory.empty() ? base / "packs" : settings.packDirectory);
-        return prepareGeometry(data, settings, stop, ::chart::chartPackRoots(), mesh);
+        // Read exactly the immutable pack paths selected by the chart
+        // query. A new registry activation must not redirect this request.
+        return prepareGeometry(data, settings, stop, observedPacks(data), mesh);
     } catch (const std::exception &e) {
         return storageError(e);
     }

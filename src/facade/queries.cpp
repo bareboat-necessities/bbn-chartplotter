@@ -3,6 +3,7 @@
 #include "charts/supporting_text.hpp"
 #include "navigation/contexts.hpp"
 #include "pin.hpp"
+#include "routing/internal.hpp"
 #include "scene.hpp"
 #include <charconv>
 #include <format>
@@ -204,10 +205,15 @@ Result<Prediction> forecast(const EngineOptions& o, GeoPosition p, UtcTime when,
 struct detail::EvidenceRevision {
     std::weak_ptr<native::pack_roots_detail::Registry> registry;
     std::size_t generation{};
+    std::vector<Path> packs;
     Path local;
     std::weak_ptr<native::FeatureStore> connection;
     std::optional<native::FeatureStore::Revision> revision;
 };
+std::span<const std::filesystem::path> routing::observedPacks(const Observations &data) {
+    if (!data.revision) return {};
+    return data.revision->packs;
+}
 bool Queries::current(const std::shared_ptr<const detail::EvidenceRevision>& token) const try {
     if (!token || token->registry.lock()!=scene.mounts) return false;
     native::PackScope scope(scene.mounts);
@@ -384,6 +390,7 @@ Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const Geo
             request.points.push_back(point(p));
         native::PackScope packScope(scene.mounts);
         const auto generation = native::packGeneration();
+        auto roots = routing ? native::chartPackRoots() : std::vector<Path>{};
         std::vector<std::shared_ptr<native::FeatureStore>> stores;
         auto settings = scene.options.snapshot();
         auto local = database(settings);
@@ -393,7 +400,7 @@ Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const Geo
         if (routing) {
             if (policy != RoutingDataPolicy::installedOnly && !settings.storage.featureDatabase.empty() && !std::filesystem::is_regular_file(local))
                 return unavailable("Configured feature database is missing");
-            for (const auto &root : native::chartPackRoots()) {
+            for (const auto &root : roots) {
                 auto file = root / "features.sqlite";
                 if (!std::filesystem::is_regular_file(file))
                     return unavailable("Installed chart pack is missing features.sqlite: " + root.string());
@@ -411,6 +418,7 @@ Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const Geo
             auto token=std::make_shared<detail::EvidenceRevision>();
             token->registry=scene.mounts;
             token->generation=generation;
+            token->packs=std::move(roots);
             if (policy!=RoutingDataPolicy::installedOnly) token->local=local;
             if (hasLocal) {
                 token->connection=stores.front();
