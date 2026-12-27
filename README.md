@@ -360,3 +360,5 @@ BBN Chartplotter is free software. You may redistribute it and modify it under t
 This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY, including the implied warranties of MERCHANTABILITY and FITNESS FOR A PARTICULAR PURPOSE. See the [GNU General Public License](COPYING) for details.
 
 The Debian package installs the full license at `/usr/share/doc/bbn-chartplotter/COPYING`. Third-party software and data retain their own licenses and notices.
+
+[Offline passage planning and route validation](docs/routing.md)

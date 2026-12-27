@@ -1,0 +1,57 @@
+#include <bbn/chart/routing.hpp>
+#include <libxml/parser.h>
+#include <charconv>
+#include <cmath>
+#include <format>
+
+namespace bbn::chart {
+Result<std::vector<GeoPosition>> readRouteGpx(std::string_view bytes) {
+    Error invalid{ErrorCode::invalidArgument, "Expected one GPX route with 2 to 2048 valid route points"};
+    if (bytes.empty() || bytes.size() > (8U << 20))
+        return invalid;
+    std::unique_ptr<xmlDoc, decltype(&xmlFreeDoc)> doc(
+        xmlReadMemory(bytes.data(), static_cast<int>(bytes.size()), nullptr, nullptr, XML_PARSE_NONET), xmlFreeDoc);
+    if (!doc || doc->intSubset || doc->extSubset)
+        return invalid;
+    auto root = xmlDocGetRootElement(doc.get());
+    if (!root || !xmlStrEqual(root->name, BAD_CAST "gpx"))
+        return invalid;
+    std::vector<GeoPosition> points;
+    auto coordinate = [](xmlNodePtr n, const char *key, double &value) {
+        std::unique_ptr<xmlChar, xmlFreeFunc> s(xmlGetProp(n, BAD_CAST key), xmlFree);
+        if (!s)
+            return false;
+        auto begin = reinterpret_cast<const char *>(s.get());
+        auto end = begin + xmlStrlen(s.get());
+        auto r = std::from_chars(begin, end, value);
+        return r.ec == std::errc{} && r.ptr == end;
+    };
+    bool found = false;
+    for (auto r = xmlFirstElementChild(root); r; r = xmlNextElementSibling(r)) {
+        if (!xmlStrEqual(r->name, BAD_CAST "rte"))
+            continue;
+        if (found)
+            return invalid;
+        found = true;
+        for (auto n = xmlFirstElementChild(r); n; n = xmlNextElementSibling(n)) {
+            if (!xmlStrEqual(n->name, BAD_CAST "rtept"))
+                continue;
+            GeoPosition p;
+            if (!coordinate(n, "lat", p.latitude) || !coordinate(n, "lon", p.longitude) ||
+                !(std::abs(p.latitude) <= 90 && std::abs(p.longitude) <= 180) || points.size() == 2048)
+                return invalid;
+            points.push_back(p);
+        }
+    }
+    if (points.size() < 2)
+        return invalid;
+    return points;
+}
+std::string writeRouteGpx(const RouteCandidate &route) {
+    std::string xml =
+        R"(<gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1" creator="BBN Chartplotter"><rte>)";
+    for (auto p : route.waypoints)
+        xml += std::format(R"(<rtept lat="{:.12f}" lon="{:.12f}"/>)", p.latitude, p.longitude);
+    return xml + "</rte></gpx>";
+}
+} // namespace bbn::chart

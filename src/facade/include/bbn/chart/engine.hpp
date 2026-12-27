@@ -5,7 +5,7 @@
 #include "options.hpp"
 #include "overlays.hpp"
 #ifdef BBN_CHART_QUERIES
-#include "queries.hpp"
+#include "routing.hpp"
 #endif
 #include "rendering.hpp"
 #ifndef BBN_CHART_CAMERA_ONLY
@@ -36,6 +36,7 @@ public:
     Rendering& rendering() noexcept;
 #ifdef BBN_CHART_QUERIES
     Queries& queries() noexcept;
+    Routing& routing() noexcept;
 #endif
 #ifndef BBN_CHART_CAMERA_ONLY
     Environment& environment() noexcept;

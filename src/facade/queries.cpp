@@ -1,4 +1,5 @@
 #include "charts/charts.hpp"
+#include "charts/pack_roots.hpp"
 #include "charts/supporting_text.hpp"
 #include "navigation/contexts.hpp"
 #include "pin.hpp"
@@ -294,8 +295,9 @@ Result<std::vector<FeatureSummary>> Queries::search(const SearchRequest& request
 namespace {
 using Kind = native::NavigationQueryKind;
 using Subset = native::NavigationSubset;
-Result<Observations> survey(detail::Scene& scene, Kind kind, std::span<const GeoPosition> pts, double radius,
-                            std::stop_token stop, Subset subset = Subset::full, bool onlyDepth = false) {
+Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const GeoPosition> pts, double radius,
+                            std::stop_token stop, Subset subset = Subset::full, bool onlyDepth = false,
+                            bool routing = false) {
     if (!(radius >= 0 && radius <= 100000) || pts.empty() || pts.size() > 100000)
         return invalid();
     return guard<Observations>([&]() -> Result<Observations> {
@@ -307,33 +309,80 @@ Result<Observations> survey(detail::Scene& scene, Kind kind, std::span<const Geo
         request.subset = subset;
         for (auto p : pts)
             request.points.push_back(point(p));
-        auto db = scene.queryState->open(scene.options.snapshot());
-        auto results = native::queryNavigation(*db, request, stop);
-        if (stop.stop_requested())
-            return cancelled();
+        native::PackScope packScope(scene.mounts);
+        const auto generation = native::packGeneration();
+        std::vector<std::shared_ptr<native::FeatureStore>> stores;
+        auto settings = scene.options.snapshot();
+        auto local = database(settings);
+        if (!routing || std::filesystem::exists(local))
+            stores.push_back(scene.queryState->open(local));
+        if (routing) {
+            for (const auto &root : native::chartPackRoots()) {
+                auto file = root / "features.sqlite";
+                if (file != local && std::filesystem::exists(file))
+                    stores.push_back(
+                        std::make_shared<native::FeatureStore>(file, native::FeatureStore::Mode::readOnly));
+            }
+        }
+        std::vector<native::FeatureStore::Revision> revisions;
+        for (auto &store : stores)
+            revisions.push_back(store->revision());
         Observations out;
-        out.coverage = Coverage(results.coverage);
-        out.complete = results.complete() && !results.next;
-        for (auto& c : results.coverageSources)
-            out.coverageSources.push_back(source(c));
-        for (auto& g : results.coverageGaps)
-            out.gaps.push_back(geo(g));
-        for (auto& match : results.matches) {
-            auto entry = featureInfo(match.record, match.dataset, id(match.feature));
-            entry.description = match.feature.name;
-            entry.distanceMeters = match.distanceMetres;
-            if (!entry.modeled)
-                for (auto& v : match.chartedValues)
-                    entry.depths.push_back(depth(v));
-            if (!onlyDepth || !entry.depths.empty())
-                out.features.push_back(std::move(entry));
+        out.complete = true;
+        std::size_t bytes{};
+        request.limit = 1000;
+        for (auto &db : stores) {
+            do {
+                auto results = native::queryNavigation(*db, request, stop);
+                if (stop.stop_requested())
+                    return cancelled();
+                using Issue = native::NavigationQueryIssue;
+                for (auto issue : results.issues)
+                    if (!(routing && issue == Issue::coverageGap) &&
+                        (!results.next || (issue != Issue::resultLimit && issue != Issue::candidateLimit)))
+                        out.complete = false;
+                if (!request.cursor) {
+                    if (out.coverage != Coverage::covered)
+                        out.coverage = Coverage(results.coverage);
+                    for (auto &c : results.coverageSources)
+                        out.coverageSources.push_back(source(c));
+                    for (auto &g : results.coverageGaps)
+                        out.gaps.push_back(geo(g));
+                }
+                for (auto &match : results.matches) {
+                    bytes += match.record.geometry.size() + 1024;
+                    if (bytes > (64U << 20))
+                        return Error{ErrorCode::resourceLimit, "Spatial query exceeds geometry budget"};
+                    auto entry = featureInfo(match.record, match.dataset, id(match.feature));
+                    using enum native::NavigationFeatureRole;
+                    auto has = [&](auto role) {
+                        return std::find(match.roles.begin(), match.roles.end(), role) != match.roles.end();
+                    };
+                    entry.barrier = has(land) || has(underwaterDanger) || has(prohibitedArea);
+                    entry.restricted = has(restrictedArea) || has(trafficSeparation);
+                    entry.overhead = has(overhead);
+                    entry.description = match.feature.name;
+                    entry.distanceMeters = match.distanceMetres;
+                    if (!entry.modeled)
+                        for (auto &v : match.chartedValues)
+                            entry.depths.push_back(depth(v));
+                    if (!onlyDepth || !entry.depths.empty())
+                        out.features.push_back(std::move(entry));
+                }
+                request.cursor = std::move(results.next);
+            } while (request.cursor);
+        }
+        if (routing) {
+            for (std::size_t i = 0; i < stores.size(); ++i)
+                if (stores[i]->revision() != revisions[i])
+                    out.complete = false;
+            if (native::packGeneration() != generation)
+                out.complete = false;
         }
         return out;
     });
 }
-Land land(const nav::Land& l) {
-    return {geo(l.point), l.metres, l.bearingTrue, l.inside, source(l.source)};
-}
+Land land(const nav::Land &l) { return {geo(l.point), l.metres, l.bearingTrue, l.inside, source(l.source)}; }
 } // namespace
 Result<Observations> Queries::depthAt(GeoPosition p, double r, std::stop_token t) const {
     return survey(scene, r ? Kind::nearest : Kind::point, {&p, 1}, r, t, Subset::full, true);
@@ -359,12 +408,18 @@ Result<Observations> Queries::featuresWithin(GeoBounds b, std::stop_token t) con
     GeoPosition pts[]{{b.south, b.west}, {b.south, b.east}, {b.north, b.east}, {b.north, b.west}};
     return survey(scene, Kind::polygon, pts, 0, t);
 }
+Result<Observations> Queries::routingEvidence(std::span<const GeoPosition> p, double r, std::stop_token t) const {
+    return survey(scene, Kind::corridor, p, r, t, Subset::full, false, true);
+}
 Result<Observations> Queries::featuresAlongRoute(std::span<const GeoPosition> p, double r, std::stop_token t) const {
     return survey(scene, r ? Kind::corridor : Kind::polyline, p, r, t);
 }
 Result<Observations> Queries::depthEvidenceAlongRoute(std::span<const GeoPosition> p, double r,
                                                       std::stop_token t) const {
     return survey(scene, r ? Kind::corridor : Kind::polyline, p, r, t, Subset::full, true);
+}
+Result<Observations> Queries::chartCoverageAlongRoute(std::span<const GeoPosition> p, double r, std::stop_token t) const {
+    return survey(scene, r ? Kind::corridor : Kind::polyline, p, r, t, Subset::coverage);
 }
 Result<Observations> Queries::chartCoverageAlongRoute(std::span<const GeoPosition> p, std::stop_token t) const {
     return survey(scene, Kind::polyline, p, 0, t, Subset::coverage);

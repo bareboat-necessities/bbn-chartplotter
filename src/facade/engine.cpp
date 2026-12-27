@@ -93,6 +93,14 @@ Result<void> Operation::resume() const {
     data->resumed.notify_all();
     return {};
 }
+Result<void> Operation::wait() const {
+    std::unique_lock lock(data->mutex);
+    data->resumed.wait(lock, [&] {
+        return data->state == OperationState::completed || data->state == OperationState::failed ||
+               data->state == OperationState::cancelled;
+    });
+    return data->outcome;
+}
 Result<void> Operation::result() const {
     std::lock_guard lock(data->mutex);
     return data->outcome;
@@ -110,6 +118,9 @@ struct Engine::Impl {
     Options options;
     detail::Scene scene{events, options};
 #ifndef BBN_CHART_CAMERA_ONLY
+#ifdef BBN_CHART_QUERIES
+    Routing routing;
+#endif
     Storage storage;
     Environment environment{scene};
 #endif
@@ -125,6 +136,9 @@ struct Engine::Impl {
         : options(std::move(value), events)
 #ifndef BBN_CHART_CAMERA_ONLY
           ,
+#ifdef BBN_CHART_QUERIES
+          routing(owner),
+#endif
           storage(owner, scene)
 #endif
     {
@@ -203,6 +217,7 @@ struct Engine::Impl {
             d.outcome = std::move(result);
             d.state = terminal;
         }
+        d.resumed.notify_all();
         if (terminal == OperationState::completed)
             events.bus->publish(OperationCompleted{op});
         else if (terminal == OperationState::failed)
@@ -240,6 +255,7 @@ Actions& Engine::actions() noexcept {
     return impl->scene.actions;
 }
 #ifdef BBN_CHART_QUERIES
+Routing& Engine::routing() noexcept { return impl->routing; }
 Queries& Engine::queries() noexcept {
     return impl->scene.queries;
 }

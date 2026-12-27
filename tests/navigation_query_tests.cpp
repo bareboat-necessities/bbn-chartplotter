@@ -668,6 +668,63 @@ void testDisplayDepth() {
             "A depth in an unknown unit was converted");
 }
 
+// Routing uses the public SDK against the same feature database schema.
+void testRouting(const std::filesystem::path& path) {
+    namespace api = bbn::chart;
+    using enum api::RouteStatus;
+    FeatureStore writer(path);
+    auto cell = coarseCell();
+    cell.features.clear();
+    const auto box = rectangle(-0.03, -0.03, 0.03, 0.03);
+    cell.features.push_back(coverage("coverage", box));
+    auto water = feature("water", "DepthArea", "DEPARE", box);
+    water.sourceAttributes = {{"DRVAL1", 3.0}, {"DRVAL2", 10.0}};
+    cell.features.push_back(water);
+    writer.replace("local", "test.000", "one", cell);
+    api::EngineOptions options;
+    options.storage.featureDatabase = path;
+    options.network.offline = true;
+    auto engine = api::Engine::create(options).value();
+    engine->start().value();
+    api::RoutingProfile profile{.lengthMeters=10,.beamMeters=3,.draftMeters=2,.airDraftMeters=14,
+                                .minimumUnderKeelClearanceMeters=0.5};
+    std::vector<api::GeoPosition> points{{0,-.01},{0,.01}};
+    auto validate = [&](api::RouteStatus expected) {
+        auto result = engine->routing().validate(points,profile).waitForResult();
+        if (!result) throw std::runtime_error(result.error().message);
+        auto& report = *result.value();
+        if (report.status != expected) {
+            for (auto& issue : report.issues) std::cerr << issue.reason << '\n';
+            throw std::runtime_error("Unexpected routing status "+std::to_string(int(report.status)));
+        }
+        require(report.hasValidatedRoute() == (expected == validatedCandidate), "Invalid route acceptance");
+        engine->processEvents();
+        return result.value();
+    };
+    auto direct = validate(validatedCandidate);
+    require(direct->preferred().minimumUnderKeelClearanceMeters == 1, "Wrong minimum UKC");
+    require(api::readRouteGpx(api::writeRouteGpx(direct->preferred())).value() == points, "GPX round trip");
+    require(!api::readRouteGpx("<gpx><rte/></gpx>"), "Empty GPX accepted");
+    profile.draftMeters = 2.6;
+    validate(insufficientDepth);
+    profile.draftMeters = 2;
+    auto island = feature("island","LandArea","LNDARE",rectangle(-.001,-.002,.001,.002));
+    cell.features.push_back(island);
+    writer.replace("local","test.000","two",cell);
+    validate(prohibitedPassage);
+    cell.features.back() = feature("rock","UnderwaterAwashRock","UWTROC",OGRPoint(.000123,.00002));
+    writer.replace("local","test.000","three",cell);
+    validate(prohibitedPassage);
+    cell.features.pop_back();
+    cell.features.pop_back();
+    cell.features.push_back(feature("deep","Sounding","SOUNDG",OGRPoint(0,0,12)));
+    writer.replace("local","test.000","four",cell);
+    validate(insufficientEvidence);
+    points.back().longitude=.04;
+    validate(incompleteCoverage);
+    engine->shutdown();
+}
+
 void run(const std::filesystem::path& path) {
     testDisplayDepth();
     auto writer = std::make_shared<FeatureStore>(path);
@@ -876,6 +933,7 @@ int main() {
     if (!mkdtemp(directory.data())) return 1;
     int code = 0;
     try {
+        testRouting(std::filesystem::path(directory) / "routing-test.sqlite");
         testGeographicSummary(std::filesystem::path(directory) / "channel.sqlite");
         testStableSpatialPages(std::filesystem::path(directory) / "pages.sqlite");
         run(std::filesystem::path(directory) / "features.sqlite");

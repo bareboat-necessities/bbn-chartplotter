@@ -558,6 +558,8 @@ bool hasType(const FeatureSearchResult& feature, std::initializer_list<std::stri
 
 bool routeRelevant(const FeatureSearchResult& f) {
     return hasType(f, {
+        "COALNE", "Coastline", "GATCON", "Gate", "LOKBSN", "LockBasin", "DAMCON", "Dam",
+        "SLCONS", "ShorelineConstruction", "PONTON", "Pontoon", "HULKES", "Hulk",
         "LNDARE", "LandArea", "DEPARE", "DepthArea", "DRGARE", "DredgedArea", "DEPCNT", "DepthContour",
         "SOUNDG", "Sounding", "UWTROC", "UnderwaterAwashRock", "WRECKS", "Wreck", "OBSTRN", "Obstruction",
         "UNSARE", "UnsurveyedArea", "CTNARE", "CautionArea", "RESARE", "RestrictedArea", "RestrictedAreaNavigational",
@@ -1284,6 +1286,57 @@ bool closer(const NavigationMatch& a, const NavigationMatch& b) {
 }
 
 } // namespace
+
+bool coversCorridor(const NavigationQuery& query, std::span<const CorridorEvidence> areas, bool requireDepth,
+                    std::stop_token stop) {
+    validate(query);
+    if (query.kind != NavigationQueryKind::corridor || areas.empty()) return false;
+    const Geos geos;
+    ResourceReservation working;
+    auto parts = queryParts(geos, query, working, stop);
+    for (const auto& part : parts) {
+        auto remaining = geos.own(GEOSGeom_clone_r(geos, part.predicate.get()));
+        if (!remaining) return false;
+        auto dissolve = [&](const auto& polygons) {
+            auto result = geos.own(nullptr);
+            for (auto wkb : polygons) {
+                if (stop.stop_requested()) return geos.own(nullptr);
+                const auto shape = parseShape(wkb);
+                if (!shape || shape->getDimension() != 2) return geos.own(nullptr);
+                const auto copies = projectedCopies(geos, part, *shape, nullptr, stop);
+                if (copies.incomplete) return geos.own(nullptr);
+                for (const auto& copy : copies.geometry) {
+                    if (!copy || GEOSisValid_r(geos, copy.get()) != 1) return geos.own(nullptr);
+                    result = combine(geos, std::move(result), copy.get());
+                    if (!result) return geos.own(nullptr);
+                }
+            }
+            return result;
+        };
+        for (const auto& cell : areas) {
+            if (cell.coverage.empty() || (requireDepth && cell.depths.empty())) continue;
+            auto available = dissolve(cell.coverage);
+            if (!available) return false;
+            if (!cell.exclusions.empty()) {
+                auto removed = dissolve(cell.exclusions);
+                if (!removed) return false;
+                available = geos.own(GEOSDifference_r(geos, available.get(), removed.get()));
+                if (!available) return false;
+            }
+            if (requireDepth) {
+                auto depths = dissolve(cell.depths);
+                if (!depths) return false;
+                available = geos.own(GEOSIntersection_r(geos, available.get(), depths.get()));
+                if (!available) return false;
+            }
+            remaining = geos.own(GEOSDifference_r(geos, remaining.get(), available.get()));
+            if (!remaining) return false;
+            if (GEOSisEmpty_r(geos, remaining.get()) == 1) break;
+        }
+        if (GEOSisEmpty_r(geos, remaining.get()) != 1) return false;
+    }
+    return !parts.empty() && !stop.stop_requested();
+}
 
 NavigationQueryResult queryNavigation(const FeatureStore& store, const NavigationQuery& query, std::stop_token stop) {
     validate(query);
