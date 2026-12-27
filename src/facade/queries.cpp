@@ -4,6 +4,7 @@
 #include "navigation/contexts.hpp"
 #include "pin.hpp"
 #include "scene.hpp"
+#include <charconv>
 #include <format>
 #include <numbers>
 namespace bbn::chart {
@@ -55,8 +56,54 @@ Source source(const native::StoredDatasetMetadata& d) {
 FeatureId id(const native::FeatureSearchResult& s) {
     return {s.source, s.member, s.fingerprint, s.sourceId, s.sourceType, {}, {}};
 }
-DepthEvidence depth(const native::ChartedValue& v) {
-    DepthEvidence d{DepthKind(v.kind), v.value, v.upperValue, {}, v.datum, v.units, v.sourceAttribute, v.uncertain};
+DepthEvidence depth(const native::ChartedValue& v, std::span<const native::NavigationMetadataRegion> regions = {}) {
+    DepthEvidence d{DepthKind(v.kind), v.value, v.upperValue, {}, v.datum, v.units, v.sourceAttribute, v.uncertain, {}, {}, {}};
+    // Resolve inherited quality at a sounding, or conservatively over every
+    // part of the corridor intersecting an area, line or structure.
+    auto include = [&](const native::SpatialMetadata& metadata) {
+        using enum native::MetadataCategory;
+        const bool overhead = d.kind == DepthKind::verticalClearance;
+        auto accuracy = [&](native::MetadataCategory category, std::optional<double>& target) {
+            const auto* field = metadata.find(category);
+            if (!field) return;
+            if (field->incomplete || field->ambiguous || !field->value()) {
+                d.uncertain = true;
+                return;
+            }
+            const auto encoded = native::attributeText(*field->value());
+            double value{};
+            auto end = encoded.data() + encoded.size();
+            auto parsed = std::from_chars(encoded.data(), end, value);
+            if (parsed.ec != std::errc{} || parsed.ptr != end || !std::isfinite(value) || value < 0) {
+                d.uncertain = true;
+                return;
+            }
+            target = std::max(target.value_or(0.), value);
+        };
+        accuracy(overhead ? clearanceAccuracy : verticalAccuracy, d.verticalAccuracyMeters);
+        accuracy(horizontalAccuracy, d.horizontalAccuracyMeters);
+        if (d.datum != "24") return;
+        auto field = metadata.find(overhead ? clearanceDatum : soundingDatum);
+        if (!field || !field->value() || field->observations.empty()) {
+            d.uncertain = true;
+            return;
+        }
+        const auto& origin = field->observations.front();
+        const auto& g = metadata.generation;
+        LocalDatumOrigin key{g.source, g.member, g.fingerprint, int(origin.method), origin.ordinal, {}, {}, {}};
+        if (origin.record) {
+            key.kind = int(origin.record->kind);
+            key.sourceType = origin.record->sourceType;
+            key.sourceId = origin.record->sourceId;
+        } else if (origin.method != native::MetadataMethod::datasetDefault && !origin.ordinal) {
+            d.uncertain = true;
+        }
+        if (d.localOrigin && *d.localOrigin != key) d.uncertain = true;
+        d.localOrigin = std::move(key);
+    };
+    if (v.metadata) include(*v.metadata);
+    for (const auto& region : regions) include(region.metadata);
+    if (d.datum == "24" && !d.localOrigin) d.uncertain = true;
     if (v.position)
         d.position = geo(*v.position);
     return d;
@@ -79,7 +126,7 @@ Feature featureInfo(const native::ChartFeature& f, const native::StoredDatasetMe
     for (auto& l : f.links)
         out.associations.push_back({l.targetLayer.text(), l.targetId, l.association.text(), l.role.text()});
     if (out.modeled)
-        out.depths.push_back({DepthKind::modeled, {}, {}, {}, out.chart.datum, out.chart.units, "osea:kind", true});
+        out.depths.push_back({DepthKind::modeled, {}, {}, {}, out.chart.datum, out.chart.units, "osea:kind", true, {}, {}, {}});
     return out;
 }
 Station station(const hydro::Station& s) {
@@ -365,7 +412,7 @@ Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const Geo
                     entry.distanceMeters = match.distanceMetres;
                     if (!entry.modeled)
                         for (auto &v : match.chartedValues)
-                            entry.depths.push_back(depth(v));
+                            entry.depths.push_back(depth(v, match.metadataRegions));
                     if (!onlyDepth || !entry.depths.empty())
                         out.features.push_back(std::move(entry));
                 }
@@ -548,7 +595,7 @@ ContextInfo Queries::read(Context which) const {
                 info.scale = d.chart.scale;
             for (auto& s : c.soundings)
                 d.depths.push_back(
-                    {DepthKind::sounding, s.depth, {}, geo(s.position), s.datum, s.units, "Z", s.uncertain});
+                    {DepthKind::sounding, s.depth, {}, geo(s.position), s.datum, s.units, "Z", s.uncertain, {}, {}, {}});
             for (auto& v : c.areas)
                 d.depths.push_back(depth(v));
             for (auto& v : c.hazards)

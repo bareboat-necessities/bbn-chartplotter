@@ -84,6 +84,9 @@ std::optional<RouteIssue> exclusion(const Feature &f, const RoutingProfile &p) {
     if (type(f, {"UNSARE", "UnsurveyedArea"}) || number(f, "CATZOC").value_or(0) >= 5 ||
         number(f, "POSACC").value_or(0) > p.chartPositionUncertaintyMeters)
         return issue(insufficientEvidence, "Unsurveyed or position accuracy outside allowance");
+    for (const auto &d : f.depths)
+        if (d.horizontalAccuracyMeters.value_or(0.) > p.chartPositionUncertaintyMeters)
+            return issue(insufficientEvidence, "Resolved position uncertainty exceeds corridor allowance");
     if (f.overhead) {
         if (auto width = number(f, "HORCLR");
             width &&
@@ -104,7 +107,7 @@ std::optional<RouteIssue> exclusion(const Feature &f, const RoutingProfile &p) {
         if (!depth)
             return issue(insufficientEvidence, "Unresolved depth, survey quality, units or datum");
         if (*depth < *p.draftMeters + p.minimumUnderKeelClearanceMeters + p.squatAllowanceMeters +
-                         p.motionAllowanceMeters + std::max(p.depthUncertaintyMeters, number(f, "SOUACC").value_or(0)))
+                         p.motionAllowanceMeters + std::max({p.depthUncertaintyMeters, d.verticalAccuracyMeters.value_or(0.), number(f, "SOUACC").value_or(0.)}))
             return issue(insufficientDepth, "Lower depth bound below requirement");
     }
     return {};
@@ -157,6 +160,7 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
     result.gaps = std::move(data.gaps);
     std::vector<::chart::CorridorEvidence> areas(result.sources.size());
     std::string datum;
+    std::optional<LocalDatumOrigin> localOrigin;
     for (auto &f : data.features) {
         if (auto problem = exclusion(f, p)) {
             result.issues.push_back(std::move(*problem));
@@ -179,9 +183,10 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
         }
         for (auto &d : f.depths)
             if (d.kind == DepthKind::area && type(f, {"DEPARE", "DepthArea", "DRGARE", "DredgedArea"})) {
-                if (!datum.empty() && datum != d.datum)
+                if (!datum.empty() && (datum != d.datum || localOrigin != d.localOrigin))
                     return fail(insufficientEvidence, "Incompatible depth references");
                 datum = d.datum;
+                localOrigin = d.localOrigin;
                 auto depth = metres(d);
                 if (!depth)
                     return fail(insufficientEvidence, "Unknown lower depth bound");
