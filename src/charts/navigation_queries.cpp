@@ -1371,6 +1371,18 @@ bool closer(const NavigationMatch& a, const NavigationMatch& b) {
 
 } // namespace
 
+bool fitsCorridorBudget(std::span<const GeoPoint> points) {
+    if (points.size() > maximumSections + 1) return false;
+    std::size_t sections{};
+    for (std::size_t i = 1; i < points.size(); ++i) {
+        const auto leg = geodesicInverse(points[i-1], points[i]);
+        if (!std::isfinite(leg.distanceMetres)) return false;
+        sections += std::max(1u, static_cast<unsigned>(std::ceil(leg.distanceMetres / corridorSectionMetres)));
+        if (sections > maximumSections) return false;
+    }
+    return true;
+}
+
 std::vector<std::size_t> corridorLegs(const NavigationQuery& query, std::span<const std::uint8_t> wkb,
                                       std::stop_token stop) {
     std::vector<std::size_t> legs;

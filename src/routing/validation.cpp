@@ -529,6 +529,8 @@ struct Sweep {
                 append(point, turn + 1.001 * sagitta, 2*k <= count ? i-1 : i);
             }
         }
+        if (!::chart::fitsCorridorBudget(query.points))
+            return false;
         for (auto pt : query.points)
             route.sweepAxis.push_back({pt.latitude, pt.longitude});
         route.sweepRadiiMeters = query.segmentRadii;
@@ -922,11 +924,16 @@ Result<QueryTask<RouteSurvey>> Routing::survey(RoutingRequest r, bool evaluate) 
                             area.depths.push_back(f.geometryWkb);
                         }
                 if (evaluate) {
-                    if (auto issue = routing::exclusion(
-                            f, r.vessel,
-                            r.accountForTides && r.conditions && r.conditions->minimumWaterLevelMeters ? &*r.conditions
-                                                                                                       : nullptr))
+                    auto water = r.accountForTides && r.conditions && r.conditions->minimumWaterLevelMeters
+                                     ? &*r.conditions : nullptr;
+                    if (auto issue = routing::exclusion(f, r.vessel, water))
                         out.issues.push_back(std::move(*issue));
+                    else if (routing::fixedDeck(f) || routing::type(f, {"SpanFixed", "SpanOpening"})) {
+                        auto width = routing::spanWidth(f, water);
+                        if (!width || !::chart::clearsSpanEnds(corridor, f.geometryWkb, *width, stop))
+                            out.issues.push_back({RouteStatus::insufficientWidth,
+                                                  "Unconfirmed usable span or pier proximity", f.id});
+                    }
                 }
             }
             if (data.complete) {

@@ -49,3 +49,10 @@ the center track through the fillet when sweep geometry is available. The
 straight-leg guidance API returns unavailable for those plans. A virtual
 corner can lie on an obstruction well outside the validated path. Never
 steer directly to such an intersection.
+
+The CLI reports `sweepAxisLonLat` and `sweepRadiiMeters` for variable-width
+queries. The ith radius belongs to the interval between axis points i
+and i+1. The legacy `radiusMeters` is the straight-leg radius for those
+queries. If expanded geometry would exceed the chart query section limit,
+validation uses the original all-heading corridor and omits both arrays.
+The section budget counts multiple sections on legs longer than 50 km.

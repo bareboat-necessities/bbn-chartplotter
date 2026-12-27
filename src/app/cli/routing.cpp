@@ -331,6 +331,11 @@ int routeCommand(int argc, char **argv) {
                                              {"heightMeters", span.availableHeightMeters},
                                              {"reference", span.clearanceDatum}});
             item["radiusMeters"] = candidate.corridorRadiusMeters;
+            if (!candidate.sweepAxis.empty()) {
+                item["sweepRadiiMeters"] = candidate.sweepRadiiMeters;
+                for (auto point : candidate.sweepAxis)
+                    item["sweepAxisLonLat"].push_back({point.longitude, point.latitude});
+            }
             item["minimumUKCMeters"] = candidate.minimumUnderKeelClearanceMeters.value();
             for (auto &leg : candidate.legs) {
                 nlohmann::json section = {{"distanceNM", leg.distanceNauticalMiles},

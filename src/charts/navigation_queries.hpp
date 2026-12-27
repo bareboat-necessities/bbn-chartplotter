@@ -108,6 +108,7 @@ struct NavigationQueryResult {
 
 // Indexed WGS84 analysis independent of viewport, portrayal and relief.
 // Results retain their source observations, datums and quality attributes.
+[[nodiscard]] bool fitsCorridorBudget(std::span<const GeoPoint>);
 [[nodiscard]] std::vector<std::size_t> corridorLegs(const NavigationQuery&,std::span<const std::uint8_t>,
                                                      std::stop_token);
 [[nodiscard]] bool clearsSpanEnds(const NavigationQuery&, std::span<const std::uint8_t> wkb,
