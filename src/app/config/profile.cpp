@@ -57,7 +57,8 @@ api::Vessel Profile::vessel() const {
             number(j, "antennaForwardMeters", true),
             number(j, "antennaStarboardMeters", true),
             number(j, "draftMeters"),
-            number(j, "airDraftMeters")};
+            number(j, "airDraftMeters"),
+            number(j, "antennaElevationMeters", true)};
 }
 #ifdef BBN_CHART_QUERIES
 api::RoutingProfile Profile::routing() const {

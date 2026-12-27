@@ -14,6 +14,13 @@ int main() {
     auto file = root / "航海" / "config.json";
     auto p = Profile::read(file);
     require(!p.complete() && !p.vessel().draftMeters && !p.vessel().airDraftMeters && !p.vessel().antennaForwardMeters);
+    require(!p.vessel().antennaElevationMeters);
+    p.data["vessel"]["antennaElevationMeters"] = 0.;
+    p.save(file);
+    require(Profile::read(file).vessel().antennaElevationMeters == 0.);
+    p.data["vessel"]["antennaElevationMeters"] = -0.25;
+    p.save(file);
+    require(Profile::read(file).vessel().antennaElevationMeters == -0.25);
     api::JobRequest request;
     require(interactive(request));
     request.prepareCached = true;
@@ -30,6 +37,7 @@ int main() {
          {"beamMeters", 3.8},
          {"draftMeters", 1.85},
          {"airDraftMeters", 17.5},
+         {"antennaElevationMeters", 3.2},
          {"antennaForwardMeters", offset(3.5, false, 12)},
          {"antennaStarboardMeters", offset(1.25, true, 3.8)}};
     p.data["routing"] = {{"underKeelClearanceMeters", .5}, {"overheadClearanceMeters", 1.}};
@@ -52,6 +60,7 @@ int main() {
     p.save(file);
     p = Profile::read(file);
     require(p.complete() && p.vessel().draftMeters == 1.85);
+    require(p.vessel().antennaElevationMeters == 3.2 && p.vessel().airDraftMeters == 17.5);
     p.apply(request, {});
     require(request.configuration.network.packsOnly && !request.configuration.network.offline);
     require(chart::ui::language() == "de" && request.configuration.display.soundingUnits == api::Units::feet);

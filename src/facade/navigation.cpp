@@ -91,7 +91,7 @@ Result<void> Navigation::setVessel(Vessel v) {
     for (auto x : {v.lengthMeters, v.beamMeters, v.draftMeters, v.airDraftMeters})
         if (x && (!std::isfinite(*x) || *x < 0))
             return bad();
-    for (auto x : {v.antennaForwardMeters, v.antennaStarboardMeters})
+    for (auto x : {v.antennaForwardMeters, v.antennaStarboardMeters, v.antennaElevationMeters})
         if (x && !std::isfinite(*x))
             return bad();
     return modify(scene, [&](auto& data) {
