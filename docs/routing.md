@@ -49,3 +49,29 @@ In the viewer, Ctrl+click marks departure, then destination. Use Ctrl+Shift+clic
 Call `routing().guidance(candidate, activeLeg)` with a zero-based leg index to read guidance from a fresh fix. Cross-track (positive to starboard) and along-track distances use a spherical approximation. Time to the waypoint assumes constant positive velocity made good. The caller controls leg changes.
 
 Detour searches reuse simplified geographic outlines in the cache's routing.sqlite. Geometry is keyed by source fingerprint, WKB hash and generator table version, independent of vessel. Read failure falls back to source geometry. To warm this cache for a small region, use `chartplotter --prepare-routing west,south,east,north --cache-dir ./cache` with decimal degrees. Rebuilds leave obsolete outline entries until the disposable file is removed. The outline cache does not replace a feature database or store a complete regional graph.
+
+## Time and water levels
+
+Set `RoutingRequest::departure` to UTC and `vessel.cruisingSpeedKnots` to through-water speed. Candidates expose elapsed time and leg arrivals. To enable water levels or currents, set `accountForTides` or `accountForCurrents` and provide `PassageConditions`. The caller must establish that the bounds apply throughout the search region for the entire UTC interval. Include prediction uncertainty in those bounds. The minimum water level adds to depth. The maximum level at a crossing subtracts from available overhead clearance. Each reference must independently match the corresponding chart reference. A constant east/north current vector in m/s affects forward speed after correcting for cross current.
+
+The implementation rejects expired or incompatible data. It cannot infer a station's area of validity or transform unrelated datums. It does not plan waits or assume bridge openings. Timing assumes constant vessel speed and uses initial course on each leg. Static validation and GPX files do not retain environmental assumptions. Recalculate the request to check them again.
+
+## Reproduce the synthetic run
+
+Build the navigation-query-tests executable and use a new directory for each fixture. No downloads or real vessel coordinates are involved.
+
+```sh
+build/navigation-query-tests --routing-fixture ./fixture
+build/chartplotter --prepare-routing -.01,-.01,.01,.01 --cache-dir ./fixture
+build/chartplotter --route-from -.01,0 --route-to .01,0 --cache-dir ./fixture \
+  --vessel-length 10 --vessel-beam 3 --vessel-draft 2 --vessel-air-draft 14 \
+  --minimum-ukc .5 --route-alternatives 2 --route-export passage.gpx --route-report report.json
+```
+
+A local Debian amd64 run using GCC 14 without optimization took 0.11 s for preparation, 0.14 s for two 1.230 NM passages and 0.12 s for GPX revalidation. Timings include CLI startup. Peak routing process RSS was 43,324 KiB. The feature, outline and navigation databases were 94,208, 8,192 and 20,480 bytes respectively, excluding SQLite sidecars. These tiny synthetic inputs do not establish regional or Raspberry Pi performance.
+
+The SDK examples build individually using `cmake -S examples/automatic-routing -B example -DCMAKE_PREFIX_PATH=/path/to/sdk`. Run `cmake --build example` then `example/automatic-routing ./fixture -.01 0 .01 0`. Each takes a cache path followed by start longitude, start latitude, destination longitude and destination latitude. For routing-with-sqlite use the feature file path instead, and for routing-with-prepared-packs use the pack registry directory. For bridge-aware-routing append air draft in metres. For tide-aware-routing append the sounding datum and minimum level throughout the next hour. Example dimensions are illustrative.
+
+The capture utility in tests/routing_capture builds against the installed SDL SDK and GDAL. Pass the fixture directory and an output PNG path. The BBN renderer draws the synthetic land feature from SQLite and the computed routes with an additional 35 m lateral margin.
+
+![Two automatically generated detours around the synthetic island](images/routing-island.png)

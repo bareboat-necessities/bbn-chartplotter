@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.25)
+project(route-validation LANGUAGES CXX)
+if(NOT TARGET BBN::ChartEngine)
+    find_package(BBNChartEngine CONFIG REQUIRED)
+endif()
+add_executable(route-validation main.cpp)
+target_link_libraries(route-validation PRIVATE BBN::ChartEngine)

@@ -713,6 +713,38 @@ void testRouting(const std::filesystem::path& path) {
     require(direct->preferred().minimumUnderKeelClearanceMeters == 1, "Wrong minimum UKC");
     require(api::readRouteGpx(api::writeRouteGpx(direct->preferred())).value() == points, "GPX round trip");
     require(!api::readRouteGpx("<gpx><rte/></gpx>"), "Empty GPX accepted");
+    api::RoutingRequest timed;
+    timed.start=points.front();
+    timed.destination=points.back();
+    timed.vessel=profile;
+    timed.vessel.draftMeters=2.75;
+    timed.vessel.cruisingSpeedKnots=5;
+    timed.departure=api::UtcTime{};
+    timed.accountForTides=true;
+    auto calculate=[&]{
+        auto result=engine->routing().calculate(timed).waitForResult().value();
+        engine->processEvents();
+        return result;
+    };
+    require(calculate()->status==missingEnvironmentalData,"Missing water levels accepted");
+    api::PassageConditions conditions;
+    conditions.until=api::UtcTime{}+std::chrono::hours(1);
+    conditions.soundingDatum="MLLW";
+    conditions.minimumWaterLevelMeters=.5;
+    timed.conditions=conditions;
+    auto high=calculate();
+    require(high->hasValidatedRoute() && high->preferred().minimumUnderKeelClearanceMeters==.75 &&
+            high->preferred().estimatedArrival.has_value(),"Tidal lower bound failed");
+    timed.accountForCurrents=true;
+    timed.conditions->eastCurrentMetersPerSecond=.5;
+    timed.conditions->northCurrentMetersPerSecond=0;
+    auto fair=calculate();
+    require(fair->hasValidatedRoute() && fair->preferred().duration<high->preferred().duration,"Fair current ignored");
+    timed.conditions->soundingDatum="MHW";
+    require(calculate()->status==missingEnvironmentalData,"Incompatible tide reference accepted");
+    timed.conditions->soundingDatum="MLLW";
+    timed.conditions->until=api::UtcTime{}+std::chrono::seconds(1);
+    require(calculate()->status==missingEnvironmentalData,"Expired water levels accepted");
     profile.draftMeters = 2.6;
     validate(insufficientDepth);
     profile.draftMeters = 2;
@@ -989,7 +1021,24 @@ void run(const std::filesystem::path& path) {
 
 } // namespace
 
-int main() {
+int main(int argc,char** argv) {
+    if (argc==3 && std::string_view(argv[1])=="--routing-fixture") {
+        const std::filesystem::path path=argv[2];
+        if (!std::filesystem::create_directory(path)) return 2;
+        FeatureStore writer(path/"features.sqlite");
+        auto cell=coarseCell();
+        cell.features.clear();
+        auto box=rectangle(-.1,-.1,.1,.1);
+        cell.features.push_back(coverage("coverage",box));
+        auto water=feature("water","DepthArea","DEPARE",box);
+        water.sourceAttributes={{"DRVAL1",3.0},{"DRVAL2",10.0}};
+        cell.features.push_back(water);
+        auto island=rectangle(-.001,-.002,.001,.002);
+        island.segmentize(.00001);
+        cell.features.push_back(feature("island","LandArea","LNDARE",island));
+        writer.replace("local","test.000","fixture-v1",cell);
+        return 0;
+    }
     auto directory = (std::filesystem::temp_directory_path() / "navigation-queries-XXXXXX").string();
     if (!mkdtemp(directory.data())) return 1;
     int code = 0;

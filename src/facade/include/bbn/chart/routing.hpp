@@ -12,12 +12,23 @@ struct RoutingProfile {
 };
 
 enum class RoutingMode { balanced, shortestDistance, fewestTurns };
+// Caller-certified bounds applicable throughout the planning region and UTC interval.
+// Water levels already include prediction uncertainty, relative to the named references.
+struct PassageConditions {
+    UtcTime from{}, until{};
+    std::string soundingDatum, clearanceDatum;
+    std::optional<double> minimumWaterLevelMeters, maximumLevelAtCrossingsMeters;
+    std::optional<double> eastCurrentMetersPerSecond, northCurrentMetersPerSecond;
+};
 struct RoutingRequest {
     GeoPosition start, destination;
     std::vector<GeoPosition> via;
     RoutingProfile vessel;
     RoutingMode mode{RoutingMode::balanced};
     unsigned alternatives{1};
+    std::optional<UtcTime> departure;
+    bool accountForTides{}, accountForCurrents{};
+    std::optional<PassageConditions> conditions;
 };
 enum class RouteStatus {
     validatedCandidate,
@@ -42,12 +53,18 @@ struct RouteIssue {
 struct RouteLeg {
     GeoPosition start, end;
     double distanceNauticalMiles{}, bearingTrue{};
+    std::optional<double> speedOverGroundKnots;
+    std::optional<UtcTime> estimatedArrival;
 };
 struct RouteCandidate {
     std::vector<GeoPosition> waypoints;
     std::vector<RouteLeg> legs;
     double distanceNauticalMiles{}, corridorRadiusMeters{};
     std::optional<double> minimumWaterDepthMeters, minimumUnderKeelClearanceMeters;
+    std::optional<std::chrono::seconds> duration;
+    std::optional<UtcTime> estimatedArrival;
+    std::optional<PassageConditions> assumptions;
+    std::vector<Source> sources;
 };
 struct RoutingResult {
     RouteStatus status{RouteStatus::failed};

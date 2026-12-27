@@ -52,8 +52,8 @@ struct Graph {
     std::vector<std::vector<signed char>> visible;
     size_t tests{};
 
-    bool build(const Observations &data, GeoPosition start, GeoPosition end, const RoutingProfile &p, double reach,
-               std::stop_token stop) {
+    bool build(const Observations &data, GeoPosition start, GeoPosition end, const RoutingProfile &p,
+               const PassageConditions *levels, double reach, std::stop_token stop) {
         GeoPoint a{start.longitude, start.latitude}, b{end.longitude, end.latitude};
         auto leg = ::chart::geodesicInverse(a, b);
         projection.centre = ::chart::geodesicDirect(a, leg.initialBearingDegrees, leg.distanceMetres / 2);
@@ -69,7 +69,7 @@ struct Graph {
         for (auto &f : data.features) {
             if (stop.stop_requested())
                 return false;
-            bool blocked = exclusion(f, p).has_value();
+            bool blocked = exclusion(f, p, levels).has_value();
             bool depth = !f.modeled && !f.id.type.starts_with("osea:") && f.chart.producer != "C-MAP (CM93 v2)" &&
                          std::ranges::any_of(f.depths, [](auto &d) { return d.kind == DepthKind::area; });
             if (!blocked && !depth)
@@ -198,9 +198,9 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
     points.insert(points.begin(), request.start);
     points.push_back(request.destination);
     const auto &profile = request.vessel;
-    auto report = validate(q, points, profile, stop);
-    if (report.status == RouteStatus::failed || !valid(profile) || stop.stop_requested() ||
-        (report.hasValidatedRoute() && request.alternatives == 1))
+    auto report = validate(q, points, profile, stop, &request);
+    if (report.status == RouteStatus::missingEnvironmentalData || report.status == RouteStatus::failed ||
+        !valid(profile) || stop.stop_requested() || (report.hasValidatedRoute() && request.alternatives == 1))
         return report;
     constexpr double limits[] = {250, 1000, 5000, 20000, 90000};
     for (auto reach : limits) {
@@ -214,7 +214,10 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
             auto survey = q.routingEvidence(std::span(points).subspan(i, 2), reach, stop);
             if (survey)
                 (void)prepareGeometry(survey.value(), storage, stop);
-            if (!survey || !graphs[i].build(survey.value(), points[i], points[i + 1], profile, reach, stop)) {
+            if (!survey ||
+                !graphs[i].build(survey.value(), points[i], points[i + 1], profile,
+                                 request.accountForTides && request.conditions ? &*request.conditions : nullptr, reach,
+                                 stop)) {
                 ready = false;
                 break;
             }
@@ -235,7 +238,7 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
                 break;
             if (path == points || std::ranges::any_of(report.candidates, [&](auto &r) { return r.waypoints == path; }))
                 continue;
-            auto checked = validate(q, path, profile, stop);
+            auto checked = validate(q, path, profile, stop, &request);
             if (!checked.hasValidatedRoute())
                 continue;
             if (!report.hasValidatedRoute())
