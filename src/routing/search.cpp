@@ -240,8 +240,15 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
                 continue;
             if (!report.hasValidatedRoute())
                 report = std::move(checked);
-            else
+            else {
+                for (const auto &source : checked.sources)
+                    if (std::ranges::none_of(report.sources, [&](const Source &other) {
+                            return source.source == other.source && source.member == other.member &&
+                                   source.fingerprint == other.fingerprint;
+                        }))
+                        report.sources.push_back(source);
                 report.candidates.push_back(std::move(checked.candidates.front()));
+            }
             if (report.candidates.size() >= request.alternatives)
                 break;
         }
@@ -253,7 +260,11 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
         report.status = RouteStatus::searchLimitReached;
         report.issues.push_back({report.status, "No verified detour within bounded visibility search", {}});
     }
-    std::ranges::sort(report.candidates, {}, &RouteCandidate::distanceNauticalMiles);
+    if (request.mode == RoutingMode::fewestTurns)
+        std::ranges::stable_sort(report.candidates, {},
+                                 [](auto &r) { return 1852 * r.distanceNauticalMiles + 100 * r.legs.size(); });
+    else
+        std::ranges::sort(report.candidates, {}, &RouteCandidate::distanceNauticalMiles);
     return report;
 }
 } // namespace bbn::chart::routing
