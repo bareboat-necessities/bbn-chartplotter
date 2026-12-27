@@ -42,7 +42,8 @@ int routeCommand(int argc, char **argv) {
     std::optional<UtcTime> until;
     std::string input, report, output, profile, saveProfile;
     std::string_view action = argv[1];
-    bool bulk = action == "--prepare-routing-cached",
+    bool bulk = action == "--prepare-routing-cached" ||
+                (action == "--prepare-routing" && (argc == 2 || std::string_view(argv[2]).starts_with("--"))),
          status = action == "--routing-status" || action == "--verify-routing";
     for (int i = bulk || status ? 2 : 1; i < argc; ++i) {
         std::string_view arg = argv[i];
@@ -192,7 +193,8 @@ int routeCommand(int argc, char **argv) {
         auto info = engine->routing().indexStatus(action == "--verify-routing");
         if (!info)
             throw std::runtime_error(info.error().message);
-        std::cout << nlohmann::json{{"bytes", info.value().bytes}, {"outlines", info.value().outlines}}.dump() << '\n' << std::flush;
+        std::cout << nlohmann::json{{"bytes", info.value().bytes}, {"outlines", info.value().outlines}}.dump() << '\n'
+                  << std::flush;
         return std::cout ? 0 : 1;
     }
     if (bulk || prepare) {
@@ -246,9 +248,13 @@ int routeCommand(int argc, char **argv) {
                           {"searchRegions", r.statistics.regions},
                           {"validationPasses", r.statistics.validationPasses},
                           {"calculationMilliseconds", r.statistics.elapsed.count()}};
+    for (auto g : r.gaps)
+        json["gapsLonLat"].push_back({g.longitude, g.latitude});
     for (auto &issue : r.issues) {
         nlohmann::json diagnostic = {{"reason", issue.reason}, {"status", int(issue.status)}};
         if (issue.feature) {
+            diagnostic["source"] = issue.feature->source;
+            diagnostic["member"] = issue.feature->member;
             diagnostic["feature"] = issue.feature->sourceId;
             diagnostic["class"] = issue.feature->type;
             diagnostic["fingerprint"] = issue.feature->fingerprint;
@@ -256,8 +262,16 @@ int routeCommand(int argc, char **argv) {
         json["issues"].push_back(std::move(diagnostic));
     }
     for (auto &s : r.sources)
-        json["sources"].push_back(
-            {{"cell", s.cell}, {"fingerprint", s.fingerprint}, {"edition", s.edition}, {"update", s.update}});
+        json["sources"].push_back({{"cell", s.cell},
+                                   {"fingerprint", s.fingerprint},
+                                   {"edition", s.edition},
+                                   {"update", s.update},
+                                   {"producer", s.producer},
+                                   {"source", s.source},
+                                   {"member", s.member},
+                                   {"datum", s.datum},
+                                   {"units", s.units},
+                                   {"scale", s.scale}});
     if (r.hasValidatedRoute()) {
         auto &route = r.preferred();
         if (!output.empty()) {
@@ -285,6 +299,10 @@ int routeCommand(int argc, char **argv) {
                                           {"bearingTrue", leg.bearingTrue},
                                           {"depthMeters", leg.minimumAvailableDepthMeters.value()},
                                           {"minimumUKCMeters", leg.minimumUnderKeelClearanceMeters.value()}};
+                if (leg.minimumChartedDepthMeters)
+                    section["chartedDepthMeters"] = *leg.minimumChartedDepthMeters;
+                if (leg.minimumPassageWidthMeters)
+                    section["passageWidthMeters"] = *leg.minimumPassageWidthMeters;
                 if (leg.speedOverGroundKnots)
                     section["speedOverGroundKnots"] = *leg.speedOverGroundKnots;
                 if (leg.estimatedArrival)

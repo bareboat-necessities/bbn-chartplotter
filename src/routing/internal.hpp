@@ -3,6 +3,7 @@
 
 namespace bbn::chart::routing {
 Result<void> prepareGeometry(Observations &, const StorageOptions &, std::stop_token);
+bool superseded(const Source &, std::span<const Source>);
 bool excludedCoverage(const Feature &);
 double radius(const RoutingProfile &);
 bool valid(const RoutingProfile &);

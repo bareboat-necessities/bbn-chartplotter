@@ -720,6 +720,13 @@ void testRoutingPacks(const std::filesystem::path& path) {
     require(engine->routing().calculate(request).waitForResult().value()->hasValidatedRoute(),"Installed-only read local cache");
     request.dataPolicy=api::RoutingDataPolicy::acquireMissing;
     require(!engine->routing().calculate(request).waitForResult().value()->hasValidatedRoute(),"Local land ignored");
+    auto newer=coarseCell();
+    newer.metadata.cell="east";
+    newer.metadata.update="10";
+    newer.features={coverage("replacement",rectangle(-.001,-.02,.03,.02))};
+    local.replace("local","extra.000","update",newer);
+    auto replaced=engine->routing().validate({request.start,request.destination},request.vessel).waitForResult().value();
+    require(replaced->status==api::RouteStatus::insufficientEvidence,"Old depth filled a newer chart gap");
     engine->shutdown();
 }
 

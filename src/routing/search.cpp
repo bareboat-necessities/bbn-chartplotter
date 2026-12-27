@@ -108,6 +108,8 @@ struct Graph {
                     return false;
                 continue;
             }
+            if (coverage && superseded(f.chart, data.coverageSources))
+                continue;
             auto &cell = cells[{f.id.source, f.id.member, f.id.fingerprint}];
             auto &shapes = depth ? cell.depth : excludedCoverage(f) ? cell.gaps : cell.coverage;
             if (shapes.addGeometry(local.get()) != OGRERR_NONE)
@@ -527,8 +529,10 @@ RoutingTask Routing::calculate(RoutingRequest request) const {
                     return Error{ErrorCode::invalidArgument, "Invalid acquisition coordinates"};
             bool need = request.dataPolicy == refreshAndAcquire || local;
             if (!need) {
-                auto evidence = q.routingEvidence(points, routing::radius(request.vessel), stop);
-                need = !evidence || !evidence.value().complete || evidence.value().coverage != Coverage::covered;
+                // A covered track may still lack continuous qualifying depth.
+                const auto evidence = routing::validate(q, points, request.vessel, stop);
+                need = evidence.status == RouteStatus::incompleteCoverage || evidence.status == RouteStatus::failed ||
+                       evidence.status == RouteStatus::insufficientEvidence;
             }
             if (need && (local || !settings.network.chartsOffline())) {
                 if (acquire && !request.acceptNoaaAgreement &&

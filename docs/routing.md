@@ -24,7 +24,7 @@ The routing command must come first. Supply one GPX route with 2–2048 points. 
 
 ## Interpretation
 
-The validator uses the mounted chart packs and local feature store, including shards. It checks the geodesic corridor against the original indexed vector features. It intersects depth areas with their own cell coverage after removing exclusions. It retains adverse observations across overlaps. Modeled data, CM93 and individual soundings cannot establish continuous depth. The minimum reported UKC subtracts draft, squat and motion from the lowest applicable depth, including limiting soundings, contours and confirmed sill depths. Only qualifying depth areas can establish continuous depth. Required clearance and depth uncertainty are additional acceptance thresholds. For each observation the validator takes the maximum of the configured vertical allowance and the resolved chart accuracy, including applicable survey areas. It rejects ambiguous accuracy and horizontal uncertainty outside the configured corridor allowance. A local datum (code 24) is scoped to its source generation and metadata origin. Equal codes from unrelated local references cannot establish continuous clearance.
+The validator uses the mounted chart packs and local feature store, including shards. It checks the geodesic corridor against the original indexed vector features. It intersects depth areas with their own cell coverage after removing exclusions. It retains adverse observations across overlaps. For the same producer and cell, a higher numeric edition or a later numeric update in that edition takes precedence for positive coverage. A superseded depth area cannot fill a gap in the replacement. Unknown edition order provides no basis for discarding a hazard. Modeled data, CM93 and individual soundings cannot establish continuous depth. The minimum reported UKC subtracts draft, squat and motion from the lowest applicable depth, including limiting soundings, contours and confirmed sill depths. Only qualifying depth areas can establish continuous depth. Required clearance and depth uncertainty are additional acceptance thresholds. For each observation the validator takes the maximum of the configured vertical allowance and the resolved chart accuracy, including applicable survey areas. It rejects ambiguous accuracy and horizontal uncertainty outside the configured corridor allowance. A local datum (code 24) is scoped to its source generation and metadata origin. Equal codes from unrelated local references cannot establish continuous clearance.
 
 The footprint encloses all headings about the vessel centre using the half diagonal plus allowances, turning radius and geometric tolerance. Turn tangent distances must fit adjacent legs. This conservative bound can reject narrow passages. A restriction, bridge without independently verified span, or unconfirmed gate blocks acceptance. Static validation excludes water levels, currents and operational windows. Only charted conditions and supported feature classes are checked. Survey metadata and regional restrictions may be incomplete. Revalidate after updates and before use. A candidate is for planning only and cannot guarantee safe passage.
 
@@ -90,7 +90,7 @@ The capture utility in tests/routing_capture builds against the installed SDL SD
 
 ## Data selection and preparation
 
-RoutingDataPolicy defaults to allAvailable. It prepares configured local inputs offline through the existing chart processor. Use localCacheOnly to skip imports and use existing feature stores and mounted packs. Use installedOnly to skip the local store. The optional acquireMissing and refreshAndAcquire SDK policies use configured providers for bounded leg areas, honoring offline and packs-only settings. Automatic or NOAA acquisition requires explicit `request.acceptNoaaAgreement` after reviewing `storage().noaaAgreement()`. The coverage probe for acquisition does not resolve all missing depth evidence or forecast data. The CLI defaults to offline operation.
+RoutingDataPolicy defaults to allAvailable. It prepares configured local inputs offline through the existing chart processor. Use localCacheOnly to skip imports and use existing feature stores and mounted packs. Use installedOnly to skip the local store. The optional acquireMissing and refreshAndAcquire SDK policies use configured providers for bounded leg areas, honoring offline and packs-only settings. Automatic or NOAA acquisition requires explicit `request.acceptNoaaAgreement` after reviewing `storage().noaaAgreement()`. The acquisition probe checks the static corridor for missing coverage or depth evidence. It cannot discover every missing chart needed for a later detour or acquire forecasts. The CLI defaults to offline operation.
 
 ```sh
 chartplotter --prepare-routing-cached --cache-dir ./fixture
@@ -98,7 +98,7 @@ chartplotter --routing-status --cache-dir ./fixture
 chartplotter --verify-routing --cache-dir ./fixture
 ```
 
-Bulk preparation scans indexed candidates, batches geometry and reuses unchanged outlines. Search can also read optional routing.sqlite components of mounted vector packs. Unsupported index tables do not authorize clearance. Verification checks local SQLite integrity and individual outline checksums.
+Without a bounding box, `--prepare-routing` runs the same bulk operation as `--prepare-routing-cached`. Bulk preparation scans indexed candidates, batches geometry and reuses unchanged outlines. Search can also read optional routing.sqlite components of mounted vector packs. Unsupported index tables do not authorize clearance. Verification checks local SQLite integrity and individual outline checksums.
 
 An isolated straight two-vertex SpanFixed feature can qualify if its fixed height is resolved, the encoded horizontal clearance covers the whole span, the full vessel corridor stays off the ends and no operating conditions or associations are pending. The validator accepts an overhead cable only with a resolved safe clearance. Unconfirmed openings and aggregate bridge features remain blocked. Inspect the candidate's crossings for feature identities and clearance references.
 
@@ -118,7 +118,7 @@ chartplotter --route-from 7.59382932764072,50.307 --route-to 7.59118766586484,50
   --cache-dir ./live-elwis --offline --route-report rhine.json
 ```
 
-Cell 1W7RH580 edition 11 update 0 returned insufficient evidence at departure for DEPARE 1F306A6B70FF0088. No route was accepted. A fairway alone cannot establish water depth. This run used a Debian amd64 development build. The command took 0.45 seconds with peak RSS 46,764 KiB. Bulk preparation of the three cached cells took 0.40 seconds and produced 269 reusable outlines in 909,312 bytes. Two malformed rings could not be simplified. The cache passed the SQLite and checksum checks. Source geometry remains mandatory for validation.
+Cell 1W7RH580 edition 11 update 0 returned insufficient evidence at departure for DEPARE 1F306A6B70FF0088. The SDK reported DRVAL1 of 2.10 m against inland datum 34 and marked the observation uncertain. No route was accepted. A fairway alone cannot establish water depth. This run used a Debian amd64 development build. The command took 0.45 seconds with peak RSS 46,764 KiB. Bulk preparation of the three cached cells took 0.40 seconds and produced 269 reusable outlines in 909,312 bytes. Two malformed rings could not be simplified. The cache passed the SQLite and checksum checks. Source geometry remains mandatory for validation.
 
 ## Planning tools and local evidence
 
@@ -170,6 +170,7 @@ These BBN offscreen captures use the installed SDL adapter, synthetic chart feat
 
 | Scenario | SDK rendering |
 |---|---|
+| Viewer leg inspection | [viewer](images/routing-viewer.png) |
 | Two drafts crossing a shoal | [shoal](images/routing-shoal.png) |
 | Air draft and fixed span | [bridge](images/routing-bridge.png) |
 | Chart datum and higher water | [tide](images/routing-tide.png) |
@@ -185,7 +186,10 @@ for scenario in island shoal bridge tide gap channel wreck tilt; do
     build/navigation-query-tests --routing-fixture "./test-$scenario" "$scenario"
     capture/routing-capture "./test-$scenario" "$scenario.png" "$scenario"
 done
+capture/routing-capture ./test-island viewer.png viewer
 ```
+
+The viewer case exercises the application's RoutePlanner on the offscreen surface. It selects the two endpoints, inspects the second leg, saves an alternative, reverses it, validates the reversal and reloads the saved geometry. It uses viewer-test.sqlite inside the fixture directory and replaces the fixture's default profile and viewer route. This test does not synthesize touch or pointer events.
 
 ## Additional source checks
 
@@ -197,6 +201,6 @@ chartplotter --route-from -90.183826,38.615241 --route-to -90.18201,38.620146 \
   --cache-dir ./live-usace --offline --route-report mississippi.json
 ```
 
-The engine rejected departure on DEPARE 02296070AC2F0001 because the chart could not establish qualifying depth evidence. Local Debian amd64 preparation took 2.70 s with 89,732 KiB peak RSS. The verified outline file was 12,095,488 bytes for 1,629 outlines. The negative passage check took 3.43 s and 58,384 KiB. Neither this nor the Rhine run establishes real-world clearance.
+The engine rejected departure on DEPARE 02296070AC2F0001 because the query marked DRVAL1 of 2.74 m against inland datum 31 uncertain. These are raw chart attributes, not verified available depths. Local Debian amd64 preparation took 2.70 s with 89,732 KiB peak RSS. The verified outline file was 12,095,488 bytes for 1,629 outlines. The negative passage check took 3.43 s and 58,384 KiB. Neither this nor the Rhine run establishes real-world clearance.
 
-The [IHO S-164 test data](https://github.com/iho-ohi/S-101-Test-Datasets/tree/main/S-164/TestDataSets) were indexed separately with the released Trixie 1178 build of Chartplotter because the system GDAL 3.10 lacks its S-101 driver. The routing build then read those SQLite shards offline. On 10100AA_SAFCO edition 1 update 0 a short artificial passage from (-104.93, 39.611) to (-104.92, 39.611) returned unresolved DepthArea 270 at departure. With the same longitudes and latitude 39.91, 10100AA_NAVHZ edition 1 update 0 returned UnsurveyedArea 335. These are conformance test coordinates, not real geographic passages. No IHO data are included here.
+The [IHO S-164 test data](https://github.com/iho-ohi/S-101-Test-Datasets/tree/main/S-164/TestDataSets) were indexed separately with the released Trixie 1178 build of Chartplotter because the system GDAL 3.10 lacks its S-101 driver. The routing build then read those SQLite shards offline. On 10100AA_SAFCO edition 1 update 0 a short artificial passage from (-104.93, 39.611) to (-104.92, 39.611) returned unresolved DepthArea 270 at departure. The SDK query showed a 50 m lower bound but no resolved sounding reference. With the same longitudes and latitude 39.91, 10100AA_NAVHZ edition 1 update 0 returned UnsurveyedArea 335. These are conformance test coordinates, not real geographic passages. No IHO data are included here.

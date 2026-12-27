@@ -216,9 +216,15 @@ public:
         if (direction < 0 && segment)
             --segment;
         auto &leg = candidate.legs[segment];
-        auto text =
-            std::format("Leg {}/{}    {:.2f} NM    {:.0f} T    UKC {:.1f} m", segment + 1, candidate.legs.size(),
-                        leg.distanceNauticalMiles, leg.bearingTrue, *leg.minimumUnderKeelClearanceMeters);
+        auto distance = leg.distanceNauticalMiles < .1 ? std::format("{:.1f} m", leg.distanceNauticalMiles * 1852.)
+                                                       : std::format("{:.2f} NM", leg.distanceNauticalMiles);
+        auto text = std::format("Leg {}/{}    {}    {:.0f} T    UKC {:.1f} m", segment + 1, candidate.legs.size(),
+                                distance, leg.bearingTrue, *leg.minimumUnderKeelClearanceMeters);
+        if (leg.minimumPassageWidthMeters)
+            text += std::format("    Width {:.1f} m", *leg.minimumPassageWidthMeters);
+        if (leg.estimatedArrival)
+            text +=
+                std::format("    ETA {:%H:%M} UTC", std::chrono::floor<std::chrono::minutes>(*leg.estimatedArrival));
         if (leg.minimumOverheadClearanceMeters)
             text += std::format("    Overhead {:.1f} m", *leg.minimumOverheadClearanceMeters);
         if (!leg.sources.empty())
@@ -228,8 +234,10 @@ public:
             if (current)
                 text += std::format("    XTE {:.0f} m    DTW {:.0f} m", current.value().crossTrackMeters,
                                     current.value().distanceMeters);
-            else
-                text += "    Guidance: " + current.error().message;
+            else {
+                guiding = false;
+                text += "    " + current.error().message;
+            }
         }
         draw(e, text);
     }
@@ -247,9 +255,10 @@ public:
                 draw(e, "Chart data changed. Validate the route again.");
                 return true;
             }
-            if (guiding)
-                inspect(e, 0, false);
-            return guiding;
+            if (!guiding)
+                return false;
+            inspect(e, 0, false);
+            return true;
         }
         if (auto &op = task->handle(); op) {
             using enum bbn::chart::OperationState;
@@ -263,7 +272,14 @@ public:
             draw(e, done.error().message);
         else {
             result = done.value();
-            draw(e, result->issues.empty() ? std::string{} : result->issues.front().reason);
+            std::string summary;
+            if (!result->issues.empty()) {
+                auto &issue = result->issues.front();
+                summary = issue.reason;
+                if (issue.feature)
+                    summary += "    " + issue.feature->type + " " + issue.feature->sourceId;
+            }
+            draw(e, std::move(summary));
         }
         return true;
     }

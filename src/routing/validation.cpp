@@ -175,6 +175,32 @@ std::optional<double> spanWidth(const Feature &f, const PassageConditions *water
 }
 } // namespace
 
+// An earlier edition cannot fill holes left by an observed replacement.
+// Never discard an adverse observation based on this ordering.
+bool superseded(const Source &current, std::span<const Source> candidates) {
+    if (current.producer.empty() || current.cell.empty())
+        return false;
+    auto parse = [](const std::string &text) -> std::optional<unsigned> {
+        unsigned v{};
+        auto end = text.data() + text.size();
+        auto read = std::from_chars(text.data(), end, v);
+        if (read.ec != std::errc{} || read.ptr != end)
+            return {};
+        return v;
+    };
+    const auto edition = parse(current.edition), update = parse(current.update);
+    if (!edition)
+        return false;
+    for (auto &other : candidates) {
+        if (current.producer != other.producer || current.cell != other.cell)
+            continue;
+        auto next = parse(other.edition), revision = parse(other.update);
+        if (next && (*next > *edition || (*next == *edition && update && revision && *revision > *update)))
+            return true;
+    }
+    return false;
+}
+
 bool excludedCoverage(const Feature &f) { return number(f, "CATCOV") == 2 || number(f, "categoryOfCoverage") == 2; }
 std::optional<RouteIssue> exclusion(const Feature &f, const RoutingProfile &p, const PassageConditions *water) {
     auto issue = [&](RouteStatus status, std::string reason) { return RouteIssue{status, std::move(reason), f.id}; };
@@ -267,9 +293,18 @@ std::optional<RouteIssue> exclusion(const Feature &f, const RoutingProfile &p, c
     for (auto &d : f.depths) {
         if (d.kind == DepthKind::modeled || d.kind == DepthKind::interpolated)
             continue;
+        if (d.kind == DepthKind::verticalClearance)
+            return issue(insufficientEvidence, "Unclassified overhead feature");
         auto depth = metres(d);
-        if (!depth)
-            return issue(insufficientEvidence, "Unresolved depth, survey quality, units or datum");
+        if (!depth) {
+            if (!d.value)
+                return issue(insufficientEvidence, "Missing charted depth lower bound");
+            if (d.datum.empty())
+                return issue(insufficientEvidence, "Unresolved sounding datum");
+            if (!::chart::chartMetres(*d.value, d.units))
+                return issue(insufficientEvidence, "Unsupported charted depth units");
+            return issue(insufficientEvidence, "Unresolved survey quality or reference for sounding datum " + d.datum);
+        }
         if (water && (d.datum != water->soundingDatum || d.datum == "24"))
             return issue(missingEnvironmentalData, "Water level reference does not match depth datum");
         if (*depth + (water ? *water->minimumWaterLevelMeters : 0.) <
@@ -422,6 +457,8 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
             result.issues.push_back(std::move(*problem));
             continue;
         }
+        if ((f.overhead || type(f, {"LOKBSN", "LockBasin"})) && superseded(f.chart, result.sources))
+            return fail(insufficientEvidence, "Superseded passage needs verification against the current chart");
         bool opening = type(f, {"SpanOpening"});
         bool lock = type(f, {"LOKBSN", "LockBasin"});
         if (!endpoint && (opening || lock)) {
@@ -475,6 +512,8 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
             continue;
         auto &area = areas[source - result.sources.begin()];
         if (type(f, {"M_COVR", "DataCoverage"})) {
+            if (superseded(f.chart, result.sources))
+                continue;
             if (excludedCoverage(f))
                 area.exclusions.push_back(f.geometryWkb);
             else
@@ -531,6 +570,8 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
     }
     std::chrono::seconds totalDelay{};
     for (size_t i = 0; i < delays.size(); ++i) {
+        if (delays[i] > std::chrono::hours(24 * 366) - totalDelay)
+            return fail(searchLimitReached, "Passage delay limit exceeded");
         totalDelay += delays[i];
         if (!totalDelay.count())
             continue;
@@ -601,6 +642,8 @@ Result<QueryTask<RouteSurvey>> Routing::survey(RoutingRequest r, bool evaluate) 
                     continue;
                 auto &area = areas[s - out.sources.begin()];
                 if (routing::type(f, {"M_COVR", "DataCoverage"})) {
+                    if (routing::superseded(f.chart, out.sources))
+                        continue;
                     if (routing::excludedCoverage(f))
                         area.exclusions.push_back(f.geometryWkb);
                     else

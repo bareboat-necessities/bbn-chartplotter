@@ -1,4 +1,6 @@
 #include <SDL.h>
+#include "../../src/app/route_planner.hpp"
+#include <thread>
 #include <bbn/chart/adapters/sdl.hpp>
 #include <bbn/chart/chartplotter.hpp>
 #include <ogr_geometry.h>
@@ -23,6 +25,7 @@ int main(int argc, char **argv) try {
     EngineOptions options;
     options.network.offline = true;
     options.storage.cacheDirectory = argv[1];
+    options.storage.navigationDatabase = options.storage.cacheDirectory / "viewer-test.sqlite";
     auto e = Engine::create(options).value();
     auto &renderer = e->rendering();
     checked(renderer.attach(sdl::offscreenTarget(1200, 700)));
@@ -139,6 +142,48 @@ int main(int argc, char **argv) try {
             ring.push_back({outline->getX(i), outline->getY(i)});
         auto fill = f.id.sourceId == "channel" ? 0xffbee9b4U : f.id.sourceId == "missing" ? 0xffbfbedaU : 0xffb6def0U;
         add(polygon, {0xff635c42U, fill, 2, 10});
+    }
+    if (scenario == "viewer") {
+        if (!e->overlays().apply(std::move(batch)).value().rejected.empty())
+            return 3;
+        auto &engine = e;
+        auto require = [](bool ok, const char *message) {
+            if (!ok)
+                throw std::runtime_error(message);
+        };
+        engine->routing().saveProfile("default", request.vessel).value();
+        ::chart::app::RoutePlanner planner;
+        auto finish = [&] {
+            auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+            while (planner.pending() && std::chrono::steady_clock::now() < until) {
+                engine->processEvents();
+                planner.finish(*engine);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            require(planner.reviewing() && !planner.pending(), "Viewer planning or validation failed");
+        };
+        planner.mark(*engine, request.start, false);
+        planner.mark(*engine, request.destination, false);
+        finish();
+        planner.inspect(*engine, 1, false);
+        checked(renderer.update());
+        checked(renderer.renderFrame());
+        checked(renderer.snapshot(argv[2]));
+        require(planner.review(*engine, false) && planner.review(*engine, true), "Viewer review failed");
+        auto saved = engine->routing().loadRoute("viewer").value();
+        require(saved.size() > 2 && saved.front() == request.start, "Viewer saved wrong plan");
+        planner.edit(*engine, 'r');
+        planner.edit(*engine, 'v');
+        finish();
+        require(planner.review(*engine, true) &&
+                    engine->routing().loadRoute("viewer").value().front() == request.destination,
+                "Viewer failed to save reversal");
+        planner.clear(*engine);
+        planner.restore(*engine);
+        finish();
+        planner.clear(*engine);
+        engine->shutdown();
+        return 0;
     }
     for (size_t i = 0; i < candidates.size(); ++i) {
         OverlayPolyline line;
