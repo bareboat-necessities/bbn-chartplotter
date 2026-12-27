@@ -25,7 +25,7 @@ struct Radius {
 enum class PackCollection { noaa, europe, japan, australia };
 enum class PackInstallStage {
     queued, resolvingDependencies, checkingStorage, downloading, verifyingDownload, extracting,
-    validating, registering, installed, paused, cancelled, failed
+    validating, registering, installed, paused, cancelled, failed, waitingForInstall
 };
 struct PackInstallProgress {
     std::string packId;
@@ -44,7 +44,7 @@ struct PackRequest {
     std::vector<Radius> radii;
     std::vector<std::filesystem::path> media;
     bool matchingTerrain{}, shapes{}, tidesCurrents{}, preview{}, acceptNoaaAgreement{}, allInstalled{};
-    // Invoked on the storage worker. Copy events before posting to a UI thread.
+    // Invoked serially by storage and transfer workers. Copy events before posting to a UI thread.
     std::function<void(const PackInstallProgress&)> onProgress{};
     bool ensurePortrayal{};
 };
@@ -57,11 +57,22 @@ struct PackInfo {
     bool installedExpired{}, offerExpired{};
     // WGS84 MultiPolygon in longitude, latitude order. The first ring is exterior.
     std::vector<std::vector<std::vector<Point>>> coverage;
+    std::string provider;
+    // Bytes still to fetch after accounting for the local revision and partial volumes.
+    // Absent if no estimate is available.
+    std::optional<std::uint64_t> remainingBytes;
 };
 struct PackReport {
     bool requiresNoaaAgreement{};
     std::vector<PackInfo> packs;
     std::vector<std::string> activated, removed, verified;
     std::uint64_t availableBytes{}, downloadBytes{}, installationBytes{}, temporaryBytes{};
+
+    [[nodiscard]] bool fitsStorage() const {
+        constexpr std::uint64_t reserve = 16ULL << 20;
+        return (!installationBytes && !temporaryBytes) ||
+               (availableBytes > reserve && installationBytes < availableBytes - reserve &&
+                temporaryBytes < availableBytes - reserve - installationBytes);
+    }
 };
 } // namespace bbn::chart
