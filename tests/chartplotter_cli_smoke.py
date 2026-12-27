@@ -148,8 +148,26 @@ def run_suite(args, work):
             "--route-alternatives", "2", "--route-export", route, "--route-report", report, *db)
         cli("activate the saved vessel and recheck GPX", "--validate-route", route, "--vessel-profile", "test",
             "--activate-vessel-profile", *db, expect='"validated": true')
+        preview = work / "route.png"
+        cli("require offline GPX preview", "--snapshot-route", route, "--snapshot", preview,
+            status=1, expect="Use --snapshot-route with --offline")
+        cli("preserve the GPX input", *db, "--snapshot-route", route, "--snapshot", route,
+            status=1, expect="separate --snapshot")
+        # A snapshot must validate the GPX with the active routing profile,
+        # even on a fresh installation with no interactive setup profile.
+        preview_args = [*db, "--setup", "--config", work / "profile.json", "--snapshot", preview,
+                        "--basemap-only", "--no-basemap", "--no-relief", "--view=-.02,-.01,.02,.01",
+                        "--size", "320x200", "--frames", "2"]
+        cli("reject a missing preview GPX", *preview_args, "--snapshot-route", work / "missing.gpx",
+            status=1, expect="Cannot open preview GPX", headless=False)
+        cli("preview GPX without starting setup", *preview_args, "--snapshot-route", route,
+            expect="Presented 2 frame(s)", headless=False)
+        png(preview)
+        assert not (work / "profile.json").exists()
         cli("timed route via waypoint", "--route-from", "-.01,0", "--route-to", ".01,0", "--route-via", "0,.005",
             "--vessel-profile", "test", "--routing-mode", "fastestPassage", "--routing-data", "localCacheOnly",
+            "--routing-algorithm", "astar", "--routing-visibility-vertices", "2048",
+            "--routing-edge-budget", "500000", "--routing-portal-budget", "12",
             "--departure-utc", "1750000000", "--conditions-until-utc", "1750003600",
             "--current-east", ".1", "--current-north", "0", "--minimum-water-level", ".2",
             "--sounding-datum", "MLLW", "--maximum-crossing-level", ".4", "--clearance-datum", "MHW",
@@ -518,6 +536,7 @@ def run_suite(args, work):
     pack_help = help_text.split("Prepared packs", 1)[1].split("Examples", 1)[0]
     help_options.update(re.findall(r"--[a-z0-9-]+", pack_help))
     if not args.without_feature_database:
+        parser_options.add("--snapshot-route")
         routing = (src / "app" / "cli" / "routing.cpp").read_text()
         parser_options.update(re.findall(r'\b(?:arg|action)\s*==\s*"(--[a-z0-9-]+)"', routing))
         routing_help = help_text.split("Passage planning", 1)[1].split("Prepared packs", 1)[0]

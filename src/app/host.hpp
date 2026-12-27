@@ -7,5 +7,5 @@ namespace setup {
 struct Profile;
 }
 bool show(bbn::chart::sdl::SessionPlan, navigation::NavigationState *feed = nullptr,
-          const setup::Profile *profile = nullptr);
+          const setup::Profile *profile = nullptr, const std::filesystem::path &routePreview = {});
 } // namespace chart::app

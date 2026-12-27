@@ -121,6 +121,22 @@ int routeCommand(int argc, char **argv) {
             if (count < 1 || count > 5 || std::floor(count) != count)
                 throw std::invalid_argument("Expected 1-5 alternatives");
             request.alternatives = static_cast<unsigned>(count);
+        } else if (arg == "--routing-visibility-vertices" || arg == "--routing-edge-budget" ||
+                   arg == "--routing-portal-budget") {
+            auto v = number(value);
+            if (!(v > 0 && v <= 10000000 && std::floor(v) == v))
+                throw std::invalid_argument("Expected positive integer budget");
+            if (arg == "--routing-edge-budget")
+                request.edgeBudget = static_cast<unsigned>(v);
+            else if (arg == "--routing-portal-budget")
+                request.portalBudget = static_cast<unsigned>(v);
+            else
+                request.visibilityVertexBudget = static_cast<unsigned>(v);
+        } else if (arg == "--routing-algorithm") {
+            if (value == "dijkstra")
+                request.algorithm = RoutingAlgorithm::dijkstra;
+            else if (value != "astar")
+                throw std::invalid_argument("Expected astar or dijkstra");
         } else if (arg == "--routing-mode") {
             if (value == "shortestDistance")
                 request.mode = RoutingMode::shortestDistance;
@@ -132,6 +148,12 @@ int routeCommand(int argc, char **argv) {
                 request.mode = RoutingMode::greatestClearance;
             else if (value == "fastestPassage")
                 request.mode = RoutingMode::fastestPassage;
+            else if (value == "avoidOpeningBridges")
+                request.mode = RoutingMode::avoidOpeningBridges;
+            else if (value == "avoidLocks")
+                request.mode = RoutingMode::avoidLocks;
+            else if (value == "minimumWaitingTime")
+                request.mode = RoutingMode::minimumWaitingTime;
             else if (value != "balanced")
                 throw std::invalid_argument("Unknown routing mode");
         } else if (arg == "--minimum-turning-radius")
@@ -200,7 +222,7 @@ int routeCommand(int argc, char **argv) {
         auto info = engine->routing().indexStatus(action == "--verify-routing");
         if (!info)
             throw std::runtime_error(info.error().message);
-        std::cout << nlohmann::json{{"bytes", info.value().bytes}, {"outlines", info.value().outlines}}.dump() << '\n'
+        std::cout << nlohmann::json{{"bytes", info.value().bytes}, {"outlines", info.value().outlines}, {"triangles", info.value().triangles}}.dump() << '\n'
                   << std::flush;
         return std::cout ? 0 : 1;
     }
@@ -259,12 +281,20 @@ int routeCommand(int argc, char **argv) {
     auto &r = *result.value();
     nlohmann::json json = {{"validated", r.hasValidatedRoute()}, {"status", int(r.status)}};
     json["profile"] = {{"name", p.name}, {"revision", p.revision},
+                       {"lengthMeters", p.lengthMeters.value_or(0)}, {"beamMeters", p.beamMeters.value_or(0)},
+                       {"draftMeters", p.draftMeters.value_or(0)}, {"airDraftMeters", p.airDraftMeters.value_or(0)},
                        {"minimumUKC", p.minimumUnderKeelClearanceMeters},
+                       {"motionMeters", p.motionAllowanceMeters}, {"squatMeters", p.squatAllowanceMeters},
+                       {"positionErrorMeters", p.horizontalPositionUncertaintyMeters},
+                       {"chartErrorMeters", p.chartPositionUncertaintyMeters},
+                       {"heightErrorMeters", p.heightUncertaintyMeters}, {"depthErrorMeters", p.depthUncertaintyMeters},
                        {"minimumOverhead", p.minimumOverheadClearanceMeters},
                        {"minimumLateral", p.minimumLateralClearanceMeters},
                        {"turningRadius", p.minimumTurningRadiusMeters}};
     json["statistics"] = {{"graphVertices", r.statistics.graphVertices},
                           {"visibilityTests", r.statistics.visibilityTests},
+                          {"meshTriangles", r.statistics.meshTriangles},
+                          {"searchExpansions", r.statistics.searchExpansions},
                           {"searchRegions", r.statistics.regions},
                           {"validationPasses", r.statistics.validationPasses},
                           {"calculationMilliseconds", r.statistics.elapsed.count()}};
@@ -272,6 +302,14 @@ int routeCommand(int argc, char **argv) {
         json["gapsLonLat"].push_back({g.longitude, g.latitude});
     for (auto &issue : r.issues) {
         nlohmann::json diagnostic = {{"reason", issue.reason}, {"status", int(issue.status)}};
+        if (!issue.datum.empty())
+            diagnostic["datum"] = issue.datum;
+        if (issue.requiredMeters)
+            diagnostic["requiredMeters"] = *issue.requiredMeters;
+        if (issue.availableMeters)
+            diagnostic["availableMeters"] = *issue.availableMeters;
+        if (issue.uncertaintyMeters)
+            diagnostic["uncertaintyMeters"] = *issue.uncertaintyMeters;
         if (issue.leg)
             diagnostic["leg"] = *issue.leg;
         if (issue.position)
@@ -331,6 +369,11 @@ int routeCommand(int argc, char **argv) {
                                              {"heightMeters", span.availableHeightMeters},
                                              {"reference", span.clearanceDatum}});
             item["radiusMeters"] = candidate.corridorRadiusMeters;
+            if (!candidate.sweepAxis.empty()) {
+                item["sweepRadiiMeters"] = candidate.sweepRadiiMeters;
+                for (auto point : candidate.sweepAxis)
+                    item["sweepAxisLonLat"].push_back({point.longitude, point.latitude});
+            }
             item["minimumUKCMeters"] = candidate.minimumUnderKeelClearanceMeters.value();
             for (auto &leg : candidate.legs) {
                 nlohmann::json section = {{"distanceNM", leg.distanceNauticalMiles},

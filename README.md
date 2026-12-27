@@ -363,3 +363,7 @@ The Debian package installs the full license at `/usr/share/doc/bbn-chartplotter
 
 [Offline passage planning and route validation](docs/routing.md)
 [Configure a routing vessel](docs/routing/vessel-profiles.md)
+
+[Headless SDK example](docs/facade/navigation.md#request-a-passage) ·
+[Regional chart tests](docs/routing/regional-validation.md) ·
+[Routing limitations](docs/routing/limitations.md)

@@ -447,7 +447,8 @@ TouchMode touchModeOn(SDL_Window* window, double scale, TouchMode requested) {
 
 } // namespace
 
-bool show(bbn::chart::sdl::SessionPlan plan, navigation::NavigationState* feed,const setup::Profile* profile) {
+bool show(bbn::chart::sdl::SessionPlan plan, navigation::NavigationState* feed,
+          const setup::Profile* profile, const std::filesystem::path& routePreview) {
     const auto& options = plan.settings;
     const Sdl sdl;
     int width = options.width;
@@ -530,6 +531,12 @@ bool show(bbn::chart::sdl::SessionPlan plan, navigation::NavigationState* feed,c
         .draw = [&](UiFrame frame, const auto& summary) { ui.draw(std::move(frame), summary); },
         .reportVisibility = [&](const auto& report, Point point) { ui.reportVisibility(report, point); }};
     ViewerState state{options, window, interaction, ui, layers, *session, feed, scale, fitted.symbols, automaticScale};
+#ifdef BBN_CHART_QUERIES
+    if (!routePreview.empty())
+        state.planner.preview(interaction.engine(), routePreview);
+#else
+    (void)routePreview;
+#endif
     if (rasterHome)
         interaction.setHomeEnlargement([&](const chart::View& home) { return state.homeEnlargement(home); }, false);
 #ifdef BBN_HAS_FEATURE_DATABASE

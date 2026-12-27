@@ -1,4 +1,4 @@
-#include "internal.hpp"
+#include "mesh.hpp"
 #include "facade/scene.hpp"
 #include "charts/charts.hpp"
 #include "charts/feature_store.hpp"
@@ -8,6 +8,7 @@
 #include <ogr_geometry.h>
 #include <cstdlib>
 #include <numbers>
+#include <set>
 #include <bbn/chart/coordinates.hpp>
 #include <cmath>
 #include <format>
@@ -15,7 +16,7 @@
 namespace bbn::chart {
 namespace routing {
 static Result<void> prepareGeometry(Observations &, const StorageOptions &, std::stop_token,
-                                    std::span<const std::filesystem::path>);
+                                    std::span<const std::filesystem::path>, Mesh * = nullptr);
 }
 namespace {
 namespace fs = std::filesystem;
@@ -92,7 +93,7 @@ Result<void> Routing::setActiveProfile(const RoutingProfile &p) const {
 }
 Result<void> Routing::storeProfile(std::string_view name, const RoutingProfile &p, bool activate) const try {
     if (!named(name) || !routing::valid(p) || p.preferredMode < RoutingMode::balanced ||
-        p.preferredMode > RoutingMode::preferredChannels ||
+        p.preferredMode > RoutingMode::minimumWaitingTime ||
         (p.cruisingSpeedKnots && !(*p.cruisingSpeedKnots > 0 && std::isfinite(*p.cruisingSpeedKnots))))
         return Error{ErrorCode::invalidArgument, "Invalid profile"};
     auto db = navigation(engine.options().snapshot().storage);
@@ -191,7 +192,7 @@ static Result<RoutingProfile> loadProfile(const StorageOptions &options, std::op
     p.name = s.textView(0);
     p.profileId = s.integer(18);
     p.revision = s.integer(19);
-    if (s.integer(20) < 0 || s.integer(20) > int(RoutingMode::preferredChannels))
+    if (s.integer(20) < 0 || s.integer(20) > int(RoutingMode::minimumWaitingTime))
         return Error{ErrorCode::corruptData, "Invalid routing preference"};
     p.preferredMode = RoutingMode(s.integer(20));
     p.requireTides = s.integer(21);
@@ -348,7 +349,18 @@ Result<void> Routing::saveRoute(std::string_view name, const RouteCandidate &rou
     return storePlan(engine.options().snapshot().storage, name, {&route, 1});
 }
 Result<void> Routing::saveSession(std::string_view name, const RouteCandidate &route, size_t active) const {
-    if (route.assumptions ? !guidance(route, active) : needsRevalidation(route))
+    if (active >= route.legs.size())
+        return Error{ErrorCode::invalidArgument, "Invalid session leg"};
+    if (route.assumptions || !route.legConditions.empty()) {
+        // A checkpoint records progress. It need not offer steering to a
+        // virtual waypoint, but still requires a fresh, eligible fix.
+        auto nav = engine.navigation().snapshot();
+        if (!nav.state.position || nav.stale || nav.state.fix == FixQuality::lost ||
+            nav.state.fix == FixQuality::absent ||
+            remainingValidityAt(route, active, *nav.state.position, std::chrono::system_clock::now()) !=
+                RouteValidity::current)
+            return Error{ErrorCode::invalidState, "Revalidate before saving guidance"};
+    } else if (needsRevalidation(route))
         return Error{ErrorCode::invalidState, "Revalidate before saving guidance"};
     return storePlan(engine.options().snapshot().storage, name, {&route, 1}, active);
 }
@@ -407,6 +419,8 @@ Result<std::vector<GeoPosition>> Routing::loadRoute(std::string_view name) const
 
 RouteValidity Routing::evidenceValidity(const RouteCandidate &route) const {
     using enum RouteValidity;
+    if (route.intent.forecastRevision && route.forecastGeneration != route.intent.forecastRevision->load())
+        return revalidationRequired;
     if (!engine.queries().current(route.revision))
         return chartChanged;
     const auto &p = route.vessel;
@@ -420,10 +434,33 @@ RouteValidity Routing::evidenceValidity(const RouteCandidate &route) const {
     return current;
 }
 
+std::optional<PassageWindow> RouteCandidate::passageWindow() const {
+    if (!departureWindow || !duration || !estimatedArrival)
+        return {};
+    PassageWindow window{departureWindow->earliest, departureWindow->latest, *estimatedArrival,
+                         *duration, {}, intent.arrivalUncertainty, minimumUnderKeelClearanceMeters,
+                         minimumOverheadClearanceMeters, {}};
+    for (size_t i = 0; i < legs.size(); ++i) {
+        const auto &leg = legs[i];
+        window.transitAllowance += leg.transitAllowance;
+        if (leg.waitAfterArrival)
+            window.expectedWaiting += leg.waitAfterArrival->delay;
+        if (leg.waitAfterArrival || (minimumUnderKeelClearanceMeters && leg.minimumUnderKeelClearanceMeters == minimumUnderKeelClearanceMeters) ||
+            (minimumOverheadClearanceMeters && leg.minimumOverheadClearanceMeters == minimumOverheadClearanceMeters) ||
+            (i < legConditions.size() && leg.estimatedArrival && intent.departure &&
+             legConditions[i].until - (*leg.estimatedArrival - *intent.departure) - intent.arrivalUncertainty ==
+                 window.latestDeparture))
+            window.limitingLegs.push_back(i);
+    }
+    return window;
+}
+
 RouteValidity Routing::validityAt(const RouteCandidate &route, UtcTime utc) const {
     using enum RouteValidity;
     if (auto status = evidenceValidity(route); status != current)
         return status;
+    if (!route.legConditions.empty() && utc >= route.legConditions.front().until)
+        return environmentalDataExpired;
     if (route.assumptions && utc >= route.assumptions->until)
         return environmentalDataExpired;
     if (route.assumptions && (!route.departureWindow || !route.duration))
@@ -450,14 +487,19 @@ RouteValidity Routing::remainingValidityAt(const RouteCandidate &route, size_t a
         return positionUnavailable;
     if (active >= route.legs.size())
         return revalidationRequired;
-    if (!route.assumptions)
+    bool geographic = !route.legConditions.empty();
+    if (geographic && route.legConditions.size() != route.legs.size())
+        return revalidationRequired;
+    if (!geographic && !route.assumptions)
         return current;
-    if (utc < route.assumptions->from)
-        return beforeDepartureWindow;
-    if (utc >= route.assumptions->until)
-        return environmentalDataExpired;
     double seconds = 0;
     for (size_t i = active; i < route.legs.size(); ++i) {
+        auto &bounds = geographic ? route.legConditions[i] : *route.assumptions;
+        auto entry = utc + std::chrono::seconds(static_cast<long long>(std::ceil(seconds)));
+        if (entry < bounds.from)
+            return beforeDepartureWindow;
+        if (entry >= bounds.until)
+            return environmentalDataExpired;
         auto &leg = route.legs[i];
         double distance = leg.distanceNauticalMiles * 1852;
         if (i == active) {
@@ -472,12 +514,25 @@ RouteValidity Routing::remainingValidityAt(const RouteCandidate &route, size_t a
         if (!(leg.speedOverGroundKnots.value_or(0) > 0))
             return revalidationRequired;
         seconds += distance * 3600 / (1852 * *leg.speedOverGroundKnots) + leg.transitAllowance.count();
+        if (!(seconds >= 0 && seconds <= 732 * 86400.))
+            return revalidationRequired;
+        auto remaining = std::chrono::seconds(static_cast<long long>(std::ceil(seconds)));
+        if (geographic)
+            seconds = double(remaining.count());
+        auto bound = remaining + route.intent.arrivalUncertainty;
+        if (leg.waitAfterArrival) {
+            auto &hold = *leg.waitAfterArrival;
+            if (utc > UtcTime::max() - remaining || utc + remaining < hold.from)
+                return revalidationRequired;
+            bound += hold.delay;
+            seconds += hold.delay.count();
+            if (utc > UtcTime::max() - bound || utc + bound > hold.until)
+                return insufficientRemainingTime;
+        }
+        if (utc > UtcTime::max() - bound || utc + bound > bounds.until)
+            return insufficientRemainingTime;
     }
-    if (!(seconds >= 0 && seconds <= 732 * 86400.))
-        return revalidationRequired;
-    auto remaining = std::chrono::seconds(static_cast<long long>(std::ceil(seconds)));
-    return utc > UtcTime::max() - remaining || utc + remaining > route.assumptions->until
-               ? insufficientRemainingTime : current;
+    return current;
 }
 
 RoutingTask Routing::validateRemaining(const RouteCandidate &route, size_t active, GeoPosition pos, UtcTime utc) const {
@@ -511,6 +566,101 @@ RoutingTask Routing::revalidate(const RouteCandidate &route, UtcTime utc) const 
     return validateRemaining(route, 0, route.waypoints.front(), utc);
 }
 
+Result<RouteProgress> Routing::monitor(const RouteCandidate &route, size_t active, UtcTime utc,
+                                       std::optional<RouteValidity> previous) const {
+    if (active >= route.legs.size())
+        return Error{ErrorCode::invalidArgument, "Invalid monitored leg"};
+    RouteProgress report;
+    const auto nav = engine.navigation().snapshot();
+    auto finish = [&]() -> Result<RouteProgress> {
+        if (previous && *previous != report.validity)
+            engine.queries().scene.bus->publish(RouteValidityChanged{route.id, *previous, report.validity});
+        return std::move(report);
+    };
+    if (nav.stale || !nav.state.position || nav.state.fix == FixQuality::absent || nav.state.fix == FixQuality::lost)
+        return finish();
+    const auto &fix = *nav.state.position;
+    report.validity = remainingValidityAt(route, active, fix, utc);
+    auto geo = [](GeoPosition p) { return GeoPoint{p.longitude, p.latitude}; };
+    auto &first = route.legs[active];
+    auto to = ::chart::geodesicInverse(geo(fix), geo(first.end));
+    auto from = ::chart::geodesicInverse(geo(first.start), geo(fix));
+    auto tolerance = route.vessel.horizontalPositionUncertaintyMeters + .25;
+    auto angle = (from.initialBearingDegrees - first.bearingTrue) * std::numbers::pi / 180;
+    // The straight-leg estimate cannot determine progress around a fillet.
+    bool virtualCorner = route.vessel.minimumTurningRadiusMeters > 0 && route.legs.size() > 1;
+    if (!virtualCorner) {
+        report.offRoute = std::abs(from.distanceMetres * std::sin(angle)) > tolerance ||
+                          from.distanceMetres * std::cos(angle) < -tolerance ||
+                          from.distanceMetres > first.distanceNauticalMiles * 1852 + tolerance;
+        if (!first.waitAfterArrival && !report.offRoute && to.distanceMetres <= tolerance && active + 1 < route.legs.size())
+            report.nextLeg = active + 1;
+    }
+    if (report.validity == RouteValidity::current && (report.offRoute || virtualCorner ||
+        nav.state.horizontalAccuracyMeters.value_or(0) > route.vessel.horizontalPositionUncertaintyMeters))
+        report.validity = RouteValidity::revalidationRequired;
+    report.recalculateSuggested = report.validity != RouteValidity::current;
+    if (report.recalculateSuggested)
+        return finish();
+
+    auto lower = [](auto &value, auto other) {
+        if (other && (!value || *other < *value))
+            value = other;
+    };
+    double elapsed{};
+    bool timed = true;
+    for (size_t i = active; i < route.legs.size(); ++i) {
+        const auto &leg = route.legs[i];
+        lower(report.minimumUnderKeelClearanceMeters, leg.minimumUnderKeelClearanceMeters);
+        lower(report.minimumOverheadClearanceMeters, leg.minimumOverheadClearanceMeters);
+        report.upcomingPassages.insert(report.upcomingPassages.end(), leg.operatingPassages.begin(),
+                                       leg.operatingPassages.end());
+        if (!timed)
+            continue;
+        double distance = i == active ? to.distanceMetres : leg.distanceNauticalMiles * 1852.;
+        auto speed = leg.speedOverGroundKnots.value_or(0.);
+        if (i == active && nav.state.speedOverGroundKnots && nav.state.courseOverGroundTrue && distance > tolerance) {
+            const double vmg = *nav.state.speedOverGroundKnots *
+                std::cos((*nav.state.courseOverGroundTrue - to.initialBearingDegrees) * std::numbers::pi / 180);
+            // Do not shorten a certified passage time based on one fast fix.
+            speed = speed > 0 ? std::min(speed, vmg) : vmg;
+        }
+        if (!(speed > 0)) {
+            timed = false;
+            continue;
+        }
+        elapsed += distance * 3600 / (1852 * speed) + leg.transitAllowance.count();
+        if (!(elapsed >= 0 && elapsed < 732 * 86400.)) {
+            timed = false;
+            continue;
+        }
+        auto remaining = std::chrono::seconds(static_cast<long long>(std::ceil(elapsed)));
+        if (leg.waitAfterArrival)
+            remaining += leg.waitAfterArrival->delay;
+        if (!route.legConditions.empty())
+            elapsed = double(remaining.count());
+        auto bound = remaining + route.intent.arrivalUncertainty;
+        if (utc > UtcTime::max() - bound) {
+            timed = false;
+            continue;
+        }
+        if ((leg.waitAfterArrival && utc + bound > leg.waitAfterArrival->until) ||
+            (!route.legConditions.empty() && utc + bound > route.legConditions[i].until) ||
+            (route.assumptions && utc + bound > route.assumptions->until)) {
+            report.validity = RouteValidity::insufficientRemainingTime;
+            report.recalculateSuggested = true;
+            return finish();
+        }
+    }
+    if (timed)
+        report.estimatedArrival = utc + std::chrono::seconds(static_cast<long long>(std::ceil(elapsed)));
+    else if (!route.legConditions.empty() || route.assumptions) {
+        report.validity = RouteValidity::revalidationRequired;
+        report.recalculateSuggested = true;
+    }
+    return finish();
+}
+
 Result<RouteGuidance> Routing::guidance(const RouteCandidate &route, std::size_t activeLeg) const {
     auto nav = engine.navigation().snapshot();
     const auto &state = nav.state;
@@ -518,6 +668,10 @@ Result<RouteGuidance> Routing::guidance(const RouteCandidate &route, std::size_t
         return Error{ErrorCode::unavailable, "Fresh position required"};
     if (activeLeg >= route.legs.size() || !(route.distanceNauticalMiles > 0))
         return Error{ErrorCode::invalidArgument, "Invalid route leg"};
+    // A turn intersection can be outside every verified capsule. The
+    // straight-leg tracker cannot safely target that virtual waypoint.
+    if (route.vessel.minimumTurningRadiusMeters > 0 && route.legs.size() > 1)
+        return Error{ErrorCode::unavailable, "Turn tracking unavailable for a filleted route"};
     if (remainingValidityAt(route, activeLeg, *state.position, std::chrono::system_clock::now()) != RouteValidity::current)
         return Error{ErrorCode::invalidState, "Revalidate remaining passage"};
     auto &leg = route.legs[activeLeg];
@@ -571,7 +725,7 @@ fs::path cacheRoot(const StorageOptions &settings) {
     return settings.cacheDirectory.empty() ? ::chart::defaultCacheDirectory() : settings.cacheDirectory;
 }
 
-// The index stores outlines only. Spatial candidates are a superset of
+// Connectivity and outlines are search hints only. Spatial candidates are a superset of
 // these shapes. Resolving survey associations here would tie preparation
 // to the query budget for a whole region, including non-navigable land.
 Result<Operation> prepareOutlines(Engine &engine, std::optional<GeoBounds> region) {
@@ -597,6 +751,9 @@ Result<Operation> prepareOutlines(Engine &engine, std::optional<GeoBounds> regio
                 paths.push_back(root / "features.sqlite");
         bool found = false;
         std::size_t pages = 0;
+        // The complete scan is the one place that knows the active
+        // source generations. Never evict during partial or failed scans.
+        std::set<std::string> generations;
         Observations batch;
         std::size_t bytes = 0;
         auto flush = [&]() -> Result<void> {
@@ -612,8 +769,10 @@ Result<Operation> prepareOutlines(Engine &engine, std::optional<GeoBounds> regio
             if (stop.stop_requested())
                 return false;
             found = true;
-            if (f.geometry.size() < 512 || f.summary.fingerprint.empty())
+            if ((f.geometry.size() < 512 && !routing::meshSource(f.summary.sourceType)) || f.summary.fingerprint.empty())
                 return true;
+            if (!region)
+                generations.emplace(f.summary.fingerprint);
             if (bytes + f.geometry.size() > (4U << 20)) {
                 if (auto outcome = flush(); !outcome) {
                     batchError = outcome.error();
@@ -622,6 +781,7 @@ Result<Operation> prepareOutlines(Engine &engine, std::optional<GeoBounds> regio
             }
             auto &feature = batch.features.emplace_back();
             feature.id.fingerprint = f.summary.fingerprint;
+            feature.id.type = f.summary.sourceType;
             feature.geometryWkb.assign(f.geometry.begin(), f.geometry.end());
             bytes += f.geometry.size();
             return true;
@@ -650,6 +810,32 @@ Result<Operation> prepareOutlines(Engine &engine, std::optional<GeoBounds> regio
             return outcome;
         if (generation != packGeneration())
             return Error{ErrorCode::unavailable, "Chart pack selection changed"};
+        if (!region && !stop.stop_requested()) {
+            try {
+                auto db = open(cacheRoot(settings) / "routing.sqlite");
+                sqlite::execute(db.get(), "CREATE TEMP TABLE live(fingerprint TEXT PRIMARY KEY) WITHOUT ROWID");
+                sqlite::Statement add(db.get(), "INSERT INTO live VALUES(?)");
+                sqlite::execute(db.get(), "BEGIN");
+                for (auto &key : generations) {
+                    if (stop.stop_requested())
+                        return Error{ErrorCode::cancelled, "Preparation cancelled"};
+                    add.bind(1,key);
+                    add.run();
+                }
+                // Strip only the final colon and 16 digest characters. A
+                // fingerprint may itself contain a colon.
+                for (auto table : {"mesh_v1", "outlines_v1"}) {
+                    auto prune = std::format("DELETE FROM {} WHERE substr(key,1,length(key)-17) "
+                                             "NOT IN (SELECT fingerprint FROM live)", table);
+                    sqlite::execute(db.get(), prune.c_str());
+                }
+                if (stop.stop_requested())
+                    return Error{ErrorCode::cancelled, "Preparation cancelled"};
+                sqlite::execute(db.get(), "COMMIT");
+            } catch (const std::exception &e) {
+                return storageError(e);
+            }
+        }
         return {};
     });
 }
@@ -683,6 +869,16 @@ Result<RoutingIndexStatus> Routing::indexStatus(bool verify) const try {
             return Error{ErrorCode::corruptData, "Invalid routing database"};
         status.outlines = count.integer(0);
     }
+    sqlite::Statement schema(db.get(), "SELECT 1 FROM sqlite_master WHERE type='table' AND name='mesh_v1'");
+    if (schema.row()) {
+        sqlite::Statement tiles(db.get(), "SELECT checksum,portals FROM mesh_v1");
+        while (tiles.row()) {
+            auto bytes = tiles.bytes(1);
+            if (verify && (checksum(bytes) != tiles.integer(0) || !routing::decodeMesh(bytes, nullptr)))
+                return Error{ErrorCode::corruptData, "Invalid navigation connectivity"};
+            status.triangles += bytes.size() / 24;
+        }
+    }
     return status;
 } catch (const std::exception &e) {
     return storageError(e);
@@ -690,24 +886,35 @@ Result<RoutingIndexStatus> Routing::indexStatus(bool verify) const try {
 
 namespace routing {
 // Only reduce geometry for graph construction. The validator always reads original features.
-Result<void> prepareGeometry(Observations &data, const StorageOptions &settings, std::stop_token stop) {
+Result<void> prepareGeometry(Observations &data, const StorageOptions &settings, std::stop_token stop, Mesh *mesh) {
     try {
-        auto base = cacheRoot(settings);
-        ::chart::PackScope scope(std::make_shared<::chart::pack_roots_detail::Registry>());
-        ::chart::setPackRoot(settings.packDirectory.empty() ? base / "packs" : settings.packDirectory);
-        return prepareGeometry(data, settings, stop, ::chart::chartPackRoots());
+        // Read exactly the immutable pack paths selected by the chart
+        // query. A new registry activation must not redirect this request.
+        return prepareGeometry(data, settings, stop, observedPacks(data), mesh);
     } catch (const std::exception &e) {
         return storageError(e);
     }
 }
 
 static Result<void> prepareGeometry(Observations &data, const StorageOptions &settings, std::stop_token stop,
-                                    std::span<const fs::path> roots) {
+                                    std::span<const fs::path> roots, Mesh *mesh) {
     try {
         auto base = settings.cacheDirectory.empty() ? ::chart::defaultCacheDirectory() : settings.cacheDirectory;
         auto db = open(base / "routing.sqlite");
+        // Enforce the configured disk budget without reducing the limit
+        // below an existing file. Free pages can be reused on refresh.
+        sqlite::Statement pageSize(db.get(), "PRAGMA page_size");
+        if (pageSize.row() && pageSize.integer(0) > 0 && settings.diskCacheMiB) {
+            auto pages = (std::uint64_t(settings.diskCacheMiB) << 20) / pageSize.integer(0);
+            pageSize.reset();
+            auto limit = std::format("PRAGMA max_page_count={}", pages);
+            sqlite::execute(db.get(), limit.c_str());
+        }
         sqlite::execute(db.get(), "CREATE TABLE IF NOT EXISTS outlines_v1(key TEXT PRIMARY KEY,wkb BLOB NOT "
                                   "NULL,checksum INTEGER NOT NULL) WITHOUT ROWID");
+        sqlite::execute(db.get(), "CREATE TABLE IF NOT EXISTS mesh_v1(key TEXT PRIMARY KEY,portals BLOB NOT "
+                                  "NULL,checksum INTEGER NOT NULL) WITHOUT ROWID");
+        sqlite::Statement saveMesh(db.get(), "INSERT OR REPLACE INTO mesh_v1 VALUES(?,?,?)");
         sqlite::Statement read(db.get(), "SELECT wkb,checksum FROM outlines_v1 WHERE key=?");
         sqlite::Statement write(db.get(), "INSERT OR REPLACE INTO outlines_v1 VALUES(?,?,?)");
         sqlite::execute(db.get(), "BEGIN");
@@ -728,16 +935,61 @@ static Result<void> prepareGeometry(Observations &data, const StorageOptions &se
                 // Optional pack index may use a newer generator.
             }
         }
+        std::vector<std::unique_ptr<sqlite::Statement>> readers;
+        for (auto &pack : packs) {
+            try {
+                readers.push_back(std::make_unique<sqlite::Statement>(
+                    pack.get(), "SELECT checksum,portals FROM mesh_v1 WHERE key=?"));
+            } catch (const sqlite::Error &) {
+                // Older packs contain outlines only.
+            }
+        }
+        readers.push_back(std::make_unique<sqlite::Statement>(
+            db.get(), "SELECT checksum,portals FROM mesh_v1 WHERE key=?"));
         size_t written = 0;
         for (auto &f : data.features) {
             if (stop.stop_requested())
                 return Error{ErrorCode::cancelled, "Preparation cancelled"};
             auto &bytes = f.geometryWkb;
-            if (bytes.size() < 512 || f.id.fingerprint.empty())
+            const bool water = meshSource(f.id.type);
+            if ((!water && bytes.size() < 512) || f.id.fingerprint.empty())
                 continue;
             ::chart::Xxh64 hash;
             hash.add(bytes.data(), bytes.size());
             auto key = std::format("{}:{:016x}", f.id.fingerprint, hash.value());
+            if (water) {
+                bool loaded = false;
+                for (auto &reader : readers) {
+                    if (!reader)
+                        continue;
+                    try {
+                        reader->bind(1, key);
+                        if (reader->row()) {
+                            auto blob = reader->bytes(1);
+                            loaded = checksum(blob) == reader->integer(0) && decodeMesh(blob, nullptr);
+                            if (loaded && mesh)
+                                decodeMesh(blob, mesh);
+                        }
+                        reader->reset();
+                    } catch (const sqlite::Error &) {
+                        reader.reset();
+                    }
+                    if (loaded)
+                        break;
+                }
+                if (!loaded) {
+                    auto portals = triangulate(bytes, stop);
+                    if (decodeMesh(portals, mesh)) {
+                        saveMesh.bind(1, key);
+                        saveMesh.bind(2, portals);
+                        saveMesh.bind(3, checksum(portals));
+                        saveMesh.run();
+                        saveMesh.reset();
+                    }
+                }
+            }
+            if (bytes.size() < 512)
+                continue;
             bool hit = false;
             for (auto &stmt : prepared) {
                 if (!stmt)

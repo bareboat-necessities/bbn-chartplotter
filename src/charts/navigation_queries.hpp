@@ -31,6 +31,8 @@ struct NavigationQuery {
     std::vector<std::vector<GeoPoint>> holes;
     // Corridor distance on each side of the route, or maximum nearest-search distance.
     double radiusMetres{};
+    // Optional per-segment overrides for an independently validated swept path.
+    std::vector<double> segmentRadii{};
     // Optional threshold applied independently to each charted depth area in
     // metres. The reported depth and threshold comparison retain that datum.
     std::optional<double> shallowDepthMetres;
@@ -106,6 +108,7 @@ struct NavigationQueryResult {
 
 // Indexed WGS84 analysis independent of viewport, portrayal and relief.
 // Results retain their source observations, datums and quality attributes.
+[[nodiscard]] bool fitsCorridorBudget(std::span<const GeoPoint>);
 [[nodiscard]] std::vector<std::size_t> corridorLegs(const NavigationQuery&,std::span<const std::uint8_t>,
                                                      std::stop_token);
 [[nodiscard]] bool clearsSpanEnds(const NavigationQuery&, std::span<const std::uint8_t> wkb,

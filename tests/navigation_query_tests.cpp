@@ -743,6 +743,8 @@ void testRoutingPacks(const std::filesystem::path& path) {
         auto water=feature("water","DepthArea","DEPARE",box);
         water.sourceAttributes={{"DRVAL1",3.0},{"DRVAL2",10.0}};
         cell.features.push_back(water);
+        if (left)
+            cell.features.push_back(feature("pier","LandArea","LNDARE",rectangle(-.0002,.0055,.0002,.0065)));
         writer.replace(name,"test.000",name,cell);
     }
     api::EngineOptions options;
@@ -774,6 +776,33 @@ void testRoutingPacks(const std::filesystem::path& path) {
     require(!invalid && invalid.error().code == api::ErrorCode::invalidArgument,"Invalid region prepared");
     auto route=engine->routing().calculate(request).waitForResult().value();
     require(route->hasValidatedRoute() && route->sources.size()==2,"Cross-pack validation failed");
+    {
+        // Split the prepared index by source generation, then empty the
+        // local graph. This also exercises the older outline-only path
+        // above before the supplements are present.
+        for (auto side : {"west","east"}) {
+            auto file=packs/side/"v1"/"routing.sqlite";
+            std::filesystem::copy_file(path/"routing.sqlite",file);
+            auto name=file.u8string();
+            auto db=sqlite::open(reinterpret_cast<const char*>(name.c_str()), SQLITE_OPEN_READWRITE);
+            sqlite::Statement keep(db.get(),"DELETE FROM mesh_v1 WHERE substr(key,1,4) != ?");
+            keep.bind(1,std::string(side));
+            keep.run();
+            sqlite::Statement count(db.get(),"SELECT count(*) FROM mesh_v1");
+            require(count.row() && count.integer(0)==1,"Missing pack mesh record");
+        }
+        auto name=(path/"routing.sqlite").u8string();
+        auto db=sqlite::open(reinterpret_cast<const char*>(name.c_str()),SQLITE_OPEN_READWRITE);
+        sqlite::execute(db.get(),"DELETE FROM mesh_v1");
+        auto cross=request;
+        cross.start.latitude=cross.destination.latitude=.006;
+        cross.visibilityVertexBudget=2;
+        auto passage=engine->routing().calculate(cross).waitForResult().value();
+        require(passage->hasValidatedRoute() && passage->preferred().waypoints.size()>2 &&
+                passage->sources.size()==2 && passage->statistics.meshTriangles>=4,
+                "Missing sparse cross-pack detour");
+        require(engine->routing().indexStatus(true).value().triangles==0,"Rebuilt valid pack connectivity locally");
+    }
     auto cell=coarseCell();
     cell.features.clear();
     cell.features.push_back(feature("land","LandArea","LNDARE",rectangle(-.02,-.02,.02,.02)));
@@ -817,7 +846,7 @@ void testRoutingShards(const std::filesystem::path& directory) {
         if(missing) require(!r->hasValidatedRoute() && !r->issues.empty(),"Ignored missing feature shard");
         else {
             require(r->hasValidatedRoute(),"Paged four-shard routing failed");
-            require(bool(e->routing().indexStatus(true)),"No automatic direct-route preparation");
+            require(e->routing().indexStatus(true).value().triangles==2,"Missing rectangular water connectivity");
         }
         e->shutdown();
     };
@@ -825,6 +854,14 @@ void testRoutingShards(const std::filesystem::path& directory) {
     {
         auto name=(directory/"routing.sqlite").u8string();
         auto db=sqlite::open(reinterpret_cast<const char*>(name.c_str()),SQLITE_OPEN_READWRITE);
+        sqlite::execute(db.get(),"INSERT INTO mesh_v1 SELECT 'retired:0123456789abcdef',portals,checksum FROM mesh_v1 LIMIT 1");
+        sqlite::execute(db.get(),"UPDATE mesh_v1 SET checksum=checksum+1");
+        auto e=api::Engine::create(options).value();
+        e->start().value();
+        require(!e->routing().indexStatus(true),"Corrupt mesh accepted");
+        e->routing().prepareCached().value().wait().value();
+        require(e->routing().indexStatus(true).value().triangles==2,"Mesh repair failed");
+        e->shutdown();
         sqlite::execute(db.get(),"INSERT INTO outlines_v1 VALUES('invalid',X'00',0)");
     }
     {
@@ -947,6 +984,7 @@ void testOverviewReferral(const std::filesystem::path &path) {
         check(false);
     };
     auto test = detail;
+    request.vessel.minimumLateralClearanceMeters = 1; // The exclusion starts 2.2 m off axis.
     test.features.push_back(coverage("edge-gap", rectangle(-.0001, .00002, .0001, .00005), 2));
     change(test);
     test = detail;
@@ -1106,6 +1144,8 @@ void testRouting(const std::filesystem::path& path) {
         auto imported = routing.validatePassage(api::readRouteGpx(api::writeRouteGpx(plan->preferred())).value(),{})
                             .waitForResult().value();
         require(imported->preferred().vessel == saved, "GPX verification lost profile");
+        auto namedPlan=routing.calculate(points.front(), points.back(), routing.profile("yacht").value())
+                            .waitForResult().value();
         yacht.minimumUnderKeelClearanceMeters = 1.5;
         routing.saveProfile("yacht",yacht).value();
         auto edited = routing.activeProfile().value();
@@ -1113,6 +1153,8 @@ void testRouting(const std::filesystem::path& path) {
                 routing.validity(plan->preferred())==api::RouteValidity::profileChanged,"Stale profile accepted");
         require(!routing.calculate(points.front(),points.back()).waitForResult().value()->hasValidatedRoute(),
                 "Edited UKC ignored");
+        require(!routing.recalculate(namedPlan->preferred(),points.front()).waitForResult(),
+                "Recalculation reused a superseded named profile");
         routing.deleteProfile("yacht").value();
         require(!routing.activeProfile(), "Deleted profile active");
         routing.setActiveProfile("test").value();
@@ -1181,6 +1223,39 @@ void testRouting(const std::filesystem::path& path) {
     OGRLineString deck;
     deck.addPoint(0,-.0002);
     deck.addPoint(0,.0002);
+    {
+        std::vector<GeoPoint> sections(1025,GeoPoint{0,0});
+        require(fitsCorridorBudget(sections),"Maximum number of query sections refused");
+        sections.back()={1,0};
+        require(!fitsCorridorBudget(sections),"Multi-section long leg omitted from query budget");
+        sections.push_back({0,0});
+        require(!fitsCorridorBudget(sections),"Oversized maneuver accepted");
+    }
+    auto s57=feature("deck","Bridge","BRIDGE",deck);
+    s57.sourceAttributes={{"VERCLR",16.},{"CATBRG",std::int64_t{1}},{"HORCLR",45.}};
+    cell.features.push_back(s57);
+    writer.replace("local","test.000","s57-span",cell);
+    profile.minimumTurningRadiusMeters=25;
+    auto straightSpan=validate(validatedCandidate);
+    require(straightSpan->preferred().crossings.size()==1 &&
+            straightSpan->preferred().corridorRadiusMeters<2, "Straight crossing charged for turning");
+    profile.minimumTurningRadiusMeters=0;
+    cell.features.back().sourceAttributes.back()={"HORCLR",20.};
+    writer.replace("local","test.000","s57-unsited",cell);
+    validate(insufficientWidth);
+    {
+        auto passage=probe;
+        passage.destination=points.back();
+        auto required=engine->routing().requiredData(passage).value();
+        required.operation.wait().value();
+        require(std::ranges::any_of(required.result().value()->issues, [](const auto &i){
+            return i.status==api::RouteStatus::insufficientWidth;
+        }), "Survey accepted a bridge without sufficient span geometry");
+    }
+    cell.features.back().sourceAttributes.pop_back();
+    writer.replace("local","test.000","s57-unknown",cell);
+    validate(insufficientEvidence);
+    cell.features.pop_back();
     auto span=feature("span","SpanFixed","SpanFixed_Line",deck);
     span.sourceAttributes={{"verticalClearanceFixed.verticalClearanceValue",16.0},
                            {"horizontalClearanceFixed.horizontalClearanceValue",45.0}};
@@ -1270,6 +1345,26 @@ void testRouting(const std::filesystem::path& path) {
     require(lock->hasValidatedRoute() && lock->preferred().locks.size()==1 &&
         *lock->preferred().duration==*open->preferred().duration+permit.transitAllowance &&
         lock->preferred().minimumUnderKeelClearanceMeters==.75,"Lock transit or sill clearance");
+    for (auto mode : {api::RoutingMode::avoidLocks, api::RoutingMode::minimumWaitingTime}) {
+        auto alternate=accessRequest;
+        alternate.mode=mode;
+        auto bypass=engine->routing().calculate(alternate).waitForResult().value();
+        require(bypass->hasValidatedRoute() && bypass->preferred().locks.empty() &&
+                bypass->preferred().waypoints.size()>2,"Available lock bypass not selected");
+        engine->processEvents();
+    }
+    {
+        // Only the middle 2.5% of this route needs to change to avoid the lock.
+        auto longRoute=accessRequest;
+        longRoute.mode=api::RoutingMode::avoidLocks;
+        longRoute.start={0,-.024};
+        longRoute.destination={0,.024};
+        longRoute.via={{0,-.00055},{0,.00055}};
+        auto bypass=engine->routing().calculate(longRoute).waitForResult().value();
+        require(bypass->hasValidatedRoute() && bypass->preferred().locks.empty() &&
+                bypass->preferred().waypoints.size()>4, "Overlap filter discarded short lock bypass");
+        engine->processEvents();
+    }
     permit.transitAllowance=std::chrono::hours(1);
     require(recheck()->status==missingEnvironmentalData,"Used expired lock confirmation");
     permit.minimumSillDepthMeters=1.9;
@@ -1322,6 +1417,118 @@ void testRouting(const std::filesystem::path& path) {
                 "Remaining route validation failed");
         require(!routing.recalculate(r,points.front(),0,conditions.from,low).waitForResult().value()->hasValidatedRoute(),
                 "Recalculation ignored updated level");
+    }
+    {
+        auto dynamic = timed;
+        dynamic.via = {{0,0}};
+        dynamic.conditions.reset();
+        dynamic.accountForCurrents = true;
+        dynamic.environment = [conditions](api::GeoPosition start, api::GeoPosition, double, api::UtcTime when,
+                                            std::stop_token) -> api::Result<api::PassageConditions> {
+            auto c = conditions;
+            if (start.longitude >= 0 && when < api::UtcTime{}+std::chrono::minutes(4))
+                return api::Error{api::ErrorCode::unavailable,"Called downstream station before arrival"};
+            c.eastCurrentMetersPerSecond = start.longitude < 0 ? 1. : -1.;
+            c.northCurrentMetersPerSecond = 0;
+            c.minimumWaterLevelMeters = start.longitude < 0 ? .5 : .3;
+            return c;
+        };
+        auto revision=std::make_shared<std::atomic<std::uint64_t>>(7);
+        dynamic.forecastRevision=revision;
+        dynamic.arrivalUncertainty=std::chrono::seconds(30);
+        auto forecast=engine->routing().findDepartureWindows(dynamic).waitForResult().value();
+        require(forecast->hasValidatedRoute(),"Missing location-aware forecast");
+        auto &r=forecast->preferred();
+        require(r.sweepAxis==r.waypoints && r.sweepRadiiMeters==std::vector<double>(2,r.corridorRadiusMeters),
+                "Geographic itinerary omitted checked all-heading capsules");
+        require(r.legConditions.size()==2 && r.legs.front().speedOverGroundKnots>r.legs.back().speedOverGroundKnots &&
+                *r.legs.front().minimumUnderKeelClearanceMeters>*r.legs.back().minimumUnderKeelClearanceMeters &&
+                r.departureWindow->latest==conditions.until-*r.duration-dynamic.arrivalUncertainty,"Lost crossing-specific bounds");
+        require(!engine->routing().revalidate(r,r.departureWindow->latest+std::chrono::seconds(1))
+                 .waitForResult().value()->hasValidatedRoute(),"Delayed leg exceeded forecast interval");
+        auto report=r.passageWindow();
+        require(report && report->limitingLegs==std::vector<std::size_t>{1} &&
+                report->arrivalUncertainty==dynamic.arrivalUncertainty,"Missing limiting forecast leg");
+        ++*revision;
+        require(engine->routing().validityAt(r,*dynamic.departure)==api::RouteValidity::revalidationRequired,
+                "Revised forecast remained eligible");
+        dynamic.departureSamples=3;
+        dynamic.environment=[conditions](auto start, auto, double, api::UtcTime when, auto)
+                -> api::Result<api::PassageConditions> {
+            if (when < api::UtcTime{}+std::chrono::minutes(30))
+                return api::Error{api::ErrorCode::unavailable,"Closed until 00:30"};
+            auto c=conditions;
+            c.eastCurrentMetersPerSecond=c.northCurrentMetersPerSecond=0;
+            c.speedThroughWaterKnots=start.longitude<0 ? 4. : 5.;
+            return c;
+        };
+        auto scan=engine->routing().findDepartureWindows(dynamic).waitForResult().value();
+        require(scan->hasValidatedRoute() && scan->candidates.size()==1 &&
+                scan->preferred().departureWindow->earliest==api::UtcTime{}+std::chrono::minutes(30) &&
+                std::abs(*scan->preferred().legs.front().speedOverGroundKnots-4.)<1.e-9,
+                "Window scan missed later departure or ignored speed constraint");
+        using namespace std::chrono;
+        dynamic.departureSamples=1;
+        dynamic.environment=[conditions](auto start, auto, double, api::UtcTime when, auto)
+                -> api::Result<api::PassageConditions> {
+            auto c=conditions;
+            if (start.longitude>=0) {
+                c.from=api::UtcTime{}+minutes(15);
+                if (when<c.from) return api::Error{api::ErrorCode::unavailable,"Downstream closed"};
+            }
+            c.eastCurrentMetersPerSecond=c.northCurrentMetersPerSecond=0;
+            return c;
+        };
+        auto trial=[&] {
+            return engine->routing().validatePassage({dynamic.start,{0,0},dynamic.destination},dynamic)
+                .waitForResult().value();
+        };
+        require(!trial()->hasValidatedRoute(),"Waited without a certified holding area");
+        dynamic.holdingOptions={{{0,0},100,conditions.from,conditions.until,minutes(20),"Test harbor"},
+                                {{0,0},100,conditions.from,conditions.until,minutes(15),"Test harbor"}};
+        auto held=trial();
+        require(held->hasValidatedRoute(),"Certified wait did not reach later opening");
+        auto &plan=held->preferred();
+        require(plan.passageWindow()->expectedWaiting==minutes(15) &&
+                plan.legs.front().waitAfterArrival->delay==minutes(15) &&
+                plan.estimatedArrival==*dynamic.departure+*plan.duration &&
+                api::writeRouteGpx(plan).find("scheduled stop")!=std::string::npos &&
+                engine->routing().remainingValidityAt(plan,0,dynamic.start,*dynamic.departure)==api::RouteValidity::current,
+                "Lost intermediate wait on a non-FIFO itinerary");
+        dynamic.holdingOptions.front().radiusMeters=.1;
+        dynamic.holdingOptions.back().until=conditions.from+minutes(15);
+        require(!trial()->hasValidatedRoute(),"Accepted an undersized or expired holding area");
+    }
+    {
+        auto local=cell;
+        local.metadata.depthDatum="24";
+        writer.replace("local","test.000","gauge",local);
+        auto observed=engine->queries().depthAt({0,0}).value();
+        auto origin=observed.features.at(0).depths.at(0).localOrigin;
+        require(origin.has_value(),"Missing gauge metadata origin");
+        auto gauge=timed;
+        gauge.conditions->soundingDatum="24";
+        auto check=[&] {
+            return engine->routing().validatePassage(points,gauge).waitForResult().value();
+        };
+        require(!check()->hasValidatedRoute(),"Numeric datum accepted for an unscoped gauge");
+        gauge.conditions->soundingGauge=api::GaugeReference{*origin,"River","Fixture authority",{0,0},3000,.25,.1};
+        auto good=check();
+        require(good->hasValidatedRoute() && std::abs(*good->preferred().minimumWaterDepthMeters-3.65)<1.e-8,
+                "Gauge datum or uncertainty ignored");
+        gauge.conditions->soundingGauge->radiusMeters=10;
+        require(!check()->hasValidatedRoute(),"Out of scope gauge");
+        auto needs=engine->routing().requiredData(gauge).value();
+        needs.operation.wait().value();
+        require(std::ranges::any_of(needs.result().value()->issues, [](const auto &issue) {
+            return issue.status==api::RouteStatus::missingEnvironmentalData &&
+                   issue.reason=="Outside confirmed gauge reach";
+        }),"Data survey missed out of scope gauge");
+        gauge.conditions->soundingGauge->radiusMeters=3000;
+        gauge.conditions->soundingGauge->origin.fingerprint="other";
+        require(!check()->hasValidatedRoute(),"Unrelated gauge generation");
+        writer.replace("local","test.000","plain",cell);
+        engine->processEvents();
     }
     auto high=calculate();
     require(high->hasValidatedRoute() && high->preferred().minimumUnderKeelClearanceMeters==.75 &&
@@ -1384,6 +1591,57 @@ void testRouting(const std::filesystem::path& path) {
         require(longTrip->hasValidatedRoute() && longTrip->statistics.regions==2 &&
                 longTrip->preferred().waypoints.size()>2,"Off-axis regional portal not used");
         engine->processEvents();
+    }
+    {
+        auto waterway=cell;
+        auto shelf=feature("shelf","DepthArea","DEPARE",rectangle(-.001,-.0007,.001,.0007));
+        shelf.sourceAttributes={{"DRVAL1",2.55},{"DRVAL2",3.0}};
+        waterway.features.push_back(shelf);
+        writer.replace("local","test.000","shelf",waterway);
+        api::RoutingRequest trip;
+        trip.start=points.front();
+        trip.destination=points.back();
+        trip.vessel=profile;
+        trip.mode=api::RoutingMode::shortestDistance;
+        auto shortTrip=engine->routing().calculate(trip).waitForResult().value();
+        trip.mode=api::RoutingMode::balanced;
+        auto deepTrip=engine->routing().calculate(trip).waitForResult().value();
+        require(shortTrip->hasValidatedRoute() && deepTrip->hasValidatedRoute() &&
+                shortTrip->preferred().waypoints.size()==2 && deepTrip->preferred().waypoints.size()>2 &&
+                deepTrip->preferred().vessel==profile &&
+                deepTrip->preferred().minimumWaterDepthMeters>shortTrip->preferred().minimumWaterDepthMeters,
+                "Balanced mode missed deeper bypass or changed the vessel");
+        engine->processEvents();
+    }
+    {
+        // Force prepared connectivity rather than a dense visibility matrix.
+        auto lake = rectangle(-.012,-.005,.012,.005);
+        auto hole = rectangle(-.001,-.002,.001,.002);
+        lake.addRing(hole.getExteriorRing());
+        auto meshCell=cell;
+        auto depth=feature("lake","DepthArea","DEPARE",lake);
+        depth.sourceAttributes=water.sourceAttributes;
+        meshCell.features={coverage("cover",box), depth, feature("island","LandArea","LNDARE",hole)};
+        writer.replace("local","test.000","mesh",meshCell);
+        engine->routing().prepareCached().value().wait().value();
+        api::RoutingRequest sparse;
+        sparse.start=points.front();
+        sparse.destination=points.back();
+        sparse.vessel=profile;
+        sparse.visibilityVertexBudget=2;
+        auto result=engine->routing().calculate(sparse).waitForResult().value();
+        require(result->hasValidatedRoute() && result->statistics.searchExpansions>0 &&
+                result->statistics.meshTriangles>0 && result->preferred().waypoints.size()>2 &&
+                engine->routing().validate(result->preferred().waypoints,profile).waitForResult().value()->hasValidatedRoute(),
+                "Prepared channel connectivity failed");
+        sparse.algorithm=api::RoutingAlgorithm::dijkstra;
+        auto reference=engine->routing().calculate(sparse).waitForResult().value();
+        require(reference->hasValidatedRoute() && std::abs(reference->preferred().distanceNauticalMiles-
+                result->preferred().distanceNauticalMiles)<1e-8,"Prepared A* differs from Dijkstra");
+        sparse.edgeBudget=1;
+        auto bounded=engine->routing().calculate(sparse).waitForResult().value();
+        require(!bounded->hasValidatedRoute() && bounded->status==api::RouteStatus::searchLimitReached,
+                "Connectivity budget exhaustion should be inconclusive");
     }
     auto island = feature("island","LandArea","LNDARE",rectangle(-.001,-.002,.001,.002));
     cell.features.push_back(island);
@@ -1477,6 +1735,21 @@ void testRouting(const std::filesystem::path& path) {
     auto guidance=engine->routing().guidance(own->preferred(),0).value();
     require(guidance.timeToWaypoint && guidance.velocityMadeGoodKnots.value()>4.99 &&
             std::abs(guidance.crossTrackMeters)<.01,"Guidance did not use fix");
+    {
+        auto monitor=engine->routing().monitor(own->preferred(),0,fix.timestamp).value();
+        require(monitor.validity==api::RouteValidity::current && !monitor.offRoute && !monitor.recalculateSuggested,
+                "Current monitor reported stale guidance");
+        bool notified=false;
+        auto subscription=engine->events().subscribe<api::RouteValidityChanged>([&](const auto &event){
+            notified = event.route==own->preferred().id && event.current==api::RouteValidity::revalidationRequired;
+        });
+        fix.position=api::GeoPosition{.001,0};
+        fix.timestamp=std::chrono::system_clock::now();
+        engine->navigation().update(fix).value();
+        auto off=engine->routing().monitor(own->preferred(),0,fix.timestamp,monitor.validity).value();
+        engine->processEvents();
+        require(off.offRoute && off.recalculateSuggested && notified,"Missed off-route notification");
+    }
     auto polar=own->preferred();
     auto &leg=polar.legs.front();
     leg.start={60,-60};
@@ -1493,7 +1766,10 @@ void testRouting(const std::filesystem::path& path) {
     engine->processEvents();
     cell.features.back() = feature("rock","UnderwaterAwashRock","UWTROC",OGRPoint(.000123,.00002));
     writer.replace("local","test.000","three",cell);
+    validate(validatedCandidate); // The rock is 2.2 m abeam, outside the 1.75 m half width.
+    profile.minimumLateralClearanceMeters=1;
     validate(prohibitedPassage);
+    profile.minimumLateralClearanceMeters=0;
     cell.features.back() = feature("wreck","Wreck","WRECKS",OGRPoint(.000111,0));
     writer.replace("local","test.000","wreck",cell);
     validate(prohibitedPassage);
@@ -1523,6 +1799,41 @@ void testRouting(const std::filesystem::path& path) {
     validate(prohibitedPassage);
     profile.beamMeters=3;
     profile.minimumTurningRadiusMeters=50;
+    validate(validatedCandidate);
+    auto obstacle=cell.features.back();
+    for (double lon : {-.01003,.01003}) {
+        cell.features.back()=feature("end","UnderwaterAwashRock","UWTROC",OGRPoint(lon,0));
+        writer.replace("local","test.000",lon<0?"stern":"bow",cell);
+        validate(prohibitedPassage);
+    }
+    cell.features.back()=feature("bend","UnderwaterAwashRock","UWTROC",OGRPoint(-.000132,.000132));
+    writer.replace("local","test.000","arc",cell);
+    auto bend=engine->routing().validate({{0,-.001},{0,0},{.001,0}},profile).waitForResult().value();
+    require(bend->status==prohibitedPassage,"Mid-turn collision missed");
+    cell.features.back()=feature("corner","UnderwaterAwashRock","UWTROC",OGRPoint(0,0));
+    writer.replace("local","test.000","virtual-corner",cell);
+    api::RoutingRequest turning;
+    turning.vessel=profile;
+    turning.vessel.cruisingSpeedKnots=5;
+    turning.accountForTides=true;
+    turning.departure=std::chrono::system_clock::now();
+    turning.conditions.emplace();
+    turning.conditions->from=*turning.departure-std::chrono::minutes(1);
+    turning.conditions->until=*turning.departure+std::chrono::hours(1);
+    turning.conditions->soundingDatum="MLLW";
+    turning.conditions->minimumWaterLevelMeters=0;
+    auto fillet=engine->routing().validatePassage({{0,-.001},{0,0},{.001,0}},turning).waitForResult().value();
+    require(fillet->hasValidatedRoute(),"Tangent arc should miss virtual corner");
+    fix.position=api::GeoPosition{0,-.001};
+    fix.timestamp=std::chrono::system_clock::now();
+    engine->navigation().update(fix).value();
+    require(bool(engine->routing().saveSession("fillet",fillet->preferred(),0)),
+            "Timed session required steering to a virtual waypoint");
+    auto tracking=engine->routing().guidance(fillet->preferred(),0);
+    require(!tracking && tracking.error().message.find("Turn tracking")!=std::string::npos,
+            "Straight guidance targeted an unverified virtual waypoint");
+    cell.features.back()=obstacle;
+    writer.replace("local","test.000","abeam-again",cell);
     auto turn=engine->routing().validate({{0,0},{0,.0001},{.001,.0001}},profile).waitForResult().value();
     require(turn->status==insufficientWidth,"Turn with inadequate tangent allowed");
     profile.minimumTurningRadiusMeters=0;
@@ -1817,7 +2128,10 @@ int main(int argc,char** argv) {
             cell.features.push_back(bridge);
         } else if(scenario=="gap"){
             cell.features.push_back(coverage("missing",rectangle(.004,-.02,.02,.02),2));
-        } else if(scenario!="ocean")return 2;
+        } else if(scenario=="narrow") {
+            cell.features.push_back(feature("bank-n","LandArea","LNDARE",rectangle(-.00065,.000045,.00065,.0003)));
+            cell.features.push_back(feature("bank-s","LandArea","LNDARE",rectangle(-.00065,-.0003,.00065,-.000045)));
+        } else if(scenario!="ocean" && scenario!="turn")return 2;
         writer.replace("local","test.000","fixture-v2-"+std::string(scenario),cell);
         return 0;
     }
