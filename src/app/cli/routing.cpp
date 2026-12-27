@@ -282,6 +282,15 @@ int routeCommand(int argc, char **argv) {
         }
         for (auto &candidate : r.candidates) {
             nlohmann::json item = {{"distanceNM", candidate.distanceNauticalMiles}};
+            for (auto &decision : candidate.overviewReplacements)
+                for (auto &id : decision.features)
+                    item["overviewReplacements"].push_back(
+                        {{"source", id.source},
+                         {"fingerprint", id.fingerprint},
+                         {"class", id.type},
+                         {"feature", id.sourceId},
+                         {"detailedCell", decision.detailedChart.cell},
+                         {"detailedFingerprint", decision.detailedChart.fingerprint}});
             if (candidate.duration)
                 item["durationSeconds"] = candidate.duration->count();
             if (candidate.estimatedArrival)

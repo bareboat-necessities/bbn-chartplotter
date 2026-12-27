@@ -755,6 +755,23 @@ void testRoutingPacks(const std::filesystem::path& path) {
     request.dataPolicy=api::RoutingDataPolicy::installedOnly;
     auto engine=api::Engine::create(options).value();
     engine->start().value();
+    // Another process changes the registry after the engine has mounted
+    // both packs. Preparation must use this engine's retained selection.
+    {
+        auto file = (packs / "registry.sqlite").u8string();
+        auto registry = sqlite::open(reinterpret_cast<const char *>(file.c_str()), SQLITE_OPEN_READWRITE);
+        sqlite::execute(registry.get(), "DELETE FROM active");
+    }
+    std::filesystem::create_directory(path / "routing.sqlite");
+    auto failure = engine->routing().prepare({-.01,-.01,.01,.01}).value().wait();
+    require(!failure && failure.error().code == api::ErrorCode::storage, "Lost final preparation error code");
+    std::filesystem::remove(path / "routing.sqlite");
+    engine->routing().prepareCached().value().wait().value();
+    engine->routing().prepare({-.01,-.01,.01,.01}).value().wait().value();
+    auto empty = engine->routing().prepare({10,10,11,11}).value().wait();
+    require(!empty && empty.error().code == api::ErrorCode::noCoverage,"Empty pack region prepared");
+    auto invalid = engine->routing().prepare({-1,1,1,0}).value().wait();
+    require(!invalid && invalid.error().code == api::ErrorCode::invalidArgument,"Invalid region prepared");
     auto route=engine->routing().calculate(request).waitForResult().value();
     require(route->hasValidatedRoute() && route->sources.size()==2,"Cross-pack validation failed");
     auto cell=coarseCell();
@@ -859,6 +876,158 @@ void testRoutingStoreIntegrity(const std::filesystem::path& directory) {
     require(!blocked->issues.empty() && blocked->issues.front().feature.has_value(),"Missing pack feature ID");
     auto detail=engine->queries().feature(*blocked->issues.front().feature);
     require(detail && detail.value().id.fingerprint=="obstacle","Pack feature lookup opened local database");
+    engine->shutdown();
+}
+
+void testOverviewReferral(const std::filesystem::path &path) {
+    namespace api = bbn::chart;
+    FeatureStore writer(path);
+    const auto box = rectangle(-.04, -.04, .04, .04);
+    auto dataset = [&](bool overview) {
+        auto cell = coarseCell();
+        cell.metadata.producer = "550";
+        cell.metadata.cell = overview ? "US2TESTA" : "US5TESTB";
+        cell.metadata.compilationScale = overview ? 700000 : 12000;
+        cell.metadata.depthDatum = "25";
+        cell.metadata.depthUnits = "m";
+        cell.features.clear();
+        cell.features.push_back(coverage("included", box));
+        auto depth = feature("band", "DepthArea", "DEPARE", box);
+        depth.sourceAttributes = {{"DRVAL1", overview ? 0.0 : 9.1}, {"DRVAL2", overview ? 7.3 : 20.0}};
+        cell.features.push_back(depth);
+        auto quality = feature("survey", "QualityOfBathymetricData", "M_QUAL", box);
+        quality.sourceAttributes = {{"CATZOC", std::int64_t(overview ? 6 : 3)}};
+        if (overview)
+            quality.sourceAttributes.push_back({"INFORM", std::string("Use Larger Scale ENCs")});
+        cell.features.push_back(quality);
+        return cell;
+    };
+    auto overview = dataset(true), detail = dataset(false);
+    int revision = 0;
+    auto install = [&](const auto &cell) {
+        writer.replace("noaa/" + cell.metadata.cell + ".zip", "", "version-" + std::to_string(++revision), cell);
+    };
+    install(overview);
+    api::EngineOptions options;
+    options.storage.featureDatabase = path;
+    options.storage.cacheDirectory = path.parent_path() / "overview-cache";
+    options.network.offline = true;
+    auto engine = api::Engine::create(options).value();
+    engine->start().value();
+    api::RoutingRequest request;
+    request.vessel = {.lengthMeters = 10,
+                      .beamMeters = 3,
+                      .draftMeters = 2,
+                      .airDraftMeters = 14,
+                      .minimumUnderKeelClearanceMeters = .5};
+    request.start = {0, -.01};
+    request.destination = {0, .01};
+    auto check = [&](bool expected) {
+        auto r =
+            engine->routing().validate({request.start, request.destination}, request.vessel).waitForResult().value();
+        require(r->hasValidatedRoute() == expected, "Invalid overview referral decision");
+        engine->processEvents();
+        return r;
+    };
+    check(false);
+    install(detail);
+    auto report = engine->routing().calculate(request).waitForResult().value();
+    require(report->hasValidatedRoute() && report->preferred().minimumWaterDepthMeters == 9.1 &&
+                report->preferred().overviewReplacements.size() == 1 &&
+                report->preferred().overviewReplacements.front().features.size() == 2 &&
+                report->preferred().overviewReplacements.front().detailedChart.cell == "US5TESTB" &&
+                report->sources.size() == 2,
+            "Lost NOAA overview evidence or detail");
+    auto survey = engine->routing().requiredData(request).value();
+    survey.operation.wait().value();
+    require(survey.result().value()->overviewReplacements.size() == 1 && survey.result().value()->issues.empty(),
+            "Required data disagrees with validation");
+    auto change = [&](ChartDataset modified) {
+        install(modified);
+        check(false);
+    };
+    auto test = detail;
+    test.features.push_back(coverage("edge-gap", rectangle(-.0001, .00002, .0001, .00005), 2));
+    change(test);
+    test = detail;
+    test.features[2] = feature("partial", "QualityOfBathymetricData", "M_QUAL", rectangle(-.04,-.04,.04,.00001));
+    test.features[2].sourceAttributes = detail.features[2].sourceAttributes;
+    change(test);
+    test = detail;
+    test.features.pop_back();
+    change(test);
+    test = detail;
+    test.features[1].sourceAttributes = {{"DRVAL1", 1.0}, {"DRVAL2", 4.0}};
+    change(test);
+    test = detail;
+    test.metadata.producer = "OTHER";
+    change(test);
+    test = detail;
+    test.metadata.depthDatum = "12";
+    change(test);
+    install(detail);
+    test = overview;
+    test.features[2].sourceAttributes.pop_back();
+    change(test);
+    test = overview;
+    test.features[1].sourceAttributes = {{"DRVAL1", -1.0}, {"DRVAL2", 7.3}};
+    change(test);
+    test = overview;
+    test.features[1].sourceAttributes = {{"DRVAL1", 0.0}, {"DRVAL2", 2.0}};
+    change(test);
+    test = overview;
+    test.features.push_back(feature("isolated", "Sounding", "SOUNDG", OGRPoint(0, 0, 1)));
+    change(test);
+    test.features.back() = feature("wreck", "Wreck", "WRECKS", OGRPoint(0, 0));
+    change(test);
+    // A resolved least depth still does not confer permission to cross
+    // the wreck. The unknown-depth case above also blocks the straight leg.
+    test.features.back().sourceAttributes = {{"VALSOU", 7.6}, {"QUASOU", std::vector<std::int64_t>{6}}};
+    change(test);
+    // Make a wider survey window unsuitable for resolution, while the
+    // narrow water around the wreck still has continuous assessed detail.
+    auto narrow = detail;
+    narrow.features[2] = feature("strip", "QualityOfBathymetricData", "M_QUAL", rectangle(-.04,-.0008,.04,.0008));
+    narrow.features[2].sourceAttributes = detail.features[2].sourceAttributes;
+    install(narrow);
+    auto detour = engine->routing().calculate(request).waitForResult().value();
+    require(detour->hasValidatedRoute() && detour->preferred().waypoints.size() > 2 &&
+            detour->statistics.regions == 1, "No verified detour inside detailed survey");
+    install(detail);
+    test.features.back() = feature("shore", "LandArea", "LNDARE", rectangle(-.001, -.001, .001, .001));
+    change(test);
+    test.features.back() = feature("rule", "RestrictedArea", "RESARE", box);
+    for (auto code : {16, 13, 1}) {
+        test.features.back().sourceAttributes = {{"RESTRN", std::vector<std::int64_t>{code}}};
+        install(test);
+        auto rejected = check(false);
+        require(rejected->status == api::RouteStatus::conditional &&
+                    rejected->issues.front().feature && rejected->issues.front().feature->sourceId == "rule",
+                "Activity prohibition reported as transit ban");
+    }
+    test.features.back().sourceAttributes = {{"RESTRN", std::vector<std::int64_t>{16, 7}}};
+    install(test);
+    require(check(false)->status == api::RouteStatus::prohibitedPassage, "Lost prohibition in mixed restriction list");
+    install(overview);
+    check(true);
+    // A replacement can be visible only through its exclusion. It cannot
+    // authorize older observations to establish positive coverage.
+    for (auto replacement : {detail, overview}) {
+        replacement.metadata.update = "10";
+        replacement.features = {coverage("excluded", box, 2)};
+        writer.replace("replacement", "", "newer-" + replacement.metadata.cell, replacement);
+        auto evidence = engine->queries().routingEvidence(
+            std::array{request.start, request.destination}, 6).value();
+        require(evidence.coverageSources.size() == 2 &&
+                    std::ranges::any_of(evidence.features, [](const auto &f) {
+                        return f.chart.update == "10" && f.id.source == "replacement";
+                    }), "Missing exclusion-only generation in regression fixture");
+        check(false);
+        auto required = engine->routing().requiredData(request).value();
+        required.operation.wait().value();
+        require(required.result().value()->overviewReplacements.empty(),
+                "Superseded source authorized an overview referral");
+    }
     engine->shutdown();
 }
 
@@ -1577,6 +1746,7 @@ int main(int argc,char** argv) {
         testRoutingShards(std::filesystem::path(directory)/"shards");
         testRoutingPacks(std::filesystem::path(directory)/"cross");
         testRoutingStoreIntegrity(std::filesystem::path(directory)/"pack-integrity");
+        testOverviewReferral(std::filesystem::path(directory) / "overview.sqlite");
         testRouting(std::filesystem::path(directory) / "routing-test.sqlite");
         testGeographicSummary(std::filesystem::path(directory) / "channel.sqlite");
         testStableSpatialPages(std::filesystem::path(directory) / "pages.sqlite");

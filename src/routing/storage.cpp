@@ -1,4 +1,5 @@
 #include "internal.hpp"
+#include "facade/scene.hpp"
 #include "charts/charts.hpp"
 #include "charts/feature_store.hpp"
 #include "charts/pack_roots.hpp"
@@ -12,6 +13,10 @@
 #include <format>
 
 namespace bbn::chart {
+namespace routing {
+static Result<void> prepareGeometry(Observations &, const StorageOptions &, std::stop_token,
+                                    std::span<const std::filesystem::path>);
+}
 namespace {
 namespace fs = std::filesystem;
 fs::path userFile(const StorageOptions &o) {
@@ -369,21 +374,6 @@ Result<RouteGuidance> Routing::guidance(const RouteCandidate &route, std::size_t
     return g;
 }
 
-Result<Operation> Routing::prepare(GeoBounds bounds) const {
-    return engine.submit([bounds, &q = engine.queries(), storage = engine.options().snapshot().storage](
-                             std::stop_token stop, const auto &progress) -> Result<void> {
-        auto survey = q.routingEvidence(bounds, stop);
-        if (!survey)
-            return survey.error();
-        if (!survey.value().complete)
-            return Error{ErrorCode::unavailable, "Incomplete preparation query"};
-        if (survey.value().features.empty())
-            return Error{ErrorCode::noCoverage, "No features in bounds"};
-        progress(.5);
-        return routing::prepareGeometry(survey.value(), storage, stop);
-    });
-}
-
 namespace {
 std::int64_t checksum(sqlite::Bytes bytes) {
     ::chart::Xxh64 hash;
@@ -394,42 +384,70 @@ std::int64_t checksum(sqlite::Bytes bytes) {
 fs::path cacheRoot(const StorageOptions &settings) {
     return settings.cacheDirectory.empty() ? ::chart::defaultCacheDirectory() : settings.cacheDirectory;
 }
-} // namespace
 
-Result<Operation> Routing::prepareCached() const {
-    return engine.submit(
-        [settings = engine.options().snapshot().storage](std::stop_token stop, const auto &progress) -> Result<void> {
-            using namespace ::chart;
-            auto path =
-                settings.featureDatabase.empty() ? cacheRoot(settings) / "features.sqlite" : settings.featureDatabase;
+// The index stores outlines only. Spatial candidates are a superset of
+// these shapes. Resolving survey associations here would tie preparation
+// to the query budget for a whole region, including non-navigable land.
+Result<Operation> prepareOutlines(Engine &engine, std::optional<GeoBounds> region) {
+    auto mounts = detail::Scene::packRegistry(engine.rendering());
+    return engine.submit([settings = engine.options().snapshot().storage, mounts,
+                          region](std::stop_token stop, const auto &progress) -> Result<void> {
+        using namespace ::chart;
+        const auto b = region.value_or(GeoBounds{-180, -90, 180, 90});
+        if (!(std::abs(b.west) <= 180 && std::abs(b.east) <= 180 && b.east != b.west && b.south >= -90 &&
+              b.north <= 90 && b.north > b.south))
+            return Error{ErrorCode::invalidArgument, "Invalid preparation bounds"};
+        const FeatureQueryExtent extent{b.west, b.south, b.east, b.north};
+        const auto local =
+            settings.featureDatabase.empty() ? cacheRoot(settings) / "features.sqlite" : settings.featureDatabase;
+        std::vector<fs::path> paths;
+        if (!settings.featureDatabase.empty() || fs::exists(local))
+            paths.push_back(local);
+        PackScope scope(mounts);
+        const auto generation = packGeneration();
+        const auto roots = chartPackRoots();
+        for (const auto &root : roots)
+            if (root / "features.sqlite" != local)
+                paths.push_back(root / "features.sqlite");
+        bool found = false;
+        std::size_t pages = 0;
+        Observations batch;
+        std::size_t bytes = 0;
+        auto flush = [&]() -> Result<void> {
+            if (stop.stop_requested())
+                return Error{ErrorCode::cancelled, "Preparation cancelled"};
+            auto outcome = routing::prepareGeometry(batch, settings, stop, roots);
+            batch.features.clear();
+            bytes = 0;
+            return outcome;
+        };
+        std::optional<Error> batchError;
+        auto visit = [&](const IndexedFeature &f) {
+            if (stop.stop_requested())
+                return false;
+            found = true;
+            if (f.geometry.size() < 512 || f.summary.fingerprint.empty())
+                return true;
+            if (bytes + f.geometry.size() > (4U << 20)) {
+                if (auto outcome = flush(); !outcome) {
+                    batchError = outcome.error();
+                    return false;
+                }
+            }
+            auto &feature = batch.features.emplace_back();
+            feature.id.fingerprint = f.summary.fingerprint;
+            feature.geometryWkb.assign(f.geometry.begin(), f.geometry.end());
+            bytes += f.geometry.size();
+            return true;
+        };
+        for (const auto &path : paths) {
             FeatureStore store(path, FeatureStore::Mode::readOnly);
             auto before = store.revision();
-            Observations batch;
-            std::size_t bytes = 0, pages = 0;
-            auto flush = [&] {
-                auto outcome = routing::prepareGeometry(batch, settings, stop);
-                if (!outcome)
-                    throw std::runtime_error(outcome.error().message);
-                batch.features.clear();
-                bytes = 0;
-            };
-            auto visit = [&](const IndexedFeature &f) {
-                if (stop.stop_requested())
-                    return false;
-                if (f.geometry.size() < 512 || f.summary.fingerprint.empty())
-                    return true;
-                if (bytes + f.geometry.size() > (4U << 20))
-                    flush();
-                auto &feature = batch.features.emplace_back();
-                feature.id.fingerprint = f.summary.fingerprint;
-                feature.geometryWkb.assign(f.geometry.begin(), f.geometry.end());
-                bytes += f.geometry.size();
-                return true;
-            };
             std::optional<SpatialQueryCursor> cursor;
             do {
-                auto scan = store.visitSpatialCandidates(
-                    {-180, -90, 180, 90}, {}, cursor, 250000, [](const auto &) {}, visit, stop);
+                auto scan = store.visitSpatialCandidates(extent, {}, cursor, 250000, [](const auto &) {}, visit, stop);
+                if (batchError)
+                    return *batchError;
                 if (scan.cancelled || stop.stop_requested())
                     return Error{ErrorCode::cancelled, "Preparation cancelled"};
                 if (scan.catalogueChanged || scan.cursorScopeMismatch || (scan.candidateLimit && !scan.next))
@@ -437,12 +455,23 @@ Result<Operation> Routing::prepareCached() const {
                 cursor = std::move(scan.next);
                 progress(1. - 1. / (2 + pages++));
             } while (cursor);
-            flush();
             if (before != store.revision())
                 return Error{ErrorCode::unavailable, "Feature catalogue changed"};
-            return {};
-        });
+        }
+        if (!found && (region || paths.empty()))
+            return Error{ErrorCode::noCoverage, "No spatial candidates in bounds"};
+        if (auto outcome = flush(); !outcome)
+            return outcome;
+        if (generation != packGeneration())
+            return Error{ErrorCode::unavailable, "Chart pack selection changed"};
+        return {};
+    });
 }
+} // namespace
+
+Result<Operation> Routing::prepare(GeoBounds bounds) const { return prepareOutlines(engine, bounds); }
+
+Result<Operation> Routing::prepareCached() const { return prepareOutlines(engine, std::nullopt); }
 
 Result<RoutingIndexStatus> Routing::indexStatus(bool verify) const try {
     auto path = cacheRoot(engine.options().snapshot().storage) / "routing.sqlite";
@@ -477,6 +506,18 @@ namespace routing {
 // Only reduce geometry for graph construction. The validator always reads original features.
 Result<void> prepareGeometry(Observations &data, const StorageOptions &settings, std::stop_token stop) {
     try {
+        auto base = cacheRoot(settings);
+        ::chart::PackScope scope(std::make_shared<::chart::pack_roots_detail::Registry>());
+        ::chart::setPackRoot(settings.packDirectory.empty() ? base / "packs" : settings.packDirectory);
+        return prepareGeometry(data, settings, stop, ::chart::chartPackRoots());
+    } catch (const std::exception &e) {
+        return storageError(e);
+    }
+}
+
+static Result<void> prepareGeometry(Observations &data, const StorageOptions &settings, std::stop_token stop,
+                                    std::span<const fs::path> roots) {
+    try {
         auto base = settings.cacheDirectory.empty() ? ::chart::defaultCacheDirectory() : settings.cacheDirectory;
         auto db = open(base / "routing.sqlite");
         sqlite::execute(db.get(), "CREATE TABLE IF NOT EXISTS outlines_v1(key TEXT PRIMARY KEY,wkb BLOB NOT "
@@ -486,9 +527,7 @@ Result<void> prepareGeometry(Observations &data, const StorageOptions &settings,
         sqlite::execute(db.get(), "BEGIN");
         std::vector<sqlite::Connection> packs;
         std::vector<std::unique_ptr<sqlite::Statement>> prepared;
-        ::chart::PackScope scope(std::make_shared<::chart::pack_roots_detail::Registry>());
-        ::chart::setPackRoot(settings.packDirectory.empty() ? base / "packs" : settings.packDirectory);
-        for (auto &root : ::chart::chartPackRoots()) {
+        for (const auto &root : roots) {
             auto path = root / "routing.sqlite";
             if (!fs::exists(path))
                 continue;

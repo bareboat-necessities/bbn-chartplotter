@@ -100,6 +100,10 @@ struct OverheadPassage {
 struct DepartureWindow {
     UtcTime earliest, latest;
 };
+struct OverviewReplacement {
+    Source detailedChart;
+    std::vector<FeatureId> features;
+};
 struct RouteCandidate {
     RouteId id{};
     std::shared_ptr<const detail::EvidenceRevision> revision;
@@ -118,6 +122,7 @@ struct RouteCandidate {
     std::vector<PassageAccess> locks;
     std::optional<double> minimumOverheadClearanceMeters;
     std::vector<Source> sources;
+    std::vector<OverviewReplacement> overviewReplacements;
 };
 struct RoutingStatistics {
     std::size_t graphVertices{}, visibilityTests{}, regions{}, validationPasses{};
@@ -173,6 +178,7 @@ struct RouteSurvey {
     std::vector<Source> sources;
     std::vector<GeoPosition> gaps;
     std::vector<RouteIssue> issues;
+    std::vector<OverviewReplacement> overviewReplacements;
 };
 class RouteEditor {
 public:

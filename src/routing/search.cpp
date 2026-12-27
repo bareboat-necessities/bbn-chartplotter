@@ -73,6 +73,7 @@ struct Graph {
             OGRGeometryCollection depth, coverage, gaps;
         };
         std::map<std::tuple<std::string, std::string, std::string>, Cell> cells;
+        const Generations generations(data);
         for (auto &f : data.features) {
             if (stop.stop_requested())
                 return false;
@@ -108,7 +109,7 @@ struct Graph {
                     return false;
                 continue;
             }
-            if (coverage && superseded(f.chart, data.coverageSources))
+            if (coverage && generations.superseded(f.chart))
                 continue;
             auto &cell = cells[{f.id.source, f.id.member, f.id.fingerprint}];
             auto &shapes = depth ? cell.depth : excludedCoverage(f) ? cell.gaps : cell.coverage;
@@ -308,6 +309,8 @@ Path regionalPath(Queries &q, const StorageOptions &storage, const RoutingReques
         auto survey = q.routingEvidence(span, reach, stop, request.dataPolicy);
         if (!survey || !survey.value().complete)
             return {};
+        (void)selectDetail(survey.value(), span, reach, request.vessel,
+                           request.accountForTides ? &*request.conditions : nullptr, stop);
         (void)prepareGeometry(survey.value(), storage, stop);
         Graph graph;
         if (!graph.build(survey.value(), previous, next, request.vessel,
@@ -417,9 +420,18 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
             }
         }
     }
-    constexpr double limits[] = {250, 1000, 5000, 20000, 90000};
+    // Start close to isolated dangers. A larger planning window can
+    // extend into unrelated areas with unresolved survey references.
+    const bool localDetour = std::ranges::any_of(report.issues, [](const RouteIssue &issue) {
+        if (!issue.feature)
+            return false;
+        const auto &type = issue.feature->type;
+        return type == "WRECKS" || type == "Wreck" || type == "OBSTRN" || type == "Obstruction" ||
+               type == "UWTROC" || type == "UnderwaterAwashRock";
+    });
+    constexpr double limits[] = {50, 250, 1000, 5000, 20000, 90000};
     for (auto reach : limits) {
-        if (reach <= radius(profile) * 2)
+        if ((!localDetour && reach < 250) || reach <= radius(profile) * 2)
             continue;
         std::vector<Graph> graphs(points.size() - 1);
         bool ready = true;
@@ -428,8 +440,12 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
                 return report;
             ++stats.regions;
             auto survey = q.routingEvidence(std::span(points).subspan(i, 2), reach, stop, request.dataPolicy);
-            if (survey)
+            if (survey) {
+                (void)selectDetail(survey.value(), std::span(points).subspan(i, 2), reach, profile,
+                                   request.accountForTides && request.conditions ? &*request.conditions : nullptr,
+                                   stop);
                 (void)prepareGeometry(survey.value(), storage, stop);
+            }
             if (!survey ||
                 !graphs[i].build(survey.value(), points[i], points[i + 1], profile,
                                  request.accountForTides && request.conditions ? &*request.conditions : nullptr, reach,

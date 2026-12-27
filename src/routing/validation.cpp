@@ -131,14 +131,17 @@ std::optional<double> metres(const DepthEvidence &d) {
         return {};
     return ::chart::chartMetres(*d.value, d.units);
 }
-bool operationalNotes(const Feature &f) {
+bool operationalNotes(const Feature &f, bool allowBoundaryEdges = false) {
     auto flagged = [](const auto &a) {
         return a.name == "STATUS" || a.name == "status" || a.name == "INFORM" || a.name == "TXTDSC" ||
                a.name.starts_with("information") || a.name.starts_with("fixedDateRange") ||
                a.name.starts_with("periodicDateRange") || a.name == "DATEND" || a.name == "DATSTA" ||
                a.name == "PEREND" || a.name == "PERSTA";
     };
-    return !f.associations.empty() || !f.supportingText.empty() || std::ranges::any_of(f.sourceAttributes, flagged) ||
+    const bool linked = std::ranges::any_of(f.associations, [allowBoundaryEdges](const Association &a) {
+        return !allowBoundaryEdges || a.layer != "Edge" || !a.association.empty();
+    });
+    return linked || !f.supportingText.empty() || std::ranges::any_of(f.sourceAttributes, flagged) ||
            std::ranges::any_of(f.attributes, flagged);
 }
 const PassageAccess *confirmation(const Feature &f, const PassageConditions *water) {
@@ -177,33 +180,58 @@ std::optional<double> spanWidth(const Feature &f, const PassageConditions *water
 
 // An earlier edition cannot fill holes left by an observed replacement.
 // Never discard an adverse observation based on this ordering.
-bool superseded(const Source &current, std::span<const Source> candidates) {
-    if (current.producer.empty() || current.cell.empty())
-        return false;
-    auto parse = [](const std::string &text) -> std::optional<unsigned> {
-        unsigned v{};
-        auto end = text.data() + text.size();
-        auto read = std::from_chars(text.data(), end, v);
-        if (read.ec != std::errc{} || read.ptr != end)
-            return {};
-        return v;
+namespace {
+std::optional<unsigned> versionNumber(const std::string &text) {
+    unsigned v{};
+    auto end = text.data() + text.size();
+    auto read = std::from_chars(text.data(), end, v);
+    if (read.ec != std::errc{} || read.ptr != end)
+        return {};
+    return v;
+}
+} // namespace
+
+Generations::Generations(const Observations &data) {
+    auto observe = [&](const Source &s) {
+        if (s.producer.empty() || s.cell.empty())
+            return;
+        if (auto edition = versionNumber(s.edition)) {
+            auto &current = latest[{s.producer, s.cell}];
+            current = std::max(current, std::pair{*edition, versionNumber(s.update)});
+        }
     };
-    const auto edition = parse(current.edition), update = parse(current.update);
-    if (!edition)
+    for (const auto &s : data.coverageSources)
+        observe(s);
+    for (const auto &f : data.features)
+        observe(f.chart);
+}
+
+bool Generations::superseded(const Source &s) const {
+    auto it = latest.find({s.producer, s.cell});
+    auto edition = versionNumber(s.edition);
+    if (it == latest.end() || !edition)
         return false;
-    for (auto &other : candidates) {
-        if (current.producer != other.producer || current.cell != other.cell)
-            continue;
-        auto next = parse(other.edition), revision = parse(other.update);
-        if (next && (*next > *edition || (*next == *edition && update && revision && *revision > *update)))
-            return true;
-    }
-    return false;
+    auto [next, revision] = it->second;
+    auto update = versionNumber(s.update);
+    return next > *edition || (next == *edition && update && revision && *revision > *update);
 }
 
 bool excludedCoverage(const Feature &f) { return number(f, "CATCOV") == 2 || number(f, "categoryOfCoverage") == 2; }
 std::optional<RouteIssue> exclusion(const Feature &f, const RoutingProfile &p, const PassageConditions *water) {
     auto issue = [&](RouteStatus status, std::string reason) { return RouteIssue{status, std::move(reason), f.id}; };
+    // The generic query role "prohibitedArea" also covers activities
+    // such as discharge. Keep unconfirmed conditions blocking, but never
+    // describe these as an entry ban. Mixed lists retain the strict rule.
+    if (f.id.type == "RESARE" && f.restricted) {
+        const auto restriction = number(f, "RESTRN");
+        if (restriction == 16)
+            return issue(conditional, "No-discharge zone. Confirm operating requirements before transit");
+        if (restriction == 13)
+            return issue(conditional, "No-wake zone. Confirm speed and operating conditions");
+        if (restriction == 1 || restriction == 3 || restriction == 5 || restriction == 9 || restriction == 11 ||
+            restriction == 18 || restriction == 20 || restriction == 23)
+            return issue(conditional, "Activity prohibition requires review for planned operations");
+    }
     if (f.barrier || type(f, {"OFSPLF", "OffshorePlatform",
                               "CAUSWY", "Causeway",
                               "FLODOC", "FloatingDock",
@@ -314,6 +342,108 @@ std::optional<RouteIssue> exclusion(const Feature &f, const RoutingProfile &p, c
             return issue(insufficientDepth, "Lower depth bound below requirement");
     }
     return {};
+}
+
+// An explicit NOAA survey referral can transfer responsibility for area depth
+// and survey quality only. Require one detailed chart to prove each of the
+// three masks over the *entire* requested corridor, before simplification.
+std::vector<OverviewReplacement> selectDetail(Observations &data, std::span<const GeoPosition> path, double width,
+                                              const RoutingProfile &p, const PassageConditions *water,
+                                              std::stop_token stop) {
+    std::vector<OverviewReplacement> decisions;
+    if (!data.complete || data.coverageSources.size() < 2 || (water && !water->minimumWaterLevelMeters))
+        return decisions;
+    const auto official = [](const Source &s) {
+        return s.producer == "550" && s.cell.starts_with("US") && s.cell.size() == 8 &&
+               s.source == "noaa/" + s.cell + ".zip" && !s.fingerprint.empty() && versionNumber(s.edition) &&
+               versionNumber(s.update) && (s.datum == "12" || s.datum == "25") && s.units == "m";
+    };
+    const auto belongs = [](const Feature &f, const Source &s) {
+        return !f.modeled && f.id.source == s.source && f.id.member == s.member && f.id.fingerprint == s.fingerprint;
+    };
+    const auto referral = [](const Feature &f) {
+        return f.id.type == "M_QUAL" && number(f, "CATZOC") == 6 &&
+               std::ranges::any_of(f.sourceAttributes, [](const Attribute &a) {
+                   return a.name == "INFORM" && a.value == "Use Larger Scale ENCs";
+               });
+    };
+    if (std::ranges::none_of(data.features, referral))
+        return decisions;
+    ::chart::NavigationQuery corridor;
+    corridor.kind = ::chart::NavigationQueryKind::corridor;
+    corridor.radiusMetres = width;
+    for (auto point : path)
+        corridor.points.push_back({point.longitude, point.latitude});
+    const auto covers = [&](const ::chart::CorridorEvidence &cell) {
+        return ::chart::coversCorridor(corridor, std::span(&cell, 1), true, stop);
+    };
+    auto mask = [&](const Source &s, bool overview) {
+        ::chart::CorridorEvidence cell;
+        std::vector<std::span<const std::uint8_t>> depths;
+        for (const auto &f : data.features) {
+            if (stop.stop_requested())
+                return false;
+            if (!belongs(f, s))
+                continue;
+            if (f.id.type == "M_COVR") {
+                if (number(f, "CATCOV") == 1)
+                    cell.coverage.push_back(f.geometryWkb);
+                else
+                    cell.exclusions.push_back(f.geometryWkb);
+            } else if (f.id.type == "M_QUAL") {
+                auto z = number(f, "CATZOC");
+                if (overview ? !referral(f) : !(z == 1 || z == 2 || z == 3))
+                    return false;
+                cell.depths.push_back(f.geometryWkb);
+            } else if (!overview && f.id.type == "DEPARE" && f.depths.size() == 1 && !exclusion(f, p, water)) {
+                const auto &d = f.depths.front();
+                if (d.kind == DepthKind::area && d.datum == s.datum && d.units == "m" && metres(d) && d.upperValue &&
+                    *d.upperValue >= *d.value)
+                    depths.push_back(f.geometryWkb);
+            }
+        }
+        if (!covers(cell))
+            return false;
+        if (overview)
+            return true;
+        cell.depths = std::move(depths);
+        return covers(cell);
+    };
+    const Generations generations(data);
+    for (const auto &overview : data.coverageSources) {
+        if (!official(overview) || overview.scale < 350000 || generations.superseded(overview) ||
+            !mask(overview, true))
+            continue;
+        for (const auto &detail : data.coverageSources) {
+            if (!official(detail) || detail.scale == 0 || detail.scale > 90000 || detail.cell == overview.cell ||
+                detail.datum != overview.datum || generations.superseded(detail) || !mask(detail, false))
+                continue;
+            OverviewReplacement decision{detail, {}};
+            std::erase_if(data.features, [&](const Feature &f) {
+                if (!belongs(f, overview) || f.barrier || f.restricted || f.overhead || number(f, "WATLEV") ||
+                    number(f, "POSACC") || number(f, "SOUACC"))
+                    return false;
+                if (!referral(f)) {
+                    if (f.id.type != "DEPARE" || f.depths.size() != 1 || operationalNotes(f, true))
+                        return false;
+                    const auto &d = f.depths.front();
+                    if (d.kind != DepthKind::area || d.datum != overview.datum || d.units != "m" || metres(d) != 0 ||
+                        !d.upperValue || !std::isfinite(*d.upperValue) || d.verticalAccuracyMeters ||
+                        d.horizontalAccuracyMeters ||
+                        *d.upperValue + (water ? *water->minimumWaterLevelMeters : 0.) <=
+                            *p.draftMeters + p.minimumUnderKeelClearanceMeters + p.squatAllowanceMeters +
+                                p.motionAllowanceMeters + p.depthUncertaintyMeters)
+                        return false;
+                }
+                decision.features.push_back(f.id);
+                return true;
+            });
+            if (!decision.features.empty())
+                decisions.push_back(std::move(decision));
+            break;
+        }
+    }
+    return decisions;
 }
 
 RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points, const RoutingProfile &p,
@@ -435,6 +565,8 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
         return fail(survey.error().code == ErrorCode::resourceLimit ? searchLimitReached : failed,
                     survey.error().message);
     auto &data = survey.value();
+    const Generations generations(data);
+    route.overviewReplacements = selectDetail(data, points, corridor.radiusMetres, p, water, stop);
     result.sources = std::move(data.coverageSources);
     result.gaps = std::move(data.gaps);
     std::vector<::chart::CorridorEvidence> areas(result.sources.size());
@@ -457,7 +589,7 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
             result.issues.push_back(std::move(*problem));
             continue;
         }
-        if ((f.overhead || type(f, {"LOKBSN", "LockBasin"})) && superseded(f.chart, result.sources))
+        if ((f.overhead || type(f, {"LOKBSN", "LockBasin"})) && generations.superseded(f.chart))
             return fail(insufficientEvidence, "Superseded passage needs verification against the current chart");
         bool opening = type(f, {"SpanOpening"});
         bool lock = type(f, {"LOKBSN", "LockBasin"});
@@ -512,7 +644,7 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
             continue;
         auto &area = areas[source - result.sources.begin()];
         if (type(f, {"M_COVR", "DataCoverage"})) {
-            if (superseded(f.chart, result.sources))
+            if (generations.superseded(f.chart))
                 continue;
             if (excludedCoverage(f))
                 area.exclusions.push_back(f.geometryWkb);
@@ -622,6 +754,10 @@ Result<QueryTask<RouteSurvey>> Routing::survey(RoutingRequest r, bool evaluate) 
                 return observed.error();
             auto &data = observed.value();
             RouteSurvey out;
+            const routing::Generations generations(data);
+            out.overviewReplacements =
+                routing::selectDetail(data, points, corridor.radiusMetres, r.vessel,
+                                      r.accountForTides && r.conditions ? &*r.conditions : nullptr, stop);
             out.sources = std::move(data.coverageSources);
             out.gaps = std::move(data.gaps);
             std::vector<::chart::CorridorEvidence> areas(out.sources.size());
@@ -642,7 +778,7 @@ Result<QueryTask<RouteSurvey>> Routing::survey(RoutingRequest r, bool evaluate) 
                     continue;
                 auto &area = areas[s - out.sources.begin()];
                 if (routing::type(f, {"M_COVR", "DataCoverage"})) {
-                    if (routing::superseded(f.chart, out.sources))
+                    if (generations.superseded(f.chart))
                         continue;
                     if (routing::excludedCoverage(f))
                         area.exclusions.push_back(f.geometryWkb);
