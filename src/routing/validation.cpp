@@ -51,15 +51,16 @@ double radius(const RoutingProfile &p) {
 
 namespace {
 std::optional<double> number(const Feature &f, std::string_view key) {
-    for (auto &a : f.sourceAttributes)
-        if (a.name == key) {
-            double v{};
-            auto last = a.value.data() + a.value.size();
-            auto r = std::from_chars(a.value.data(), last, v);
-            if (r.ec == std::errc{} && r.ptr == last && std::isfinite(v))
-                return v;
-            return {};
-        }
+    for (const auto *list : {&f.sourceAttributes, &f.attributes})
+        for (auto &a : *list)
+            if (a.name == key) {
+                double v{};
+                auto last = a.value.data() + a.value.size();
+                auto r = std::from_chars(a.value.data(), last, v);
+                if (r.ec == std::errc{} && r.ptr == last && std::isfinite(v))
+                    return v;
+                return {};
+            }
     return {};
 }
 bool type(const Feature &f, std::initializer_list<std::string_view> names) {
@@ -74,32 +75,64 @@ std::optional<double> metres(const DepthEvidence &d) {
 
 std::optional<RouteIssue> exclusion(const Feature &f, const RoutingProfile &p, const PassageConditions *water) {
     auto issue = [&](RouteStatus status, std::string reason) { return RouteIssue{status, std::move(reason), f.id}; };
-    if (f.barrier || type(f, {"COALNE", "Coastline", "PYLONS", "PylonBridgeSupport", "DAMCON", "Dam", "SLCONS",
-                              "ShorelineConstruction", "PONTON", "Pontoon", "HULKES", "Hulk", "CONVYR", "Conveyor",
+    if (f.barrier || type(f, {"OFSPLF", "OffshorePlatform",
+                              "CAUSWY", "Causeway",
+                              "FLODOC", "FloatingDock",
+                              "MORFAC", "MooringWarpingFacility",
+                              "COALNE", "Coastline",
+                              "PYLONS", "PylonBridgeSupport",
+                              "DAMCON", "Dam",
+                              "SLCONS", "ShorelineConstruction",
+                              "PONTON", "Pontoon",
+                              "HULKES", "Hulk",
+                              "CONVYR", "Conveyor",
                               "DRYDOC", "DryDock"}))
         return issue(prohibitedPassage, "Land, obstruction or prohibited passage");
-    if (f.restricted || type(f, {"GATCON", "Gate", "LOKBSN", "LockBasin", "PRCARE", "PrecautionaryArea", "MIPARE",
-                                 "MilitaryPracticeArea"}))
+    if (f.restricted ||
+        type(f, {"OSPARE", "OffshoreProductionArea", "DMPGRD", "DumpingGround", "GATCON", "Gate", "LOKBSN", "LockBasin",
+                 "PRCARE", "PrecautionaryArea", "MIPARE", "MilitaryPracticeArea"}))
         return issue(conditional, "Restriction or operation needs confirmation");
     if (type(f, {"UNSARE", "UnsurveyedArea"}) || number(f, "CATZOC").value_or(0) >= 5 ||
         number(f, "POSACC").value_or(0) > p.chartPositionUncertaintyMeters)
         return issue(insufficientEvidence, "Unsurveyed or position accuracy outside allowance");
     if (f.overhead) {
-        if (auto width = number(f, "HORCLR");
-            width &&
+        auto width = number(f, "horizontalClearanceFixed.horizontalClearanceValue");
+        if (!width)
+            width = number(f, "HORCLR");
+        if (width &&
             *width < *p.beamMeters + 2 * (p.minimumLateralClearanceMeters + p.horizontalPositionUncertaintyMeters +
                                           p.chartPositionUncertaintyMeters))
             return issue(insufficientWidth, "Insufficient charted width");
-        for (auto &d : f.depths)
-            if (d.kind == DepthKind::verticalClearance && d.attribute != "VERCOP") {
-                if (water && (!water->maximumLevelAtCrossingsMeters || water->clearanceDatum != d.datum ||
-                              !std::isfinite(*water->maximumLevelAtCrossingsMeters)))
-                    return issue(missingEnvironmentalData, "Unknown water level relative to crossing datum");
-                if (auto h = metres(d); h && *h - (water ? *water->maximumLevelAtCrossingsMeters : 0.) <
-                                                 *p.airDraftMeters + p.minimumOverheadClearanceMeters +
-                                                     p.motionAllowanceMeters + p.heightUncertaintyMeters)
-                    return issue(insufficientHeight, "Insufficient overhead clearance");
-            }
+        for (auto &d : f.depths) {
+            if (d.kind != DepthKind::verticalClearance || d.attribute == "VERCOP" ||
+                d.attribute.starts_with("verticalClearanceOpen"))
+                continue;
+            if (water && (!water->maximumLevelAtCrossingsMeters || water->clearanceDatum != d.datum ||
+                          !std::isfinite(*water->maximumLevelAtCrossingsMeters) || d.datum == "24"))
+                return issue(missingEnvironmentalData, "Unknown water level relative to crossing datum");
+            auto h = metres(d);
+            if (!h)
+                return issue(insufficientEvidence, "Unknown crossing height or vertical reference");
+            double available = *h - (water ? *water->maximumLevelAtCrossingsMeters : 0.);
+            if (available < *p.airDraftMeters + p.minimumOverheadClearanceMeters + p.motionAllowanceMeters +
+                                std::max(p.heightUncertaintyMeters, number(f, "VERACC").value_or(0.)))
+                return issue(insufficientHeight, "Insufficient overhead clearance");
+        }
+        // Never treat a bridge aggregate or an opening span as an individually located fixed span.
+        bool fixed = f.id.type == "SpanFixed" && width && *width >= 2 * radius(p);
+        bool safeCable = type(f, {"CBLOHD", "CableOverhead"});
+        if (!f.modeled && !f.id.type.starts_with("osea:") && f.chart.producer != "C-MAP (CM93 v2)" &&
+            f.depths.size() == 1 && f.associations.empty() && f.supportingText.empty() &&
+            !std::ranges::any_of(f.sourceAttributes, [](const auto &a) {
+                return a.name == "STATUS" || a.name == "status" || a.name == "INFORM" || a.name == "TXTDSC" ||
+                       a.name.starts_with("information") || a.name.starts_with("fixedDateRange");
+            })) {
+            const auto &d = f.depths.front();
+            if (metres(d) && ((fixed && d.attribute == "verticalClearanceFixed.verticalClearanceValue") ||
+                              (safeCable && (d.attribute == "VERCSA" ||
+                                             d.attribute == "verticalClearanceSafe.verticalClearanceValue"))))
+                return {};
+        }
         return issue(insufficientEvidence, "Unverified crossing span, reference level or operating status");
     }
     for (auto &d : f.depths) {
@@ -203,7 +236,8 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
         }
         route.legs.push_back(detail);
     }
-    auto survey = queries.routingEvidence(points, corridor.radiusMetres, stop);
+    auto survey = queries.routingEvidence(points, corridor.radiusMetres, stop,
+                                          request ? request->dataPolicy : RoutingDataPolicy::allAvailable);
     if (!survey)
         return fail(survey.error().code == ErrorCode::resourceLimit ? searchLimitReached : failed,
                     survey.error().message);
@@ -215,6 +249,21 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
     for (auto &f : data.features) {
         if (auto problem = exclusion(f, p, water)) {
             result.issues.push_back(std::move(*problem));
+            continue;
+        }
+        if (f.overhead) {
+            auto width = number(f, "horizontalClearanceFixed.horizontalClearanceValue");
+            if (f.id.type == "SpanFixed" &&
+                (!width || !::chart::clearsSpanEnds(corridor, f.geometryWkb, *width, stop))) {
+                result.issues.push_back({insufficientWidth, "Unconfirmed usable span or pier proximity", f.id});
+                continue;
+            }
+            const auto &d = f.depths.front();
+            double available = *metres(d) - (water ? *water->maximumLevelAtCrossingsMeters : 0.);
+            route.crossings.push_back({f.id, available, width, d.datum});
+            double clearance = available - *p.airDraftMeters - p.motionAllowanceMeters;
+            if (!route.minimumOverheadClearanceMeters || clearance < *route.minimumOverheadClearanceMeters)
+                route.minimumOverheadClearanceMeters = clearance;
             continue;
         }
         if (f.modeled || f.id.fingerprint.empty() || f.id.type.starts_with("osea:") ||

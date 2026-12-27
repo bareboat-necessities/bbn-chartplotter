@@ -12,6 +12,7 @@ struct Pin;
 struct QueryState;
 } // namespace detail
 class Engine;
+enum class RoutingDataPolicy { installedOnly, localCacheOnly, allAvailable, acquireMissing, refreshAndAcquire };
 enum class Coverage { covered, partial, uncovered, unknown };
 enum class DepthKind {
     sounding,
@@ -156,7 +157,8 @@ public:
     Result<Land> nearestLand(GeoPosition, std::stop_token = {}) const;
     Result<Observations> featuresWithin(GeoBounds, std::stop_token = {}) const;
     Result<Observations> routingEvidence(GeoBounds, std::stop_token = {}) const;
-    Result<Observations> routingEvidence(std::span<const GeoPosition>, double radiusMeters, std::stop_token = {}) const;
+    Result<Observations> routingEvidence(std::span<const GeoPosition>, double radiusMeters, std::stop_token = {},
+                                         RoutingDataPolicy = RoutingDataPolicy::allAvailable) const;
     Result<Observations> featuresAlongRoute(std::span<const GeoPosition>, double corridorMeters = 0,
                                             std::stop_token = {}) const;
     Result<Observations> depthEvidenceAlongRoute(std::span<const GeoPosition>, double corridorMeters = 0,

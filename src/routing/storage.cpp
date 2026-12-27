@@ -1,5 +1,7 @@
 #include "internal.hpp"
 #include "charts/charts.hpp"
+#include "charts/feature_store.hpp"
+#include "charts/pack_roots.hpp"
 #include "sqlite/sqlite.hpp"
 #include "util/xxhash64.hpp"
 #include <ogr_geometry.h>
@@ -173,6 +175,95 @@ Result<Operation> Routing::prepare(GeoBounds bounds) const {
     });
 }
 
+namespace {
+std::int64_t checksum(sqlite::Bytes bytes) {
+    ::chart::Xxh64 hash;
+    hash.add(bytes.data(), bytes.size());
+    return static_cast<std::int64_t>(hash.value());
+}
+
+fs::path cacheRoot(const StorageOptions &settings) {
+    return settings.cacheDirectory.empty() ? ::chart::defaultCacheDirectory() : settings.cacheDirectory;
+}
+} // namespace
+
+Result<Operation> Routing::prepareCached() const {
+    return engine.submit(
+        [settings = engine.options().snapshot().storage](std::stop_token stop, const auto &progress) -> Result<void> {
+            using namespace ::chart;
+            auto path =
+                settings.featureDatabase.empty() ? cacheRoot(settings) / "features.sqlite" : settings.featureDatabase;
+            FeatureStore store(path, FeatureStore::Mode::readOnly);
+            auto before = store.revision();
+            Observations batch;
+            std::size_t bytes = 0, pages = 0;
+            auto flush = [&] {
+                auto outcome = routing::prepareGeometry(batch, settings, stop);
+                if (!outcome)
+                    throw std::runtime_error(outcome.error().message);
+                batch.features.clear();
+                bytes = 0;
+            };
+            auto visit = [&](const IndexedFeature &f) {
+                if (stop.stop_requested())
+                    return false;
+                if (f.geometry.size() < 512 || f.summary.fingerprint.empty())
+                    return true;
+                if (bytes + f.geometry.size() > (4U << 20))
+                    flush();
+                auto &feature = batch.features.emplace_back();
+                feature.id.fingerprint = f.summary.fingerprint;
+                feature.geometryWkb.assign(f.geometry.begin(), f.geometry.end());
+                bytes += f.geometry.size();
+                return true;
+            };
+            std::optional<SpatialQueryCursor> cursor;
+            do {
+                auto scan = store.visitSpatialCandidates(
+                    {-180, -90, 180, 90}, {}, cursor, 250000, [](const auto &) {}, visit, stop);
+                if (scan.cancelled || stop.stop_requested())
+                    return Error{ErrorCode::cancelled, "Preparation cancelled"};
+                if (scan.catalogueChanged || scan.cursorScopeMismatch || (scan.candidateLimit && !scan.next))
+                    return Error{ErrorCode::unavailable, "Feature catalogue changed or scan truncated"};
+                cursor = std::move(scan.next);
+                progress(1. - 1. / (2 + pages++));
+            } while (cursor);
+            flush();
+            if (before != store.revision())
+                return Error{ErrorCode::unavailable, "Feature catalogue changed"};
+            return {};
+        });
+}
+
+Result<RoutingIndexStatus> Routing::indexStatus(bool verify) const try {
+    auto path = cacheRoot(engine.options().snapshot().storage) / "routing.sqlite";
+    if (!fs::exists(path))
+        return Error{ErrorCode::unavailable, "No routing index"};
+    auto name = path.u8string();
+    auto db = sqlite::open(reinterpret_cast<const char *>(name.c_str()), SQLITE_OPEN_READONLY);
+    sqlite::execute(db.get(), "PRAGMA trusted_schema=OFF");
+    RoutingIndexStatus status{fs::file_size(path), 0};
+    if (verify) {
+        sqlite::Statement check(db.get(), "PRAGMA quick_check");
+        if (!check.row() || check.textView(0) != "ok")
+            return Error{ErrorCode::corruptData, "Invalid routing database"};
+        sqlite::Statement rows(db.get(), "SELECT checksum,wkb FROM outlines_v1");
+        while (rows.row()) {
+            if (rows.bytes(1).empty() || checksum(rows.bytes(1)) != rows.integer(0))
+                return Error{ErrorCode::corruptData, "Invalid routing outline"};
+            ++status.outlines;
+        }
+    } else {
+        sqlite::Statement count(db.get(), "SELECT count(*) FROM outlines_v1");
+        if (!count.row())
+            return Error{ErrorCode::corruptData, "Invalid routing database"};
+        status.outlines = count.integer(0);
+    }
+    return status;
+} catch (const std::exception &e) {
+    return storageError(e);
+}
+
 namespace routing {
 // Only reduce geometry for graph construction. The validator always reads original features.
 Result<void> prepareGeometry(Observations &data, const StorageOptions &settings, std::stop_token stop) {
@@ -184,11 +275,25 @@ Result<void> prepareGeometry(Observations &data, const StorageOptions &settings,
         sqlite::Statement read(db.get(), "SELECT wkb,checksum FROM outlines_v1 WHERE key=?");
         sqlite::Statement write(db.get(), "INSERT OR REPLACE INTO outlines_v1 VALUES(?,?,?)");
         sqlite::execute(db.get(), "BEGIN");
-        auto checksum = [](sqlite::Bytes bytes) {
-            ::chart::Xxh64 hash;
-            hash.add(bytes.data(), bytes.size());
-            return static_cast<std::int64_t>(hash.value());
-        };
+        std::vector<sqlite::Connection> packs;
+        std::vector<std::unique_ptr<sqlite::Statement>> prepared;
+        ::chart::PackScope scope(std::make_shared<::chart::pack_roots_detail::Registry>());
+        ::chart::setPackRoot(settings.packDirectory.empty() ? base / "packs" : settings.packDirectory);
+        for (auto &root : ::chart::chartPackRoots()) {
+            auto path = root / "routing.sqlite";
+            if (!fs::exists(path))
+                continue;
+            try {
+                auto file = path.u8string();
+                auto pack = sqlite::open(reinterpret_cast<const char *>(file.c_str()), SQLITE_OPEN_READONLY);
+                sqlite::execute(pack.get(), "PRAGMA trusted_schema=OFF");
+                packs.push_back(std::move(pack));
+                prepared.push_back(std::make_unique<sqlite::Statement>(
+                    packs.back().get(), "SELECT wkb,checksum FROM outlines_v1 WHERE key=?"));
+            } catch (const sqlite::Error &) {
+                // Optional pack index may use a newer generator.
+            }
+        }
         size_t written = 0;
         for (auto &f : data.features) {
             if (stop.stop_requested())
@@ -199,6 +304,26 @@ Result<void> prepareGeometry(Observations &data, const StorageOptions &settings,
             ::chart::Xxh64 hash;
             hash.add(bytes.data(), bytes.size());
             auto key = std::format("{}:{:016x}", f.id.fingerprint, hash.value());
+            bool hit = false;
+            for (auto &stmt : prepared) {
+                if (!stmt)
+                    continue;
+                try {
+                    stmt->bind(1, key);
+                    if (stmt->row() && !stmt->bytes(0).empty() && stmt->bytes(0).size() < bytes.size() &&
+                        checksum(stmt->bytes(0)) == stmt->integer(1)) {
+                        bytes = stmt->blob(0);
+                        hit = true;
+                    }
+                    stmt->reset();
+                } catch (const sqlite::Error &) {
+                    stmt.reset();
+                }
+                if (hit)
+                    break;
+            }
+            if (hit)
+                continue;
             read.bind(1, key);
             if (read.row() && !read.bytes(0).empty() && read.bytes(0).size() < bytes.size() &&
                 checksum(read.bytes(0)) == read.integer(1)) {

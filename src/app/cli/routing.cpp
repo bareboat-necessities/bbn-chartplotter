@@ -30,8 +30,15 @@ int routeCommand(int argc, char **argv) {
     auto &p = request.vessel;
     bool from = false, to = false;
     std::string input, report, output, profile, saveProfile;
-    for (int i = 1; i < argc; ++i) {
+    std::string_view action = argv[1];
+    bool bulk = action == "--prepare-routing-cached",
+         status = action == "--routing-status" || action == "--verify-routing";
+    for (int i = bulk || status ? 2 : 1; i < argc; ++i) {
         std::string_view arg = argv[i];
+        if (arg == "--offline") {
+            options.network.offline = true;
+            continue;
+        }
         if (++i == argc)
             throw std::invalid_argument("Missing routing option value");
         std::string value = argv[i];
@@ -70,7 +77,16 @@ int routeCommand(int argc, char **argv) {
             p.minimumTurningRadiusMeters = number(value);
         else if (arg == "--route-report")
             report = value;
-        else if (arg == "--cache-dir")
+        else if (arg == "--packs-dir")
+            options.storage.packDirectory = value;
+        else if (arg == "--routing-data") {
+            if (value == "installedOnly")
+                request.dataPolicy = RoutingDataPolicy::installedOnly;
+            else if (value == "localCacheOnly")
+                request.dataPolicy = RoutingDataPolicy::localCacheOnly;
+            else if (value != "allAvailable")
+                throw std::invalid_argument("Unknown offline routing data policy");
+        } else if (arg == "--cache-dir")
             options.storage.cacheDirectory = value;
         else if (arg == "--feature-db")
             options.storage.featureDatabase = value;
@@ -102,8 +118,15 @@ int routeCommand(int argc, char **argv) {
     auto started = engine->start();
     if (!started)
         throw std::runtime_error(started.error().message);
-    if (prepare) {
-        auto op = engine->routing().prepare(*prepare);
+    if (status) {
+        auto info = engine->routing().indexStatus(action == "--verify-routing");
+        if (!info)
+            throw std::runtime_error(info.error().message);
+        std::cout << nlohmann::json{{"bytes", info.value().bytes}, {"outlines", info.value().outlines}}.dump() << '\n';
+        return 0;
+    }
+    if (bulk || prepare) {
+        auto op = bulk ? engine->routing().prepareCached() : engine->routing().prepare(*prepare);
         if (!op)
             throw std::runtime_error(op.error().message);
         auto done = op.value().wait();

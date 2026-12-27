@@ -98,6 +98,20 @@ Result<PackTask> Storage::packs(PackRequest request) {
         return op.error();
     return PackTask(op.value(), result);
 }
+// Called on the existing engine worker. Enqueuing a nested operation and waiting
+// here would deadlock the single-worker scheduler.
+Result<void> Storage::prepareForRouting(EngineOptions settings, std::stop_token token) {
+    JobRequest request;
+    request.configuration = std::move(settings);
+    request.prepareOnly = true;
+    request.explicitProviders = !request.configuration.charts.automaticRegionalProviders;
+    request.explicitShades = true;
+    native::PackScope scope(scene.mounts);
+    return perform(token, [&] {
+        if (native::app::process(std::move(request), {}, token, [](double){}))
+            throw std::runtime_error("Chart preparation failed");
+    });
+}
 Result<Operation> Storage::submit(BatchOptions job) {
     JobRequest request;
     static_cast<BatchOptions&>(request) = std::move(job);

@@ -558,6 +558,8 @@ bool hasType(const FeatureSearchResult& feature, std::initializer_list<std::stri
 
 bool routeRelevant(const FeatureSearchResult& f) {
     return hasType(f, {
+        "OSPARE", "OffshoreProductionArea", "DMPGRD", "DumpingGround", "OFSPLF", "OffshorePlatform",
+        "CAUSWY", "Causeway", "FLODOC", "FloatingDock", "MORFAC", "MooringWarpingFacility",
         "COALNE", "Coastline", "GATCON", "Gate", "LOKBSN", "LockBasin", "DAMCON", "Dam",
         "SLCONS", "ShorelineConstruction", "PONTON", "Pontoon", "HULKES", "Hulk",
         "LNDARE", "LandArea", "DEPARE", "DepthArea", "DRGARE", "DredgedArea", "DEPCNT", "DepthContour",
@@ -568,7 +570,7 @@ bool routeRelevant(const FeatureSearchResult& f) {
         "TSSCRS", "TrafficSeparationSchemeCrossing", "TSSLPT", "TrafficSeparationSchemeLanePart",
         "TSSRON", "TrafficSeparationSchemeRoundabout", "TSELNE", "TrafficSeparationLine",
         "FAIRWY", "Fairway", "NAVLNE", "NavigationLine", "ISTZNE", "InshoreTrafficZone",
-        "BRIDGE", "Bridge", "BridgeArea", "CBLOHD", "CableOverhead", "PYLONS", "PylonBridgeSupport",
+        "BRIDGE", "Bridge", "BridgeArea", "SpanFixed", "SpanOpening", "CBLOHD", "CableOverhead", "PYLONS", "PylonBridgeSupport",
         "PIPOHD", "PipelineOverhead", "CONVYR", "Conveyor", "RUNWAY", "Runway", "DRYDOC", "DryDock",
         "ACHARE", "AnchorageArea", "ACHBRT", "AnchorBerth", "SBDARE", "SeabedArea",
         "M_QUAL", "QualityOfBathymetricData", "M_ACCY", "QualityOfSurvey", "QualityOfNonBathymetricData",
@@ -647,7 +649,7 @@ void classify(const NavigationQuery& query, NavigationMatch& match) {
         match.roles.push_back(prohibitedArea);
     }
     if (hasType(feature, {"ACHARE", "AnchorageArea", "ACHBRT", "AnchorBerth"})) match.roles.push_back(anchorage);
-    if (hasType(feature, {"BRIDGE", "Bridge", "BridgeArea", "CBLOHD", "CableOverhead", "PIPOHD", "PipelineOverhead"})) {
+    if (hasType(feature, {"BRIDGE", "Bridge", "BridgeArea", "SpanFixed", "SpanOpening", "CBLOHD", "CableOverhead", "PIPOHD", "PipelineOverhead"})) {
         match.roles.push_back(overhead);
     }
     if (hasType(feature, {"TSEZNE", "TSSBND", "TSSCRS", "TSSLPT", "TSSRON", "TSELNE",
@@ -1286,6 +1288,27 @@ bool closer(const NavigationMatch& a, const NavigationMatch& b) {
 }
 
 } // namespace
+
+bool clearsSpanEnds(const NavigationQuery& query, std::span<const std::uint8_t> wkb,
+                     double width, std::stop_token stop) {
+    const auto shape = parseShape(wkb);
+    if (!shape || wkbFlatten(shape->getGeometryType()) != wkbLineString) return false;
+    auto line = shape->toLineString();
+    if (line->getNumPoints() != 2) return false;
+    const GeoPoint a{line->getX(0),line->getY(0)}, b{line->getX(1),line->getY(1)};
+    const auto length = geodesicInverse(a,b).distanceMetres;
+    // A narrower unspecified opening could be anywhere on the deck.
+    if (!(length > 2*query.radiusMetres && width >= length)) return false;
+    const Geos geos;
+    ResourceReservation working;
+    for (const auto& part : queryParts(geos, query, working, stop)) {
+        for (auto end : {a,b}) {
+            auto point = projected(geos,part,OGRPoint(end.longitude,end.latitude));
+            if (!point || GEOSDisjoint_r(geos,part.predicate.get(),point.get()) != 1) return false;
+        }
+    }
+    return !stop.stop_requested();
+}
 
 bool coversCorridor(const NavigationQuery& query, std::span<const CorridorEvidence> areas, bool requireDepth,
                     std::stop_token stop) {

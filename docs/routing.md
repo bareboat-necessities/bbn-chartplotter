@@ -75,3 +75,17 @@ The SDK examples build individually using `cmake -S examples/automatic-routing -
 The capture utility in tests/routing_capture builds against the installed SDL SDK and GDAL. Pass the fixture directory and an output PNG path. The BBN renderer draws the synthetic land feature from SQLite and the computed routes with an additional 35 m lateral margin.
 
 ![Two automatically generated detours around the synthetic island](images/routing-island.png)
+
+## Data selection and preparation
+
+RoutingDataPolicy defaults to allAvailable. It prepares configured local inputs offline through the existing chart processor. Use localCacheOnly to skip imports and use existing feature stores and mounted packs. Use installedOnly to skip the local store. The optional acquireMissing and refreshAndAcquire SDK policies use configured providers for bounded leg areas, honoring offline and packs-only settings. Automatic or NOAA acquisition requires explicit `request.acceptNoaaAgreement` after reviewing `storage().noaaAgreement()`. The coverage probe for acquisition does not resolve all missing depth evidence or forecast data. The CLI operates offline.
+
+```sh
+chartplotter --prepare-routing-cached --cache-dir ./fixture
+chartplotter --routing-status --cache-dir ./fixture
+chartplotter --verify-routing --cache-dir ./fixture
+```
+
+Bulk preparation scans indexed candidates, batches geometry and reuses unchanged outlines. Search can also read optional routing.sqlite components of mounted vector packs. Unsupported index tables do not authorize clearance. Verification checks local SQLite integrity and individual outline checksums.
+
+An isolated straight two-vertex SpanFixed feature can qualify if its fixed height is resolved, the encoded horizontal clearance covers the whole span, the full vessel corridor stays off the ends and no operating conditions or associations are pending. The validator accepts an overhead cable only with a resolved safe clearance. Opening spans and bridge aggregates remain blocked. Inspect the candidate's crossings for feature identities and clearance references.

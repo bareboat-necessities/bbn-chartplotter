@@ -1,4 +1,5 @@
 #include "navigation/geography.hpp"
+#include "sqlite/sqlite.hpp"
 #include "facade/pin.hpp"
 #include <bbn/chart/chartplotter.hpp>
 /*
@@ -669,6 +670,58 @@ void testDisplayDepth() {
 }
 
 // Routing uses the public SDK against the same feature database schema.
+void testRoutingPacks(const std::filesystem::path& path) {
+    namespace api = bbn::chart;
+    auto packs=path/"packs";
+    std::filesystem::create_directories(packs);
+    {
+        auto file=(packs/"registry.sqlite").u8string();
+        auto registry=sqlite::open(reinterpret_cast<const char*>(file.c_str()),SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE);
+        sqlite::execute(registry.get(),R"(
+            CREATE TABLE active(id TEXT PRIMARY KEY,revision TEXT,manifest TEXT);
+            CREATE TABLE footprints(n INTEGER PRIMARY KEY,id TEXT);
+            CREATE VIRTUAL TABLE extent USING rtree(n,w,e,s,north);
+            INSERT INTO active VALUES('west','v1','{"version":2}'),('east','v1','{"version":2}');
+        )");
+    }
+    for (bool left:{true,false}) {
+        auto name=left?"west":"east";
+        auto root=packs/name/"v1";
+        std::filesystem::create_directories(root);
+        FeatureStore writer(root/"features.sqlite");
+        auto cell=coarseCell();
+        cell.metadata.cell=name;
+        cell.features.clear();
+        auto box=rectangle(left?-.03:-.001,-.02,left?.001:.03,.02);
+        cell.features.push_back(coverage("coverage",box));
+        auto water=feature("water","DepthArea","DEPARE",box);
+        water.sourceAttributes={{"DRVAL1",3.0},{"DRVAL2",10.0}};
+        cell.features.push_back(water);
+        writer.replace(name,"test.000",name,cell);
+    }
+    api::EngineOptions options;
+    options.network.offline=true;
+    options.storage.cacheDirectory=path;
+    api::RoutingRequest request;
+    request.start={0,-.01};
+    request.destination={0,.01};
+    request.vessel={.lengthMeters=10,.beamMeters=3,.draftMeters=2,.airDraftMeters=14};
+    request.dataPolicy=api::RoutingDataPolicy::installedOnly;
+    auto engine=api::Engine::create(options).value();
+    engine->start().value();
+    auto route=engine->routing().calculate(request).waitForResult().value();
+    require(route->hasValidatedRoute() && route->sources.size()==2,"Cross-pack validation failed");
+    auto cell=coarseCell();
+    cell.features.clear();
+    cell.features.push_back(feature("land","LandArea","LNDARE",rectangle(-.02,-.02,.02,.02)));
+    FeatureStore local(path/"features.sqlite");
+    local.replace("local","extra.000","one",cell);
+    require(engine->routing().calculate(request).waitForResult().value()->hasValidatedRoute(),"Installed-only read local cache");
+    request.dataPolicy=api::RoutingDataPolicy::acquireMissing;
+    require(!engine->routing().calculate(request).waitForResult().value()->hasValidatedRoute(),"Local land ignored");
+    engine->shutdown();
+}
+
 void testRouting(const std::filesystem::path& path) {
     namespace api = bbn::chart;
     using enum api::RouteStatus;
@@ -713,6 +766,33 @@ void testRouting(const std::filesystem::path& path) {
     require(direct->preferred().minimumUnderKeelClearanceMeters == 1, "Wrong minimum UKC");
     require(api::readRouteGpx(api::writeRouteGpx(direct->preferred())).value() == points, "GPX round trip");
     require(!api::readRouteGpx("<gpx><rte/></gpx>"), "Empty GPX accepted");
+    OGRLineString deck;
+    deck.addPoint(0,-.0002);
+    deck.addPoint(0,.0002);
+    auto span=feature("span","SpanFixed","SpanFixed",deck);
+    span.sourceAttributes={{"verticalClearanceFixed.verticalClearanceValue",16.0},
+                           {"horizontalClearanceFixed.horizontalClearanceValue",45.0}};
+    cell.features.push_back(span);
+    writer.replace("local","test.000","span",cell);
+    auto fixed=validate(validatedCandidate);
+    require(fixed->preferred().minimumOverheadClearanceMeters==2,"Wrong span height");
+    profile.airDraftMeters=17;
+    validate(insufficientHeight);
+    profile.airDraftMeters=14;
+    cell.features.back().sourceAttributes={{"verticalClearanceFixed.verticalClearanceValue",16.0},
+                                          {"horizontalClearanceFixed.horizontalClearanceValue",2.}};
+    writer.replace("local","test.000","narrow",cell);
+    validate(insufficientWidth);
+    cell.features.back()=feature("opening","SpanOpening","SpanOpening",deck);
+    cell.features.back().sourceAttributes={{"VERCOP",25.}};
+    writer.replace("local","test.000","opening",cell);
+    validate(insufficientEvidence);
+    cell.features.back()=feature("cable","CableOverhead","CBLOHD",deck);
+    cell.features.back().sourceAttributes={{"VERCSA",12.}};
+    writer.replace("local","test.000","cable",cell);
+    validate(insufficientHeight);
+    cell.features.pop_back();
+    writer.replace("local","test.000","plain",cell);
     api::RoutingRequest timed;
     timed.start=points.front();
     timed.destination=points.back();
@@ -1043,6 +1123,7 @@ int main(int argc,char** argv) {
     if (!mkdtemp(directory.data())) return 1;
     int code = 0;
     try {
+        testRoutingPacks(std::filesystem::path(directory)/"cross");
         testRouting(std::filesystem::path(directory) / "routing-test.sqlite");
         testGeographicSummary(std::filesystem::path(directory) / "channel.sqlite");
         testStableSpatialPages(std::filesystem::path(directory) / "pages.sqlite");

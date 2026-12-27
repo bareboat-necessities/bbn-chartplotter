@@ -297,7 +297,7 @@ using Kind = native::NavigationQueryKind;
 using Subset = native::NavigationSubset;
 Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const GeoPosition> pts, double radius,
                             std::stop_token stop, Subset subset = Subset::full, bool onlyDepth = false,
-                            bool routing = false) {
+                            bool routing = false, RoutingDataPolicy policy = RoutingDataPolicy::allAvailable) {
     if (!(radius >= 0 && radius <= 100000) || pts.empty() || pts.size() > 100000)
         return invalid();
     return guard<Observations>([&]() -> Result<Observations> {
@@ -314,12 +314,12 @@ Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const Geo
         std::vector<std::shared_ptr<native::FeatureStore>> stores;
         auto settings = scene.options.snapshot();
         auto local = database(settings);
-        if (!routing || std::filesystem::exists(local))
+        if (!routing || (policy != RoutingDataPolicy::installedOnly && std::filesystem::exists(local)))
             stores.push_back(scene.queryState->open(local));
         if (routing) {
             for (const auto &root : native::chartPackRoots()) {
                 auto file = root / "features.sqlite";
-                if (file != local && std::filesystem::exists(file))
+                if ((file != local || policy == RoutingDataPolicy::installedOnly) && std::filesystem::exists(file))
                     stores.push_back(
                         std::make_shared<native::FeatureStore>(file, native::FeatureStore::Mode::readOnly));
             }
@@ -413,8 +413,8 @@ Result<Observations> Queries::routingEvidence(GeoBounds b, std::stop_token t) co
     GeoPosition pts[]{{b.south,b.west},{b.south,b.east},{b.north,b.east},{b.north,b.west}};
     return survey(scene,Kind::polygon,pts,0,t,Subset::full,false,true);
 }
-Result<Observations> Queries::routingEvidence(std::span<const GeoPosition> p, double r, std::stop_token t) const {
-    return survey(scene, Kind::corridor, p, r, t, Subset::full, false, true);
+Result<Observations> Queries::routingEvidence(std::span<const GeoPosition> p, double r, std::stop_token t, RoutingDataPolicy policy) const {
+    return survey(scene, Kind::corridor, p, r, t, Subset::full, false, true, policy);
 }
 Result<Observations> Queries::featuresAlongRoute(std::span<const GeoPosition> p, double r, std::stop_token t) const {
     return survey(scene, r ? Kind::corridor : Kind::polyline, p, r, t);

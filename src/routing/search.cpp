@@ -1,5 +1,6 @@
 #include "internal.hpp"
 #include <bbn/chart/coordinates.hpp>
+#include <bbn/chart/radius.hpp>
 #include <ogr_geometry.h>
 #include <ogr_api.h>
 #include <algorithm>
@@ -211,7 +212,7 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
         for (size_t i = 0; i < graphs.size(); ++i) {
             if (stop.stop_requested())
                 return report;
-            auto survey = q.routingEvidence(std::span(points).subspan(i, 2), reach, stop);
+            auto survey = q.routingEvidence(std::span(points).subspan(i, 2), reach, stop, request.dataPolicy);
             if (survey)
                 (void)prepareGeometry(survey.value(), storage, stop);
             if (!survey ||
@@ -264,11 +265,66 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
 namespace bbn::chart {
 RoutingTask Routing::calculate(RoutingRequest request) const {
     auto data = std::make_shared<RoutingResult>();
-    auto op = engine.submit([data, &q = engine.queries(), storage = engine.options().snapshot().storage,
+    auto op = engine.submit([data, &q = engine.queries(), &storage = engine.storage(),
+                             settings = engine.options().snapshot(),
                              request = std::move(request)](std::stop_token stop, const auto &progress) -> Result<void> {
         if (request.alternatives < 1 || request.alternatives > 5 || request.via.size() > 32)
             return Error{ErrorCode::invalidArgument, "Expected 1-5 candidates and at most 32 via points"};
-        *data = routing::calculate(q, storage, request, stop, progress);
+        using enum RoutingDataPolicy;
+        const bool acquire = request.dataPolicy == acquireMissing || request.dataPolicy == refreshAndAcquire;
+        const bool local = request.dataPolicy == allAvailable && !settings.charts.localInputs.empty();
+        if ((acquire || local) && routing::valid(request.vessel)) {
+            std::vector<GeoPosition> points{request.start};
+            points.insert(points.end(), request.via.begin(), request.via.end());
+            points.push_back(request.destination);
+            for (auto p : points)
+                if (!(std::abs(p.latitude) <= 90 && std::abs(p.longitude) <= 180))
+                    return Error{ErrorCode::invalidArgument, "Invalid acquisition coordinates"};
+            bool need = request.dataPolicy == refreshAndAcquire || local;
+            if (!need) {
+                auto evidence = q.routingEvidence(points, routing::radius(request.vessel), stop);
+                need = !evidence || !evidence.value().complete || evidence.value().coverage != Coverage::covered;
+            }
+            if (need && (local || !settings.network.chartsOffline())) {
+                if (acquire && !request.acceptNoaaAgreement &&
+                    (settings.charts.automaticRegionalProviders ||
+                     std::ranges::find(settings.charts.providers, Provider::noaa) != settings.charts.providers.end()))
+                    return Error{ErrorCode::agreementRequired,
+                                 "Review storage().noaaAgreement() before acquiring NOAA ENC"};
+                auto config = settings;
+                config.network.offline = local;
+                config.network.refresh = request.dataPolicy == refreshAndAcquire;
+                config.charts.view.reset();
+                config.charts.remoteCells.clear();
+                config.charts.noaaCells.clear();
+                if (local) {
+                    config.charts.area.reset();
+                    config.charts.providers = {Provider::local};
+                    config.charts.automaticRegionalProviders = false;
+                }
+                for (size_t i = 1; i < points.size(); ++i) {
+                    if (stop.stop_requested())
+                        return Error{ErrorCode::cancelled, "Routing cancelled"};
+                    if (acquire) {
+                        GeoPoint a{points[i - 1].longitude, points[i - 1].latitude},
+                            b{points[i].longitude, points[i].latitude};
+                        auto leg = ::chart::geodesicInverse(a, b);
+                        auto c = ::chart::geodesicDirect(a, leg.initialBearingDegrees, leg.distanceMetres / 2);
+                        double nm = leg.distanceMetres / 3704 + std::max(1., routing::radius(request.vessel) / 1852.);
+                        if (nm > 500 || std::abs(c.latitude) > 85)
+                            return Error{ErrorCode::unsupported, "Route outside acquisition range"};
+                        auto box = ::chart::app::radiusSelectionFor(c.longitude, c.latitude, nm, "Routing").bounds;
+                        config.charts.area = GeoBounds{box.west, box.south, box.east, box.north};
+                    }
+                    auto prepared = storage.prepareForRouting(config, stop);
+                    if (!prepared)
+                        return prepared.error();
+                    if (local)
+                        break;
+                }
+            }
+        }
+        *data = routing::calculate(q, settings.storage, request, stop, progress);
         if (stop.stop_requested())
             return Error{ErrorCode::cancelled, "Routing cancelled"};
         return {};

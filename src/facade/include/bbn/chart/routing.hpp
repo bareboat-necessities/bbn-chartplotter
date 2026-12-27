@@ -25,6 +25,8 @@ struct RoutingRequest {
     std::vector<GeoPosition> via;
     RoutingProfile vessel;
     RoutingMode mode{RoutingMode::balanced};
+    RoutingDataPolicy dataPolicy{RoutingDataPolicy::allAvailable};
+    bool acceptNoaaAgreement{};
     unsigned alternatives{1};
     std::optional<UtcTime> departure;
     bool accountForTides{}, accountForCurrents{};
@@ -56,6 +58,12 @@ struct RouteLeg {
     std::optional<double> speedOverGroundKnots;
     std::optional<UtcTime> estimatedArrival;
 };
+struct OverheadPassage {
+    FeatureId feature;
+    double availableHeightMeters;
+    std::optional<double> widthMeters;
+    std::string clearanceDatum;
+};
 struct RouteCandidate {
     std::vector<GeoPosition> waypoints;
     std::vector<RouteLeg> legs;
@@ -64,6 +72,8 @@ struct RouteCandidate {
     std::optional<std::chrono::seconds> duration;
     std::optional<UtcTime> estimatedArrival;
     std::optional<PassageConditions> assumptions;
+    std::vector<OverheadPassage> crossings;
+    std::optional<double> minimumOverheadClearanceMeters;
     std::vector<Source> sources;
 };
 struct RoutingResult {
@@ -101,9 +111,15 @@ private:
     RoutingTask(Result<Operation> op, std::shared_ptr<RoutingResult> data)
         : operation(std::move(op)), output(std::move(data)) {}
 };
+struct RoutingIndexStatus {
+    std::uintmax_t bytes{};
+    std::int64_t outlines{};
+};
 class Routing {
 public:
     Result<Operation> prepare(GeoBounds) const;
+    Result<Operation> prepareCached() const;
+    Result<RoutingIndexStatus> indexStatus(bool verify=false) const;
     Result<RouteGuidance> guidance(const RouteCandidate&, std::size_t activeLeg) const;
     Result<void> saveProfile(std::string_view, const RoutingProfile&) const;
     Result<RoutingProfile> profile(std::string_view) const;
