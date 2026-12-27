@@ -98,8 +98,8 @@ double radius(const RoutingProfile &p) {
 
 namespace {
 std::optional<double> number(const Feature &f, std::string_view key) {
-    for (const auto *list : {&f.sourceAttributes, &f.attributes})
-        for (auto &a : *list)
+    for (const auto *attributes : {&f.sourceAttributes, &f.attributes})
+        for (const auto &a : *attributes)
             if (a.name == key) {
                 double v{};
                 auto last = a.value.data() + a.value.size();
@@ -365,7 +365,7 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
             continue;
         auto &area = areas[source - result.sources.begin()];
         if (type(f, {"M_COVR", "DataCoverage"})) {
-            if (number(f, "CATCOV") == 2)
+            if (number(f, "CATCOV") == 2 || number(f, "categoryOfCoverage") == 2)
                 area.exclusions.push_back(f.geometryWkb);
             else
                 area.coverage.push_back(f.geometryWkb);
@@ -469,7 +469,7 @@ Result<QueryTask<RouteSurvey>> Routing::survey(RoutingRequest r, bool evaluate) 
                     continue;
                 auto &area = areas[s - out.sources.begin()];
                 if (routing::type(f, {"M_COVR", "DataCoverage"})) {
-                    if (routing::number(f, "CATCOV") == 2)
+                    if (routing::number(f, "CATCOV") == 2 || routing::number(f, "categoryOfCoverage") == 2)
                         area.exclusions.push_back(f.geometryWkb);
                     else
                         area.coverage.push_back(f.geometryWkb);
