@@ -77,15 +77,34 @@ int main() {
     std::ofstream(tmp) << "{";
     require(Profile::read(file).complete());
     fs::rename(file, tmp);
-    require(Profile::read(file).complete());
-    p.save(file);
-    std::ofstream(file) << R"({"schemaVersion":999})";
-    bool rejected = false;
+    auto recovered = Profile::read(file);
+    require(recovered.complete());
+    // Block staging and force a failed save while only .tmp exists.
+    auto stage = file;
+    stage += ".writing";
+    fs::create_directory(stage);
+    bool failed = false;
     try {
-        Profile::read(file);
-    } catch (const std::runtime_error &) {
-        rejected = true;
+        recovered.save(file);
+    } catch (const std::system_error &) {
+        failed = true;
     }
-    require(rejected);
+    require(failed && Profile::read(file).complete());
+    fs::remove(stage);
+    recovered.save(file);
+    require(fs::exists(file) && !fs::exists(tmp) && Profile::read(file).complete());
+    std::ofstream(file) << R"({"setup":{"completed":true}})";
+    require(Profile::read(file).complete());
+    for (auto invalid : {R"({"schemaVersion":999})", R"({"schemaVersion":1.5})", R"({"schemaVersion":"1"})",
+                         R"({"network":{"mode":null}})"}) {
+        std::ofstream(file) << invalid;
+        bool rejected = false;
+        try {
+            Profile::read(file);
+        } catch (const std::runtime_error &) {
+            rejected = true;
+        }
+        require(rejected);
+    }
     fs::remove_all(root);
 }
