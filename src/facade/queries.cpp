@@ -531,6 +531,58 @@ Result<Station> Queries::nearestCurrentStation(GeoPosition p) const {
     native::PackScope packScope(scene.mounts);
     return nearest(scene.options.snapshot(), p, Product::current);
 }
+Result<void> Routing::resolveTide(const Queries& queries, RoutingRequest& r, std::stop_token stop) {
+    if (!r.conditions || !r.conditions->station)
+        return {};
+    auto& c = *r.conditions;
+    auto& site = *c.station;
+    if (!r.accountForTides || c.minimumWaterLevelMeters || c.maximumLevelAtCrossingsMeters ||
+        !(site.radiusMeters > 0 && site.radiusMeters <= 50000) ||
+        !(std::abs(site.position.latitude) <= 90 && std::abs(site.position.longitude) <= 180) ||
+        !(site.uncertaintyMeters > 0 && std::isfinite(site.uncertaintyMeters)) ||
+        !std::isfinite(site.soundingOffsetMeters) || c.soundingDatum.empty() ||
+        (site.clearanceOffsetMeters && (!std::isfinite(*site.clearanceOffsetMeters) || c.clearanceDatum.empty())) ||
+        c.until <= c.from || site.id.empty() || (site.provider != "NOAA" && site.provider != "XTide"))
+        return invalid();
+    native::PackScope scope(queries.scene.mounts);
+    auto options = queries.scene.options.snapshot();
+    auto selection = request(options, site.position, Product::tide);
+    selection.offline = true;
+    selection.provider = site.provider == "XTide" ? hydro::Provider::xtide : hydro::Provider::noaa;
+    auto report = hydro::prepare(cache(options), selection, stop);
+    if (stop.stop_requested())
+        return cancelled();
+    for (const auto& series : report.stations) {
+        if (series.station.id != site.id || series.station.provider != selection.provider ||
+            series.station.distance > 1 || series.station.subordinate ||
+            (series.kind != hydro::Kind::harmonic && series.kind != hydro::Kind::prediction))
+            continue;
+        // Include both bracketing samples. A gap must never be crossed by interpolation.
+        const auto& samples = series.samples;
+        if (samples.empty() || samples.front().utc > c.from || samples.back().utc < c.until)
+            continue;
+        auto first = std::ranges::upper_bound(samples, c.from, {}, &hydro::Sample::utc);
+        if (first == samples.begin())
+            continue;
+        --first;
+        double low = first->value, high = low;
+        for (auto i = first; i != samples.end(); ++i) {
+            if (!std::isfinite(i->value) || (i != first && (i->utc <= (i-1)->utc ||
+                i->utc - (i-1)->utc > std::chrono::minutes(10))))
+                return unavailable("Incomplete tide station series");
+            low = std::min(low, double(i->value));
+            high = std::max(high, double(i->value));
+            if (i->utc >= c.until) {
+                c.minimumWaterLevelMeters = low + site.soundingOffsetMeters - site.uncertaintyMeters;
+                if (site.clearanceOffsetMeters)
+                    c.maximumLevelAtCrossingsMeters = high + *site.clearanceOffsetMeters + site.uncertaintyMeters;
+                return {};
+            }
+        }
+    }
+    return unavailable("No matching offline MLLW station with continuous predictions for this interval");
+}
+
 Result<Prediction> Queries::tideAt(GeoPosition p, UtcTime when, std::stop_token t) const {
     native::PackScope packScope(scene.mounts);
     return forecast(scene.options.snapshot(), p, when, Product::tide, t);

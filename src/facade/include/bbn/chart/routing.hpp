@@ -9,6 +9,7 @@ struct RoutingProfile {
     std::optional<double> cruisingSpeedKnots;
     double horizontalPositionUncertaintyMeters{}, chartPositionUncertaintyMeters{}, depthUncertaintyMeters{},
         heightUncertaintyMeters{}, squatAllowanceMeters{}, motionAllowanceMeters{};
+    bool allowOpeningBridges{}, allowLocks{};
 };
 
 enum class RoutingMode {
@@ -19,6 +20,21 @@ enum class RoutingMode {
     greatestClearance,
     preferredChannels
 };
+// Confirmed by the operator for the entire interval, including arrival uncertainty.
+// A lock confirmation must cover both gates and the full usable chamber.
+struct PassageAccess {
+    FeatureId feature;
+    double availableWidthMeters{};
+    std::optional<double> chamberLengthMeters, minimumSillDepthMeters;
+    std::chrono::seconds transitAllowance{};
+};
+// Certified circular applicability and signed chart-reference offsets from MLLW.
+struct TideReference {
+    std::string id, provider;
+    GeoPosition position;
+    double radiusMeters{}, uncertaintyMeters{}, soundingOffsetMeters{};
+    std::optional<double> clearanceOffsetMeters;
+};
 // Caller-certified bounds applicable throughout the planning region and UTC interval.
 // Water levels already include prediction uncertainty, relative to the named references.
 struct PassageConditions {
@@ -26,6 +42,8 @@ struct PassageConditions {
     std::string soundingDatum, clearanceDatum;
     std::optional<double> minimumWaterLevelMeters, maximumLevelAtCrossingsMeters;
     std::optional<double> eastCurrentMetersPerSecond, northCurrentMetersPerSecond;
+    std::vector<PassageAccess> confirmedOpen;
+    std::optional<TideReference> station;
 };
 enum class RoutingAlgorithm { astar, dijkstra };
 struct RoutingRequest {
@@ -77,6 +95,7 @@ struct OverheadPassage {
     double availableHeightMeters;
     std::optional<double> widthMeters;
     std::string clearanceDatum;
+    bool openingRequired{};
 };
 struct DepartureWindow {
     UtcTime earliest, latest;
@@ -96,6 +115,7 @@ struct RouteCandidate {
     std::optional<UtcTime> estimatedArrival;
     std::optional<PassageConditions> assumptions;
     std::vector<OverheadPassage> crossings;
+    std::vector<PassageAccess> locks;
     std::optional<double> minimumOverheadClearanceMeters;
     std::vector<Source> sources;
 };
@@ -209,12 +229,14 @@ public:
     RoutingTask calculate(GeoPosition, GeoPosition) const;
     RoutingTask calculateTo(GeoPosition) const;
     RoutingTask calculateVia(GeoPosition, std::vector<GeoPosition>, GeoPosition) const;
+    RoutingTask validatePassage(std::vector<GeoPosition>, RoutingRequest) const;
     RoutingTask validate(std::vector<GeoPosition>, RoutingProfile) const;
 
 private:
     friend class Engine;
     explicit Routing(Engine &);
     Result<QueryTask<RouteSurvey>> survey(RoutingRequest, bool evaluate) const;
+    static Result<void> resolveTide(const Queries &, RoutingRequest &, std::stop_token);
     struct History;
     std::shared_ptr<History> history;
     RoutingTask track(Result<Operation>, std::shared_ptr<RoutingResult>) const;

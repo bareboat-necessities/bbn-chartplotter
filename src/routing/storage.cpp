@@ -43,6 +43,7 @@ sqlite::Connection navigation(const StorageOptions &options) {
       CREATE TABLE IF NOT EXISTS profiles_v1(name TEXT PRIMARY KEY,length REAL,beam REAL,draft REAL,air REAL,
         ukc REAL,overhead REAL,lateral REAL,turn REAL,speed REAL,position_error REAL,chart_error REAL,
         depth_error REAL,height_error REAL,squat REAL,motion REAL);
+      CREATE TABLE IF NOT EXISTS access_v1(name TEXT PRIMARY KEY,openings INTEGER,locks INTEGER);
       CREATE TABLE IF NOT EXISTS waypoints_v1(name TEXT PRIMARY KEY,latitude REAL NOT NULL,longitude REAL NOT NULL);
       CREATE TABLE IF NOT EXISTS passages_v1(
         name TEXT NOT NULL,alternative INTEGER NOT NULL,gpx TEXT NOT NULL,
@@ -71,6 +72,7 @@ Result<void> Routing::saveProfile(std::string_view name, const RoutingProfile &p
         (p.cruisingSpeedKnots && !(*p.cruisingSpeedKnots > 0 && std::isfinite(*p.cruisingSpeedKnots))))
         return Error{ErrorCode::invalidArgument, "Invalid profile"};
     auto db = navigation(engine.options().snapshot().storage);
+    sqlite::execute(db.get(), "BEGIN IMMEDIATE");
     sqlite::Statement s(db.get(), "INSERT OR REPLACE INTO profiles_v1 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
     s.bind(1, name);
     int i = 2;
@@ -86,6 +88,12 @@ Result<void> Routing::saveProfile(std::string_view name, const RoutingProfile &p
                      p.heightUncertaintyMeters, p.squatAllowanceMeters, p.motionAllowanceMeters})
         s.bind(i++, x);
     s.run();
+    sqlite::Statement access(db.get(), "INSERT OR REPLACE INTO access_v1 VALUES(?,?,?)");
+    access.bind(1, name);
+    access.bind(2, int(p.allowOpeningBridges));
+    access.bind(3, int(p.allowLocks));
+    access.run();
+    sqlite::execute(db.get(), "COMMIT");
     return {};
 } catch (const std::exception &e) {
     return storageError(e);
@@ -93,12 +101,15 @@ Result<void> Routing::saveProfile(std::string_view name, const RoutingProfile &p
 
 Result<RoutingProfile> Routing::profile(std::string_view name) const try {
     auto db = navigation(engine.options().snapshot().storage);
-    sqlite::Statement s(db.get(), "SELECT * FROM profiles_v1 WHERE name=?");
+    sqlite::Statement s(
+        db.get(), "SELECT p.*,a.openings,a.locks FROM profiles_v1 p LEFT JOIN access_v1 a USING(name) WHERE p.name=?");
     s.bind(1, name);
     if (!s.row())
         return Error{ErrorCode::unavailable, "No such vessel profile"};
     RoutingProfile p{s.real(1), s.real(2),  s.real(3),  s.real(4),  s.real(5),  s.real(6),  s.real(7), s.real(8),
                      {},        s.real(10), s.real(11), s.real(12), s.real(13), s.real(14), s.real(15)};
+    p.allowOpeningBridges = s.real(16) == 1;
+    p.allowLocks = s.real(17) == 1;
     if (!s.null(9))
         p.cruisingSpeedKnots = s.real(9);
     if (!routing::valid(p))

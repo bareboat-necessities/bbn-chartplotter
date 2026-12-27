@@ -1,6 +1,7 @@
 #include "navigation/geography.hpp"
 #include "sqlite/sqlite.hpp"
 #include "facade/pin.hpp"
+#include "hydro/hydro.hpp"
 #include <bbn/chart/chartplotter.hpp>
 /*
   Copyright (c) 2026 Mikhail Grushinskiy
@@ -913,6 +914,46 @@ void testRouting(const std::filesystem::path& path) {
     cell.features.back().sourceAttributes={{"VERCOP",25.}};
     writer.replace("local","test.000","opening",cell);
     validate(insufficientEvidence);
+    auto accessRequest=crossing;
+    accessRequest.vessel.allowOpeningBridges=true;
+    accessRequest.vessel.allowLocks=true;
+    engine->routing().saveProfile("inland",accessRequest.vessel).value();
+    auto inland=engine->routing().profile("inland").value();
+    require(inland.allowOpeningBridges && inland.allowLocks,"Lost operating preferences");
+    auto &schedule=*accessRequest.conditions;
+    schedule.maximumLevelAtCrossingsMeters=.25;
+    auto recheck=[&]{
+        auto result=engine->routing().validatePassage(points,accessRequest).waitForResult().value();
+        engine->processEvents();
+        return result;
+    };
+    auto &permit=schedule.confirmedOpen.emplace_back();
+    permit.feature=*validate(insufficientEvidence)->issues.front().feature;
+    permit.availableWidthMeters=45.;
+    require(!recheck()->hasValidatedRoute(),"Missing charted span width accepted");
+    cell.features.back().sourceAttributes.push_back({"HORCLR",45.});
+    writer.replace("local","test.000","operating",cell);
+    require(!recheck()->hasValidatedRoute(),"Old span confirmation accepted");
+    permit.feature=*validate(insufficientEvidence)->issues.front().feature;
+    auto open=recheck();
+    require(open->hasValidatedRoute() && open->preferred().crossings[0].openingRequired &&
+        open->preferred().minimumOverheadClearanceMeters==10.75,"Confirmed open clearance");
+    auto active=engine->routing().findDepartureWindows(accessRequest).waitForResult().value();
+    require(active->hasValidatedRoute() && active->preferred().crossings.size()==1,"Missing open span window");
+    cell.features.back()=feature("lock","LockBasin","LOKBSN",rectangle(-.0003,-.0002,.0003,.0002));
+    writer.replace("local","test.000","lock",cell);
+    permit.feature=*validate(conditional)->issues.front().feature;
+    permit.minimumSillDepthMeters=2.75;
+    permit.chamberLengthMeters=65.;
+    permit.transitAllowance=std::chrono::minutes(10);
+    auto lock=recheck();
+    require(lock->hasValidatedRoute() && lock->preferred().locks.size()==1 &&
+        *lock->preferred().duration==*open->preferred().duration+permit.transitAllowance &&
+        lock->preferred().minimumUnderKeelClearanceMeters==.75,"Lock transit or sill clearance");
+    permit.transitAllowance=std::chrono::hours(1);
+    require(recheck()->status==missingEnvironmentalData,"Used expired lock confirmation");
+    permit.minimumSillDepthMeters=1.9;
+    require(recheck()->status==insufficientDepth,"Shallow lock accepted");
     cell.features.back()=feature("cable","CableOverhead","CBLOHD",deck);
     cell.features.back().sourceAttributes={{"VERCSA",12.}};
     writer.replace("local","test.000","cable",cell);
@@ -946,6 +987,39 @@ void testRouting(const std::filesystem::path& path) {
     auto high=calculate();
     require(high->hasValidatedRoute() && high->preferred().minimumUnderKeelClearanceMeters==.75 &&
             high->preferred().estimatedArrival.has_value(),"Tidal lower bound failed");
+    {
+        using namespace std::chrono;
+        auto now=floor<seconds>(system_clock::now());
+        hydro::Station station{"local-fixture","Synthetic station",{0,0},hydro::Product::tide};
+        hydro::Series series{station,hydro::Kind::prediction,{}};
+        for(int i=-1;i<=8;++i) series.samples.push_back({now+minutes(6*i),i==4?.75f:1.f});
+        hydro::ingest(options.storage.cacheDirectory,hydro::Product::tide,{station});
+        hydro::save(options.storage.cacheDirectory,series);
+        auto stationRequest=timed;
+        stationRequest.departure=now;
+        auto &c=*stationRequest.conditions;
+        c.minimumWaterLevelMeters.reset();
+        c.from=now;
+        c.until=now+minutes(40);
+        c.station=api::TideReference{"local-fixture","NOAA",{0,0},4000,.25,0.,{}};
+        auto plan=[&]{
+            auto value=engine->routing().calculate(stationRequest).waitForResult().value();
+            engine->processEvents();
+            return value;
+        };
+        auto bounded=plan();
+        require(bounded->hasValidatedRoute() && bounded->preferred().minimumUnderKeelClearanceMeters==.75,
+                "Offline tide sample minimum or uncertainty was lost");
+        c.station->radiusMeters=500;
+        require(!plan()->hasValidatedRoute(),"Station applied outside confirmed area");
+        c.station->radiusMeters=4000;
+        c.station->id="unavailable";
+        require(plan()->status==missingEnvironmentalData,"Substituted unconfirmed nearby station");
+        c.station->id=station.id;
+        series.samples.erase(series.samples.begin()+5);
+        hydro::save(options.storage.cacheDirectory,series);
+        require(plan()->status==missingEnvironmentalData,"Interpolated across tide prediction gap");
+    }
     timed.accountForCurrents=true;
     timed.conditions->eastCurrentMetersPerSecond=.5;
     timed.conditions->northCurrentMetersPerSecond=0;
@@ -1065,6 +1139,11 @@ void testRouting(const std::filesystem::path& path) {
     cell.features.back() = feature("sounding","Sounding","SOUNDG",OGRPoint(0,0,1));
     writer.replace("local","test.000","shallow-observation",cell);
     validate(insufficientDepth);
+    cell.features.back() = feature("sounding","Sounding","SOUNDG",OGRPoint(0,0,2.75));
+    writer.replace("local","test.000","limiting-observation",cell);
+    auto limiting=validate(validatedCandidate);
+    require(limiting->preferred().minimumUnderKeelClearanceMeters==.75 &&
+        limiting->preferred().legs.front().minimumChartedDepthMeters==2.75,"Limiting point omitted from report");
     cell.features.back() = feature("unsurveyed","UnsurveyedArea","UNSARE",box);
     writer.replace("local","test.000","no-survey",cell);
     validate(insufficientEvidence);

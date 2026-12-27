@@ -171,9 +171,9 @@ int routeCommand(int argc, char **argv) {
     if (request.dataPolicy == RoutingDataPolicy::acquireMissing ||
         request.dataPolicy == RoutingDataPolicy::refreshAndAcquire)
         options.network.offline = offline;
-    if (!input.empty() && (request.departure || until || request.accountForTides || request.accountForCurrents ||
-                           request.dataPolicy != RoutingDataPolicy::allAvailable))
-        throw std::invalid_argument("GPX validation uses local charts and static conditions");
+    if (!input.empty() && (request.dataPolicy == RoutingDataPolicy::acquireMissing ||
+                           request.dataPolicy == RoutingDataPolicy::refreshAndAcquire))
+        throw std::invalid_argument("Prepare charts before GPX validation");
     if (request.accountForTides || request.accountForCurrents || until) {
         if (!request.departure || !until || *until <= *request.departure)
             throw std::invalid_argument("Specify --departure-utc and --conditions-until-utc");
@@ -234,7 +234,7 @@ int routeCommand(int argc, char **argv) {
         auto points = readRouteGpx(content);
         if (!points)
             throw std::invalid_argument(points.error().message);
-        return engine->routing().validate(std::move(points).value(), p);
+        return engine->routing().validatePassage(std::move(points).value(), request);
     };
     auto result = run().waitForResult();
     if (!result)

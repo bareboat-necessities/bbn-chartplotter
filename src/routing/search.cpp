@@ -373,8 +373,8 @@ namespace bbn::chart {
 RoutingTask Routing::calculate(RoutingRequest request) const {
     auto data = std::make_shared<RoutingResult>();
     auto op = engine.submit([data, &q = engine.queries(), &storage = engine.storage(),
-                             settings = engine.options().snapshot(),
-                             request = std::move(request)](std::stop_token stop, const auto &progress) -> Result<void> {
+                             settings = engine.options().snapshot(), request = std::move(request)](
+                                std::stop_token stop, const auto &progress) mutable -> Result<void> {
         if (request.alternatives < 1 || request.alternatives > 5 || request.via.size() > 32)
             return Error{ErrorCode::invalidArgument, "Expected 1-5 candidates and at most 32 via points"};
         if (request.mode == RoutingMode::fastestPassage && !request.vessel.cruisingSpeedKnots)
@@ -434,7 +434,11 @@ RoutingTask Routing::calculate(RoutingRequest request) const {
             }
         }
         auto begin = std::chrono::steady_clock::now();
-        *data = routing::calculate(q, settings.storage, request, stop, progress);
+        if (auto tide = resolveTide(q, request, stop); !tide) {
+            data->status = RouteStatus::missingEnvironmentalData;
+            data->issues.push_back({data->status, tide.error().message, {}});
+        } else
+            *data = routing::calculate(q, settings.storage, request, stop, progress);
         data->statistics.elapsed =
             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begin);
         if (!data->statistics.validationPasses)
@@ -485,6 +489,13 @@ RoutingTask Routing::findDepartureWindows(RoutingRequest request, std::vector<Pa
                 const auto &interval = intervals[i];
                 request.departure = std::max(interval.from, earliest.value_or(interval.from));
                 request.conditions = interval;
+                if (auto tide = resolveTide(q, request, stop); !tide) {
+                    if (!data->hasValidatedRoute()) {
+                        data->status = RouteStatus::missingEnvironmentalData;
+                        data->issues = {{data->status, tide.error().message, {}}};
+                    }
+                    continue;
+                }
                 auto checked = routing::calculate(q, settings, request, stop, [](double) {});
                 if (checked.hasValidatedRoute()) {
                     auto &candidate = checked.candidates.front();
