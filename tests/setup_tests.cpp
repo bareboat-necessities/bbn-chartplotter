@@ -1,0 +1,83 @@
+#include "../src/app/config/profile.hpp"
+#include <bbn/chart/language.hpp>
+#include <cmath>
+#include <fstream>
+#include <stdexcept>
+using namespace chart::app::setup;
+void require(bool ok) {
+    if (!ok)
+        throw std::runtime_error("Setup assertion failed");
+}
+int main() {
+    auto root = fs::temp_directory_path() /
+                ("bbn-setup-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    auto file = root / "航海" / "config.json";
+    auto p = Profile::read(file);
+    require(!p.complete() && !p.vessel().draftMeters && !p.vessel().airDraftMeters && !p.vessel().antennaForwardMeters);
+    api::JobRequest request;
+    require(interactive(request));
+    request.prepareCached = true;
+    require(!interactive(request));
+    request.prepareCached = false;
+    request.snapshot = "chart.png";
+    require(!interactive(request));
+    request.snapshot.clear();
+    request.frames = 1;
+    require(!interactive(request));
+    request.frames = 0;
+    auto &v = p.data["vessel"];
+    v = {{"lengthMeters", 12.},
+         {"beamMeters", 3.8},
+         {"draftMeters", 1.85},
+         {"airDraftMeters", 17.5},
+         {"antennaForwardMeters", offset(3.5, false, 12)},
+         {"antennaStarboardMeters", offset(1.25, true, 3.8)}};
+    p.data["routing"] = {{"underKeelClearanceMeters", .5}, {"overheadClearanceMeters", 1.}};
+    require(p.vessel().antennaForwardMeters == -2.5 && std::abs(*p.vessel().antennaStarboardMeters - .65) < 1e-6 &&
+            !outside(p.vessel()));
+    require(offset(2.5, false, {}) == -2.5 && offset(.65, false, {}) == -.65);
+    v["antennaStarboardMeters"] = -2;
+    require(outside(p.vessel()));
+    v["antennaStarboardMeters"] = 0;
+    require(p.vessel().antennaStarboardMeters == 0);
+#ifdef BBN_CHART_QUERIES
+    auto route = p.routing();
+    require(*route.draftMeters + route.minimumUnderKeelClearanceMeters == 2.35);
+    require(*route.airDraftMeters + route.minimumOverheadClearanceMeters == 18.5);
+#endif
+    p.data["setup"]["completed"] = true;
+    p.data["storage"]["packDirectory"] = utf8(root / "charts");
+    p.data["appearance"]["language"] = "de";
+    p.data["units"]["depth"] = "ft";
+    p.save(file);
+    p = Profile::read(file);
+    require(p.complete() && p.vessel().draftMeters == 1.85);
+    p.apply(request, {});
+    require(request.configuration.network.packsOnly && !request.configuration.network.offline);
+    require(chart::ui::language() == "de" && request.configuration.display.soundingUnits == api::Units::feet);
+    require(directory(request.configuration) == root / "charts");
+    chart::ui::selectLanguage("es");
+    request.configuration.network = {.offline = true};
+    request.configuration.storage.packDirectory = root / "other";
+    request.configuration.display.soundingUnits = api::Units::fathoms;
+    p.apply(request, {true, true, true, true});
+    require(request.configuration.network.offline && !request.configuration.network.packsOnly);
+    require(chart::ui::language() == "es" && directory(request.configuration) == root / "other" &&
+            request.configuration.display.soundingUnits == api::Units::fathoms);
+    auto tmp = file;
+    tmp += ".tmp";
+    std::ofstream(tmp) << "{";
+    require(Profile::read(file).complete());
+    fs::rename(file, tmp);
+    require(Profile::read(file).complete());
+    p.save(file);
+    std::ofstream(file) << R"({"schemaVersion":999})";
+    bool rejected = false;
+    try {
+        Profile::read(file);
+    } catch (const std::runtime_error &) {
+        rejected = true;
+    }
+    require(rejected);
+    fs::remove_all(root);
+}
