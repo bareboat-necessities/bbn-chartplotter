@@ -78,8 +78,8 @@ void configurePacks(const std::filesystem::path& root, const std::filesystem::pa
                               // The verified IHO bundle is acquired directly or supplied by the
                               // user beside the USB manifest. All palettes share the same meshes.
                               std::filesystem::path catalogue;
-                              if (!media.empty() && std::filesystem::is_regular_file(media / "Signed101_PC_2.1.0.zip"))
-                                  catalogue = media / "Signed101_PC_2.1.0.zip";
+                              if (!media.empty() && std::filesystem::is_regular_file(media / bbn::packs::portrayalBundleName))
+                                  catalogue = media / bbn::packs::portrayalBundleName;
                               chart::prepareCatalogue(cache, catalogue, offline, stop);
                           });
 }

@@ -805,6 +805,7 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
     std::set<std::string> ids,groups,regions;
     std::vector<Selection> areas;
     std::map<std::string,fs::path> sources;
+    std::set<fs::path> mediaRoots;
     Entries entries;
     auto select=[&](std::string op) {
         require(operation.empty() || operation==op,"Conflicting pack commands");
@@ -819,7 +820,15 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
         auto id=field(m,"id");
         require(entries.emplace(id,m).second,"Multiple revisions supplied for "+id);
         sources[id]=fs::absolute(path).parent_path();
+        mediaRoots.insert(sources.at(id));
         ids.insert(id);
+    };
+    auto localDirectory=[&](const fs::path& path) {
+        mediaRoots.insert(fs::absolute(path));
+        for (auto& file:fs::directory_iterator(path)) {
+            check(stop);
+            if (file.path().filename().u8string().ends_with(u8".manifest.json")) local(file.path());
+        }
     };
     for (size_t i=0;i<args.size();++i) {
         const auto& arg=args[i];
@@ -845,8 +854,7 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
         else if (arg=="--install-pack") {select("local");local(utf8Path(next()));}
         else if (arg=="--install-pack-dir") {
             select("local");
-            for (auto& file:fs::directory_iterator(utf8Path(next())))
-                if (file.path().filename().u8string().ends_with(u8".manifest.json")) local(file.path());
+            localDirectory(utf8Path(next()));
         } else if (arg=="--download-pack") {select("download");ids.insert(next());}
         else if (arg=="--download-pack-region") {select("download");regions.insert(next());}
         else if (arg=="--download-packs-radius" || arg=="--download-packs-bbox") {
@@ -893,12 +901,8 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
         for (auto b:r.bounds) areas.push_back(makeSelection({b.west,b.south,b.east,b.north},false));
         for (auto c:r.radii) areas.push_back(makeSelection({c.center.longitude,c.center.latitude,c.nauticalMiles,0},true));
         for (const auto& path:r.media) {
-            if (fs::is_directory(path)) {
-                for (auto& f:fs::directory_iterator(path)) {
-                    check(stop);
-                    if (f.path().filename().u8string().ends_with(u8".manifest.json")) local(f.path());
-                }
-            } else local(path);
+            if (fs::is_directory(path)) localDirectory(path);
+            else local(path);
         }
     }
     // The --with options alone complete the packs that are already installed.
@@ -1119,12 +1123,29 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
         report->temporaryBytes=temporary;
         report->installationBytes=installed;
     }
-    if (request && request->ensurePortrayal && !dry && ensurePortrayal &&
-        (operation=="download" || operation=="local" || operation=="verify")) {
-        auto media=sources.empty()?fs::path{}:sources.begin()->second;
+    const auto prepareSymbols=[&] {
+        if (!ensurePortrayal || dry) return;
+        const auto vectorPack=std::ranges::find_if(pending,[&](const auto& id) {
+            return entries.at(id).at("type")=="vector";
+        });
+        if (vectorPack==pending.end() && !(request && request->ensurePortrayal)) return;
+        // One shared catalogue serves the whole batch, even when the USB
+        // bundle is on a different volume from the vector manifests.
+        fs::path media;
+        if (vectorPack!=pending.end() && sources.contains(*vectorPack)) media=sources.at(*vectorPack);
+        for (const auto& root:mediaRoots) {
+            check(stop);
+            if (fs::is_regular_file(root/portrayalBundleName)) {
+                media=root;
+                break;
+            }
+        }
+        out << "Checking IHO S-101 symbol catalogue and palette atlases\n" << std::flush;
         ensurePortrayal(media,offline || operation=="verify",stop);
-    }
+        check(stop);
+    };
     if (pending.empty()) {
+        if (operation=="download" || operation=="local" || operation=="verify") prepareSymbols();
         if (operation=="download" || operation=="local") out << "Everything is installed and current\n";
         return 0;
     }
@@ -1157,14 +1178,7 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
         require(installed+temporary+(16<<20)<space,"Not enough space for pack installation");
         // Resolve symbols after consent, before writing any member of a
         // mixed install. A missing USB catalogue must not strand a whole pack.
-        if (ensurePortrayal) {
-            for (const auto& id:pending) {
-                if (entries.at(id).at("type")!="vector") continue;
-                out << "Checking IHO S-101 symbol catalogue and palette atlases\n" << std::flush;
-                ensurePortrayal(sources[id],offline,stop);
-                check(stop);
-            }
-        }
+        prepareSymbols();
         std::vector<std::string> done,failed;
         for (auto& id:pending) {
             Progress meter{request};

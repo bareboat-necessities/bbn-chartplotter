@@ -1,4 +1,5 @@
 #include "pack_fixture.hpp"
+#include "packs/session.hpp"
 namespace {
 // The simulated server.
 const Pack* served{};
@@ -337,6 +338,46 @@ int main() {
             auto noaa = good;
             noaa.manifest["sources"]["noaa"] = {{"terms_url", bbn::packs::noaaAgreementUrl},
                                                 {"terms_sha256", bbn::packs::noaaAgreementSha256}};
+            // The shared symbol bundle can be on separate media. Do not try to
+            // prepare it until the user has accepted the whole batch.
+            const auto symbols = work / "symbols";
+            fs::create_directories(symbols);
+            writeFile(symbols / "Signed101_PC_2.1.0.zip", "fixture");
+            noaa.save(usb);
+            root = fresh();
+            std::vector<fs::path> checks;
+            bbn::packs::Session session{root, nullptr, [&](const fs::path& source, bool offline, std::stop_token) {
+                expect(offline, "Unexpected network access while checking symbols");
+                checks.push_back(source);
+            }};
+            bbn::chart::PackRequest media;
+            media.action = bbn::chart::PackAction::installMedia;
+            media.media = {usb, symbols};
+            media.ensurePortrayal = true;
+            media.preview = true;
+            expect(bbn::packs::manage(session, media, true, {}, {}).requiresNoaaAgreement && checks.empty(),
+                   "Preview should report consent without preparing symbols");
+            media.preview = false;
+            try {
+                bbn::packs::manage(session, media, true, {}, {});
+                throw std::runtime_error("USB installation skipped consent");
+            } catch (const std::invalid_argument& error) {
+                expect(bbn::packs::noaaAgreement == error.what(), "Expected NOAA agreement");
+            }
+            expect(checks.empty(), "Prepared symbols before consent");
+            expectAbsent(root, noaa);
+            media.acceptNoaaAgreement = true;
+            bbn::packs::manage(session, media, true, {}, {});
+            expect(checks == std::vector<fs::path>{symbols}, "Did not select the supplied symbol bundle");
+            expectTree(root, noaa, files);
+            bbn::packs::manage(session, media, true, {}, {});
+            expect(checks.size() == 2 && checks.back() == symbols, "Skipped symbols on an already current install");
+            media.action = bbn::chart::PackAction::verify;
+            media.media.clear();
+            media.allInstalled = true;
+            bbn::packs::manage(session, media, false, {}, {});
+            expect(checks.size() == 3 && checks.back().empty(), "Verification did not check cached symbols");
+
             served = &noaa;
             root = fresh();
             int questions{};
