@@ -1,0 +1,308 @@
+#include "internal.hpp"
+#include <bbn/chart/coordinates.hpp>
+#include <ogr_geometry.h>
+#include <ogr_api.h>
+#include <algorithm>
+#include <cmath>
+#include <numbers>
+#include <queue>
+#include <set>
+
+namespace bbn::chart::routing {
+namespace {
+using Shape = std::unique_ptr<OGRGeometry>;
+using Path = std::vector<GeoPosition>;
+struct XY {
+    double x, y;
+    double distance(XY b) const { return std::hypot(x - b.x, y - b.y); }
+};
+struct Projection : OGRDefaultGeometryVisitor {
+    GeoPoint centre;
+    using OGRDefaultGeometryVisitor::visit;
+    XY project(GeoPoint p) const {
+        auto leg = ::chart::geodesicInverse(centre, p);
+        double a = leg.initialBearingDegrees * std::numbers::pi / 180;
+        return {leg.distanceMetres * std::sin(a), leg.distanceMetres * std::cos(a)};
+    }
+    GeoPosition inverse(XY p) const {
+        auto g = ::chart::geodesicDirect(centre, std::atan2(p.x, p.y) * 180 / std::numbers::pi, std::hypot(p.x, p.y));
+        return {g.latitude, g.longitude};
+    }
+    void visit(OGRPoint *p) override {
+        auto xy = project({p->getX(), p->getY()});
+        p->setX(xy.x);
+        p->setY(xy.y);
+    }
+};
+struct Vertices : OGRDefaultGeometryVisitor {
+    std::vector<XY> points;
+    using OGRDefaultGeometryVisitor::visit;
+    void visit(OGRPoint *p) override {
+        if (points.size() <= 2048)
+            points.push_back({p->getX(), p->getY()});
+    }
+};
+struct Graph {
+    Projection projection;
+    Shape water;
+    Vertices vertices;
+    std::unique_ptr<std::remove_pointer_t<OGRPreparedGeometryH>, decltype(&OGRDestroyPreparedGeometry)> prepared{
+        nullptr, OGRDestroyPreparedGeometry};
+    std::set<std::pair<size_t, size_t>> used;
+    std::vector<std::vector<signed char>> visible;
+    size_t tests{};
+
+    bool build(const Observations &data, GeoPosition start, GeoPosition end, const RoutingProfile &p, double reach,
+               std::stop_token stop) {
+        GeoPoint a{start.longitude, start.latitude}, b{end.longitude, end.latitude};
+        auto leg = ::chart::geodesicInverse(a, b);
+        projection.centre = ::chart::geodesicDirect(a, leg.initialBearingDegrees, leg.distanceMetres / 2);
+        auto &nodes = vertices.points;
+        nodes = {projection.project(a), projection.project(b)};
+        OGRLineString axis;
+        for (auto pt : nodes)
+            axis.addPoint(pt.x, pt.y);
+        Shape window(axis.Buffer(reach, 8));
+        if (!window)
+            return false;
+        OGRGeometryCollection areas, barriers;
+        for (auto &f : data.features) {
+            if (stop.stop_requested())
+                return false;
+            bool blocked = exclusion(f, p).has_value();
+            bool depth = !f.modeled && !f.id.type.starts_with("osea:") && f.chart.producer != "C-MAP (CM93 v2)" &&
+                         std::ranges::any_of(f.depths, [](auto &d) { return d.kind == DepthKind::area; });
+            if (!blocked && !depth)
+                continue;
+            OGRGeometry *raw{};
+            if (OGRGeometryFactory::createFromWkb(f.geometryWkb.data(), nullptr, &raw, f.geometryWkb.size(),
+                                                  wkbVariantIso) != OGRERR_NONE)
+                return false;
+            Shape shape(raw);
+            shape->flattenTo2D();
+            shape->accept(&projection);
+            Shape local(shape->Intersection(window.get()));
+            if (!local)
+                return false;
+            if (!local->IsEmpty() && (blocked ? barriers : areas).addGeometry(local.get()) != OGRERR_NONE)
+                return false;
+        }
+        if (areas.IsEmpty())
+            return false;
+        Shape region(areas.UnaryUnion());
+        if (!region)
+            return false;
+        auto margin = radius(p) + std::max(1., radius(p) * .05);
+        water.reset(region->Buffer(-margin, 8));
+        if (!water)
+            return false;
+        if (!barriers.IsEmpty()) {
+            Shape forbidden(barriers.Buffer(margin, 8));
+            if (!forbidden)
+                return false;
+            water.reset(water->Difference(forbidden.get()));
+        }
+        if (!water || water->IsEmpty())
+            return false;
+        prepared.reset(OGRCreatePreparedGeometry(OGRGeometry::ToHandle(water.get())));
+        if (!prepared)
+            return false;
+        // Generate waypoints slightly inside the permitted region so visibility tests
+        // never depend on boundary equality. Final validation uses original WKB.
+        Shape inside(water->Buffer(-0.5, 4));
+        if (!inside)
+            return false;
+        Shape reduced(inside->SimplifyPreserveTopology(std::max(.25, margin * .01)));
+        if (!reduced)
+            return false;
+        reduced->accept(&vertices);
+        if (nodes.size() > 2048)
+            return false;
+        visible.assign(nodes.size(), std::vector<signed char>(nodes.size(), -1));
+        return true;
+    }
+
+    Path search(GeoPosition a, GeoPosition b, RoutingMode mode, std::stop_token stop) {
+        const auto &nodes = vertices.points;
+        using Item = std::pair<double, size_t>;
+        std::priority_queue<Item, std::vector<Item>, std::greater<Item>> queue;
+        std::vector<double> cost(nodes.size(), std::numeric_limits<double>::infinity());
+        std::vector<size_t> prev(nodes.size());
+        std::vector<bool> closed(nodes.size());
+        cost[0] = 0;
+        queue.emplace(0, 0);
+        while (!queue.empty() && !stop.stop_requested()) {
+            auto u = queue.top().second;
+            queue.pop();
+            if (closed[u])
+                continue;
+            closed[u] = true;
+            if (u == 1) {
+                Path result{b};
+                while (u) {
+                    used.emplace(prev[u], u);
+                    u = prev[u];
+                    if (u)
+                        result.push_back(projection.inverse(nodes[u]));
+                }
+                result.push_back(a);
+                std::ranges::reverse(result);
+                return result;
+            }
+            for (size_t v = 1; v < nodes.size(); ++v) {
+                if (closed[v])
+                    continue;
+                double length = nodes[u].distance(nodes[v]);
+                if (length < .01)
+                    continue;
+                auto next = cost[u] + length * (used.contains({u, v}) ? 4. : 1.) +
+                            (mode == RoutingMode::fewestTurns ? 100. : 0.);
+                if (next >= cost[v])
+                    continue;
+                if (visible[u][v] < 0) {
+                    if (++tests > 250000 || stop.stop_requested())
+                        return {};
+                    OGRLineString line;
+                    line.addPoint(nodes[u].x, nodes[u].y);
+                    line.addPoint(nodes[v].x, nodes[v].y);
+                    visible[u][v] = visible[v][u] =
+                        OGRPreparedGeometryContains(prepared.get(), OGRGeometry::ToHandle(&line)) == 1;
+                }
+                if (!visible[u][v])
+                    continue;
+                cost[v] = next;
+                prev[v] = u;
+                queue.emplace(next + nodes[v].distance(nodes[1]), v);
+            }
+        }
+        return {};
+    }
+};
+
+RoutingProfile fromNavigation(const NavigationSnapshot &nav) {
+    RoutingProfile p;
+    p.lengthMeters = nav.vessel.lengthMeters;
+    p.beamMeters = nav.vessel.beamMeters;
+    p.draftMeters = nav.vessel.draftMeters;
+    p.airDraftMeters = nav.vessel.airDraftMeters;
+    p.horizontalPositionUncertaintyMeters =
+        nav.state.horizontalAccuracyMeters.value_or(0) +
+        std::hypot(nav.vessel.antennaForwardMeters.value_or(0), nav.vessel.antennaStarboardMeters.value_or(0));
+    return p;
+}
+} // namespace
+
+RoutingResult calculate(Queries &q, const RoutingRequest &request, std::stop_token stop,
+                        const std::function<void(double)> &progress) {
+    Path points = request.via;
+    points.insert(points.begin(), request.start);
+    points.push_back(request.destination);
+    const auto &profile = request.vessel;
+    auto report = validate(q, points, profile, stop);
+    if (report.status == RouteStatus::failed || !valid(profile) || stop.stop_requested() ||
+        (report.hasValidatedRoute() && request.alternatives == 1))
+        return report;
+    constexpr double limits[] = {250, 1000, 5000, 20000, 90000};
+    for (auto reach : limits) {
+        if (reach <= radius(profile) * 2)
+            continue;
+        std::vector<Graph> graphs(points.size() - 1);
+        bool ready = true;
+        for (size_t i = 0; i < graphs.size(); ++i) {
+            if (stop.stop_requested())
+                return report;
+            auto survey = q.routingEvidence(std::span(points).subspan(i, 2), reach, stop);
+            if (!survey || !graphs[i].build(survey.value(), points[i], points[i + 1], profile, reach, stop)) {
+                ready = false;
+                break;
+            }
+        }
+        if (!ready)
+            continue;
+        for (unsigned attempt = 0; attempt < request.alternatives + 2 && !stop.stop_requested(); ++attempt) {
+            Path path{points.front()};
+            for (size_t i = 0; i < graphs.size(); ++i) {
+                auto part = graphs[i].search(points[i], points[i + 1], request.mode, stop);
+                if (part.empty()) {
+                    path.clear();
+                    break;
+                }
+                path.insert(path.end(), part.begin() + 1, part.end());
+            }
+            if (path.empty())
+                break;
+            if (path == points || std::ranges::any_of(report.candidates, [&](auto &r) { return r.waypoints == path; }))
+                continue;
+            auto checked = validate(q, path, profile, stop);
+            if (!checked.hasValidatedRoute())
+                continue;
+            if (!report.hasValidatedRoute())
+                report = std::move(checked);
+            else {
+                for (const auto &source : checked.sources)
+                    if (std::ranges::none_of(report.sources, [&](const Source &other) {
+                            return source.source == other.source && source.member == other.member &&
+                                   source.fingerprint == other.fingerprint;
+                        }))
+                        report.sources.push_back(source);
+                report.candidates.push_back(std::move(checked.candidates.front()));
+            }
+            if (report.candidates.size() >= request.alternatives)
+                break;
+        }
+        if (report.hasValidatedRoute())
+            break;
+        progress(reach / 100000.);
+    }
+    if (!report.hasValidatedRoute()) {
+        report.status = RouteStatus::searchLimitReached;
+        report.issues.push_back({report.status, "No verified detour within bounded visibility search", {}});
+    }
+    if (request.mode == RoutingMode::fewestTurns)
+        std::ranges::stable_sort(report.candidates, {},
+                                 [](auto &r) { return 1852 * r.distanceNauticalMiles + 100 * r.legs.size(); });
+    else
+        std::ranges::sort(report.candidates, {}, &RouteCandidate::distanceNauticalMiles);
+    return report;
+}
+} // namespace bbn::chart::routing
+
+namespace bbn::chart {
+RoutingTask Routing::calculate(RoutingRequest request) const {
+    auto data = std::make_shared<RoutingResult>();
+    auto op = engine.submit([data, &q = engine.queries(),
+                             request = std::move(request)](std::stop_token stop, const auto &progress) -> Result<void> {
+        if (request.alternatives < 1 || request.alternatives > 5 || request.via.size() > 32)
+            return Error{ErrorCode::invalidArgument, "Expected 1-5 candidates and at most 32 via points"};
+        *data = routing::calculate(q, request, stop, progress);
+        if (stop.stop_requested())
+            return Error{ErrorCode::cancelled, "Routing cancelled"};
+        return {};
+    });
+    return {std::move(op), data};
+}
+RoutingTask Routing::calculate(GeoPosition a, GeoPosition b, RoutingProfile p) const {
+    RoutingRequest request;
+    request.start = a;
+    request.destination = b;
+    request.vessel = p;
+    return calculate(std::move(request));
+}
+RoutingTask Routing::calculate(GeoPosition a, GeoPosition b) const {
+    return calculate(a, b, routing::fromNavigation(engine.navigation().snapshot()));
+}
+RoutingTask Routing::calculateTo(GeoPosition b) const {
+    auto nav = engine.navigation().snapshot();
+    if (!nav.state.position || nav.stale || nav.state.fix == FixQuality::lost || nav.state.fix == FixQuality::absent)
+        return {Error{ErrorCode::unavailable, "Current ownship fix required"}, {}};
+    return calculate(*nav.state.position, b, routing::fromNavigation(nav));
+}
+RoutingTask Routing::calculateVia(GeoPosition a, std::vector<GeoPosition> via, GeoPosition b) const {
+    RoutingRequest request;
+    request.start = a;
+    request.destination = b;
+    request.via = std::move(via);
+    request.vessel = routing::fromNavigation(engine.navigation().snapshot());
+    return calculate(std::move(request));
+}
+} // namespace bbn::chart

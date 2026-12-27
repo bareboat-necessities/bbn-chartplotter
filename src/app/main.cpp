@@ -21,7 +21,7 @@ int main(int argc, char** argv) {
     try {
         api::initializeRuntime();
 #ifdef BBN_CHART_QUERIES
-        if (argc > 1 && std::string_view(argv[1]) == "--validate-route")
+        if (argc > 1 && (std::string_view(argv[1]) == "--validate-route" || std::string_view(argv[1]) == "--route-from"))
             return routeCommand(argc, argv);
 #endif
 #ifdef _WIN32

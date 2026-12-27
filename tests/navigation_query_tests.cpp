@@ -758,6 +758,65 @@ void testRouting(const std::filesystem::path& path) {
     cell.features.push_back(island);
     writer.replace("local","test.000","two",cell);
     validate(prohibitedPassage);
+    api::RoutingRequest request;
+    request.start=points.front();
+    request.destination=points.back();
+    request.vessel=profile;
+    request.alternatives=2;
+    auto started=std::chrono::steady_clock::now();
+    auto generated=engine->routing().calculate(request).waitForResult().value();
+    std::cerr << "Routing " << generated->candidates.size() << " candidates in "
+              << std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count() << " seconds\n";
+    for (auto& issue:generated->issues) std::cerr<<issue.reason<<'\n';
+    require(generated->hasValidatedRoute(),"No island detour");
+    for (auto& route:generated->candidates) {
+
+        require(route.waypoints.front()==points.front() && route.waypoints.back()==points.back() &&
+                route.waypoints.size()>2 && route.distanceNauticalMiles>direct->preferred().distanceNauticalMiles,
+                "Detour changed endpoints or crossed island");
+        require(engine->routing().validate(route.waypoints,profile).waitForResult().value()->hasValidatedRoute(),
+                "Detour failed revalidation");
+    }
+    require(generated->candidates.size()==2, "Opposite island passages missing");
+    auto& first=generated->candidates.front();
+    auto& second=generated->candidates.back();
+    require(first.waypoints[1].latitude * second.waypoints[1].latitude < 0, "Duplicate island alternatives");
+    // Each chart covers only one side of the island. Both must be credited.
+    for(int sign:{-1,1}) {
+        auto patch=cell;
+        patch.metadata.cell=sign==1?"NORTH":"SOUTH";
+        auto band=rectangle(-.003,.00206*sign-.0004,.003,.00206*sign+.0004);
+        patch.features={coverage("patch",band)};
+        writer.replace("patch",patch.metadata.cell,"v1",patch);
+    }
+    auto turns=request;
+    turns.mode=api::RoutingMode::fewestTurns;
+    auto ranked=engine->routing().calculate(turns).waitForResult().value();
+    auto cost=[](const auto& c){return c.distanceNauticalMiles*1852+c.legs.size()*100;};
+    require(ranked->candidates.size()==2 && cost(ranked->preferred())<=cost(ranked->candidates.back()),
+            "Preferred alternative violates turn objective");
+    for(auto id:{"NORTH","SOUTH"})
+        require(std::ranges::any_of(ranked->sources,[&](auto &s){return s.cell==id;}),"Alternative source missing");
+    writer.removeOlderMembers("patch","v2");
+    engine->processEvents();
+    auto shoal=feature("shoal","DepthArea","DEPARE",rectangle(-.002,-.005,.002,.005));
+    shoal.sourceAttributes={{"DRVAL1",1.5},{"DRVAL2",8.}};
+    cell.features.back()=shoal;
+    writer.replace("local","test.000","shoal",cell);
+    auto deeper=engine->routing().calculate(points.front(),points.back(),profile).waitForResult().value();
+    require(deeper->hasValidatedRoute() && deeper->preferred().waypoints.size()>2, "Did not avoid shallow shortcut");
+    api::Vessel vessel;
+    vessel.lengthMeters=10;
+    vessel.beamMeters=3;
+    vessel.draftMeters=1;
+    vessel.airDraftMeters=14;
+    engine->navigation().setVessel(vessel).value();
+    auto shallow=engine->routing().calculate(points.front(),points.back()).waitForResult().value();
+    require(shallow->hasValidatedRoute() && shallow->preferred().waypoints==points, "Configured vessel ignored");
+    auto via=engine->routing().calculateVia(points.front(),{{.001,0}},points.back()).waitForResult().value();
+    require(via->hasValidatedRoute() && via->preferred().waypoints.size()==3, "Missing via point");
+    require(!engine->routing().calculateTo(points.back()).waitForResult(), "Fabricated ownship position");
+    engine->processEvents();
     cell.features.back() = feature("rock","UnderwaterAwashRock","UWTROC",OGRPoint(.000123,.00002));
     writer.replace("local","test.000","three",cell);
     validate(prohibitedPassage);
