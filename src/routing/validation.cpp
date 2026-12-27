@@ -61,7 +61,7 @@ std::optional<double> number(const Feature &f, std::string_view key) {
                     return v;
                 return {};
             }
-        return {};
+    return {};
 }
 bool type(const Feature &f, std::initializer_list<std::string_view> names) {
     return std::ranges::any_of(names, [&](auto n) { return f.id.type == n || f.objectClass == n; });
