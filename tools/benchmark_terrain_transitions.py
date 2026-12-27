@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import time
 
+from viewer_options import viewer_options
 from benchmark_world_relief import seed_source_cache
 from render_world_relief import CASES, HEIGHT, VALIDATION_ERROR, WIDTH, wrapped
 
@@ -50,7 +51,7 @@ def xdotool(*args):
 
 
 def command_for(binary, case, cache, metres_per_pixel):
-    return [binary, "--offline", "--basemap-only", "--cache-dir", cache,
+    return [binary, *viewer_options(binary), "--offline", "--basemap-only", "--cache-dir", cache,
             sweep_view(case, metres_per_pixel), "--size", f"{WIDTH}x{HEIGHT}", "--rotation", "0",
             "--tilt", str(TILT), "--profile", "--prefetch-nm", "0",
             "--prepare-jobs", "2"]
