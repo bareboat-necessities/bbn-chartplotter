@@ -41,7 +41,7 @@ public:
              bbn::chart::Storage* storage = nullptr);
 
     // The viewer supplies the active chart stack and consumes the resulting quilt.
-    bool routingMenu{};
+    bool routingMenu{}, suggestPacks{};
     [[nodiscard]] ChartPiano& piano() { return piano_; }
     [[nodiscard]] const MeasureTool& measure() const { return measure_; }
     [[nodiscard]] const ManOverboard& manOverboard() const { return mob_; }
@@ -116,6 +116,9 @@ private:
     // A menu or a full page of details is over the chart. The keypad covers it too, but
     // opens and closes only as a frame is drawn.
     [[nodiscard]] bool chartCovered() const;
+    [[nodiscard]] bool canSuggestPacks() const {
+        return suggestPacks && !dismissed_ && !chartCovered() && !touch_.keypadOpen();
+    }
     void layoutMob(const UiFrame& frame, bool keypad);
     void drawMob(const UiFrame& frame);
     // The part of the window without panels, for the boat and the mark.
@@ -172,6 +175,9 @@ private:
     TouchCrosshair crosshair_;
     LayerMenu layerMenu_;
     PackManager packs_;
+    widgets::OverlayBlock hint_{1ULL << 45};
+    std::optional<Bounds> hintArea_;
+    bool dismissed_{};
     ChartPiano piano_;
     MeasureTool measure_;
     ManOverboard mob_;

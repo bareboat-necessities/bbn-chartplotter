@@ -210,6 +210,14 @@ struct PackManager::Panel {
             std::ostream log(&lines);
             try {
                 if (args) {
+                    args->onProgress=[this](const api::PackInstallProgress& event) {
+                        static constexpr const char* stages[]={"Queued","Resolving","Checking storage","Downloading",
+                            "Verifying","Extracting","Validating","Registering","Installed","Paused","Cancelled","Failed"};
+                        std::lock_guard lock(mutex);
+                        progress=event.packId+" · "+stages[int(event.stage)];
+                        if(event.overallFraction)progress+=std::format(" {:.0f}%",100 * *event.overallFraction);
+                        notify();
+                    };
                     auto report = process(*args, stop, log);
                     if (!report && report.error().code == api::ErrorCode::agreementRequired) {
                         result.agreement = true;
@@ -219,7 +227,7 @@ struct PackManager::Panel {
                         result.message = report.error().message;
                     } else {
                         result.message = args->action == PackAction::verify ? "Verified" :
-                            "Done. Reopen the viewer to refresh chart coverage.";
+                            "Done. Pack inventory refreshed.";
                     }
                 }
                 if (!cancel && !result.retry && !result.agreement) {
@@ -299,6 +307,15 @@ PackManager::PackManager(bool offline, Process process, std::string_view text)
     : panel_(std::make_unique<Panel>(offline, std::move(process), text)) {}
 PackManager::~PackManager() = default;
 bool PackManager::open() const { return panel_->visible; }
+
+void PackManager::showViewport() {
+    auto& p=*panel_;
+    p.filter=Filter::viewport;
+    p.selected.clear();
+    p.offsets.assign(1,0);
+    p.page=0;
+    show();
+}
 
 void PackManager::show() {
     auto& p = *panel_;

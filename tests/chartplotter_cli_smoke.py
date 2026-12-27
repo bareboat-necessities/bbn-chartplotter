@@ -233,9 +233,8 @@ def run_suite(args, work):
         status=1, expect="Official NOAA portrayal is unavailable for the initial view")
     cli("missing offline portrayal catalogue", *empty, *offline, "--prepare-catalogue",
         status=1, expect="catalogue")
-    # Nothing answers here, but only the packs-only mode asks a server.
-    cli("packs-only mode requests the portrayal catalogue", *empty, "--packs-only", "--prepare-catalogue",
-        status=1, expect="Trying the pinned official IHO S-101 release source")
+    cli("packs-only mode leaves portrayal offline", *empty, "--packs-only", "--prepare-catalogue",
+        status=1, expect="catalogue is absent from the offline cache")
     cli("packs-only mode leaves charts offline", "--cache-dir", work / "packs-only-cache", *noaa, "--packs-only",
         "--cell", "US5TESTA", "--prepare-only", status=1, expect="No cached NOAA cell to prepare for US5TESTA")
     cli("packs-only mode lets pack commands use the network", *empty, "--packs-only", "--list-packs",
@@ -322,8 +321,10 @@ def run_suite(args, work):
     for message in ("cannot get the S-101 symbols: ", "--prepare-catalogue --cache-dir '"):
         if message not in failed_download:
             raise AssertionError(f"Missing {message!r} after a failed S-101 download: {failed_download}")
-    cli("a packs-only CM93 import also downloads the S-101 symbols", "--packs-only", "--cache-dir", work / "cm93 packs only",
-        "--import-cm93", cm93, *cm93_view, "--no-relief", expect="cannot get the S-101 symbols: ")
+    local_view = cli("packs-only CM93 import uses local symbols", "--packs-only", "--cache-dir", work / "cm93 packs only",
+                     "--import-cm93", cm93, *cm93_view, "--no-relief", expect="Ready with")
+    if "cannot get the S-101 symbols" in local_view or "Trying the pinned official IHO" in local_view:
+        raise AssertionError("Packs-only CM93 import attempted a symbol download")
     cli("preparing all CM93 cells needs the S-101 symbols", *cache, *offline, "--import-cm93", cm93, "--prepare-cached",
         status=1, expect="Run chartplotter --prepare-catalogue --cache-dir ")
     cm93_picture = work / "cm93.png"

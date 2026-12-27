@@ -69,7 +69,7 @@ chartplotter --packs-only
 
 The viewer then works as with `--offline`. It fetches no charts, NOAA tiles, terrain, basemaps, tides or currents while you move around. Two things still use the network
 - The pack panel lists, installs and updates packs. The Brazil and Peru packs hold no charts of their own, so the installer fetches all their charts from the providers at once. Nothing is left to download later.
-- The IHO S-101 portrayal catalogue is downloaded if it is missing.
+- The [Setup Wizard](setup.md) prepares the IHO S-101 portrayal catalogue during installation. Normal packs-only browsing uses local symbols.
 
 Data already in the cache stays visible. Install `world-shapes`, `world-3d` and `tides-currents` for the parts that the viewer otherwise downloads by itself. Pack commands accept the option too and repeat it in the command that they print at the end. It cannot be combined with `--offline` or `--refresh`.
 

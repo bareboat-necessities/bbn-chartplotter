@@ -60,10 +60,10 @@ void startup() {
     options.sources.offline = true;
     expect(!options.autoInstallBasemap(), "Offline viewers must not install basemaps");
     expect(options.packsOffline() && options.sources.portrayalOffline(), "Offline covers packs and portrayal");
-    options.packsOnly = options.sources.downloadPortrayal = true;
-    expect(!options.packsOffline() && !options.sources.portrayalOffline() && !options.autoInstallBasemap(),
-           "Packs-only viewers may download packs and the portrayal catalogue, but no basemaps");
-    options.packsOnly = options.sources.downloadPortrayal = false;
+    options.packsOnly = true;
+    expect(!options.packsOffline() && options.sources.portrayalOffline() && !options.autoInstallBasemap(),
+           "Packs-only viewers may request packs but must keep portrayal and basemaps offline");
+    options.packsOnly = false;
     options.sources.enableNoaa = true;
     options.sources.providers.clear();
     const Point size{800, 600};

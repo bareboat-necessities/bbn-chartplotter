@@ -141,6 +141,17 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
         }
         return Action::redraw;
     }
+    // A touch menu can open between drawing the prompt and the next tap.
+    if (hintArea_ && canSuggestPacks()) {
+        auto p=widgets::pointerEvent(event,size);
+        if(p && p->phase==widgets::PointerEvent::Phase::down && p->primary() &&
+           widgets::contains(*hintArea_,p->position)) {
+            if(p->position.x>=hintArea_->east-52) dismissed_=true;
+            else packs_.showViewport();
+            interaction.cancelGesture();
+            return Action::redraw;
+        }
+    }
     // Extra fingers must not reach any other control before the first one lifts.
     if (measure_.capturing() && event.type != SDL_KEYDOWN && measureInput(event, interaction)) return Action::redraw;
     const bool joinMap = interaction.navigating() &&
@@ -434,6 +445,7 @@ std::vector<TouchControls::Tile> ViewerUi::touchMenu(const UiFrame& frame) const
         {SDLK_HOME, 0, tr("Starting view")},
         {SDLK_b, KMOD_LCTRL, tr("Chart keys"), state(piano_.enabled())},
         {SDLK_s, KMOD_LCTRL, tr("Status bar"), state(statusBar_.enabled())},
+        {SDLK_F6, 0, tr("Settings"), tr("Setup Wizard")},
         {SDLK_F11, 0, tr("Full screen"), tr(frame.touch.fullscreen ? "On" : "Off")},
     };
 #ifdef BBN_CHART_QUERIES
@@ -560,6 +572,22 @@ void ViewerUi::draw(UiFrame frame, const bbn::chart::StackSummary& plan) {
     if (const auto& p = vessel.state.position; p && (fix == navigation::Fix::recent ||
             fix == navigation::Fix::enhanced || fix == navigation::Fix::degraded)) {
         boat = GeoPoint{p->longitude, p->latitude};
+    }
+    const bool covered = piano_.centerChart(frame.view.center) != nullptr;
+    if (covered) dismissed_ = false;
+    if (canSuggestPacks() && !frame.batchMode && !frame.worldOverview && !covered &&
+        frame.logical.x >= 400 && frame.logical.y >= 320 && layers_.display.showsNautical()) {
+        auto x=frame.logical.x/2, a=std::min(234.,x-8), y=frame.logical.y-statusHeight()-110;
+        hintArea_=Bounds{x-a,y,x+a,y+56};
+        auto paint=hint_.painter();
+        paint.box(*hintArea_,{0,color(18,47,63),0},190,8);
+        paint.text({x-24,y+15},ui::tr("Detailed charts are unavailable for this area."),2*a-60,14,color(238,247,249),191);
+        paint.text({x-24,y+39},ui::tr("Find available chart packs"),2*a-60,16,color(103,223,215),191);
+        paint.text({x+a-26,y+28},"×",40,23,color(238,247,249),191);
+        renderer_.applyUiBatch(hint_.replace(std::move(paint)));
+    } else if(hintArea_){
+        hintArea_.reset();
+        renderer_.applyUiBatch(hint_.clear());
     }
     packs_.setTouch(touchActive());
     packs_.draw(renderer_, frame.logical, frame.palette, frame.view, boat);

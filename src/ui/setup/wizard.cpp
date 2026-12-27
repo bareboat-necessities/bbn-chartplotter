@@ -95,6 +95,16 @@ std::string tr(std::string_view key) {
         if (ui::language() == "de")
             return std::string(it->second.second);
     }
+    static const std::map<std::string_view, std::array<const char *, 7>> headings{
+#include "headings.inc"
+    };
+    if (auto language = headings.find(ui::language()); language != headings.end()) {
+        for (int i = 0; i < 6; ++i)
+            if (key == titles[i])
+                return language->second[i];
+        if (key == "Start Chartplotter")
+            return language->second[6];
+    }
     return ui::tr(key);
 }
 std::string sizeText(uint64_t n) {
@@ -135,7 +145,7 @@ struct Wizard : widgets::SetupControls {
     fs::path media;
     Report inventory, catalogue;
     std::optional<Report> plan;
-    bool remote{}, verified{}, verifying{};
+    bool remote{}, verified{}, verifying{}, disconnected{};
     Wizard(Profile &p, fs::path f, const api::JobRequest &job, Overrides o, int start)
         : profile(p), j(p.data), file(std::move(f)), original(job), flags(o), step(start),
           repair(start == 3 && p.complete()) {
@@ -184,7 +194,8 @@ struct Wizard : widgets::SetupControls {
         media.clear();
         refresh();
         std::error_code ec;
-        if (repair && !fs::is_directory(directory(config), ec)) {
+        disconnected = repair && !fs::is_directory(directory(config), ec);
+        if (disconnected) {
             message = "Reconnect storage or choose a directory";
             return;
         }
@@ -732,6 +743,13 @@ struct Wizard : widgets::SetupControls {
             row(name, [this, id = p.id] { toggle(id); }, selected.contains(p.id));
     }
     void packs() {
+        if (disconnected) {
+            row(utf8(directory(config)));
+            row("Reconnect and check storage", [this] { inspect(); }, true);
+            if (!flags.directory)
+                row("Choose a different directory", [this] { browse(directory(config), false); });
+            return;
+        }
         if (plan) {
             auto &p = *plan;
             row("Download   " + sizeText(p.downloadBytes) + "      Install   " + sizeText(p.installationBytes));
@@ -749,6 +767,12 @@ struct Wizard : widgets::SetupControls {
         }
         row(tr("World basemap") + (hasBase() ? "   ✓   Installed" : "   ✓   Required") + "    ·    " +
             sizeText(inventory.availableBytes) + " free");
+        if (remote) {
+            for (const auto &p : catalogue.packs)
+                if (p.id == "world-shapes")
+                    row(p.name + "   " + sizeText(p.compressedBytes) + " / " + sizeText(p.installedBytes) + "    " +
+                        p.generatedUtc.substr(0, 10));
+        }
         if (!config.network.offline)
             row(tr("Browse catalogue"), [this] { catalogueRequest(); }, !remote && !hasBase());
         row(tr("USB    ·    Import pack or directory"), [this] {
@@ -762,7 +786,7 @@ struct Wizard : widgets::SetupControls {
             row(tr("Storage") + "    ·    " + utf8(directory(config)), [this] { browse(directory(config), false); });
         else
             row(utf8(directory(config)));
-        if (repair || hasBase())
+        if (hasBase())
             row("Verify installation", [this] { verify(); });
         if (repair && !inventory.packs.empty() &&
             std::ranges::any_of(inventory.packs, [](auto &p) { return p.id == "world-shapes"; }))
@@ -956,6 +980,10 @@ struct Wizard : widgets::SetupControls {
             return;
         }
         if (step == 3) {
+            if (disconnected) {
+                inspect();
+                return;
+            }
             if (!plan) {
                 checkpoint();
                 preview();
@@ -1011,6 +1039,8 @@ struct Wizard : widgets::SetupControls {
             info = config.network.offline     ? "Offline for this session"
                    : config.network.packsOnly ? "Packs only for this session"
                                               : "Online for this session";
+        if (step == 3 && disconnected)
+            info = "Reconnect storage or choose a directory";
         if (step == 4 && verifying && jobs.task && jobs.task->operation.state() != api::OperationState::paused)
             info = tr("Verifying") + "   ·   " + tr("World basemap") + " + IHO";
         if (step == 3 && repair && info.empty())

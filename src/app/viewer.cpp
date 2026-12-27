@@ -514,6 +514,7 @@ bool show(bbn::chart::sdl::SessionPlan plan, navigation::NavigationState* feed,
                  .customCache = options.customCache},
                 touchModeOn(window.get(), scale, options.touchMode), &interaction.engine().storage());
     ui.setButtonScale(fitted.buttons);
+    ui.suggestPacks=options.configuration.network.packsOnly;
     session->panels = {
         .setHome = [&](Bounds bounds, bool fit) { interaction.setHome(bounds, fit); },
         .invalidate = [&](bool moved) { ui.invalidate(moved); },

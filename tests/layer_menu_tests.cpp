@@ -310,6 +310,16 @@ SDL_Event key(SDL_Keycode symbol, Uint16 modifiers = KMOD_NONE) {
     return event;
 }
 
+SDL_Event finger(Uint32 type, chart::Point at, chart::Point size) {
+    SDL_Event event{};
+    event.type = type;
+    event.tfinger.touchId = 1;
+    event.tfinger.fingerId = 1;
+    event.tfinger.x = static_cast<float>(at.x / size.x);
+    event.tfinger.y = static_cast<float>(at.y / size.y);
+    return event;
+}
+
 void presentMenu(chart::LayerMenu& menu, chart::Renderer& renderer) {
     const chart::View view{{0, 0}, 500, 0, 0};
     for (int attempt = 0; attempt < 10; ++attempt) {
@@ -419,6 +429,43 @@ void testViewerUiPresentation() {
     press(SDLK_b, KMOD_CTRL);
     present();
     expect(!ui.piano().height() && ui.statusHeight(), "Ctrl+B did not hide just the piano");
+
+    // On an 800 x 480 chart the same point falls on the coverage prompt,
+    // a menu tile and the digit 2. Only the topmost control should receive it.
+    const Point overlap{350, frame.logical.y - ui.statusHeight() - 96};
+    const auto tap = [&](Point at) {
+        for (const auto type : {SDL_FINGERDOWN, SDL_FINGERUP})
+            (void)ui.handle(finger(type, at, frame.logical), frame.logical, interaction);
+        return ui.takeInput();
+    };
+    const auto checkPromptHidden = [&] {
+        const auto count = present().uiElements;
+        ui.suggestPacks = false;
+        expect(present().uiElements == count, "Coverage prompt was drawn over touch controls");
+        ui.suggestPacks = true;
+        present();
+    };
+    const auto bare = present().uiElements;
+    ui.suggestPacks = true;
+    expect(present().uiElements > bare, "Missing coverage did not offer chart packs");
+    const auto buttons = ui.touchControls().buttons();
+    tap({buttons.east - 24, buttons.north - 24});
+    checkPromptHidden();
+    expect(ui.touchControls().menuOpen(), "Touch menu did not open over the coverage prompt");
+    const auto tile = tap(overlap);
+    expect(tile && tile->type == SDL_KEYDOWN && !ui.menuOpen(), "Coverage prompt intercepted a menu tile");
+    frame.status.editor = "Safety contour (m) 5_";
+    checkPromptHidden();
+    expect(ui.touchControls().keypadOpen(), "Keypad did not open over the coverage prompt");
+    const auto digit = tap(overlap);
+    expect(digit && digit->type == SDL_TEXTINPUT && digit->text.text[0] == '2' && !ui.menuOpen(),
+           "Coverage prompt intercepted a keypad digit");
+    frame.status.editor.clear();
+    present();
+    tap(overlap);
+    expect(ui.menuOpen(), "Coverage prompt did not return after the keypad closed");
+    press(SDLK_ESCAPE);
+    ui.suggestPacks = false;
     frame.batchMode = true;
     present();
     expect(!ui.statusHeight(), "Status appeared on a batch render");
@@ -786,16 +833,6 @@ void testNumericPointerAndKeyboard() {
            "Mouse plus and Right did not increment the intended entry twice");
 }
 
-SDL_Event finger(Uint32 type, chart::Point at, chart::Point size) {
-    SDL_Event event{};
-    event.type = type;
-    event.tfinger.touchId = 1;
-    event.tfinger.fingerId = 1;
-    event.tfinger.x = static_cast<float>(at.x / size.x);
-    event.tfinger.y = static_cast<float>(at.y / size.y);
-    return event;
-}
-
 void testLayersOnPhoneInLandscape() {
     const Video video;
     constexpr chart::Point size{720, 324};
@@ -829,12 +866,19 @@ void testLayersOnPhoneInLandscape() {
            "Fingers changed other layers than they touched");
 }
 
-#if defined(BBN_CHART_QUERIES) && defined(BBN_HAS_FEATURE_DATABASE)
-constexpr int menuTiles = 21;
-#elif defined(BBN_HAS_FEATURE_DATABASE) || defined(BBN_CHART_QUERIES)
-constexpr int menuTiles = 20;
+// Geographic information adds one tile before Settings. The fixture has
+// neither a vessel position nor an original raster sheet.
+#ifdef BBN_HAS_FEATURE_DATABASE
+constexpr int settingsTile = 17;
 #else
-constexpr int menuTiles = 19;
+constexpr int settingsTile = 16;
+#endif
+// Settings, Full screen, optional Route planning, Man overboard, Exit.
+#ifdef BBN_CHART_QUERIES
+constexpr int routeTile = settingsTile + 2;
+constexpr int menuTiles = routeTile + 3;
+#else
+constexpr int menuTiles = settingsTile + 4;
 #endif
 
 void testViewerUiByTouch() {
@@ -868,7 +912,8 @@ void testViewerUiByTouch() {
         }
         throw std::runtime_error("Phone controls did not settle");
     };
-    // The viewer intercepts routing shortcuts before handing other keys to ViewerUi.
+    // The viewer intercepts settings and routing shortcuts before ViewerUi.
+    bool settingsRequested = false;
 #ifdef BBN_CHART_QUERIES
     SDL_Keycode routeKey=SDLK_UNKNOWN;
 #endif
@@ -876,6 +921,10 @@ void testViewerUiByTouch() {
         for (const auto type : {SDL_FINGERDOWN, SDL_FINGERUP}) {
             ui.handle(finger(type, at, frame.logical), frame.logical, interaction);
             while (const auto typed = ui.takeInput()) {
+                if (typed->type == SDL_KEYDOWN && typed->key.keysym.sym == SDLK_F6) {
+                    settingsRequested = true;
+                    continue;
+                }
 #ifdef BBN_CHART_QUERIES
                 const auto key=typed->key.keysym;
                 if ((key.mod & KMOD_CTRL) && (key.mod & KMOD_ALT)) {
@@ -900,9 +949,12 @@ void testViewerUiByTouch() {
         const auto top = bottom-8-stride*rows;
         return Point{index % 2 ? 270. : 90., top + stride*(index/2+.5)};
     };
+    tap(menu);
+    tap(tile(settingsTile, menuTiles));
+    expect(settingsRequested && !ui.touchControls().menuOpen(), "Settings did not request setup by finger");
 #ifdef BBN_CHART_QUERIES
     tap(menu);
-    tap(tile(menuTiles-3,menuTiles));
+    tap(tile(routeTile, menuTiles));
     expect(ui.routingMenu,"Route planning could not be opened by finger");
     tap(tile(4,21));
     expect(routeKey==SDLK_RETURN,"Start or end did not select the chart centre");

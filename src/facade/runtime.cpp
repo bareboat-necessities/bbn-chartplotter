@@ -75,7 +75,8 @@ void configureResources(Options& options) {
 }
 void applySettings(Options& options, api::EngineOptions& settings, bool explicitShades) {
     options.sources.offline = settings.network.chartsOffline();
-    options.packsOnly = options.sources.downloadPortrayal = settings.network.packsOnly;
+    options.packsOnly = settings.network.packsOnly;
+    options.sources.downloadPortrayal = false;
     options.sources.refresh = settings.network.refresh;
     options.sources.cellRefresh.maxAge = std::chrono::hours(settings.network.cellAgeHours);
     options.sources.catalogueRefresh.maxAge = std::chrono::hours(settings.network.catalogueAgeHours);
