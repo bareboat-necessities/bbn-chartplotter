@@ -75,3 +75,57 @@ passage comparison. Both independent GPX rechecks passed.
 The count of 66 includes connector samples. Fewer expansions here do not
 establish a general timing improvement. The built-in regression also
 compares both algorithms on a depth polygon with a hole.
+
+## Chart lookup costs on real inland data
+
+Each connected edge and node used to reopen a dataset snapshot, locate
+the record and preflight its memory individually. The reader now shares one
+snapshot for up to 64 keys and joins a bounded input list to the identity
+index. Each payload still has its own workspace check. Missing and ambiguous
+associations remain unresolved. Record order, key type and duplicates matter.
+
+The optional [SQLite tracer](../../tests/routing_sqlite_trace.cpp) measured
+all statement executions and page-cache misses across the CLI process,
+including setup and both departure and direct checks for automatic planning.
+These runs used the [regional profile](regional-validation.md) with 0.5 m
+vertical and 2 m lateral margins. Five SQLite connections opened and closed
+in each case. The launcher used dynamically linked SQLite on Debian amd64.
+
+| Case | Statements before | After | Cache misses before | After |
+| --- | ---: | ---: | ---: | ---: |
+| St. Louis direct | 34983 | 20125 | 3112 | 3058 |
+| St. Louis automatic | 69562 | 39910 | 5705 | 5599 |
+| Rhine direct | 6609 | 2847 | 345 | 345 |
+| Rhine automatic | 12473 | 4949 | 349 | 349 |
+
+The initial, prepared and repeat calculations gave identical counts per
+region. Before and after reports agreed on all issues and chart sources.
+Both routes remained unverified. Batching reduced statement executions
+by 43% and 60% respectively on the automatic probes. SQLite cache misses
+are distinct from physical disk reads. Concurrent compilation affected
+elapsed times, so these reductions do not imply equivalent wall-time gains.
+
+To trace a single local run, build the optional observer and set LD_PRELOAD
+only for the chartplotter process. Use the offline arguments from the
+[probe runner](../../tests/routing_regions.py). The observer uses the
+SQLite automatic extension interface and replaces connection trace callbacks.
+It is only for controlled benchmark processes.
+
+```sh
+c++ -std=c++20 -O2 -fPIC -shared tests/routing_sqlite_trace.cpp -lsqlite3 -o trace.so
+LD_PRELOAD="$PWD/trace.so" build/chartplotter --offline --verify-routing --cache-dir caches/usace
+```
+
+## Generated reference comparisons
+
+Run `python3 tests/routing_reference.py build new-results` on Linux with
+GNU time and the navigation-query-tests and chartplotter targets. This
+offline test offsets both endpoints north and south of the equator,
+varies lateral clearance between 0 and 5 m, and sets the visibility limit
+to 2 or 2048 vertices. It compares shortest-distance search on identical
+inputs, then imports every GPX into a separate validation process.
+
+In the 12 pairs tested, A* and Dijkstra agreed to relative tolerance
+1e-8 on distances of 1.20957 to 1.23106 NM. A* expanded 132 nodes in
+total and Dijkstra 438. All 24 GPX rechecks passed. This is a deterministic
+synthetic check of these graphs only.

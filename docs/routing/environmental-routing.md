@@ -42,3 +42,26 @@ eligibility. The engine can miss passages that only become connected at
 high water. A nonzero turn spanning different leg forecasts remains
 conditional. The model has no automatic anchoring or implicit wait at a
 bridge. See [window search](passage-windows.md).
+
+## Scheduled waiting
+
+An application may supply up to eight `RoutingRequest::holdingOptions`.
+Each authorizes a specific duration at one exact intermediate waypoint.
+Provide the authority, UTC interval and radius of a clear disk where the
+vessel can safely maintain station under local current, operating and
+traffic conditions. Set the point as a via to ensure it is visited.
+Only unique intermediate occurrences qualify. The default has no waits.
+
+The engine tests immediate passage and each single-stop timetable
+independently. It requires a geographic water-level service and the
+inbound leg's all-heading clearance disk to fit inside the authorized
+area. The entire wait, including lateness, must fit both the inbound
+forecast and the holding authorization. A leg containing an operating
+passage cannot terminate in a wait. Later legs are evaluated at the new
+entry times. This can find a later opening after a failed first arrival.
+The planner does not chain multiple stops or infer anchorages.
+
+Inspect `RouteLeg::waitAfterArrival` at the inbound waypoint. Its ETA is
+the arrival **before** waiting. The monitor suppresses leg advancement at
+this point. Confirm the actual end of the wait, advance the leg and
+revalidate with the current fix and UTC. GPX warns of the omitted schedule.

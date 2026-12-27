@@ -409,36 +409,69 @@ std::optional<ChartFeature> FeatureStore::record(const DatasetVersionRef& versio
 
 std::optional<ChartFeature> FeatureStore::metadataRecord(const DatasetVersionRef& version,
     const ChartRecordKey& key, ResourceReservation& workspace, std::stop_token stop) const {
-    if (!shards_.empty()) return route(version.source, version.member).metadataRecord(version, key, workspace, stop);
+    auto records = metadataRecords(version, {&key, 1}, workspace, stop);
+    return std::move(records.front());
+}
+
+std::vector<std::optional<ChartFeature>> FeatureStore::metadataRecords(const DatasetVersionRef& version,
+    std::span<const ChartRecordKey> keys, ResourceReservation& workspace, std::stop_token stop) const {
+    if (keys.size() > 64) throw std::invalid_argument("Linked metadata batch exceeds 64 records");
     checkStop(stop);
+    if (keys.empty()) return {};
+    if (!shards_.empty()) return route(version.source, version.member).metadataRecords(version, keys, workspace, stop);
     const std::lock_guard lock(impl_->mutex);
     auto* db = impl_->database.get();
     const DatasetSnapshot snapshot(db, impl_->statements, version.source, version.member, version.fingerprint);
-    if (!snapshot.recordCount()) return std::nullopt;
-    const RecordLookup lookup(db, snapshot, impl_->forms);
-    const auto found = lookup.locate(key.kind, key.sourceId, key.sourceType);
-    if (found.resolution != LinkResolution::resolved) return std::nullopt;
-    const Statement size(db, R"sql(
-        SELECT r.workspace, coalesce(abs(r.wkb_bytes), length(r.geometry), 0), r.header_bytes
-        FROM dataset_record r
-        WHERE r.dataset_id = ?1 AND r.ordinal = ?2
-    )sql", snapshot.statements());
-    size.bind(1, snapshot.id());
-    size.bind(2, found.ordinal);
-    if (!size.row()) return std::nullopt;
-    // Includes OGR/GEOS representations of spatial primitives retained while
-    // resolving the observation as well as the decoded normalized record.
-    const auto bytes = recordWorkspace(size, 2048, {1, 12, 2});
-    constexpr std::size_t maximum = 1024 * 1024;
-    const auto held = workspace.bytes();
-    if (bytes > maximum || !workspace.tryGrow(bytes)) {
-        throw ResourcePressure("Linked chart metadata working memory");
+    std::vector<std::optional<ChartFeature>> result(keys.size());
+    if (!snapshot.recordCount()) return result;
+
+    // Drive the identity index with the small input list. Keep the same
+    // primitive ID and symbol bindings as RecordLookup::locate. Preflight
+    // sizes before reading any payload, even on corrupt or ambiguous keys.
+    std::string sql = "WITH wanted(n,kind,id,layer) AS (VALUES ";
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        if (i) sql += ',';
+        sql += "(" + std::to_string(i) + ",?,?,?)";
     }
-    // Keep the charge only for a returned record. A refused decoder must
-    // not block the caller's next link.
-    try {
+    sql += R"sql()
+        SELECT r.workspace, coalesce(abs(r.wkb_bytes), length(r.geometry), 0), r.header_bytes, w.n, r.ordinal
+        FROM wanted w CROSS JOIN dataset_record r
+        WHERE r.dataset_id = ? AND r.record_kind = w.kind AND r.source_id = w.id
+          AND (w.layer IS NULL OR r.source_type = w.layer)
+    )sql";
+    const Statement size(db, sql, snapshot.statements());
+    int index = 1;
+    for (const auto& key : keys) {
+        size.bind(index++, static_cast<sqlite3_int64>(key.kind));
+        size.bindId(index++, key.kind, key.sourceId);
+        if (!key.sourceType.empty()) size.bindSymbol(index, key.sourceType);
+        ++index;
+    }
+    size.bind(index, snapshot.id());
+    struct Match {
+        sqlite3_int64 ordinal{};
+        std::size_t bytes{};
+        bool ambiguous{};
+    };
+    std::vector<Match> matches(keys.size());
+    while (size.row()) {
         checkStop(stop);
-        return lookup.record(found.ordinal, false);
+        auto& match = matches.at(static_cast<std::size_t>(size.integer(3)));
+        if (match.bytes) match.ambiguous = true;
+        else match = {size.integer(4), recordWorkspace(size, 2048, {1, 12, 2}), false};
+    }
+    const RecordLookup lookup(db, snapshot, impl_->forms);
+    const auto held = workspace.bytes();
+    try {
+        for (std::size_t i = 0; i < keys.size(); ++i) {
+            checkStop(stop);
+            const auto& match = matches[i];
+            if (match.ambiguous || !match.bytes) continue;
+            if (match.bytes > 1024 * 1024 || !workspace.tryGrow(match.bytes))
+                throw ResourcePressure("Linked chart metadata working memory");
+            result[i] = lookup.record(match.ordinal, false);
+        }
+        return result;
     } catch (...) {
         workspace.shrink(held);
         throw;

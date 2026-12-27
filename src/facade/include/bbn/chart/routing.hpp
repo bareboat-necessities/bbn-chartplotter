@@ -79,6 +79,15 @@ enum class RoutingAlgorithm { astar, dijkstra };
 // Invoked on the routing worker. Return unavailable for unverified waters.
 using PassageEnvironment = std::function<Result<PassageConditions>(
     GeoPosition, GeoPosition, double radiusMeters, UtcTime, std::stop_token)>;
+// Explicit authority to maintain station at this waypoint. The supplier
+// certifies the entire disk, current, traffic and local operating rules.
+struct HoldingOption {
+    GeoPosition waypoint;
+    double radiusMeters{};
+    UtcTime from{}, until{};
+    std::chrono::seconds delay{};
+    std::string authority;
+};
 struct RoutingRequest {
     GeoPosition start, destination;
     std::vector<GeoPosition> via;
@@ -101,6 +110,8 @@ struct RoutingRequest {
     std::chrono::seconds departureStep{std::chrono::minutes(30)};
     // Shared with external forecast providers. Increment on revision.
     std::shared_ptr<const std::atomic<std::uint64_t>> forecastRevision{};
+    // Up to eight independent single-stop alternatives, in addition to no wait.
+    std::vector<HoldingOption> holdingOptions{};
 };
 enum class RouteStatus {
     validatedCandidate,
@@ -143,6 +154,7 @@ struct RouteLeg {
     std::optional<UtcTime> estimatedArrival;
     std::chrono::seconds transitAllowance{};
     std::vector<FeatureId> operatingPassages{};
+    std::optional<HoldingOption> waitAfterArrival{};
 };
 struct OverheadPassage {
     FeatureId feature;
@@ -159,6 +171,7 @@ struct PassageWindow {
     std::chrono::seconds expectedDuration{}, transitAllowance{}, arrivalUncertainty{};
     std::optional<double> minimumUnderKeelClearanceMeters, minimumOverheadClearanceMeters;
     std::vector<std::size_t> limitingLegs;
+    std::chrono::seconds expectedWaiting{};
 };
 struct OverviewReplacement {
     Source detailedChart;
@@ -340,6 +353,8 @@ private:
     Result<QueryTask<RouteSurvey>> survey(RoutingRequest, bool evaluate) const;
     static RoutingResult evaluateItinerary(Queries &, const RoutingRequest &, const std::vector<GeoPosition> &,
                                            std::stop_token);
+    static RoutingResult evaluateSchedule(Queries &, const RoutingRequest &, const std::vector<GeoPosition> &,
+                                          std::stop_token, const HoldingOption *);
     static Result<void> resolveTide(const Queries &, RoutingRequest &, std::stop_token);
     Result<void> resolveProfile(RoutingRequest &) const;
     RouteValidity evidenceValidity(const RouteCandidate &) const;

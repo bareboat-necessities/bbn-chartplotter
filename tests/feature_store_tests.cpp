@@ -336,6 +336,13 @@ void testSemanticReads(const std::filesystem::path& path) {
         require(reader.metadataRecord(version, key, *workspace).has_value() && workspace->bytes() > 1,
                 "valid linked metadata did not recover after releasing memory");
 
+        std::vector<ChartRecordKey> mixed{key, {RecordKind::information, "1", {}},
+            {RecordKind::information, "1", "informationType"}, {RecordKind::feature, "absent", {}}, key};
+        auto batch = reader.metadataRecords(version, mixed, *workspace);
+        require(batch.size() == mixed.size() && batch[0] && !batch[1] && batch[2] &&
+                batch[2]->type == "ContactDetails" && !batch[3] && batch[4] &&
+                batch[0]->links.empty() && batch[0]->sourceId == batch[4]->sourceId,
+                "batched metadata lost order, ambiguity, repetitions or type filters");
         sqlite3* raw{};
         require(sqlite3_open(path.c_str(), &raw) == SQLITE_OK, "open workspace fixture");
         const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);

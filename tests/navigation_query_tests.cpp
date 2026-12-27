@@ -1353,6 +1353,18 @@ void testRouting(const std::filesystem::path& path) {
                 bypass->preferred().waypoints.size()>2,"Available lock bypass not selected");
         engine->processEvents();
     }
+    {
+        // Only the middle 2.5% of this route needs to change to avoid the lock.
+        auto longRoute=accessRequest;
+        longRoute.mode=api::RoutingMode::avoidLocks;
+        longRoute.start={0,-.024};
+        longRoute.destination={0,.024};
+        longRoute.via={{0,-.00055},{0,.00055}};
+        auto bypass=engine->routing().calculate(longRoute).waitForResult().value();
+        require(bypass->hasValidatedRoute() && bypass->preferred().locks.empty() &&
+                bypass->preferred().waypoints.size()>4, "Overlap filter discarded short lock bypass");
+        engine->processEvents();
+    }
     permit.transitAllowance=std::chrono::hours(1);
     require(recheck()->status==missingEnvironmentalData,"Used expired lock confirmation");
     permit.minimumSillDepthMeters=1.9;
@@ -1453,6 +1465,37 @@ void testRouting(const std::filesystem::path& path) {
                 scan->preferred().departureWindow->earliest==api::UtcTime{}+std::chrono::minutes(30) &&
                 std::abs(*scan->preferred().legs.front().speedOverGroundKnots-4.)<1.e-9,
                 "Window scan missed later departure or ignored speed constraint");
+        using namespace std::chrono;
+        dynamic.departureSamples=1;
+        dynamic.environment=[conditions](auto start, auto, double, api::UtcTime when, auto)
+                -> api::Result<api::PassageConditions> {
+            auto c=conditions;
+            if (start.longitude>=0) {
+                c.from=api::UtcTime{}+minutes(15);
+                if (when<c.from) return api::Error{api::ErrorCode::unavailable,"Downstream closed"};
+            }
+            c.eastCurrentMetersPerSecond=c.northCurrentMetersPerSecond=0;
+            return c;
+        };
+        auto trial=[&] {
+            return engine->routing().validatePassage({dynamic.start,{0,0},dynamic.destination},dynamic)
+                .waitForResult().value();
+        };
+        require(!trial()->hasValidatedRoute(),"Waited without a certified holding area");
+        dynamic.holdingOptions={{{0,0},100,conditions.from,conditions.until,minutes(20),"Test harbor"},
+                                {{0,0},100,conditions.from,conditions.until,minutes(15),"Test harbor"}};
+        auto held=trial();
+        require(held->hasValidatedRoute(),"Certified wait did not reach later opening");
+        auto &plan=held->preferred();
+        require(plan.passageWindow()->expectedWaiting==minutes(15) &&
+                plan.legs.front().waitAfterArrival->delay==minutes(15) &&
+                plan.estimatedArrival==*dynamic.departure+*plan.duration &&
+                api::writeRouteGpx(plan).find("scheduled stop")!=std::string::npos &&
+                engine->routing().remainingValidityAt(plan,0,dynamic.start,*dynamic.departure)==api::RouteValidity::current,
+                "Lost intermediate wait on a non-FIFO itinerary");
+        dynamic.holdingOptions.front().radiusMeters=.1;
+        dynamic.holdingOptions.back().until=conditions.from+minutes(15);
+        require(!trial()->hasValidatedRoute(),"Accepted an undersized or expired holding area");
     }
     {
         auto local=cell;

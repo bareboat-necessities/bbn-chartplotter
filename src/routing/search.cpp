@@ -684,7 +684,13 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
                 break;
             if (path == points && report.candidates.size() >= request.alternatives)
                 break;
-            if (path == points || std::ranges::any_of(report.candidates, [&](auto &r) { return equivalent(r.waypoints, path, std::max(1., *profile.beamMeters / 2)); }))
+            auto overlap = std::ranges::find_if(report.candidates, [&](const auto &r) {
+                return equivalent(r.waypoints, path, std::max(1., *profile.beamMeters / 2));
+            });
+            // A short bypass between mandatory stops can avoid the only
+            // scheduled crossing on a long and otherwise identical track.
+            if (path == points || (overlap != report.candidates.end() &&
+                (!preferUnscheduled || overlap->waypoints == path)))
                 continue;
             ++stats.validationPasses;
             auto checked = validate(q, path, profile, stop, &request);
@@ -701,7 +707,13 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
                         transit += leg.transitAllowance;
                     return transit.count();
                 };
-                report.candidates.push_back(std::move(checked.candidates.front()));
+                if (overlap != report.candidates.end()) {
+                    if (cost(checked.preferred()) >= cost(*overlap))
+                        continue;
+                    *overlap = std::move(checked.candidates.front());
+                } else {
+                    report.candidates.push_back(std::move(checked.candidates.front()));
+                }
                 std::ranges::stable_sort(report.candidates, {}, cost);
                 if (report.candidates.size() > request.alternatives)
                     report.candidates.pop_back();
@@ -764,6 +776,44 @@ namespace bbn::chart {
 // No interpolation between gauges or implicit waiting at a waypoint.
 RoutingResult Routing::evaluateItinerary(Queries &q, const RoutingRequest &intent,
                                          const std::vector<GeoPosition> &points, std::stop_token stop) {
+    auto generation = intent.forecastRevision ? intent.forecastRevision->load() : 0;
+    auto best = evaluateSchedule(q, intent, points, stop, nullptr);
+    // An earlier arrival does not dominate a later one when a gate is closed.
+    // Evaluate each certified timetable separately, including the no-wait case.
+    auto passes = best.statistics.validationPasses;
+    auto cost = [&](const RouteCandidate &c) {
+        if (intent.mode != RoutingMode::minimumWaitingTime)
+            return *c.duration;
+        auto delay = std::chrono::seconds::zero();
+        for (const auto &leg : c.legs)
+            delay += leg.transitAllowance + (leg.waitAfterArrival ? leg.waitAfterArrival->delay : std::chrono::seconds{});
+        return delay;
+    };
+    for (const auto &option : intent.holdingOptions) {
+        if (stop.stop_requested() || points.size() < 3 || !routing::valid(intent.vessel))
+            break;
+        if (std::count(points.begin()+1, points.end()-1, option.waypoint) != 1 ||
+            !(option.radiusMeters >= routing::radius(intent.vessel)))
+            continue;
+        auto alternative = evaluateSchedule(q, intent, points, stop, &option);
+        passes += alternative.statistics.validationPasses;
+        if (alternative.hasValidatedRoute() &&
+            (!best.hasValidatedRoute() || cost(alternative.preferred()) < cost(best.preferred())))
+            best = std::move(alternative);
+    }
+    if ((intent.forecastRevision && generation != intent.forecastRevision->load()) ||
+        (best.hasValidatedRoute() && !q.current(best.preferred().revision))) {
+        best = {};
+        best.status = RouteStatus::insufficientEvidence;
+        best.issues.push_back({best.status, "Forecast or chart changed during timetable selection", {}});
+    }
+    best.statistics.validationPasses = passes;
+    return best;
+}
+
+RoutingResult Routing::evaluateSchedule(Queries &q, const RoutingRequest &intent,
+                                        const std::vector<GeoPosition> &points, std::stop_token stop,
+                                        const HoldingOption *hold) {
     using enum RouteStatus;
     RoutingResult out;
     auto fail = [&](RouteStatus status, std::string reason, size_t leg = 0) {
@@ -829,10 +879,24 @@ RoutingResult Routing::evaluateItinerary(Queries &q, const RoutingRequest &inten
         auto elapsed = entry - *intent.departure;
         latest = std::min(latest, part.departureWindow->latest - elapsed);
         entry = *part.estimatedArrival;
+        auto leg = part.legs.front();
+        if (hold && i+1 < points.size() && points[i] == hold->waypoint) {
+            // The incoming all-heading capsule includes the stationary disk.
+            // Keep its minimum level and current certification throughout the wait.
+            if (!leg.operatingPassages.empty() || entry < hold->from ||
+                entry > UtcTime::max() - hold->delay - intent.arrivalUncertainty)
+                return fail(conditional, "Holding station unavailable on this approach", i-1);
+            entry += hold->delay;
+            auto until = std::min(hold->until, part.assumptions->until);
+            if (entry + intent.arrivalUncertainty > until)
+                return fail(missingEnvironmentalData, "Holding interval exceeds certified bounds", i-1);
+            latest = std::min(latest, until - (entry - *intent.departure) - intent.arrivalUncertainty);
+            leg.waitAfterArrival = *hold;
+        }
         if (entry - *intent.departure > std::chrono::hours(24*366))
             return fail(searchLimitReached, "Itinerary duration limit exceeded", i-1);
         combined.legConditions.push_back(*part.assumptions);
-        combined.legs.push_back(part.legs.front());
+        combined.legs.push_back(std::move(leg));
         combined.distanceNauticalMiles += part.distanceNauticalMiles;
         lower(combined.minimumWaterDepthMeters, part.minimumWaterDepthMeters);
         lower(combined.minimumUnderKeelClearanceMeters, part.minimumUnderKeelClearanceMeters);
@@ -872,6 +936,13 @@ Result<RoutingProfile> Routing::effectiveProfile() const {
 }
 
 Result<void> Routing::resolveProfile(RoutingRequest &request) const {
+    if (request.holdingOptions.size() > 8 || (!request.holdingOptions.empty() && !request.environment))
+        return Error{ErrorCode::invalidArgument, "Holding requires geographic water levels and at most eight options"};
+    for (const auto &hold : request.holdingOptions)
+        if (hold.authority.empty() || !(hold.radiusMeters > 0 && std::isfinite(hold.radiusMeters)) ||
+            !(std::abs(hold.waypoint.latitude) <= 90 && std::abs(hold.waypoint.longitude) <= 180) ||
+            hold.from >= hold.until || hold.delay <= std::chrono::seconds{} || hold.delay > std::chrono::hours(24))
+            return Error{ErrorCode::invalidArgument, "Invalid holding position, certification or duration"};
     if (request.forecastRevision && !request.environment)
         return Error{ErrorCode::invalidArgument, "Forecast revision requires a refreshable source"};
     if (request.arrivalUncertainty < std::chrono::seconds::zero() ||
@@ -896,6 +967,8 @@ Result<void> Routing::resolveProfile(RoutingRequest &request) const {
     }
     request.accountForTides |= request.vessel.requireTides;
     request.accountForCurrents |= request.vessel.requireCurrents;
+    if (!request.holdingOptions.empty() && !request.accountForTides)
+        return Error{ErrorCode::invalidArgument, "Holding requires water level certification"};
     return {};
 }
 
@@ -981,10 +1054,19 @@ RoutingTask Routing::calculate(RoutingRequest request) const {
             auto path = request.via;
             path.insert(path.begin(), request.start);
             path.push_back(request.destination);
+            auto generation = request.forecastRevision ? request.forecastRevision->load() : 0;
             *data = evaluateItinerary(q, request, path, stop);
+            using enum RoutingMode;
+            bool optimize = request.mode == fastestPassage || request.mode == minimumWaitingTime ||
+                request.mode == avoidLocks || request.mode == avoidOpeningBridges || request.mode == greatestClearance ||
+                request.mode == preferredChannels || (request.mode == balanced && data->hasValidatedRoute() &&
+                (data->preferred().passageWindow()->expectedWaiting.count() ||
+                 data->preferred().passageWindow()->transitAllowance.count() ||
+                 *data->preferred().minimumUnderKeelClearanceMeters <
+                    request.vessel.minimumUnderKeelClearanceMeters + .25 * *request.vessel.draftMeters));
             // Use static proposals as a bounded spatial frontier. A chart-only
             // proposal is never returned until every leg passes the forecast.
-            if ((!data->hasValidatedRoute() || request.alternatives > 1) && !stop.stop_requested() &&
+            if ((!data->hasValidatedRoute() || request.alternatives > 1 || optimize) && !stop.stop_requested() &&
                 request.departure && request.vessel.minimumTurningRadiusMeters == 0 && !request.conditions) {
                 auto seed = request;
                 seed.environment = {};
@@ -995,7 +1077,7 @@ RoutingTask Routing::calculate(RoutingRequest request) const {
                 auto stats = proposals.statistics;
                 stats.validationPasses += data->statistics.validationPasses;
                 for (const auto &proposal : proposals.candidates) {
-                    if (stop.stop_requested() || data->candidates.size() >= request.alternatives)
+                    if (stop.stop_requested())
                         break;
                     if (proposal.waypoints == path)
                         continue;
@@ -1010,10 +1092,35 @@ RoutingTask Routing::calculate(RoutingRequest request) const {
                         data->candidates.push_back(std::move(verified.candidates.front()));
                     }
                 }
-                if (request.mode == RoutingMode::fastestPassage)
-                    std::ranges::stable_sort(data->candidates, {}, &RouteCandidate::duration);
+                // Preserve the static channel ordering for preferred-channel seeds.
+                auto rank = [&](const RouteCandidate &c) -> double {
+                    switch (request.mode) {
+                    case fastestPassage: return c.duration->count();
+                    case minimumWaitingTime: {
+                        auto window = c.passageWindow();
+                        return (window->expectedWaiting + window->transitAllowance).count();
+                    }
+                    case avoidLocks: return c.locks.size();
+                    case avoidOpeningBridges: return std::ranges::count_if(c.crossings, &OverheadPassage::openingRequired);
+                    case greatestClearance: return -*c.minimumUnderKeelClearanceMeters;
+                    case balanced: return routing::balancedCost(c, request);
+                    case fewestTurns: return c.legs.size();
+                    case preferredChannels:
+                        for (size_t i=0; i<proposals.candidates.size(); ++i)
+                            if (proposals.candidates[i].waypoints == c.waypoints)
+                                return i;
+                        return proposals.candidates.size();
+                    default: return c.distanceNauticalMiles;
+                    }
+                };
+                std::ranges::stable_sort(data->candidates, {}, rank);
+                if (data->candidates.size() > request.alternatives)
+                    data->candidates.resize(request.alternatives);
                 data->statistics = stats;
             }
+            if ((request.forecastRevision && generation != request.forecastRevision->load()) ||
+                std::ranges::any_of(data->candidates, [&](const auto &c) { return !q.current(c.revision); }))
+                return Error{ErrorCode::unavailable, "Forecast or chart changed during passage selection"};
         } else if (auto tide = resolveTide(q, request, stop); !tide) {
             data->status = RouteStatus::missingEnvironmentalData;
             data->issues.push_back({data->status, tide.error().message, {}});

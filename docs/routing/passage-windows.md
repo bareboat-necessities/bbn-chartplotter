@@ -32,3 +32,7 @@ An explicit vector of intervals is also supported for region-wide data.
 The reported transit allowance includes operational delay, which need not
 be idle waiting time. The arrival estimate applies to the tested departure.
 Use validateRemaining with the current position and time after a delay.
+
+`expectedWaiting` is the sum of [scheduled stops](environmental-routing.md#scheduled-waiting).
+The total duration includes both this waiting time and the separate transit
+allowance. A holding authorization also caps the latest departure.
