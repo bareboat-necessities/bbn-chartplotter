@@ -60,6 +60,14 @@ struct RoutingResult {
 };
 Result<std::vector<GeoPosition>> readRouteGpx(std::string_view);
 std::string writeRouteGpx(const RouteCandidate &);
+struct RouteGuidance {
+    GeoPosition activeWaypoint;
+    double bearingTrue{}, desiredTrackTrue{}, distanceMeters{}, crossTrackMeters{}, alongTrackMeters{},
+        remainingMeters{}, progress{};
+    std::optional<double> velocityMadeGoodKnots;
+    std::optional<std::chrono::seconds> timeToWaypoint;
+    std::optional<UtcTime> arrivalAtWaypoint;
+};
 class RoutingTask {
 public:
     void cancel() const {
@@ -78,6 +86,12 @@ private:
 };
 class Routing {
 public:
+    Result<Operation> prepare(GeoBounds) const;
+    Result<RouteGuidance> guidance(const RouteCandidate&, std::size_t activeLeg) const;
+    Result<void> saveProfile(std::string_view, const RoutingProfile&) const;
+    Result<RoutingProfile> profile(std::string_view) const;
+    Result<void> saveRoute(std::string_view, const RouteCandidate&) const;
+    Result<std::vector<GeoPosition>> loadRoute(std::string_view) const;
     RoutingTask calculate(RoutingRequest) const;
     RoutingTask calculate(GeoPosition, GeoPosition, RoutingProfile) const;
     RoutingTask calculate(GeoPosition, GeoPosition) const;

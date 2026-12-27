@@ -89,6 +89,7 @@ struct NetworkOptions {
 };
 struct StorageOptions {
     std::filesystem::path cacheDirectory, packDirectory, catalogue, featureDatabase;
+    std::filesystem::path navigationDatabase;
     unsigned diskCacheMiB{2048};
     static constexpr unsigned defaultFeatureShards = 4;
 };

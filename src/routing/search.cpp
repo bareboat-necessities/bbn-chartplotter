@@ -192,7 +192,7 @@ RoutingProfile fromNavigation(const NavigationSnapshot &nav) {
 }
 } // namespace
 
-RoutingResult calculate(Queries &q, const RoutingRequest &request, std::stop_token stop,
+RoutingResult calculate(Queries &q, const StorageOptions &storage, const RoutingRequest &request, std::stop_token stop,
                         const std::function<void(double)> &progress) {
     Path points = request.via;
     points.insert(points.begin(), request.start);
@@ -212,6 +212,8 @@ RoutingResult calculate(Queries &q, const RoutingRequest &request, std::stop_tok
             if (stop.stop_requested())
                 return report;
             auto survey = q.routingEvidence(std::span(points).subspan(i, 2), reach, stop);
+            if (survey)
+                (void)prepareGeometry(survey.value(), storage, stop);
             if (!survey || !graphs[i].build(survey.value(), points[i], points[i + 1], profile, reach, stop)) {
                 ready = false;
                 break;
@@ -270,11 +272,11 @@ RoutingResult calculate(Queries &q, const RoutingRequest &request, std::stop_tok
 namespace bbn::chart {
 RoutingTask Routing::calculate(RoutingRequest request) const {
     auto data = std::make_shared<RoutingResult>();
-    auto op = engine.submit([data, &q = engine.queries(),
+    auto op = engine.submit([data, &q = engine.queries(), storage = engine.options().snapshot().storage,
                              request = std::move(request)](std::stop_token stop, const auto &progress) -> Result<void> {
         if (request.alternatives < 1 || request.alternatives > 5 || request.via.size() > 32)
             return Error{ErrorCode::invalidArgument, "Expected 1-5 candidates and at most 32 via points"};
-        *data = routing::calculate(q, request, stop, progress);
+        *data = routing::calculate(q, storage, request, stop, progress);
         if (stop.stop_requested())
             return Error{ErrorCode::cancelled, "Routing cancelled"};
         return {};

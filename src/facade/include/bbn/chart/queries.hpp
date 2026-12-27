@@ -165,6 +165,7 @@ public:
     Result<Observations> coverageAt(GeoPosition, std::stop_token = {}) const;
     Result<Land> nearestLand(GeoPosition, std::stop_token = {}) const;
     Result<Observations> featuresWithin(GeoBounds, std::stop_token = {}) const;
+    Result<Observations> routingEvidence(GeoBounds, std::stop_token = {}) const;
     Result<Observations> routingEvidence(std::span<const GeoPosition>, double radiusMeters, std::stop_token = {}) const;
     Result<Observations> featuresAlongRoute(std::span<const GeoPosition>, double corridorMeters = 0,
                                             std::stop_token = {}) const;

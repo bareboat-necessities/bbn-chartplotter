@@ -466,6 +466,11 @@ Result<Observations> Queries::featuresWithin(GeoBounds b, std::stop_token t) con
     GeoPosition pts[]{{b.south, b.west}, {b.south, b.east}, {b.north, b.east}, {b.north, b.west}};
     return survey(scene, Kind::polygon, pts, 0, t);
 }
+Result<Observations> Queries::routingEvidence(GeoBounds b, std::stop_token t) const {
+    if (!(b.north > b.south) || b.east == b.west) return invalid();
+    GeoPosition pts[]{{b.south,b.west},{b.south,b.east},{b.north,b.east},{b.north,b.west}};
+    return survey(scene,Kind::polygon,pts,0,t,Subset::full,false,true);
+}
 Result<Observations> Queries::routingEvidence(std::span<const GeoPosition> p, double r, std::stop_token t) const {
     return survey(scene, Kind::corridor, p, r, t, Subset::full, false, true);
 }
