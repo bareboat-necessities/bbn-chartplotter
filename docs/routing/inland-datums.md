@@ -20,3 +20,22 @@ Neither file alone establishes a time-valid gauge transformation. The
 validator continues to reject uncertain local depths. No static chart or
 gauge conversion was inferred from the codes. These observations describe
 the inputs, not successful passage tests.
+
+## Interpretation
+
+Both datasets report product specification 10 and edition 2.4. The
+[Inland ENC 2.4 catalogue, corrigendum 2](https://github.com/cesniti/iehg_gitbook/blob/edition-2.4/.gitbook/assets/ienc_fc_24_corr2.xml#L8026-L8056)
+defines the following values of `verdat`.
+
+* 31 is a local low water reference level.
+* 34 is equivalent height of water (GlW), defined at a specified low
+  discharge. Actual levels can fall below this reference.
+* 35 is highest shipping height of water (HSW), a navigation limit.
+
+[ES-RIS 2025/1](https://www.cesni.eu/wp-content/uploads/2024/11/ES-RIS25_signed_en.pdf),
+page 301, sections 4.2–4.4 distinguishes the sounding and vertical datums
+in DSPM. The depth bound in the Rhine cell is relative to GlW. Applying
+the same adjustment to an HSW-referenced structure would require an
+independent local transformation. No general offset follows from this
+enumeration. Check object and regional overrides before using dataset
+metadata.
