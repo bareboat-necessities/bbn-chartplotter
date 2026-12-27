@@ -5,6 +5,7 @@
 #pragma once
 
 #include "core/raster.hpp"
+#include "facade/include/bbn/chart/presentation.hpp"
 #include "render/graticule_scene.hpp"
 #include "render/overlays.hpp"
 #include "facade/include/bbn/chart/activity.hpp"
@@ -38,45 +39,7 @@ struct VisibilityFinding {
     double scaleLimit{};
 };
 
-struct VisibilityReport {
-    unsigned visibleLayers{};
-    bool chartText{}, lightFigures{};
-    std::size_t scaleTiles{};
-    std::size_t layerTiles{};
-    std::size_t annotationCandidates{};
-    std::size_t scaleAnnotations{};
-    std::size_t semanticAnnotations{};
-    std::size_t renderedAnnotations{};
-    std::size_t mandatoryAnnotations{};
-    std::size_t compactedHazards{};
-    std::size_t compactedShorelinePoints{};
-    std::size_t limitedAnnotations{};
-    std::size_t soundingDensityRejected{};
-    double annotationLayoutMilliseconds{};
-    std::size_t coveredAnnotations{};
-    std::size_t collidingAnnotations{};
-    std::size_t dateFeatures{};
-    std::size_t categoryFeatures{};
-    std::size_t resourceLimitedTiles{};
-    std::size_t resourceLimitedRelief{};
-    std::size_t visibleDraftRelief{};
-    std::size_t submittedTerrainTriangles{};
-    bool terrainTransitionPending{}; // Request another frame for terrain morphs or updated overlay reservations.
-    bool terrainAwaitingHierarchy{}; // Coarse terrain is shown while staged descendants are being decoded.
-    std::size_t visibleOverlays{};
-    std::size_t resourceLimitedOverlays{};
-    std::size_t rejectedOverlayUpdates{};
-    // Screen UI is composited last and tracked separately from map overlays.
-    std::uint64_t uiGeneration{};
-    std::size_t uiElements{};
-    std::size_t resourceLimitedUi{};
-    std::size_t rejectedUiUpdates{};
-    std::size_t resourceLimitedRasterPages{};
-    std::size_t retainedRasterDraws{};
-    std::size_t visibleBasemapPages{};
-    std::size_t resourceLimitedBasemapPages{};
-    std::size_t basemapGpuBytes{};
-};
+using bbn::chart::VisibilityReport;
 
 struct RendererOptions {
     // Zero chooses the default sample count when creating the swapchain.
@@ -123,7 +86,7 @@ struct PresentedPick {
     std::shared_ptr<const Chart> rasterChart;
 };
 
-class Renderer {
+class Renderer : public bbn::chart::Presentation {
 public:
     explicit Renderer(SDL_Window* window, RendererOptions options = {});
     ~Renderer();
@@ -145,6 +108,13 @@ public:
     void setBasemapPalette(ChartPalette palette);
     // Change visible overlays and sounding numerals without replacing charts.
     void setChartDisplay(ChartDisplay display);
+    void displayLayers(unsigned mask,bool nautical,bbn::chart::Units units,bbn::chart::Density density,
+                       float symbols,float soundings) override {
+        setChartDisplay({mask,static_cast<SoundingUnit>(units),{static_cast<DeclutterMode>(density),symbols,soundings},nautical});
+    }
+    void grid(std::optional<bbn::chart::Palette> palette,double inset) override {
+        setGraticule(palette ? std::optional{GraticuleStyle{static_cast<ChartPalette>(*palette),inset}} : std::nullopt);
+    }
     void setAnnotationLayers(bool chartText, bool lightFigures);
     // Size of chart symbols, soundings and text, relative to the logical pixels
     // that everything else is drawn in. Lines, patterns and light rings keep theirs.
@@ -166,17 +136,17 @@ public:
     void clearRaster();
     // Submit a batch on the render thread. An upsert replaces the object
     // with the same ID. Pending frames keep their own GPU resources.
-    OverlayBatchResult applyOverlayBatch(OverlayBatch batch);
+    OverlayBatchResult applyOverlayBatch(OverlayBatch batch) override;
     // Independent screen layer. IDs are local to this layer. Only fixed,
     // non-pickable screen paths and annotations belong here.
-    OverlayBatchResult applyUiBatch(OverlayBatch batch);
+    OverlayBatchResult applyUiBatch(OverlayBatch batch) override;
     // Coordinate lines, labels and the scale frame, in a layer between the chart
     // and its dynamic overlays. An empty style hides them.
     void setGraticule(std::optional<GraticuleStyle> style);
     // Darken the side of the world turned away from the sun, which stands
     // overhead at this position. Only world views show it. See
     // nightShadowStrength(). Without a position there is no shadow.
-    void setNightShadow(std::optional<GeoPoint> sun);
+    void setNightShadow(std::optional<GeoPoint> sun) override;
     // Return visible hits from top to bottom, in the last drawn logical view.
     [[nodiscard]] std::vector<OverlayHit> pickOverlays(Point logicalPixels, double tolerance = 4) const;
     // Uses the last successfully presented view, including layout, scale, exact
@@ -189,7 +159,7 @@ public:
     // CPU/GPU admission failures in the last successfully presented frame.
     [[nodiscard]] std::span<const OverlayId> unavailableOverlays() const;
     // UI owners use these IDs to suspend controls whose artwork is unavailable.
-    [[nodiscard]] std::span<const OverlayId> unavailableUi() const;
+    [[nodiscard]] std::span<const OverlayId> unavailableUi() const override;
     // Inspect suppressed annotations within a few logical pixels of the probe.
     void inspectVisibility(Point pixel);
     [[nodiscard]] VisibilityReport visibilityReport() const;

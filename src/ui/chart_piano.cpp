@@ -2,10 +2,9 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "ui/language.hpp"
-#include "ui/chart_piano.hpp"
-#include "facade/selection.hpp"
-#include "downloader/chart_provider.hpp"
+#include <bbn/chart/language.hpp>
+#include "chart_piano.hpp"
+#include <bbn/chart/chart_stack.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -54,7 +53,7 @@ bool ChartPiano::releaseReference() {
     return true;
 }
 
-void ChartPiano::setStack(std::vector<ChartStackEntry> stack, const ActivePlan& plan, Point center) {
+void ChartPiano::setStack(std::vector<ChartStackEntry> stack, const bbn::chart::StackSummary& plan, Point center) {
     if (!current(center)) cancel();
     center_ = center;
     // Fine to coarse like the OpenCPN chart bar. Keep equal-scale cells
@@ -64,8 +63,8 @@ void ChartPiano::setStack(std::vector<ChartStackEntry> stack, const ActivePlan& 
     });
     std::string top;
     for (const auto& item : plan.charts) {
-        const auto& id = item.chart->id();
-        if (item.chart->rasterPage && !top.empty() && !rasterIdentity(top)) continue;
+        const auto& id = item.id;
+        if (item.rasterDepthUnits && !top.empty() && !rasterIdentity(top)) continue;
         if (std::ranges::find(stack, id, &ChartStackEntry::id) != stack.end()) top = id;
     }
     // A page replacement can briefly have no active chart. Keep the current
@@ -156,7 +155,7 @@ ChartPiano::Input ChartPiano::activate(const Target& target, bool details) {
         auto next = std::make_shared<ChartQuilt>(*quilt_);
         const bool hidden = next->hidden.erase(key->id) != 0;
         const bool select = target.action != Action::visibility && !(target.action == Action::key && hidden);
-        if (select || !hidden) bbn::chart::detail::selectChart(*next, keys_, *key, target.action == Action::single, !select);
+        if (select || !hidden) bbn::chart::selectChart(*next, keys_, *key, target.action == Action::single, !select);
         quilt_ = std::move(next);
         return {true, select ? key->scale : 0};
     }

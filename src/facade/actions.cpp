@@ -19,6 +19,7 @@ void detail::Scene::push(std::deque<View>& history, View v) {
 }
 void detail::Scene::changed(View before, bool remember) {
     auto after = camera.view();
+    publishState();
     if (after == before)
         return;
     if (remember) {
@@ -51,10 +52,10 @@ void detail::Scene::tick() {
     }
 }
 View Actions::view() const {
-    return scene.camera.view();
+    return scene.snapshot().view;
 }
 Point Actions::viewport() const {
-    return scene.camera.viewport();
+    return scene.snapshot().viewport;
 }
 void Actions::setViewport(Point size) {
     if (!valid(size) || size.x <= 0 || size.y <= 0)

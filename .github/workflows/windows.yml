@@ -80,6 +80,33 @@ jobs:
           }
           Set-Location dist
           cmake -E tar cf "bbn-chartplotter-windows-amd64-$env:GITHUB_RUN_NUMBER.zip" --format=zip -- bbn-chartplotter
+      - name: Package and consume the relocated Windows SDK
+        env:
+          CONDA_ENV: ${{ steps.micromamba.outputs.environment-path }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          . tools/windows_shell.ps1 $env:CONDA_ENV
+          cmake -S . -B build-win -DBBN_INSTALL_SDK=ON
+          & "$env:CONDA_ENV/python.exe" tools/package_sdk.py build-win sdk --windows-runtime dist/bbn-chartplotter --revision $env:GITHUB_RUN_NUMBER
+          $test = Join-Path $env:RUNNER_TEMP 'Relocated SDK'
+          Expand-Archive -LiteralPath (Get-ChildItem sdk/*.zip).FullName -DestinationPath $test
+          $root = Join-Path $test 'bbn-chart-engine-sdk'
+          cmake -S "$root/share/bbn-chart-engine/examples" -B external -G Ninja -DCMAKE_BUILD_TYPE=Release `
+            "-DBBNChartEngine_DIR=$root/lib/cmake/BBNChartEngine" "-DBBN_GDAL_ROOT=${{ steps.gdal.outputs.root }}" `
+            "-DOPENSSL_ROOT_DIR=$library" "-DPKG_CONFIG_EXECUTABLE=$library\bin\pkg-config.exe"
+          cmake --build external --parallel 4
+          $env:PATH = "$root\bin;$env:PATH"
+          ./external/chart-events/chart-events.exe
+          ./external/navigation-feed/navigation-feed.exe
+      - name: Upload Windows SDK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bbn-chart-engine-sdk-windows-amd64
+          path: sdk/*.zip
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
       - name: Smoke-test extracted package outside the build environment
         shell: pwsh
         run: |

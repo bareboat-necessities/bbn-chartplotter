@@ -3,59 +3,42 @@
 */
 
 #pragma once
+#include <bbn/chart/presentation.hpp>
 
-#ifdef BBN_HAS_FEATURE_DATABASE
-#include "navigation/contexts.hpp"
-#endif
-#include "core/daylight.hpp"
-#include "navigation/orientation.hpp"
-#include "hydro/worker.hpp"
-#include "navigation/indicators.hpp"
-#include "ui/chart_piano.hpp"
-#include "ui/man_overboard.hpp"
-#include "ui/measure_tool.hpp"
-#include "ui/pack_manager.hpp"
-#include "ui/selection_inspector.hpp"
-#include "ui/status_bar.hpp"
-#include "ui/touch_crosshair.hpp"
-#include "ui/touch_mode.hpp"
-#include "ui/viewer_interaction.hpp"
-#include "ui/viewer_layers.hpp"
-#include "ui_widgets/overlay_painter.hpp"
-#include "ui_widgets/touch_controls.hpp"
+
+#include <bbn/chart/environment.hpp>
+#include <bbn/chart/daylight.hpp>
+#include <bbn/chart/orientation.hpp>
+
+#include <bbn/chart/indicators.hpp>
+#include "chart_piano.hpp"
+#include "man_overboard.hpp"
+#include "measure_tool.hpp"
+#include "pack_manager.hpp"
+#include "selection_inspector.hpp"
+#include "status_bar.hpp"
+#include "touch_crosshair.hpp"
+#include "touch_mode.hpp"
+#include "viewer_interaction.hpp"
+#include "viewer_layers.hpp"
+#include "../ui_widgets/overlay_painter.hpp"
+#include "../ui_widgets/touch_controls.hpp"
 
 #include <limits>
 #include <optional>
 #include <tuple>
 
 namespace chart::app {
-
-// Settings the touch menu shows that the viewer owns.
-struct TouchMenuState {
-    bool safety{}; // The safety thresholds can be edited.
-    double safetyContour{}, safetyDepth{};
-    std::optional<bool> originalRaster{}; // Empty without raster charts.
-    bool fullscreen{};
-};
-
-struct UiFrame {
-    Point logical;
-    View view{};
-    ChartPalette palette;
-    bool batchMode{};
-    bool worldOverview{};
-    bool official{};
-    bool osmBasemap{};
-    StatusContent status{};
-    TouchMenuState touch{};
-};
+using bbn::chart::VisibilityReport;
+using bbn::chart::graticuleBand;
 
 // Main-thread controls share one screen-space layer. Only the piano's geographic
 // coverage preview and the selected feature highlight belong to the map.
 class ViewerUi {
 public:
-    ViewerUi(Renderer& renderer, SelectionInspector& inspector, bool touchCrosshair,
-             ViewerLayers& layers, LayerMenuOptions options, TouchMode touchMode = TouchMode::automatic);
+    ViewerUi(bbn::chart::Presentation& renderer, SelectionInspector& inspector, bool touchCrosshair,
+             ViewerLayers& layers, LayerMenuOptions options, TouchMode touchMode = TouchMode::automatic,
+             bbn::chart::Storage* storage = nullptr);
 
     // The viewer supplies the active chart stack and consumes the resulting quilt.
     [[nodiscard]] ChartPiano& piano() { return piano_; }
@@ -78,18 +61,18 @@ public:
     }
 
 #ifdef BBN_HAS_FEATURE_DATABASE
-    std::unique_ptr<navigation::Contexts> contexts;
+    bbn::chart::Environment* contexts{};
     Uint32 geoEvent{};
     bool geoPainted{};
     widgets::OverlayBlock geoOverlays{std::numeric_limits<OverlayId>::max() - 7000};
-    navigation::Context tab{};
+    bbn::chart::Context tab{};
     void drawGeography(const UiFrame&);
     bool geoInput(const SDL_Event&, Point);
     [[nodiscard]] Bounds geographyPanel(Point size) const;
 #else
     [[nodiscard]] Bounds geographyPanel(Point) const { return {}; }
 #endif
-    std::unique_ptr<hydro::Worker> water;
+    bbn::chart::Environment* water{};
     Uint32 waterEvent{};
     void drawHydro(const UiFrame&);
     bool hydroInput(const SDL_Event&, Point);
@@ -118,7 +101,7 @@ public:
     void invalidate(bool moved);
     // Size of the buttons without small text, in logical pixels of the magnified window.
     void setButtonScale(double scale) { buttonScale_ = scale; }
-    void draw(UiFrame frame, const ActivePlan& plan);
+    void draw(UiFrame frame, const bbn::chart::StackSummary& plan);
     [[nodiscard]] bool presented();
     void reportVisibility(const VisibilityReport& report, Point center) const;
 
@@ -166,7 +149,7 @@ private:
     std::optional<UtcTime> nightDrawn_;
     std::optional<std::tuple<Point, View, ChartPalette, std::uint64_t, unsigned, Bounds, double>> vesselLayout_;
     widgets::OverlayBlock vesselOverlays_{std::numeric_limits<OverlayId>::max() - 6000};
-    void indicators(const UiFrame&, const ActivePlan&);
+    void indicators(const UiFrame&, const bbn::chart::StackSummary&);
     navigation::ZoomLevel zoom_{};
     // The last known center chart. It stands in while a camera move awaits the next stack.
     struct ScaleReference {
@@ -181,7 +164,7 @@ private:
     widgets::OverlayBlock indicatorOverlays_{std::numeric_limits<OverlayId>::max() - 5000};
     void updateAttribution(bool visible, const UiFrame& frame, bool community, unsigned depth);
 
-    Renderer& renderer_;
+    bbn::chart::Presentation& renderer_;
     SelectionInspector& inspector_;
     ViewerLayers& layers_;
     const LayerMenuOptions options_;

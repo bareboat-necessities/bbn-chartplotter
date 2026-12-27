@@ -1,3 +1,5 @@
+#pragma once
+#include "facade/include/bbn/chart/map_types.hpp"
 /*
   Copyright (c) 2026 Mikhail Grushinskiy
 */
@@ -22,27 +24,6 @@
 #include <vector>
 
 namespace chart {
-
-using bbn::chart::Point;
-using bbn::chart::Bounds;
-using bbn::chart::ReliefPresentation;
-using bbn::chart::ReliefStyle;
-using bbn::chart::View;
-
-constexpr double worldWidth = 40075016.68557849;
-constexpr double metersPerDegree = worldWidth / 360.0;
-constexpr double maximumLatitude = 85.0511287798066;
-
-inline Point mercator(double longitude, double latitude) {
-    constexpr double radians = 0.017453292519943295;
-    return {longitude * metersPerDegree,
-            std::asinh(std::tan(std::clamp(latitude, -maximumLatitude, maximumLatitude) * radians)) *
-                metersPerDegree / radians};
-}
-
-constexpr std::uint32_t color(unsigned r, unsigned g, unsigned b, unsigned a = 255) {
-    return (a << 24U) | (b << 16U) | (g << 8U) | r;
-}
 
 // Catalogue charts store palette tokens instead of display colors: red 1,
 // green 2, the token's index in blue and the feature's own alpha. The renderer

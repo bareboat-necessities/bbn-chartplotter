@@ -3,6 +3,8 @@
 */
 
 #pragma once
+#include "facade/include/bbn/chart/sources.hpp"
+#include "facade/include/bbn/chart/chart_stack.hpp"
 
 #include "charts/chart_inventory.hpp"
 #include "charts/inventory_values.hpp"
@@ -15,9 +17,6 @@
 #include <unordered_map>
 
 namespace chart {
-
-enum class OseaRegion { europe, australia, japan };
-inline constexpr std::array oseaRegions{OseaRegion::europe, OseaRegion::australia, OseaRegion::japan};
 
 enum class ProductProfile { marineS57, inlandEnc24, rasterBsb, osea, cm93 };
 enum class DeliveryProtection { none, s63 };
@@ -80,26 +79,6 @@ struct CachedEncSources {
     std::shared_ptr<const ProviderCatalogue> providerCatalogue;
     std::vector<std::string> errors;
 };
-
-inline constexpr std::array activeChartProviders{ChartProvider::noaa, ChartProvider::usace,
-    ChartProvider::elwis, ChartProvider::brasil, ChartProvider::peru, ChartProvider::openseamap, ChartProvider::cm93};
-// CM93 joins them once cells were imported.
-inline constexpr std::array automaticChartProviders{ChartProvider::usace, ChartProvider::elwis,
-    ChartProvider::brasil, ChartProvider::peru, ChartProvider::openseamap};
-
-[[nodiscard]] constexpr bool isInlandProvider(ChartProvider provider) {
-    return provider == ChartProvider::usace || provider == ChartProvider::elwis;
-}
-
-[[nodiscard]] inline bool isCommunityChart(std::string_view id) {
-    return id.starts_with("openseamap:");
-}
-
-// Old commercial data that the user imported. It is never downloaded, and
-// official charts of the same usage band go first.
-[[nodiscard]] inline bool isLegacyChart(std::string_view id) {
-    return id.starts_with("cm93:");
-}
 
 // Use a generalized waterway network instead of a country full of river meshes.
 // A large display can fit an entire country even in the General band.

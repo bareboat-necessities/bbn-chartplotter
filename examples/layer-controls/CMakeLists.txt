@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.25)
+project(layer-controls LANGUAGES CXX)
+if(NOT TARGET BBN::ChartEngine)
+    find_package(BBNChartEngine CONFIG REQUIRED)
+endif()
+add_executable(layer-controls main.cpp)
+target_link_libraries(layer-controls PRIVATE BBN::ChartEngine)

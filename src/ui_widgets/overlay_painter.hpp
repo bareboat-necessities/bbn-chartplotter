@@ -4,8 +4,8 @@
 
 #pragma once
 
-#include "render/overlays.hpp"
-#include "ui_widgets/shapes.hpp"
+#include <bbn/chart/drawing.hpp>
+#include "shapes.hpp"
 
 #include <algorithm>
 #include <span>

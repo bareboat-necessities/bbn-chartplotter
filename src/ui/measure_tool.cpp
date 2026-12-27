@@ -2,11 +2,11 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "ui/language.hpp"
-#include "ui/measure_tool.hpp"
+#include <bbn/chart/language.hpp>
+#include "measure_tool.hpp"
 #include <bbn/chart/measurement.hpp>
-#include "ui_widgets/panel_colors.hpp"
-#include "ui_widgets/shapes.hpp"
+#include "../ui_widgets/panel_colors.hpp"
+#include "../ui_widgets/shapes.hpp"
 
 #include <algorithm>
 #include <array>

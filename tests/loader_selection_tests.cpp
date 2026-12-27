@@ -2,7 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "app/loader_selection.hpp"
+#include "facade/runtime/loader_selection.hpp"
 #include "charts/chart_plan.hpp"
 #include "charts/inland_overview.hpp"
 #include "core/navigation.hpp"

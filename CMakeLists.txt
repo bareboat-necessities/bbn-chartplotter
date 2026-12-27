@@ -13,6 +13,33 @@ include(CTest)
 include(GNUInstallDirs)
 find_package(Threads REQUIRED)
 option(BBN_BUILD_CHARTPLOTTER "Build the chartplotter and associated tools" ON)
+option(BBN_BUILD_ENGINE "Build the chart engine" ON)
+option(BBN_BUILD_VIEWER_UI "Build the reference controls" ${BBN_BUILD_CHARTPLOTTER})
+option(BBN_BUILD_SDL_ADAPTER "Build the SDL window adapter" ON)
+option(BBN_BUILD_VULKAN_ADAPTER "Build Vulkan composition support" ${BBN_BUILD_SDL_ADAPTER})
+option(BBN_BUILD_EXAMPLES "Build the SDK examples" OFF)
+option(BBN_BUILD_TESTS "Build BBN tests" ${BUILD_TESTING})
+option(BBN_CAMERA_ONLY "Build only the lightweight camera, navigation and event core" OFF)
+set(SDK_DEFAULT ON)
+if(BBN_BUILD_CHARTPLOTTER)
+    set(SDK_DEFAULT OFF)
+endif()
+option(BBN_INSTALL_SDK "Install headers, libraries and CMake package" ${SDK_DEFAULT})
+if(NOT BBN_BUILD_ENGINE)
+    if(BBN_BUILD_CHARTPLOTTER)
+        message(FATAL_ERROR "The viewer requires BBN_BUILD_ENGINE")
+    endif()
+    return()
+endif()
+if(NOT BBN_BUILD_TESTS)
+    set(BUILD_TESTING OFF)
+endif()
+if(BBN_BUILD_CHARTPLOTTER AND (NOT BBN_BUILD_VIEWER_UI OR NOT BBN_BUILD_SDL_ADAPTER))
+    message(FATAL_ERROR "The chartplotter requires the viewer UI and SDL adapter")
+endif()
+if(BBN_BUILD_VULKAN_ADAPTER AND NOT BBN_BUILD_SDL_ADAPTER)
+    message(FATAL_ERROR "Vulkan composition requires the SDL adapter")
+endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -48,14 +75,14 @@ if(NOT BBN_SANITIZER STREQUAL "none")
 endif()
 
 add_library(chart-scheduler STATIC src/scheduler/scheduler.cpp)
-target_include_directories(chart-scheduler PUBLIC src)
+target_include_directories(chart-scheduler PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>")
 target_link_libraries(chart-scheduler PUBLIC Threads::Threads)
 
 add_library(chart-camera STATIC src/core/navigation.cpp src/core/coordinates.cpp)
 target_include_directories(chart-camera PRIVATE src)
 add_subdirectory(src/facade)
 target_link_libraries(ChartEngine PRIVATE chart-camera)
-if(NOT BBN_BUILD_CHARTPLOTTER)
+if(BBN_CAMERA_ONLY)
     target_compile_definitions(ChartEngine PUBLIC BBN_CHART_CAMERA_ONLY)
     return()
 endif()
@@ -198,36 +225,36 @@ set(TERRAIN_SOURCES
     src/terrain/regional_terrain_store.cpp src/terrain/terrain_trace.cpp)
 
 add_library(chart-platform STATIC src/platform/files.cpp)
-target_include_directories(chart-platform PUBLIC src)
+target_include_directories(chart-platform PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>")
 target_link_libraries(chart-platform PUBLIC Threads::Threads)
 link_libraries(chart-platform)
 
 add_library(chart-serde INTERFACE)
-target_include_directories(chart-serde INTERFACE src)
+target_include_directories(chart-serde INTERFACE "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>")
 
 add_library(chart-sqlite INTERFACE)
-target_include_directories(chart-sqlite INTERFACE src)
+target_include_directories(chart-sqlite INTERFACE "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>")
 target_link_libraries(chart-sqlite INTERFACE SQLite::SQLite3)
 
 add_library(chart-geodesics STATIC src/core/geodesics.cpp)
-target_include_directories(chart-geodesics PUBLIC src)
+target_include_directories(chart-geodesics PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>")
 target_link_libraries(chart-geodesics PRIVATE deps::chart-data)
 target_sources(ChartEngine PRIVATE src/facade/measurement.cpp)
 target_link_libraries(ChartEngine PRIVATE chart-geodesics)
 
 add_library(chart-feature-attributes STATIC src/enc/feature_attributes.cpp src/enc/storage_symbols.cpp src/enc/feature_model_codec.cpp
     src/enc/s101_text.cpp src/enc/s101_vocabulary.cpp)
-target_include_directories(chart-feature-attributes PUBLIC src)
+target_include_directories(chart-feature-attributes PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>")
 target_link_libraries(chart-feature-attributes PUBLIC chart-serde)
 
 add_library(chart-spatial-partition STATIC src/charts/spatial_partition.cpp)
-target_include_directories(chart-spatial-partition PUBLIC src)
+target_include_directories(chart-spatial-partition PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>")
 target_link_libraries(chart-spatial-partition PRIVATE chart-scheduler deps::chart-data)
 
 # Only consumers get the src include path. The cache itself uses its own headers.
 add_library(chart-cache STATIC
     src/cache/cache_file.cpp src/cache/freshness.cpp src/cache/source_fingerprint.cpp)
-target_include_directories(chart-cache INTERFACE src)
+target_include_directories(chart-cache INTERFACE "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>")
 target_link_libraries(chart-cache PRIVATE OpenSSL::Crypto Threads::Threads)
 
 add_library(chart-data STATIC
@@ -274,9 +301,9 @@ if(BBN_TCD)
     find_library(TCD_LIBRARY tcd REQUIRED)
     target_include_directories(chart-data PRIVATE "${TCD_INCLUDE_DIR}")
     target_compile_definitions(chart-data PRIVATE BBN_TCD)
-    target_link_libraries(chart-data PRIVATE "${TCD_LIBRARY}")
+    target_link_libraries(chart-data PRIVATE "$<BUILD_INTERFACE:${TCD_LIBRARY}>" "$<INSTALL_INTERFACE:BBN::TCD>")
 endif()
-target_include_directories(chart-data PUBLIC src PRIVATE src/third_party "${NLOHMANN_INCLUDE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_include_directories(chart-data PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>" PRIVATE src/third_party "${NLOHMANN_INCLUDE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(chart-data PRIVATE "BBN_PROJ_DATA_DIR=\"${PROJ_DATA_DIR}\"")
 target_compile_definitions(chart-data PRIVATE
     "BBN_TERRAIN_GRID_PATH=\"${CMAKE_INSTALL_FULL_DATADIR}/bbn-chartplotter/gebco-2026-medium.nc\""
@@ -309,7 +336,7 @@ if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
         src/charts/feature_store/index.cpp src/charts/feature_store/writer.cpp
         src/charts/feature_store/reader.cpp src/charts/feature_store/spatial_queries.cpp
         src/charts/feature_payload.cpp src/charts/navigation_queries.cpp src/charts/spatial_metadata.cpp)
-    target_include_directories(chart-feature-store PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    target_include_directories(chart-feature-store PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>" PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_link_libraries(chart-feature-store PRIVATE chart-scheduler chart-geodesics chart-feature-attributes
         chart-spatial-partition Threads::Threads chart-sqlite deps::chart-data deps::zstd)
     target_link_libraries(chart-data PRIVATE chart-feature-store)
@@ -319,11 +346,13 @@ if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
     target_sources(ChartEngine PRIVATE src/facade/queries.cpp)
     target_compile_definitions(ChartEngine PUBLIC BBN_CHART_QUERIES)
     target_link_libraries(ChartEngine PRIVATE chart-data chart-feature-store deps::chart-data)
+    if(BBN_BUILD_CHARTPLOTTER)
     add_executable(navigation-example examples/navigation.cpp)
     target_link_libraries(navigation-example PRIVATE chart-feature-store chart-data)
-    add_executable(chart-query src/app/chart_query.cpp)
+    add_executable(chart-query src/tools/chart_query.cpp)
     target_link_libraries(chart-query PRIVATE chart-feature-store chart-data)
     install(TARGETS chart-query RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    endif()
 endif()
 
 # Bump the mesh generation when the stored format, projection or portrayal changes.
@@ -343,6 +372,7 @@ foreach(ICON sensor-gps-bad sensor-gps-full sensor-gps-medium sensor-gps-low sat
 endforeach()
 configure_file(src/render/openbridge.hpp.in "${SHADER_DIR}/openbridge.hpp" @ONLY)
 
+if(BBN_BUILD_SDL_ADAPTER OR BBN_BUILD_VIEWER_UI)
 add_library(chart-renderer STATIC
     src/render/overlay_scene.cpp src/render/screen_layout.cpp src/render/graticule_scene.cpp
     src/render/renderer.cpp src/render/renderer_device.cpp src/render/renderer_overlays.cpp
@@ -353,72 +383,7 @@ target_include_directories(chart-renderer PRIVATE "${SHADER_DIR}")
 target_link_libraries(chart-renderer PUBLIC chart-data Threads::Threads Vulkan::Vulkan deps::sdl
     PRIVATE deps::chart-data deps::screen-text deps::catalogue)
 
-add_library(chart-language STATIC src/ui/language.cpp)
-target_include_directories(chart-language PUBLIC src)
-
-# Reusable widgets, without charts, navigation or translations.
-add_library(chart-ui-widgets STATIC
-    src/ui_widgets/pointer.cpp src/ui_widgets/text_layout.cpp src/ui_widgets/touch_controls.cpp)
-target_link_libraries(chart-ui-widgets PUBLIC chart-renderer)
-
-add_library(chart-ui STATIC
-    src/ui/hydro.cpp src/ui/vessel.cpp src/ui/navigation_indicators.cpp src/ui/chart_piano.cpp src/ui/man_overboard.cpp src/ui/measure_tool.cpp src/ui/layer_menu.cpp src/ui/magnification.cpp src/ui/selection_inspector.cpp src/ui/status_bar.cpp
-    src/ui/touch_crosshair.cpp src/ui/viewer_layers.cpp src/ui/viewer_ui.cpp)
-target_sources(chart-ui PRIVATE src/ui/pack_manager.cpp)
-target_include_directories(chart-ui PRIVATE "${NLOHMANN_INCLUDE_DIR}")
-target_link_libraries(chart-ui PUBLIC BBN::ChartEngine chart-renderer chart-language chart-ui-widgets)
-if(TARGET chart-feature-store)
-    # SelectionInspector's public header depends on the same feature configuration in every consumer.
-    target_link_libraries(chart-ui PUBLIC chart-feature-store)
-    target_sources(chart-ui PRIVATE src/ui/geography.cpp)
-    target_compile_definitions(chart-ui PUBLIC BBN_HAS_FEATURE_DATABASE)
 endif()
-
-add_executable(terrain-admission-benchmark EXCLUDE_FROM_ALL tools/benchmark_terrain_admission.cpp)
-target_link_libraries(terrain-admission-benchmark PRIVATE chart-renderer)
-
-set(BACKGROUND_LOADER_SOURCES
-    src/app/background/cached_mesh_sweep.cpp
-    src/app/background/idle_preparation.cpp
-    src/app/background/provider_inventory.cpp
-    src/app/background/residency.cpp
-    src/app/background/safety_preparation.cpp
-    src/app/background/session.cpp
-    src/app/background/viewport_loading.cpp
-    src/app/background/viewport_watch.cpp)
-set(CLI_SOURCES
-    src/app/cli/basemap_commands.cpp
-    src/app/cli/cached_preparation.cpp
-    src/app/cli/chart_commands.cpp
-    src/app/cli/help.cpp
-    src/app/cli/maintenance.cpp
-    src/app/cli/options.cpp
-    src/app/cli/relief_commands.cpp
-    src/app/cli/resources.cpp)
-set(LOADER_SOURCES src/app/background_loader.cpp src/app/loader_selection.cpp ${BACKGROUND_LOADER_SOURCES})
-set(VIEWER_MODEL_SOURCES src/app/viewer_startup.cpp src/app/viewer_status.cpp)
-add_library(ChartEngineSDL STATIC src/facade/sdl.cpp src/app/palette_loader.cpp src/app/noaa_view_loader.cpp src/facade/runtime.cpp src/app/viewer_startup.cpp ${LOADER_SOURCES})
-add_library(BBN::ChartEngineSDL ALIAS ChartEngineSDL)
-target_link_libraries(ChartEngineSDL PUBLIC BBN::ChartEngine deps::sdl PRIVATE chart-renderer deps::chart-data)
-if(TARGET chart-feature-store)
-    target_link_libraries(ChartEngineSDL PRIVATE chart-feature-store)
-    target_compile_definitions(ChartEngineSDL PRIVATE BBN_HAS_FEATURE_DATABASE)
-endif()
-add_library(ChartEngineVulkan INTERFACE)
-add_library(BBN::ChartEngineVulkan ALIAS ChartEngineVulkan)
-target_link_libraries(ChartEngineVulkan INTERFACE BBN::ChartEngineSDL Vulkan::Vulkan)
-add_executable(chartplotter src/app/main.cpp src/app/viewer.cpp src/app/viewer_overlay_demo.cpp
-    ${CLI_SOURCES} src/app/viewer_status.cpp src/app/cached_coverage_overlay.cpp)
-target_link_libraries(chartplotter PRIVATE BBN::ChartEngineSDL chart-ui deps::chart-data)
-if(BUILD_TESTING)
-    add_executable(facade-cli-tests tests/facade_cli_tests.cpp src/app/cli/options.cpp)
-    target_link_libraries(facade-cli-tests PRIVATE BBN::ChartEngineSDL chart-ui deps::chart-data)
-    add_test(NAME facade-cli COMMAND facade-cli-tests)
-    add_executable(facade-window-tests tests/facade_window_tests.cpp)
-    target_link_libraries(facade-window-tests PRIVATE BBN::ChartEngineVulkan)
-endif()
-
-# Vector PDF export of portrayed charts: paper layout, chart furniture and tables.
 add_library(chart-pdf-export STATIC
     src/pdf/chart_furniture_data.cpp src/pdf/chart_reference_services.cpp src/pdf/pdf_caution_notes.cpp
     src/pdf/pdf_chart_furniture.cpp src/pdf/pdf_export.cpp src/pdf/pdf_graticule.cpp src/pdf/pdf_isogonic.cpp
@@ -454,9 +419,119 @@ if(SCENE_VERSION STREQUAL "ad959c5192b16b03391df7bfbd987f1b76f0ec3caec7381f8f163
     set(SCENE_VERSION "5ba5f9b661611db7f00f2961a7b15fb92201fad80911c225980cbc0c2c5bb2e1")
 endif()
 
-add_executable(chart-pdf src/pdf/chart_pdf.cpp)
-target_link_libraries(chart-pdf PRIVATE chart-pdf-export deps::chart-data)
-target_compile_definitions(chart-pdf PRIVATE "CHART_SCENE_VERSION=\"${SCENE_VERSION}\"")
+target_sources(ChartEngine PRIVATE src/facade/pdf.cpp)
+target_link_libraries(ChartEngine PRIVATE chart-pdf-export)
+set_property(SOURCE src/facade/pdf.cpp TARGET_DIRECTORY ChartEngine APPEND PROPERTY
+    COMPILE_DEFINITIONS "CHART_SCENE_VERSION=\"${SCENE_VERSION}\"")
+
+# UI targets use only peer headers and the public SDK. Keep legacy directory
+# link defaults away from their include paths and the SDK adapters.
+get_property(bbn_legacy_links DIRECTORY PROPERTY LINK_LIBRARIES)
+set_property(DIRECTORY PROPERTY LINK_LIBRARIES "")
+add_library(chart-language STATIC src/facade/language.cpp src/facade/text_layout.cpp)
+target_include_directories(chart-language PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/facade/include>")
+target_link_libraries(chart-language PRIVATE deps::screen-text)
+target_link_libraries(ChartEngine PRIVATE chart-language)
+if(BBN_BUILD_VIEWER_UI)
+# Reusable widgets, without charts, navigation or translations.
+add_library(chart-ui-widgets STATIC
+    src/ui_widgets/pointer.cpp src/ui_widgets/touch_controls.cpp)
+target_include_directories(chart-ui-widgets PUBLIC src/facade/include)
+target_link_libraries(chart-ui-widgets PUBLIC deps::sdl chart-language)
+
+add_library(chart-ui STATIC
+    src/ui/hydro.cpp src/ui/vessel.cpp src/ui/navigation_indicators.cpp src/ui/chart_piano.cpp src/ui/man_overboard.cpp src/ui/measure_tool.cpp src/ui/layer_menu.cpp src/ui/status_bar.cpp
+    src/ui/touch_crosshair.cpp src/ui/viewer_layers.cpp src/ui/viewer_ui.cpp)
+add_library(BBN::ChartViewerUI ALIAS chart-ui)
+target_sources(chart-ui PRIVATE src/ui/pack_manager.cpp)
+
+target_link_libraries(chart-ui PUBLIC BBN::ChartEngine chart-language chart-ui-widgets)
+if(TARGET chart-feature-store)
+    # SelectionInspector's public header depends on the same feature configuration in every consumer.
+    target_sources(chart-ui PRIVATE src/ui/geography.cpp)
+    target_compile_definitions(chart-ui PUBLIC BBN_HAS_FEATURE_DATABASE)
+endif()
+
+add_executable(terrain-admission-benchmark EXCLUDE_FROM_ALL tools/benchmark_terrain_admission.cpp)
+target_link_libraries(terrain-admission-benchmark PRIVATE chart-renderer)
+
+endif()
+set(BACKGROUND_LOADER_SOURCES
+    src/facade/runtime/background/cached_mesh_sweep.cpp
+    src/facade/runtime/background/idle_preparation.cpp
+    src/facade/runtime/background/provider_inventory.cpp
+    src/facade/runtime/background/residency.cpp
+    src/facade/runtime/background/safety_preparation.cpp
+    src/facade/runtime/background/session.cpp
+    src/facade/runtime/background/viewport_loading.cpp
+    src/facade/runtime/background/viewport_watch.cpp)
+set(CLI_SOURCES
+    src/app/cli/help.cpp
+    src/app/cli/options.cpp)
+set(LOADER_SOURCES src/facade/runtime/background_loader.cpp src/facade/runtime/loader_selection.cpp ${BACKGROUND_LOADER_SOURCES})
+set(VIEWER_MODEL_SOURCES src/facade/runtime/viewer_startup.cpp src/facade/runtime/viewer_status.cpp)
+target_sources(ChartEngine PRIVATE src/facade/storage.cpp src/facade/resolve.cpp src/facade/batch.cpp
+    src/facade/processing/basemap_commands.cpp src/facade/processing/maintenance.cpp src/facade/processing/resources.cpp
+    src/facade/environment.cpp src/facade/runtime.cpp src/facade/runtime/viewer_startup.cpp
+    src/facade/processing/cached_preparation.cpp src/facade/processing/chart_commands.cpp src/facade/processing/relief_commands.cpp
+    src/facade/magnification.cpp src/facade/marks.cpp)
+target_link_libraries(ChartEngine PRIVATE chart-data deps::chart-data deps::sdl)
+if(TARGET chart-feature-store)
+    target_compile_definitions(ChartEngine PRIVATE BBN_HAS_FEATURE_DATABASE)
+endif()
+if(BUILD_TESTING)
+    add_executable(facade-storage-tests tests/facade_storage_tests.cpp)
+    target_include_directories(facade-storage-tests PRIVATE src "${NLOHMANN_INCLUDE_DIR}")
+    target_link_libraries(facade-storage-tests PRIVATE BBN::ChartEngine deps::zstd SQLite::SQLite3 OpenSSL::Crypto)
+    add_test(NAME facade-storage COMMAND facade-storage-tests)
+    set_tests_properties(facade-storage PROPERTIES TIMEOUT 30)
+endif()
+if(BBN_BUILD_SDL_ADAPTER)
+add_library(ChartEngineSDL STATIC src/facade/sdl.cpp src/facade/session.cpp
+    src/facade/runtime/viewer_status.cpp src/facade/runtime/cached_coverage_overlay.cpp src/facade/inspection.cpp src/facade/runtime/palette_loader.cpp src/facade/runtime/noaa_view_loader.cpp ${LOADER_SOURCES})
+add_library(BBN::ChartEngineSDL ALIAS ChartEngineSDL)
+if(TARGET chart-ui)
+    target_link_libraries(chart-ui PUBLIC ChartEngineSDL)
+endif()
+target_link_libraries(ChartEngineSDL PUBLIC BBN::ChartEngine deps::sdl PRIVATE chart-renderer chart-language deps::chart-data)
+if(TARGET chart-feature-store)
+    target_link_libraries(ChartEngineSDL PRIVATE chart-feature-store)
+    target_compile_definitions(ChartEngineSDL PRIVATE BBN_HAS_FEATURE_DATABASE)
+endif()
+if(BBN_BUILD_VULKAN_ADAPTER)
+add_library(ChartEngineVulkan INTERFACE)
+add_library(BBN::ChartEngineVulkan ALIAS ChartEngineVulkan)
+target_link_libraries(ChartEngineVulkan INTERFACE BBN::ChartEngineSDL Vulkan::Vulkan)
+endif()
+endif()
+if(BBN_INSTALL_SDK)
+    include(cmake/sdk.cmake)
+endif()
+if(BBN_BUILD_EXAMPLES)
+    add_subdirectory(examples)
+endif()
+if(BUILD_TESTING)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME facade-boundaries COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_facade.py")
+endif()
+if(BBN_BUILD_CHARTPLOTTER)
+add_executable(chartplotter src/app/main.cpp src/app/viewer.cpp src/app/viewer_overlay_demo.cpp
+    ${CLI_SOURCES})
+target_link_libraries(chartplotter PRIVATE BBN::ChartEngineSDL chart-ui)
+set_property(DIRECTORY PROPERTY LINK_LIBRARIES "${bbn_legacy_links}")
+if(BUILD_TESTING)
+    add_executable(facade-cli-tests tests/facade_cli_tests.cpp src/app/cli/options.cpp)
+    target_link_libraries(facade-cli-tests PRIVATE BBN::ChartEngineSDL chart-ui deps::chart-data)
+    add_test(NAME facade-cli COMMAND facade-cli-tests)
+    if(TARGET ChartEngineVulkan)
+    add_executable(facade-window-tests tests/facade_window_tests.cpp)
+    target_link_libraries(facade-window-tests PRIVATE BBN::ChartEngineVulkan)
+    endif()
+endif()
+
+# Vector PDF export of portrayed charts: paper layout, chart furniture and tables.
+add_executable(chart-pdf src/tools/chart_pdf.cpp)
+target_link_libraries(chart-pdf PRIVATE BBN::ChartEngine)
 
 install(TARGETS chartplotter chart-pdf RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 install(FILES COPYING DESTINATION "${CMAKE_INSTALL_DOCDIR}")
@@ -508,7 +583,11 @@ set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
 set(CPACK_DEBIAN_PACKAGE_DEPENDS "ca-certificates, fonts-dejavu-core, fonts-noto-cjk, proj-data")
 set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "mesa-vulkan-drivers")
 include(CPack)
+endif()
 
+if(NOT BBN_BUILD_CHARTPLOTTER)
+    return()
+endif()
 if(BUILD_TESTING OR WIN32)
     add_executable(chart-glyph-tests tests/chart_glyph_tests.cpp)
     target_link_libraries(chart-glyph-tests PRIVATE chart-data)
@@ -542,7 +621,7 @@ if(BUILD_TESTING)
     # Drive the touch panel without a live network, window or Vulkan device.
     add_executable(pack-ui-tests tests/pack_ui_tests.cpp src/ui/pack_manager.cpp src/ui_widgets/pointer.cpp
                    src/core/coordinates.cpp src/core/navigation.cpp)
-    target_include_directories(pack-ui-tests PRIVATE src "${NLOHMANN_INCLUDE_DIR}")
+    target_include_directories(pack-ui-tests PRIVATE src src/facade/include)
     target_link_libraries(pack-ui-tests PRIVATE Threads::Threads deps::sdl)
     add_test(NAME pack-ui-tests COMMAND pack-ui-tests)
     set_tests_properties(pack-ui-tests PROPERTIES TIMEOUT 15)
@@ -556,7 +635,7 @@ if(BUILD_TESTING)
     add_test(NAME pack-install-tests COMMAND pack-install-tests)
     set_tests_properties(pack-install-tests PROPERTIES TIMEOUT 120)
     add_executable(indicator-tests tests/indicator_tests.cpp)
-    target_include_directories(indicator-tests PRIVATE src)
+    target_include_directories(indicator-tests PRIVATE src src/facade/include)
     add_test(NAME indicator-tests COMMAND indicator-tests)
     add_test(NAME platform-tests COMMAND platform-tests)
     add_executable(serde-tests tests/serde_tests.cpp)
@@ -701,15 +780,17 @@ if(BUILD_TESTING)
     target_link_libraries(enc-features-tests PRIVATE BBN::ChartEngineSDL chart-data deps::chart-data deps::catalogue deps::sdl)
     add_test(NAME enc-features-tests COMMAND enc-features-tests)
     add_test(NAME s101-chart-tests COMMAND enc-features-tests --s101)
-    add_executable(loader-selection-tests tests/loader_selection_tests.cpp src/app/loader_selection.cpp)
-    target_link_libraries(loader-selection-tests PRIVATE chart-data)
+    add_executable(loader-selection-tests tests/loader_selection_tests.cpp src/facade/runtime/loader_selection.cpp)
+    target_include_directories(loader-selection-tests PRIVATE src/facade/include)
+    target_link_libraries(loader-selection-tests PRIVATE deps::sdl chart-data)
     add_test(NAME loader-selection-tests COMMAND loader-selection-tests)
     set_tests_properties(loader-selection-tests PROPERTIES TIMEOUT 10)
     add_executable(language-tests tests/language_tests.cpp)
     target_link_libraries(language-tests PRIVATE chart-language)
     add_test(NAME language-tests COMMAND language-tests)
     add_executable(viewer-tests tests/viewer_tests.cpp ${VIEWER_MODEL_SOURCES})
-    target_link_libraries(viewer-tests PRIVATE chart-data chart-language)
+    target_include_directories(viewer-tests PRIVATE src/facade/include)
+    target_link_libraries(viewer-tests PRIVATE deps::sdl chart-data chart-language)
     add_test(NAME viewer-tests COMMAND viewer-tests)
     set_tests_properties(viewer-tests PROPERTIES TIMEOUT 10)
     add_executable(world-relief-tests tests/world_relief_tests.cpp)
@@ -792,7 +873,7 @@ if(BUILD_TESTING)
     add_test(NAME touch-crosshair-tests COMMAND touch-crosshair-tests)
     set_tests_properties(touch-crosshair-tests PROPERTIES TIMEOUT 5)
     add_executable(touch-controls-tests tests/touch_controls_tests.cpp)
-    target_link_libraries(touch-controls-tests PRIVATE chart-ui-widgets)
+    target_link_libraries(touch-controls-tests PRIVATE chart-ui-widgets chart-renderer)
     add_test(NAME touch-controls-tests COMMAND touch-controls-tests)
     set_tests_properties(touch-controls-tests PROPERTIES TIMEOUT 5)
     add_executable(ui-widget-tests tests/ui_widget_tests.cpp)
@@ -885,5 +966,5 @@ add_executable(osea-product-check EXCLUDE_FROM_ALL tools/storage/osea_verify.cpp
 target_link_libraries(osea-product-check PRIVATE chart-data OpenSSL::Crypto)
 
 # Build only on the Linux generation runner. Installed clients use chart-data.
-add_executable(bbn-support-export EXCLUDE_FROM_ALL src/app/support_export.cpp)
+add_executable(bbn-support-export EXCLUDE_FROM_ALL src/tools/support_export.cpp)
 target_link_libraries(bbn-support-export PRIVATE chart-data chart-sqlite)

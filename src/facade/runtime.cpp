@@ -1,15 +1,28 @@
 #include "runtime.hpp"
-#include "app/background_loader.hpp"
 #include "cache/preparation_profile.hpp"
 #include "charts/cached_preparation.hpp"
 #include "downloader/chart_provider.hpp"
+#include "facade/runtime/background_loader.hpp"
 #include "platform/files.hpp"
+#include "relief/relief_loader.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
 #if defined(__aarch64__) || defined(__arm__)
 #include <unistd.h>
 #endif
 
+namespace chart {
+std::size_t decodedChartBudget(unsigned cacheMiB) {
+    constexpr std::size_t mebibyte = 1024 * 1024;
+    if (cacheMiB != 0)
+        return cacheMiB * mebibyte;
+    const auto physical = chart::platform::physicalMemory();
+    if (!physical)
+        return 256 * mebibyte;
+    return static_cast<std::size_t>(std::clamp<std::uint64_t>(physical / 8, 64 * mebibyte, 1024 * mebibyte));
+}
+
+} // namespace chart
 namespace chart::app {
 namespace api = bbn::chart;
 namespace {
@@ -113,6 +126,23 @@ void applySettings(Options& options, api::EngineOptions& settings, bool explicit
     options.reliefStyle.lightElevation = settings.terrain.lightElevation;
     options.reliefStyle.opacity = settings.terrain.opacity;
     options.reliefStyle.lodErrorPixels = settings.terrain.lodErrorPixels;
+    options.reliefStyle.mode = ReliefPresentation(settings.terrain.mode);
+    options.reliefStyle.showLand = settings.terrain.showLand;
+    options.reliefStyle.showWater = settings.terrain.showWater;
+    options.reliefStyle.showLabels = settings.terrain.showLabels;
+    options.reliefStyle.showAids = settings.terrain.showAids;
+    if (settings.terrain.providers) {
+        options.reliefProviders.fill(false);
+        for (auto p : *settings.terrain.providers)
+            options.reliefProviders.at(unsigned(p)) = true;
+    } else if (options.prepareCachedRelief) {
+        options.reliefProviders = chart::allCachedReliefProviders;
+    }
+    if (auto region = settings.hydro.region)
+        options.hydroRegion = ChartArea{region->west, region->south, region->east, region->north};
+    options.noTides = !settings.hydro.tides;
+    options.noCurrents = !settings.hydro.currents;
+    options.hydroProvider = std::array{"noaa", "canada", "xtide", "norway"}.at(unsigned(settings.hydro.provider));
     options.hydroDays = settings.hydro.days;
     options.harmonicsFile = std::move(settings.hydro.harmonicsFile);
     options.sources.portrayal.safety_depth = settings.portrayal.safetyDepth;
@@ -127,8 +157,9 @@ void applySettings(Options& options, api::EngineOptions& settings, bool explicit
     options.sources.portrayal.shallow_water_dangers = settings.portrayal.shallowWaterDangers;
     options.sources.portrayal.labelScale = settings.portrayal.labelScale;
 }
-Options sessionOptions(api::EngineOptions o, std::shared_ptr<ResourceManager> resources) {
+Options sessionOptions(api::EngineOptions o, std::shared_ptr<ResourceManager> resources, SessionPurpose purpose) {
     Options options;
+    options.prepareCachedRelief = purpose == SessionPurpose::cachedRelief;
     applySettings(options, o, true);
     auto& sources = options.sources;
     if (sources.cacheDirectory.empty())
@@ -162,11 +193,6 @@ Options sessionOptions(api::EngineOptions o, std::shared_ptr<ResourceManager> re
     options.display.visibility.mode = static_cast<DeclutterMode>(o.display.declutter);
     if (!o.display.soundings)
         options.display.layers &= ~layerBit(ChartLayer::soundings);
-    if (o.terrain.providers) {
-        options.reliefProviders.fill(false);
-        for (auto p : *o.terrain.providers)
-            options.reliefProviders.at(static_cast<size_t>(p)) = true;
-    }
     if (resources)
         sources.resources = std::move(resources);
     else

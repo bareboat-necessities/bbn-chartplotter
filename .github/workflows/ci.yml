@@ -49,7 +49,7 @@ jobs:
     needs: gdal
     runs-on: ${{ matrix.runner }}
     container: ${{ github.run_attempt == '1' && 'docker.io/library/debian:trixie' || 'public.ecr.aws/docker/library/debian:trixie' }}
-    timeout-minutes: 30 # A pull request also builds the German point survey, and takes about 20 on a slow runner.
+    timeout-minutes: 40 # A pull request also builds the German point survey, and takes about 20 on a slow runner.
     strategy:
       fail-fast: false
       matrix:
@@ -393,11 +393,44 @@ jobs:
           timeout 100s xvfb-run -a -s '-screen 0 1280x800x24 -noreset' \
             bash tests/native_orientation.sh "$plotter" "$cache"
 
+      - name: Build library only and consume the relocated Debian SDK
+        run: |
+          cmake -S . -B build -DBBN_INSTALL_SDK=ON -DBBN_BUILD_CHARTPLOTTER=OFF -DBBN_BUILD_VIEWER_UI=OFF
+          cmake --build build --parallel 4
+          ctest --test-dir build --output-on-failure -R '^facade'
+          python3 tools/package_sdk.py build sdk --revision "$GITHUB_RUN_NUMBER"
+          root="$(mktemp -d)"
+          for package in sdk/*.deb; do
+            dpkg-deb --info "$package"
+            dpkg-deb -x "$package" "$root"
+          done
+          cd "$root"
+          cmake -S usr/share/bbn-chart-engine/examples -B external -G Ninja \
+            -DCMAKE_PREFIX_PATH="$root/usr" -DBBN_GDAL_ROOT=/opt/bbn-gdal -DCMAKE_BUILD_TYPE=Release
+          cmake --build external --parallel 4
+          external/chart-events/chart-events
+          external/navigation-feed/navigation-feed
+          export XDG_RUNTIME_DIR="$root/runtime" SDL_VIDEODRIVER=x11 BBN_DEMO_FRAMES=3
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          timeout 45s xvfb-run -a external/offscreen-render/offscreen-render
+          test -s chart.png
+          timeout 45s xvfb-run -a external/custom-ui/custom-ui
+
+      - name: Upload SDK components
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bbn-chart-engine-sdk-trixie-${{ matrix.architecture }}
+          path: sdk/*.deb
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
       # The package above and default tests use the OFF configuration.
       - name: Exercise the optional German point survey against offline fixtures
         if: github.event_name == 'pull_request' && matrix.architecture == 'amd64'
         run: |
-          cmake -S . -B build -DOSEA_GERMAN_SOUNDINGS=ON
+          cmake -S . -B build -DBBN_BUILD_CHARTPLOTTER=ON -DBBN_BUILD_VIEWER_UI=ON -DBBN_INSTALL_SDK=OFF -DOSEA_GERMAN_SOUNDINGS=ON
           cmake --build build --parallel 4 --target osea-tests
           ctest --test-dir build -R '^osea-tests$' --output-on-failure
 
@@ -414,7 +447,7 @@ jobs:
     permissions:
       contents: read
       packages: read
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.body, '[osea-views]')
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (contains(github.event.pull_request.body, '[osea-views]') || contains(github.event.pull_request.body, '[osea-published-views]'))
     needs: build-and-test
     runs-on: ubuntu-latest
     strategy:
@@ -459,7 +492,8 @@ jobs:
         env:
           OSEA_COMPARE_PREPARATION: "1"
           NIED_CACHE_TOKEN: ${{ matrix.region == 'japan' && github.token || '' }}
-        run: bash tools/storage/osea_views.sh "${{ matrix.region }}"
+          OSEA_VIEW_MODE: ${{ contains(github.event.pull_request.body, '[osea-views]') && '--update-models' || '--published' }}
+        run: bash tools/storage/osea_views.sh "${{ matrix.region }}" "$OSEA_VIEW_MODE"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && matrix.region == 'europe'
         with:

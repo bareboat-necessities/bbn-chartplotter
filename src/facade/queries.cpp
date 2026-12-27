@@ -370,15 +370,19 @@ Result<Observations> Queries::chartCoverageAlongRoute(std::span<const GeoPositio
     return survey(scene, Kind::polyline, p, 0, t, Subset::coverage);
 }
 Result<Station> Queries::nearestTideStation(GeoPosition p) const {
+    native::PackScope packScope(scene.mounts);
     return nearest(scene.options.snapshot(), p, Product::tide);
 }
 Result<Station> Queries::nearestCurrentStation(GeoPosition p) const {
+    native::PackScope packScope(scene.mounts);
     return nearest(scene.options.snapshot(), p, Product::current);
 }
 Result<Prediction> Queries::tideAt(GeoPosition p, UtcTime when, std::stop_token t) const {
+    native::PackScope packScope(scene.mounts);
     return forecast(scene.options.snapshot(), p, when, Product::tide, t);
 }
 Result<Prediction> Queries::currentAt(GeoPosition p, UtcTime when, std::stop_token t) const {
+    native::PackScope packScope(scene.mounts);
     return forecast(scene.options.snapshot(), p, when, Product::current, t);
 }
 Result<Sample> Queries::nextHighWater(GeoPosition p, UtcTime when, std::stop_token t) const {
@@ -398,6 +402,7 @@ Result<Sample> Queries::nextLowWater(GeoPosition p, UtcTime when, std::stop_toke
     return *r.value().nextLow;
 }
 void Queries::enableContexts(bool enabled) {
+    native::PackScope packScope(scene.mounts);
     auto& q = *scene.queryState;
     std::shared_ptr<nav::Contexts> old;
     std::unique_ptr<hydro::Worker> hydroWorker;

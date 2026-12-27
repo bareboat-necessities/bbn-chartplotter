@@ -1,7 +1,7 @@
-#include "ui/navigation_layout.hpp"
-#include "ui/language.hpp"
-#include "ui/viewer_ui.hpp"
-#include "ui_widgets/shapes.hpp"
+#include "navigation_layout.hpp"
+#include <bbn/chart/language.hpp>
+#include "viewer_ui.hpp"
+#include "../ui_widgets/shapes.hpp"
 #include <format>
 
 namespace chart::app {
@@ -18,7 +18,7 @@ Bounds ViewerUi::portrayalNotice(Point size) const {
     return place;
 }
 
-void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
+void ViewerUi::indicators(const UiFrame& frame, const bbn::chart::StackSummary& plan) {
     using namespace navigation;
     const auto size = frame.logical;
     const auto* key = piano_.centerChart(frame.view.center);
@@ -42,18 +42,14 @@ void ViewerUi::indicators(const UiFrame& frame, const ActivePlan& plan) {
             scaleReference_ = {.id = key ? key->id : std::string{}};
         }
         for (const auto& active : plan.charts) {
-            const auto& chart = *active.chart;
-            const auto& page = chart.rasterPage;
             if (visible && layers_.showUnits) {
-                if (page) units.add(printedUnit(page->depthUnits));
-                else if (layers_.display.shows(ChartLayer::soundings) &&
-                         std::ranges::any_of(chart.tiles, [](const Tile& t) { return t.layer == ChartLayer::soundings; }))
+                if (active.rasterDepthUnits) units.add(printedUnit(*active.rasterDepthUnits));
+                else if (layers_.display.shows(ChartLayer::soundings) && active.soundings)
                     units.add(layers_.display.soundingUnit);
             }
-            if (!key || chart.id() != key->id) continue;
-            scaleReference_.native = page && page->panelScale ? page->panelScale :
-                chart.compilationScale ? chart.compilationScale : key->scale;
-            scaleReference_.approximate = page || isCommunityChart(chart.id()) || !chart.compilationScale;
+            if (!key || active.id != key->id) continue;
+            scaleReference_.native = active.nativeScale ? active.nativeScale : key->scale;
+            scaleReference_.approximate = active.rasterDepthUnits || active.community || !active.nativeScale;
         }
         if (visible && layers_.showZoom) {
             const auto ratio = magnification(scaleReference_.native, displayedScale(frame.view), zoom_);

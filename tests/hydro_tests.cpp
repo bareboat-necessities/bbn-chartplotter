@@ -4,9 +4,9 @@
 #include "hydro/hydro.hpp"
 #include <bbn/chart/chartplotter.hpp>
 #include "hydro/iwls.hpp"
-#include "app/forecast_availability.hpp"
+#include "hydro/forecast_availability.hpp"
 #include "downloader/pack_retry.hpp"
-#include "app/forecast_samples.hpp"
+#include "hydro/forecast_samples.hpp"
 #include "hydro/worker.hpp"
 #include "hydro/supplement.hpp"
 #include <atomic>

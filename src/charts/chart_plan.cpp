@@ -996,3 +996,22 @@ const Chart* chartAt(std::span<const ActiveChart> charts, Point world) {
 }
 
 } // namespace chart
+
+chart::ActivePlan::operator bbn::chart::StackSummary() const {
+    bbn::chart::StackSummary out;
+    out.pending = pending;
+    out.charts.reserve(charts.size());
+    for (const auto& item : charts) {
+        const auto& c = *item.chart;
+        const auto& page = c.rasterPage;
+        const auto& version = c.sourcePackageVersion;
+        const bool community = isCommunityChart(c.id());
+        const bool depth = community && (version.starts_with("hydro-") || version.starts_with("grid-") ||
+            version.starts_with("points-") || version.starts_with("syltgrid-"));
+        const auto soundings = std::ranges::any_of(c.tiles, [](const Tile& t) { return t.layer == ChartLayer::soundings; });
+        out.charts.push_back({c.id(), page && page->panelScale ? page->panelScale : c.compilationScale,
+                              page ? std::optional<std::string>{page->depthUnits} : std::nullopt,
+                              soundings, community, depth, c.atlas && c.atlas->basic});
+    }
+    return out;
+}

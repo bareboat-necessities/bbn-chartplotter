@@ -4,8 +4,8 @@
 
 #pragma once
 
-#include "portrayal/palette.hpp"
-#include "render/overlays.hpp"
+#include <bbn/chart/palette.hpp>
+#include <bbn/chart/drawing.hpp>
 
 namespace chart::widgets {
 

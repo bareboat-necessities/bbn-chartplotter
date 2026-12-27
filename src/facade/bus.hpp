@@ -19,6 +19,10 @@ struct Events::Bus {
                      LayerChanged, OverzoomChanged, CoverageChanged, DepthAvailabilityChanged, PortrayalChanged,
                      OverlayChanged, OverlayUnavailable, OverlayPicked, NavigationChanged, FixChanged, FixLost,
                      FixRestored, OrientationChanged, FollowModeChanged, CursorChanged, ContextUpdated
+#ifndef BBN_CHART_CAMERA_ONLY
+                     ,
+                     DownloadStarted, DownloadProgress, PreparationProgress
+#endif
 #ifdef BBN_CHART_QUERIES
                      ,
                      FeaturePicked
@@ -31,7 +35,7 @@ struct Events::Bus {
     static constexpr unsigned capacity = 128;
     static constexpr unsigned chartCapacity = 256;
     static constexpr size_t storage =
-        capacity + std::variant_size_v<Event> + chartCapacity + unsigned(Layer::count) + 3;
+        3 * capacity + std::variant_size_v<Event> + chartCapacity + unsigned(Layer::count) + 3;
     using Slots = std::vector<std::weak_ptr<Slot>>;
     std::shared_ptr<const Slots> slots = std::make_shared<Slots>();
     std::vector<Event> queue, dispatch;
@@ -79,6 +83,17 @@ struct Events::Bus {
                         continue;
                     if (id && *chartId(current) != *id)
                         continue;
+#ifndef BBN_CHART_CAMERA_ONLY
+                    if (auto dl = std::get_if<DownloadStarted>(&event);
+                        dl && std::get<DownloadStarted>(current).id != dl->id)
+                        continue;
+                    if (auto dl = std::get_if<DownloadProgress>(&event);
+                        dl && std::get<DownloadProgress>(current).id != dl->id)
+                        continue;
+                    if (auto prep = std::get_if<PreparationProgress>(&event);
+                        prep && std::get<PreparationProgress>(current).id != prep->id)
+                        continue;
+#endif
                     if (auto layer = std::get_if<LayerChanged>(&event);
                         layer && std::get<LayerChanged>(current).layer != layer->layer)
                         continue;

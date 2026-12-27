@@ -1,9 +1,9 @@
-#include "ui/navigation_layout.hpp"
-#include "facade/pose.hpp"
-#include "ui/language.hpp"
-#include "ui/viewer_ui.hpp"
-#include "core/coordinates.hpp"
-#include "ui_widgets/shapes.hpp"
+#include "navigation_layout.hpp"
+#include <bbn/chart/pose.hpp>
+#include <bbn/chart/language.hpp>
+#include "viewer_ui.hpp"
+#include <bbn/chart/coordinates.hpp>
+#include "../ui_widgets/shapes.hpp"
 #include <format>
 #include <numbers>
 

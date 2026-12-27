@@ -3,10 +3,14 @@
 #include "layers.hpp"
 #include "target.hpp"
 #include "activity.hpp"
+#include "presentation.hpp"
 namespace bbn::chart {
 struct Image {
     unsigned width, height;
     std::vector<std::uint8_t> rgba;
+};
+struct ResourceUsage {
+    std::size_t cpuBytes{},gpuBytes{},peakCpuBytes{},peakGpuBytes{};
 };
 struct FrameStatistics {
     std::uint64_t presented{};
@@ -28,11 +32,11 @@ struct DeviceLost {};
 struct SurfaceSize {
     Point logical, framebuffer;
 };
-enum class PixelSpace { logical, framebuffer };
 class Rendering {
 public:
     Result<void> attach(RenderTarget);
     void detach();
+    Presentation* presentation() const noexcept;
     Result<void> resize(SurfaceSize);
     Result<void> setViewport(Viewport);
     Result<void> update();
@@ -42,6 +46,9 @@ public:
     Result<Image> capture();
     Result<void> snapshot(const std::filesystem::path&);
     FrameStatistics statistics() const;
+#ifndef BBN_CHART_CAMERA_ONLY
+    ResourceUsage memory() const;
+#endif
     std::optional<std::chrono::steady_clock::time_point> nextDeadline() const;
     GeoBounds visibleBounds() const;
     double metersPerPixel() const;
@@ -49,6 +56,7 @@ public:
     Pixel geoToScreen(GeoPosition, PixelSpace space = PixelSpace::logical) const;
 
 private:
+    friend class Inspector;
     friend struct detail::Scene;
     explicit Rendering(detail::Scene& s) : scene(s) {}
     detail::Scene& scene;

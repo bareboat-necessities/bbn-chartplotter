@@ -148,7 +148,8 @@ Use includes relative to `src`, such as `#include "enc/catalogue.hpp"`. `src/ui_
 
 | Directory | Responsibility |
 | --- | --- |
-| `src/app`, `src/ui` | Command line, loading, event loop, status bar, chart piano, Layers, crosshair and object details |
+| `src/facade` | [SDK](facade/README.md), chart runtime, loading, selection, rendering and data jobs |
+| `src/app`, `src/ui` | Command line, event loop, status bar, chart piano, Layers, crosshair and object details |
 | `src/ui_widgets` | Reusable widgets and their parts: touch buttons, menu and keypad, overlay painting, pointer events, text pages and panel colors |
 | `src/core`, `src/util` | Chart types, view navigation, projection helpers, GDAL setup, hashing and PNG output |
 | `src/downloader`, `src/noaa` | Chart catalogues, package retrieval, NOAA selection and online imagery |

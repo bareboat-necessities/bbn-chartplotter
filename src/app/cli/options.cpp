@@ -1,47 +1,12 @@
-/*
-  Copyright (c) 2026 Mikhail Grushinskiy
-*/
-
-#include "app/cli/commands.hpp"
-#include "hydro/hydro.hpp"
-#include "ui/language.hpp"
-#include "ui/magnification.hpp"
-#include "app/background_loader.hpp"
-#include "app/viewer.hpp"
-#include "charts/basemap_mesh.hpp"
-#include "charts/basemap_sources.hpp"
-#include "charts/cache.hpp"
-#include "cache/preparation_profile.hpp"
-#include "charts/cached_preparation.hpp"
-#include "charts/cache_pruning.hpp"
-#include "charts/charts.hpp"
-#ifdef BBN_HAS_FEATURE_DATABASE
-#include "charts/feature_store.hpp"
-#endif
-#include "core/navigation.hpp"
-#include "enc/catalogue.hpp"
-#include "enc/s101_text.hpp"
-#include "downloader/osea_catalog.hpp"
-#include "legacy_cm93v2/cm93.hpp"
-#include "noaa/noaa_raster.hpp"
-#include "portrayal/portrayal_dates.hpp"
-#include "raster/brazil_chart_import.hpp"
-#include "raster/brazil_chart_inputs.hpp"
-#include "relief/relief_cache.hpp"
-#include "relief/relief_loader.hpp"
-#include "relief/world_relief.hpp"
-#include "render/renderer.hpp"
-#include "render/window_scale.hpp"
-#include "scheduler/worker_pool.hpp"
-#include "scheduler/resource_manager.hpp"
-#include "terrain/terrain_canvas.hpp"
-#include "terrain/terrain_store.hpp"
-#include "ui/viewer_layers.hpp"
-#include "platform/files.hpp"
-#ifdef _WIN32
-#include <SDL.h>
-#endif
-
+/* Copyright (c) 2026 Mikhail Grushinskiy */
+#include <bbn/chart/adapters/window_scale.hpp>
+#include "arguments.hpp"
+#include <bbn/chart/language.hpp>
+#include "../../ui/viewer_layers.hpp"
+#include <bbn/chart/radius.hpp>
+#include <bbn/chart/camera.hpp>
+#include <bbn/chart/palette.hpp>
+#include <bbn/chart/magnification.hpp>
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -70,7 +35,7 @@
 #include <utility>
 #include <vector>
 
-#include "facade/runtime.hpp"
+
 
 namespace chart::app::cli {
 namespace api = bbn::chart;
@@ -120,19 +85,7 @@ RadiusSelection radiusSelection(std::string_view input, std::string_view flag) {
         if (comma != std::string_view::npos) input.remove_prefix(comma + 1);
     }
     const auto [longitude, latitude, nauticalMiles] = components;
-    if (std::abs(longitude) > 180 || std::abs(latitude) > 85 || nauticalMiles <= 0 || nauticalMiles > 500) {
-        throw std::invalid_argument(std::string(flag) + " requires a map center and a radius greater than 0 and at most 500 NM");
-    }
-    constexpr double radians = std::numbers::pi / 180;
-    constexpr double earthRadiusMetres = 6'371'008.8;
-    const double radius = nauticalMiles * 1852 / earthRadiusMetres;
-    const double latitudeSpan = radius / radians;
-    const double south = std::max(-90.0, latitude - latitudeSpan);
-    const double north = std::min(90.0, latitude + latitudeSpan);
-    if (south == -90 || north == 90) return {{longitude, latitude}, {-180, south, 180, north}, nauticalMiles};
-    const double longitudeSpan = std::asin(std::sin(radius) / std::cos(latitude * radians)) / radians;
-    return {{longitude, latitude}, {std::remainder(longitude - longitudeSpan, 360.0), south,
-            std::remainder(longitude + longitudeSpan, 360.0), north}, nauticalMiles};
+    return radiusSelectionFor(longitude,latitude,nauticalMiles,flag);
 }
 
 bool selection(std::string_view input, std::string_view option, std::string_view enabled = "on",
@@ -147,7 +100,7 @@ bool selection(std::string_view input, std::string_view option, std::string_view
                                 std::string(disabled));
 }
 
-chart::PortrayalDateRange dateRange(std::string_view input) {
+api::DateRange dateRange(std::string_view input) {
     if (input.size() == 21 && input[10] == ',') {
         const auto first = chart::parse_portrayal_date(input.substr(0, 10));
         const auto last = chart::parse_portrayal_date(input.substr(11, 10));
@@ -197,7 +150,7 @@ chart::BasemapResolution basemapInstallLevel(std::string_view value) {
 // Options for charts from local files. The chain in parse() cannot grow, as
 // Visual C++ limits the depth of nested blocks.
 template<class Next>
-bool importOption(std::string_view argument, const Next& next, Options& options) {
+bool importOption(std::string_view argument, const Next& next, api::BatchOptions& options) {
     if (argument == "--download-brazil-raster-snapshot") {
         options.downloadBrazilRasterSnapshot = true;
     } else if (argument == "--import-brazil-raster") {
@@ -214,8 +167,19 @@ bool importOption(std::string_view argument, const Next& next, Options& options)
     return true;
 }
 
-Options parse(int argc, char** argv) {
-    Options options;
+api::JobRequest parse(int argc, char** argv) {
+    api::JobRequest options;
+    std::optional<Portrayal> portrayal;
+    std::optional<ChartArea> view,area,hydroRegion;
+    std::optional<api::DateRange> dates;
+    std::string hydroProvider{"noaa"};
+    bool noTides{},noCurrents{},enableNoaa{true};
+    std::vector<ChartProvider> providers;
+    auto scalingMode=api::RasterScaling::detail;
+    ChartDisplay display;
+    ChartPalette selectedPalette{};
+    ReliefStyle reliefStyle;
+    ReliefProviderSelection reliefProviders{};
     auto settings = api::Options::defaults();
     bool explicitShades = false;
     const auto chooseReliefCommand = [&](ReliefCommand command) {
@@ -271,11 +235,11 @@ Options parse(int argc, char** argv) {
             if (!provider) {
                 throw std::invalid_argument("Unavailable chart provider " + std::string(id) + "; see --list-chart-providers");
             }
-            if (!std::exchange(explicitProviders, true)) options.sources.enableNoaa = false;
+            if (!std::exchange(explicitProviders, true)) enableNoaa = false;
             if (*provider == chart::ChartProvider::noaa) {
-                options.sources.enableNoaa = true;
-            } else if (std::ranges::find(options.sources.providers, *provider) == options.sources.providers.end()) {
-                options.sources.providers.push_back(*provider);
+                enableNoaa = true;
+            } else if (std::ranges::find(providers, *provider) == providers.end()) {
+                providers.push_back(*provider);
             }
         } else if (argument == "--list-chart-providers") {
             options.listChartProviders = true;
@@ -284,9 +248,9 @@ Options parse(int argc, char** argv) {
         } else if (argument == "--chart-cell") {
             settings.charts.remoteCells.emplace_back(next());
         } else if (argument == "--area") {
-            options.sources.area = chart::parseNoaaArea(next());
+            area = chart::parseNoaaArea(next());
         } else if (argument == "--view") {
-            options.view = chart::parseNoaaArea(next(), argument);
+            view = chart::parseNoaaArea(next(), argument);
         } else if (argument == "--rotation") {
             settings.display.rotation = std::remainder(angle(next(), argument), 360.0);
         } else if (argument == "--tilt") {
@@ -302,7 +266,7 @@ Options parse(int argc, char** argv) {
             if (mode == terrainModes.end()) {
                 throw std::invalid_argument("--relief-mode requires auto, standard, shaded, 3d or exploration");
             }
-            options.reliefStyle.mode = mode->mode;
+            reliefStyle.mode = mode->mode;
         } else if (argument == "--relief-tilt-threshold") {
             const auto threshold = angle(next(), argument);
             if (threshold < 0 || threshold >= chart::maximumViewTilt) {
@@ -334,21 +298,21 @@ Options parse(int argc, char** argv) {
                 settings.display.nautical = value == "on";
             } else {
                 const auto option = std::ranges::find(terrainLayers, argument, &TerrainLayerOption::option);
-                options.reliefStyle.*(option->enabled) = value == "on";
+                reliefStyle.*(option->enabled) = value == "on";
             }
         } else if (argument == "--raster-scaling") {
             const auto value = next();
-            auto& scaling = options.sources.meshRequest.rasterScaling;
-            if (value == "original") scaling = chart::RasterScaling::original;
-            else if (value == "smooth") scaling = chart::RasterScaling::smooth;
-            else if (value == "detail") scaling = chart::RasterScaling::detail;
+            auto& scaling = scalingMode;
+            if (value == "original") scaling = api::RasterScaling::original;
+            else if (value == "smooth") scaling = api::RasterScaling::smooth;
+            else if (value == "detail") scaling = api::RasterScaling::detail;
             else throw std::invalid_argument("--raster-scaling requires original, smooth or detail");
         } else if (argument == "--portrayal") {
             const auto value = next();
             if (value == "noaa") {
-                options.portrayal = Portrayal::noaa;
+                portrayal = Portrayal::noaa;
             } else if (value == "native") {
-                options.portrayal = Portrayal::native;
+                portrayal = Portrayal::native;
             } else {
                 throw std::invalid_argument("--portrayal requires noaa or native");
             }
@@ -359,7 +323,7 @@ Options parse(int argc, char** argv) {
         } else if (argument == "--pick-tolerance") {
             settings.display.pickTolerance = integer(next(), argument, 0, 32);
         } else if (argument == "--palette") {
-            options.sources.portrayal.palette = palette(nativeValue());
+            selectedPalette = palette(nativeValue());
         } else if (argument == "--safety-depth") {
             settings.portrayal.safetyDepth = depth(nativeValue(), argument);
         } else if (argument == "--safety-contour") {
@@ -385,11 +349,11 @@ Options parse(int argc, char** argv) {
         } else if (argument == "--shallow-water-dangers") {
             settings.portrayal.shallowWaterDangers = selection(nativeValue(), argument);
         } else if (argument == "--date-range") {
-            options.sources.portrayal.date_range = dateRange(nativeValue());
+            dates = dateRange(nativeValue());
         } else if (argument == "--label-scale") {
             settings.portrayal.labelScale = integer(nativeValue(), argument, 0, 100);
         } else if (argument == "--declutter") {
-            options.display.visibility.mode = declutterMode(next());
+            display.visibility.mode = declutterMode(next());
         } else if (argument == "--symbol-density") {
             settings.display.symbolDensity = integer(next(), argument, 25, 200) / 100.0F;
         } else if (argument == "--sounding-density") {
@@ -401,7 +365,7 @@ Options parse(int argc, char** argv) {
         } else if (argument == "--night-shadow") {
             settings.display.nightShadow = selection(next(), argument);
         } else if (argument == "--sounding-units") {
-            options.display.soundingUnit = soundingUnit(nativeValue());
+            display.soundingUnit = soundingUnit(nativeValue());
         } else if (argument == "--layer") {
             const auto layer = next();
             settings.display.layers = inspectionMask(layer);
@@ -444,8 +408,6 @@ Options parse(int argc, char** argv) {
             settings.network.prefetchNm = integer(next(), argument, 0, 500);
         } else if (argument == "--refresh") {
             settings.network.refresh = true;
-            options.sources.cellRefresh.manualSince = chart::refreshNow();
-            options.sources.catalogueRefresh.manualSince = options.sources.cellRefresh.manualSince;
         } else if (argument == "--cell-max-age") {
             settings.network.cellAgeHours = integer(next(), argument, 0, 8760);
         } else if (argument == "--catalogue-max-age") {
@@ -456,20 +418,20 @@ Options parse(int argc, char** argv) {
         } else if (argument == "--download-currents" || argument == "--prepare-currents") {
             options.hydroCurrents = true;
         } else if (argument == "--no-tides") {
-            options.noTides = true;
+            noTides = true;
         } else if (argument == "--no-currents") {
-            options.noCurrents = true;
+            noCurrents = true;
         } else if (argument == "--hydro-days") {
             settings.hydro.days = integer(next(), argument, 1, 28);
         } else if (argument == "--hydro-provider") {
-            options.hydroProvider = next();
-            if (options.hydroProvider != "noaa" && options.hydroProvider != "canada" && options.hydroProvider != "xtide" &&
-                options.hydroProvider != "norway")
+            hydroProvider = next();
+            if (hydroProvider != "noaa" && hydroProvider != "canada" && hydroProvider != "xtide" &&
+                hydroProvider != "norway")
                 throw std::invalid_argument("Unknown --hydro-provider");
         } else if (argument == "--hydro-tcd") {
             settings.hydro.harmonicsFile = next();
         } else if (argument == "--hydro-region") {
-            options.hydroRegion = chart::parseNoaaArea(next(), argument);
+            hydroRegion = chart::parseNoaaArea(next(), argument);
         } else if (argument == "--offline") {
             explicitOffline = settings.network.offline = true;
         } else if (argument == "--packs-only") {
@@ -509,7 +471,7 @@ Options parse(int argc, char** argv) {
             options.reliefProviderInfo = chart::findReliefProvider(provider);
             if (!options.reliefProviderInfo) throw std::invalid_argument("Unknown relief provider " + std::string(provider));
         } else if (argument == "--relief-providers") {
-            options.reliefProviders = chart::parseReliefProviders(next());
+            reliefProviders = chart::parseReliefProviders(next());
             explicitReliefProviders = true;
         } else if (argument == "--relief-auto-download") {
             settings.terrain.autoDownload = true;
@@ -616,249 +578,48 @@ Options parse(int argc, char** argv) {
         throw std::invalid_argument("Choose one of --refresh and --offline");
     // Translate parsed provider and portrayal vocabulary before validating the transaction.
     const auto bounds = [](const chart::ChartArea& b) { return api::GeoBounds{b.west, b.south, b.east, b.north}; };
-    if (options.sources.area) settings.charts.area = bounds(*options.sources.area);
-    if (options.view) settings.charts.view = bounds(*options.view);
-    if (options.hydroRegion) settings.hydro.region = bounds(*options.hydroRegion);
-    settings.hydro.provider = options.hydroProvider == "canada" ? api::HydroProvider::canada :
-        options.hydroProvider == "xtide" ? api::HydroProvider::xtide :
-        options.hydroProvider == "norway" ? api::HydroProvider::norway : api::HydroProvider::noaa;
-    settings.hydro.tides = !options.noTides;
-    settings.hydro.currents = !options.noCurrents;
+    if (area) settings.charts.area = bounds(*area);
+    if (view) settings.charts.view = bounds(*view);
+    if (hydroRegion) settings.hydro.region = bounds(*hydroRegion);
+    settings.hydro.provider = hydroProvider == "canada" ? api::HydroProvider::canada :
+        hydroProvider == "xtide" ? api::HydroProvider::xtide :
+        hydroProvider == "norway" ? api::HydroProvider::norway : api::HydroProvider::noaa;
+    settings.hydro.tides = !noTides;
+    settings.hydro.currents = !noCurrents;
     settings.charts.automaticRegionalProviders = !explicitProviders && settings.charts.localInputs.empty() &&
-        options.portrayal != Portrayal::noaa;
-    if (!options.sources.enableNoaa) settings.charts.providers.clear();
-    for (auto provider : options.sources.providers)
+        portrayal != Portrayal::noaa;
+    if (!enableNoaa) settings.charts.providers.clear();
+    for (auto provider : providers)
         settings.charts.providers.push_back(static_cast<api::Provider>(provider));
-    settings.charts.rasterScaling = static_cast<api::RasterScaling>(options.sources.meshRequest.rasterScaling);
-    settings.display.soundingUnits = static_cast<api::Units>(options.display.soundingUnit);
-    settings.display.declutter = static_cast<api::Density>(options.display.visibility.mode);
-    settings.portrayal.mode = options.portrayal == Portrayal::noaa ? api::Portrayal::noaa :
-        (nativeOptions || options.portrayal) ? api::Portrayal::native : api::Portrayal::automatic;
-    settings.portrayal.palette = static_cast<api::Palette>(options.sources.portrayal.palette);
+    settings.charts.rasterScaling = static_cast<api::RasterScaling>(scalingMode);
+    settings.display.soundingUnits = static_cast<api::Units>(display.soundingUnit);
+    settings.display.declutter = static_cast<api::Density>(display.visibility.mode);
+    settings.portrayal.mode = portrayal == Portrayal::noaa ? api::Portrayal::noaa :
+        (nativeOptions || portrayal) ? api::Portrayal::native : api::Portrayal::automatic;
+    settings.portrayal.palette = static_cast<api::Palette>(selectedPalette);
     settings.portrayal.language = chart::s101Language(chart::ui::language());
-    if (auto range = options.sources.portrayal.date_range)
+    if (auto range = dates)
         settings.portrayal.dateRange = api::DateRange{range->first, range->last};
-    settings.terrain.mode = static_cast<api::TerrainMode>(options.reliefStyle.mode);
-    settings.terrain.showLand = options.reliefStyle.showLand;
-    settings.terrain.showWater = options.reliefStyle.showWater;
-    settings.terrain.showLabels = options.reliefStyle.showLabels;
-    settings.terrain.showAids = options.reliefStyle.showAids;
+    settings.terrain.mode = static_cast<api::TerrainMode>(reliefStyle.mode);
+    settings.terrain.showLand = reliefStyle.showLand;
+    settings.terrain.showWater = reliefStyle.showWater;
+    settings.terrain.showLabels = reliefStyle.showLabels;
+    settings.terrain.showAids = reliefStyle.showAids;
     if (explicitReliefProviders) {
         auto& providers = settings.terrain.providers.emplace();
-        for (std::size_t i = 0; i < options.reliefProviders.size(); ++i)
-            if (options.reliefProviders[i]) providers.push_back(static_cast<api::ReliefProvider>(i));
+        for (std::size_t i = 0; i < reliefProviders.size(); ++i)
+            if (reliefProviders[i]) providers.push_back(static_cast<api::ReliefProvider>(i));
     }
     if (auto valid = api::Options::validate(settings); !valid)
         throw std::invalid_argument(valid.error().message);
 
-    applySettings(options,settings,explicitShades);
-    if (options.hydroTides || options.hydroCurrents) {
-        if (options.hydroCurrents && options.hydroProvider != "noaa") throw std::invalid_argument("Currents require NOAA");
-        if (!options.hydroRegion) throw std::invalid_argument("Specify --hydro-region W,S,E,N");
-        if ((options.hydroTides && options.noTides) || (options.hydroCurrents && options.noCurrents))
-            throw std::invalid_argument("Conflicting hydrographic options");
-        if (options.sources.cacheDirectory.empty()) options.sources.cacheDirectory = chart::defaultCacheDirectory();
-        return options;
-    }
-
-    if (options.reliefRadiusArea) {
-        if (options.view || options.sources.area) {
-            throw std::invalid_argument("Choose one of --relief-radius, --view, and --area for relief preparation");
-        }
-        if (!hasSources(options.sources)) options.sources.area = options.reliefRadiusArea;
-        options.view = options.reliefRadiusArea;
-    }
-    if (options.prepareRelief && options.sources.offline && !hasSources(options.sources) && !options.view) {
-        options.prepareCachedRelief = true;
-        options.prepareRelief = false;
-        options.prepareOnly = false;
-    }
-    if (options.prepareCachedRelief && !explicitReliefProviders) {
-        options.reliefProviders = chart::allCachedReliefProviders;
-    }
-    if (options.wrapBasemapAntimeridian && options.basemapImport.empty()) {
-        throw std::invalid_argument("--wrap-basemap-antimeridian requires --import-basemap");
-    }
-    const auto basemapCommands = static_cast<int>(options.basemapInstall.has_value()) +
-        static_cast<int>(!options.basemapImport.empty()) + static_cast<int>(options.prepareBasemap) +
-        static_cast<int>(options.basemapStatus);
-    if (!options.downloadProviders.empty()) {
-        if (options.downloadRadius || explicitProviders || options.reliefCommand || basemapCommands ||
-            options.basemapOnly || options.explicitSize || options.tilt || options.rotation) {
-            throw std::invalid_argument("Whole-catalogue downloads select their own providers without a radius or view");
-        }
-        // Check for new packs and cells even if the viewer already cached
-        // an earlier release. Unchanged packages can still be reused.
-        if (!options.sources.offline && !explicitCatalogueAge && !options.sources.refresh) {
-            options.sources.catalogueRefresh.manualSince = chart::refreshNow();
-        }
-    }
-    const bool chartImport = options.downloadBrazilRasterSnapshot || !options.brazilRasterDirectory.empty() ||
-        !options.cm93Directory.empty();
-    if (options.worldResolution && options.reliefCommand != ReliefCommand::world &&
-        options.reliefCommand != ReliefCommand::importWorld) {
-        throw std::invalid_argument("--relief-resolution requires a world relief install or import");
-    }
-    if (options.reliefCommand && (hasSources(options.sources) || options.view || options.downloadRadius ||
-        options.prepareCached || options.prepareCachedRelief || options.prepareOnly || options.prepareCatalogue ||
-        options.pruneCache || options.listChartProviders || options.overlayDemo || options.basemapOnly ||
-        chartImport || basemapCommands || options.explicitSize || options.rotation || options.tilt ||
-        options.frames || !options.snapshot.empty() ||
-        options.portrayal == Portrayal::noaa || (options.sources.refresh && options.reliefCommand != ReliefCommand::world))) {
-        throw std::invalid_argument("Relief maintenance commands run without chart inputs or view selections");
-    }
-    if (basemapCommands > 1 ||
-        (basemapCommands && (hasSources(options.sources) || options.view || options.downloadRadius ||
-         options.prepareCached || options.prepareCachedRelief || options.prepareOnly || options.prepareCatalogue ||
-         options.pruneCache || options.listChartProviders || options.overlayDemo || options.basemapOnly ||
-         chartImport || options.explicitSize || options.rotation || options.tilt || options.frames || !options.snapshot.empty() ||
-         options.portrayal == Portrayal::noaa || (options.sources.refresh && !options.basemapInstall)))) {
-        throw std::invalid_argument("Run one basemap maintenance command at a time, without chart or view selections");
-    }
-    if (options.basemapOnly && (hasSources(options.sources) || explicitProviders ||
-        options.portrayal == Portrayal::noaa || options.downloadRadius || options.prepareOnly ||
-        options.prepareCached || options.prepareCachedRelief || options.prepareCatalogue ||
-        options.pruneCache || options.listChartProviders || options.overlayDemo || chartImport)) {
-        throw std::invalid_argument("--basemap-only is a viewer mode without nautical chart selections");
-    }
-    if (!options.sources.enableNoaa && !options.sources.noaaCells.empty()) {
-        throw std::invalid_argument("--cell requires the NOAA provider");
-    }
-    if (options.sources.cacheDirectory.empty()) options.sources.cacheDirectory = chart::defaultCacheDirectory();
-    if (!options.downloadProviders.empty()) {
-        options.sources.enableNoaa = false;
-        for (const auto& [provider, region] : options.downloadProviders) {
-            if (provider == chart::ChartProvider::noaa) options.sources.enableNoaa = true;
-            else if (std::ranges::find(options.sources.providers, provider) == options.sources.providers.end())
-                options.sources.providers.push_back(provider);
-        }
-    } else if (!explicitProviders && options.downloadRadius) {
-        options.sources.automaticRegionalProviders = true;
-        options.sources.providers.assign(chart::automaticChartProviders.begin(), chart::automaticChartProviders.end());
-    } else if (!explicitProviders && (options.prepareCached || options.prepareCachedRelief)) {
-        std::ranges::copy_if(chart::activeChartProviders, std::back_inserter(options.sources.providers),
-            [](auto provider) { return provider != chart::ChartProvider::noaa && !chart::isRasterProvider(provider); });
-    } else if (settings.charts.automaticRegionalProviders) {
-        options.sources.automaticRegionalProviders = true;
-        options.sources.providers.assign(chart::automaticChartProviders.begin(), chart::automaticChartProviders.end());
-        if (chart::hasCm93Charts(options.sources.cacheDirectory)) {
-            options.sources.providers.push_back(chart::ChartProvider::cm93);
-        }
-    }
-    for (const std::string_view id : options.sources.remoteCells) {
-        const auto colon = id.find(':');
-        const auto provider = chart::chartProviderById(id.substr(0, colon));
-        if (colon == std::string_view::npos || colon + 1 == id.size() || !provider ||
-            std::ranges::find(options.sources.providers, *provider) == options.sources.providers.end()) {
-            throw std::invalid_argument("--chart-cell requires an enabled non-NOAA provider and a cell ID");
-        }
-    }
-    if (!options.sources.providers.empty() && options.portrayal == Portrayal::noaa) {
-        throw std::invalid_argument("Additional chart providers require native portrayal");
-    }
-    if ((options.downloadRadius || !options.downloadProviders.empty()) &&
-        (hasSources(options.sources) || options.view || options.prepareOnly ||
-        options.prepareCached || options.prepareCachedRelief || options.prepareCatalogue || options.pruneCache || options.listChartProviders ||
-        chartImport || options.overlayDemo || options.portrayal == Portrayal::noaa || options.frames || !options.snapshot.empty())) {
-        throw std::invalid_argument("Chart downloads are headless commands without chart inputs, view selections, or preparation");
-    }
-    if (options.downloadRadius && std::ranges::find(options.sources.providers, chart::ChartProvider::cm93) !=
-                                      options.sources.providers.end()) {
-        throw std::invalid_argument("CM93 charts cannot be downloaded. Import local files with --import-cm93");
-    }
-    if (options.prepareCachedRelief && (hasSources(options.sources) || options.view || options.prepareOnly ||
-        options.prepareCached || options.sources.refresh || options.prepareCatalogue || options.pruneCache ||
-        options.listChartProviders || chartImport || options.overlayDemo || options.portrayal == Portrayal::noaa || !options.reliefEnabled || options.tilt ||
-        options.rotation || options.explicitSize || options.frames || !options.snapshot.empty())) {
-        throw std::invalid_argument("--prepare-cached-relief is a headless offline command for cached relief without chart or view selections");
-    }
-    if (!options.prepareCellList.empty() && !options.prepareCached) {
-        throw std::invalid_argument("--prepare-cell-list requires --prepare-cached");
-    }
-    if (options.prepareCached && (hasSources(options.sources) || options.view || options.prepareOnly ||
-        options.portrayal == Portrayal::noaa || options.sources.refresh || options.prepareCatalogue ||
-        options.pruneCache || options.listChartProviders || options.overlayDemo || options.frames ||
-        !options.snapshot.empty() || (chartImport && options.cm93Directory.empty()))) {
-        throw std::invalid_argument("--prepare-cached is a headless native ENC command for the cache without chart or view selections");
-    }
-    if (options.downloadBrazilRasterSnapshot && (options.sources.offline || !options.brazilRasterDirectory.empty())) {
-        throw std::invalid_argument("--download-brazil-raster-snapshot requires online access and its own command");
-    }
-    if (options.cm93Offsets && options.cm93Directory.empty()) {
-        throw std::invalid_argument("--apply-cm93-offsets requires --import-cm93");
-    }
-    if (!options.cm93Directory.empty() && (options.downloadBrazilRasterSnapshot || !options.brazilRasterDirectory.empty())) {
-        throw std::invalid_argument("Import one kind of chart at a time");
-    }
-    if (chartImport && (hasSources(options.sources) || options.prepareCatalogue || options.prepareOnly ||
-         options.pruneCache || options.listChartProviders || options.sources.refresh ||
-         options.overlayDemo || options.frames || !options.snapshot.empty())) {
-        throw std::invalid_argument("Chart import is a separate headless command");
-    }
-    if (options.listChartProviders && (options.prepareCatalogue || options.prepareOnly || options.pruneCache ||
-                                       options.overlayDemo)) {
-        throw std::invalid_argument("--list-chart-providers is a separate command");
-    }
-    if (options.prepareCatalogue &&
-        (hasSources(options.sources) || options.prepareOnly || !options.snapshot.empty() || options.sources.refresh)) {
-        throw std::invalid_argument("--prepare-catalogue cannot be combined with chart inputs, --refresh, "
-                                    "--prepare-only or --snapshot");
-    }
-    if (options.pruneCache && (options.prepareCatalogue || hasSources(options.sources) || options.prepareOnly ||
-                               !options.snapshot.empty() || options.sources.refresh)) {
-        throw std::invalid_argument("--prune-cache cannot be combined with chart inputs, --refresh, "
-                                    "--prepare-catalogue, --prepare-only or --snapshot");
-    }
-    if (options.prepareOnly && !options.snapshot.empty()) {
-        throw std::invalid_argument("--snapshot cannot be used with --prepare-only");
-    }
-    if (options.overlayDemo && (hasSources(options.sources) || options.prepareOnly || options.prepareCatalogue ||
-                                options.pruneCache || options.sources.refresh || options.portrayal == Portrayal::noaa)) {
-        throw std::invalid_argument("--overlay-demo uses the bundled coastline and simulated targets");
-    }
-    if (!options.reliefEnabled && options.prepareRelief) {
-        throw std::invalid_argument("--no-relief cannot be combined with --prepare-relief or --relief-radius");
-    }
-    if (options.display.layers == chart::layerBit(chart::ChartLayer::relief)) {
-        if (!options.reliefEnabled || options.reliefStyle.mode == chart::ReliefPresentation::standard) {
-            throw std::invalid_argument("--layer relief requires relief to be enabled");
-        }
-        if (options.reliefStyle.mode == chart::ReliefPresentation::automatic) {
-            options.reliefStyle.mode = chart::ReliefPresentation::exploration;
-        }
-    }
-    if (options.reliefStyle.mode == chart::ReliefPresentation::standard) {
-        options.display.layers &= ~chart::layerBit(chart::ChartLayer::relief);
-    }
-    if (!options.reliefEnabled && options.reliefStyle.mode != chart::ReliefPresentation::automatic) {
-        throw std::invalid_argument("Choose one of --no-relief and --relief-mode");
-    }
-    if (!options.reliefEnabled && options.tilt) {
-        *options.tilt = std::min(*options.tilt, options.reliefStyle.tiltThreshold);
-    }
-    if (options.prepareRelief && options.tilt && *options.tilt <= options.reliefStyle.tiltThreshold) {
-        throw std::invalid_argument("--prepare-relief requires a tilt above the relief threshold");
-    }
-    if (options.prepareRelief && !options.tilt) {
-        options.tilt = std::clamp(options.reliefStyle.tiltThreshold + 10.0, 70.0, chart::maximumViewTilt);
-    }
-    if (!options.tilt && (options.reliefStyle.mode == chart::ReliefPresentation::nautical3d ||
-                          options.reliefStyle.mode == chart::ReliefPresentation::exploration)) {
-        options.tilt = 65.0;
-    }
-    if (nativeOptions) {
-        if (options.portrayal == Portrayal::noaa) {
-            throw std::invalid_argument("Native portrayal settings require --portrayal native");
-        }
-        options.portrayal = Portrayal::native;
-    }
-    if (!options.showSoundings && !options.display.inspecting()) {
-        options.display.layers &= ~chart::layerBit(chart::ChartLayer::soundings);
-    }
-    options.sources.allowBasicPortrayal = options.portrayal != Portrayal::native;
-    options.sources.profilePreparation = options.rendering.profile;
-    options.sources.textLanguage = std::move(settings.portrayal.language);
+    options.configuration = std::move(settings);
+    options.explicitShades=explicitShades;
+    options.nativeOptions=nativeOptions;
+    options.explicitCatalogueAge=explicitCatalogueAge;
+    options.explicitProviders=explicitProviders;
+    if (nativeOptions && portrayal == Portrayal::noaa)
+        throw std::invalid_argument("Native portrayal settings require --portrayal native");
     return options;
 }
-
 } // namespace chart::app::cli

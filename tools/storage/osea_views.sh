@@ -2,9 +2,21 @@
 # Compare an identical, immutable geographic snapshot in two separate caches.
 set -euo pipefail
 region=$1
+mode=${2:---update-models}
+case "$mode" in --published|--update-models) ;; *) exit 2 ;; esac
 cache_token=${NIED_CACHE_TOKEN:-}
 unset NIED_CACHE_TOKEN
 case "$region" in japan|australia|europe) ;; *) exit 2 ;; esac
+# The translator loads shared policy before dispatching client-catalog.
+# The input catalog already selects the region. Its coverage directory
+# (config/japan or config/australia) contains no translation policy.
+policy_dir=$PWD/tiles/config
+for policy in translation.json bindings.json; do
+    if [[ ! -r $policy_dir/$policy ]]; then
+        echo "Missing OSEA translator policy $policy_dir/$policy" >&2
+        exit 1
+    fi
+done
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 export XDG_RUNTIME_DIR="$root/runtime" SDL_VIDEODRIVER=x11
@@ -51,30 +63,40 @@ missing_models() {
         end' tiles/config/bathymetry.json
 }
 cp "$store/catalog.json" "$root/live.json"
-groups=$(missing_models)
-if jq -e 'any(.[]; length>0)' <<< "$groups" >/dev/null; then
-    if [[ $region == japan && -n $cache_token ]]; then
-        helper=tiles/tools/nied-cache.sh
-        echo "153ea61e73ae3349f7e767eefb684b442f291e39ffa99e3482ef15db076df4d0  $helper" | sha256sum -c --status
-        NIED_CACHE_TOKEN="$cache_token" bash "$helper" "$root/rasters" || echo 'Using upstream NIED sources'
+if [[ $mode == --published ]]; then
+    # Validate what an offline SDK user can install. Every chart and depth
+    # slice must match its producer record, including tiles outside the views.
+    jq -en --slurpfile build "$store/catalog.json" --slurpfile client "$root/client.json" '
+        def inventory: [.tiles[] | [.id,.pack,.length,.sha256,.depth.sha256,.depth.bytes]] | sort;
+        any($client[0].tiles[]; .depth != null) and
+        (($build[0] | inventory) == ($client[0] | inventory))' >/dev/null
+    echo "Testing the published $region chart and depth inventory"
+else
+    groups=$(missing_models)
+    if jq -e 'any(.[]; length>0)' <<< "$groups" >/dev/null; then
+        if [[ $region == japan && -n $cache_token ]]; then
+            helper=tiles/tools/nied-cache.sh
+            echo "153ea61e73ae3349f7e767eefb684b442f291e39ffa99e3482ef15db076df4d0  $helper" | sha256sum -c --status
+            NIED_CACHE_TOKEN="$cache_token" bash "$helper" "$root/rasters" || echo 'Using upstream NIED sources'
+        fi
+        python3 tiles/tools/bathymetry.py "$region" --update-models "$store/catalog.json" --exe tiles/build/generator/osea-bathymetry --cache "$root/rasters"
     fi
-    python3 tiles/tools/bathymetry.py "$region" --update-models "$store/catalog.json" --exe tiles/build/generator/osea-bathymetry --cache "$root/rasters"
-fi
-# Better grids can supersede a source completely. List it, and require every
-# cell with live depth to keep some.
-unattached=$(missing_models | jq -r '.[][]')
-if [[ -n $unattached ]]; then
-    printf 'Reviewed %s models without a tile of their own:\n%s\n' "$region" "$unattached"
+    # Better grids can supersede a source completely. List it, and require every
+    # cell with live depth to keep some.
+    unattached=$(missing_models | jq -r '.[][]')
+    if [[ -n $unattached ]]; then
+        printf 'Reviewed %s models without a tile of their own:\n%s\n' "$region" "$unattached"
+    fi
 fi
 python3 tiles/tools/check-depth.py "$region" "$store/catalog.json" --files --coverage-floor "$root/live.json"
-config=tiles/config
-if [[ $region != europe ]]; then config+=/$region; fi
-OSEA_CONFIG=$config tiles/build/generator/osea-translate client-catalog "$store/catalog.json" "$store"
-cp "$store/charts.json.zst" "$root/after/$index"
-for file in "$store/"*.depth.pack; do
-    target="$root/after/$dir/packages/${file##*/}"
-    if [[ ! $file -ef $target ]]; then mv "$file" "$target"; fi
-done
+if [[ $mode == --update-models ]]; then
+    OSEA_CONFIG="$policy_dir" tiles/build/generator/osea-translate client-catalog "$store/catalog.json" "$store"
+    cp "$store/charts.json.zst" "$root/after/$index"
+    for file in "$store/"*.depth.pack; do
+        target="$root/after/$dir/packages/${file##*/}"
+        if [[ ! $file -ef $target ]]; then mv "$file" "$target"; fi
+    done
+fi
 chartplotter --cache-dir "$root/after" --offline "--download-osea-$region"
 render after
 if [[ $region == europe && ${OSEA_COMPARE_PREPARATION:-0} == 1 ]]; then

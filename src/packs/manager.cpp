@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Mikhail Grushinskiy
-#include "packs/manager.hpp"
+#include "packs/session.hpp"
 #include "packs/integrity_vfs.hpp"
 #include "packs/noaa_agreement.hpp"
 #include "packs/unpack.hpp"
@@ -34,9 +34,8 @@ using namespace std::chrono_literals;
 
 constexpr auto base = "https://github.com/bareboat-necessities/bbn-charts-packs/releases/download/";
 using chart::packVersion;
-fs::path directory;
-Acquire acquireRaster{};
-EnsurePortrayal ensurePortrayal;
+Session application;
+namespace api = ::bbn::chart;
 void require(bool ok, const std::string& message) {
     if (!ok) throw std::runtime_error(message);
 }
@@ -432,13 +431,9 @@ struct Selection {
     Box extent;
     double radiusNm{};
 };
-Selection selection(std::string value,bool radius) {
-    std::replace(value.begin(),value.end(),',',' ');
-    std::istringstream in(value);
-    Box b;
+Selection makeSelection(Box b,bool radius) {
+    require(std::abs(b.west)<=180 && std::abs(b.south)<=90,"Invalid geographic selection");
     double radiusNm{};
-    require(bool(in>>b.west>>b.south>>b.east) && std::abs(b.west)<=180 && std::abs(b.south)<=90,
-            "Expected longitude,latitude and radius or extent");
     if (radius) {
         require(b.east>0 && b.east<=11000,"Invalid radius in NM");
         radiusNm=b.east;
@@ -447,11 +442,19 @@ Selection selection(std::string value,bool radius) {
         b.east=b.west+dx; b.west-=dx;
         b.north=b.south+dy; b.south-=dy;
     } else {
-        require(bool(in>>b.north) && std::abs(b.east)<=180 && b.north>=b.south && b.north<=90,"Invalid bounds");
+        require(std::abs(b.east)<=180 && b.north>=b.south && b.north<=90,"Invalid bounds");
         if (b.east<b.west) b.east+=360;
     }
-    require((in>>std::ws).eof(),"Unexpected geographic selection argument");
     return {b,radiusNm};
+}
+Selection selection(std::string value,bool radius) {
+    std::replace(value.begin(),value.end(),',',' ');
+    std::istringstream in(value);
+    Box b;
+    require(bool(in>>b.west>>b.south>>b.east) && (radius || bool(in>>b.north)),
+            "Expected longitude,latitude and radius or extent");
+    require((in>>std::ws).eof(),"Unexpected geographic selection argument");
+    return makeSelection(b,radius);
 }
 
 struct Position { double lon,lat; };
@@ -532,7 +535,9 @@ using Entries=std::map<std::string,Json>;
 class Registry {
     sqlite::Connection db;
 public:
-    Registry():db(openDb(directory/"registry.sqlite",SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE)) {
+    const Session& session;
+    const fs::path& directory;
+    explicit Registry(const Session& context):db(openDb(context.directory/"registry.sqlite",SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE)),session(context),directory(context.directory) {
         sqlite3_busy_timeout(db.get(),3000);
         sqlite::execute(db.get(),R"(
             CREATE TABLE IF NOT EXISTS active(id TEXT PRIMARY KEY,revision TEXT,manifest TEXT);
@@ -574,7 +579,7 @@ public:
             }
         }
         txn.commit();
-        chart::setPackRoot(directory);
+        if(session.activate) chart::setPackRoot(directory);
     }
     void prune(std::string_view only={}) {
         Statement rows(db.get(),"SELECT id,revision FROM history EXCEPT SELECT id,revision FROM active");
@@ -654,7 +659,8 @@ void verify(const Json& m,const fs::path& path,std::stop_token stop) {
 }
 void install(Registry& registry,Json m,const fs::path& source,bool offline,std::stop_token stop,std::ostream& out) {
     auto id=field(m,"id"), rev=field(m,"revision");
-    auto parent=directory/id, dest=parent/rev, stage=parent/(".stage-"+rev);
+    auto acquireRaster = registry.session.acquireRaster;
+    auto parent=registry.directory/id, dest=parent/rev, stage=parent/(".stage-"+rev);
     require(!fs::is_symlink(parent) && !fs::is_symlink(dest) && !fs::is_symlink(stage),"Unsafe destination");
     fs::create_directories(parent);
     const bool raster=m.at("type")=="virtual";
@@ -714,7 +720,7 @@ std::string unknownPack(const std::string& id,const Entries& entries) {
     return "Unknown pack "+id+". "+(similar.empty() || similar.size()>8 ? "--list-packs shows the names." :
                                     "Did you mean "+join(similar)+"?");
 }
-void describeViewing(const std::vector<std::string>& done,const Entries& entries,const Console& console,
+void describeViewing(const fs::path& directory,const std::vector<std::string>& done,const Entries& entries,const Console& console,
                      std::ostream& out) {
     if (console.viewer.empty() || done.empty()) return;
     const auto command="\n  "+console.viewer;
@@ -737,7 +743,11 @@ void describeViewing(const std::vector<std::string>& done,const Entries& entries
     if (std::ranges::find(done,"tides-currents")!=done.end())
         out << "Press Ctrl+T for tide stations and Ctrl+C for current stations.\n";
 }
-int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_token stop,const Console& console) {
+int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_token stop,const Console& console,
+            const Session& session, const api::PackRequest* request=nullptr, api::PackReport* report=nullptr,
+            const std::function<void(double)>& progress={}, bool offline=false) {
+    const auto& directory=session.directory;
+    const auto& ensurePortrayal=session.ensurePortrayal;
     // --option=value works as in the viewer.
     std::vector<std::string> args;
     for (const auto& arg:input) {
@@ -746,7 +756,7 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
         if (split!=arg.npos) args.push_back(arg.substr(split+1));
     }
     bool acceptedNoaa=false;
-    bool offline=false, json=false, dry=false, terrain=false, all=false, updates=false;
+    bool json=false, dry=false, terrain=false, all=false, updates=false;
     std::string operation;
     std::set<std::string> ids,groups,regions;
     std::vector<Selection> areas;
@@ -804,6 +814,49 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
         } else throw std::invalid_argument("Unknown pack argument "+arg+
             ". Pack commands do not open the viewer, so leave out other options");
     }
+    if (request) {
+        const auto& r=*request;
+        using A = api::PackAction;
+        switch (r.action) {
+        case A::available: select("list"); break;
+        case A::installed: select("installed"); break;
+        case A::regions: select("regions"); break;
+        case A::info: select(offline?"installed":"info"); break;
+        case A::check: select("check"); break;
+        case A::install: select("download"); break;
+        case A::update: select("download"); updates=true; break;
+        case A::installMedia: select("local"); break;
+        case A::verify: select("verify"); break;
+        case A::remove: select("remove"); break;
+        case A::prune: select("prune"); break;
+        default: throw std::invalid_argument("Unknown pack action");
+        }
+        dry=r.preview;
+        acceptedNoaa=r.acceptNoaaAgreement;
+        terrain=r.matchingTerrain;
+        all=r.allInstalled;
+        require(!all || r.action==A::verify || r.action==A::update, "Invalid all-installed selection");
+        require(r.action!=A::info || r.ids.size()==1,"Expected one pack ID");
+        require(r.action==A::install || (r.collections.empty() && r.bounds.empty() && r.radii.empty() &&
+                r.regions.empty() && !r.shapes && !r.tidesCurrents && !terrain), "Unexpected pack selection");
+        require(r.action==A::installMedia ? (!r.media.empty() && r.ids.empty()) : r.media.empty(), "Invalid media selection");
+        ids.insert(r.ids.begin(),r.ids.end());
+        if (r.shapes) ids.insert("world-shapes");
+        if (r.tidesCurrents) ids.insert("tides-currents");
+        regions.insert(r.regions.begin(),r.regions.end());
+        constexpr std::array names{"noaa","europe","japan","australia"};
+        for (auto group:r.collections) groups.insert(names.at(unsigned(group)));
+        for (auto b:r.bounds) areas.push_back(makeSelection({b.west,b.south,b.east,b.north},false));
+        for (auto c:r.radii) areas.push_back(makeSelection({c.center.longitude,c.center.latitude,c.nauticalMiles,0},true));
+        for (const auto& path:r.media) {
+            if (fs::is_directory(path)) {
+                for (auto& f:fs::directory_iterator(path)) {
+                    check(stop);
+                    if (f.path().filename().u8string().ends_with(u8".manifest.json")) local(f.path());
+                }
+            } else local(path);
+        }
+    }
     // The --with options alone complete the packs that are already installed.
     const bool extras=operation.empty() && (terrain || !ids.empty());
     if (extras) operation="download";
@@ -811,7 +864,8 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
     require(!operation.empty() && !directory.empty(),"Missing pack operation or directory");
     fs::create_directories(directory);
     chart::CacheLock lock(directory/".pack-lock",stop);
-    Registry registry;
+    Registry registry(session);
+    if (report) report->availableBytes=fs::space(directory).available;
     auto active=registry.installed();
     if (operation=="prune") {if (!dry) registry.prune(); return 0;}
     if (operation=="verify" || operation=="remove" || operation=="installed") entries=active;
@@ -856,7 +910,45 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
             }
             if (operation=="check" && (old.empty() || (!expired && old==field(m,"revision")))) continue;
             if (operation=="regions" && (m.at("type")!="vector" && m.at("type")!="virtual")) continue;
+            if (request && request->action==api::PackAction::info && !ids.contains(id)) continue;
             if (operation=="info" && !ids.contains(id)) continue;
+            if (report) {
+                auto& p = report->packs.emplace_back();
+                p.id=id;
+                p.name=m.value("name",id);
+                p.type=m.value("type","");
+                p.region=m.value("region","");
+                p.collection=m.value("collection","");
+                p.revision=field(m,"revision");
+                p.terrain=m.value("terrain","");
+                p.installedRevision=old;
+                p.outdated=unusable;
+                p.generatedUtc=m.value("generated_utc","");
+                p.installedExpired=expired;
+                p.offerExpired=expiredForecast(m);
+                p.expired=p.installedExpired || p.offerExpired;
+                if(m.contains("coverage")) for(const auto& polygon:m.at("coverage").at("coordinates")) {
+                    auto& rings=p.coverage.emplace_back();
+                    for(const auto& source:polygon){
+                        auto& ring=rings.emplace_back();
+                        for(const auto& xy:source)ring.push_back({xy.at(0).get<double>(),xy.at(1).get<double>()});
+                    }
+                }
+                p.installedOnly=m.value("installed_only",false);
+                p.compressedBytes=m.value("compressed_size",U64{});
+                p.installedBytes=m.value("disk_usage",m.value("installed_size",U64{}));
+                if(p.type=="virtual"){
+                    if(m.contains("download_bytes") && m.at("download_bytes").is_number_unsigned())
+                        p.compressedBytes=m.at("download_bytes").get<U64>();
+                    for(auto key:{"installed_bytes","disk_usage"})
+                        if(m.contains(key)&&m.at(key).is_number_unsigned())p.installedBytes=m.at(key).get<U64>();
+                }
+                if (!outdated(m)) {
+                    p.requiresNoaaAgreement=needsNoaaAgreement(m);
+                    for (auto b:bounds(m)) p.bounds.push_back({b.west,b.south,b.east,b.north});
+                }
+                continue;
+            }
             if (!json) {
                 if (operation=="info") out << m.dump(2) << '\n';
                 else out << (operation=="regions"?field(m,"region"):id) << "  " << field(m,"name")
@@ -867,6 +959,10 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
                     << (expiredForecast(m) && old!=field(m,"revision") ? "  offered predictions expired" : "") << '\n';
             }
             list.push_back(std::move(m));
+        }
+        if (report) {
+            require(request->action!=api::PackAction::info || !report->packs.empty(),"Unknown pack");
+            return 0;
         }
         require(operation!="info" || !list.empty(),"Unknown pack");
         if (json) out << Json{{"packs",list},{"available_space",fs::space(directory).available}}.dump();
@@ -910,9 +1006,10 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
                 continue;
             }
             verify(m,directory/id/old,stop);
+            if (report) report->verified.push_back(id);
             out << "Verified " << id << '\n';
         } else if (operation=="remove") {
-            if (!dry) {registry.change(id,nullptr);registry.prune(id);}
+            if (!dry) {registry.change(id,nullptr);registry.prune(id); if(report) report->removed.push_back(id);}
             out << "Remove " << id << '\n';
         } else {
             require(!expiredForecast(m),"Refusing expired predictions for "+id);
@@ -965,6 +1062,11 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
             }
         }
     }
+    if (report) {
+        report->downloadBytes=downloadBytes;
+        report->temporaryBytes=temporary;
+        report->installationBytes=installed;
+    }
     if (pending.empty()) {
         if (operation=="download" || operation=="local") out << "Everything is installed and current\n";
         return 0;
@@ -1008,6 +1110,8 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
             try {
                 install(registry,entries.at(id),sources[id],offline,stop,out);
                 done.push_back(id);
+                if(report) report->activated.push_back(id);
+                if(progress) progress(double(done.size())/pending.size());
             } catch (const std::exception& error) {
                 // One unreachable provider must not hold back the other packs.
                 if (pending.size()==1 || stop.stop_requested()) throw;
@@ -1015,7 +1119,7 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
                 failed.push_back(id+" ("+error.what()+")");
             }
         }
-        describeViewing(done,entries,console,out);
+        describeViewing(directory,done,entries,console,out);
         if (!failed.empty())
             throw std::runtime_error("Not installed: "+join(failed)+". Run the same command again to retry.");
     }
@@ -1023,11 +1127,22 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
 }
 } // namespace
 
+api::PackReport manage(const Session& session,const api::PackRequest& request,bool offline,
+                       std::stop_token stop,const std::function<void(double)>& progress,std::ostream* log) {
+    struct Discard final : std::streambuf {
+        int_type overflow(int_type c) override { return traits_type::not_eof(c); }
+        std::streamsize xsputn(const char*, std::streamsize n) override {return n;}
+    } discard;
+    std::ostream out(&discard);
+    api::PackReport report;
+    auto code=execute({},log?*log:out,stop,{},session,&request,&report,progress,offline);
+    if (code==agreementRequired) throw std::invalid_argument(std::string(noaaAgreement));
+    require(!code,"Pack operation failed");
+    return report;
+}
 void configure(fs::path root,Acquire handler,EnsurePortrayal ensure) {
-    ensurePortrayal=std::move(ensure);
-    directory=std::move(root);
-    acquireRaster=handler;
-    chart::setPackRoot(directory);
+    application={std::move(root),handler,std::move(ensure),true};
+    chart::setPackRoot(application.directory);
 }
 int run(const std::vector<std::string>& args,std::ostream& out,const std::atomic_bool* cancel,const Console& console) {
     try {
@@ -1037,7 +1152,7 @@ int run(const std::vector<std::string>& args,std::ostream& out,const std::atomic
             while (!stop.stop_requested() && !cancel->load()) std::this_thread::sleep_for(100ms);
             if (cancel->load()) source.request_stop();
         });
-        return execute(args,out,source.get_token(),console);
+        return execute(args,out,source.get_token(),console,application);
     } catch (const std::exception& error) {
         out << "Pack operation failed: " << error.what() << '\n';
         return 1;

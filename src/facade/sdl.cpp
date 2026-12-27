@@ -1,9 +1,10 @@
-#include "app/noaa_view_loader.hpp"
-#include "app/palette_loader.hpp"
-#include "app/viewer.hpp"
 #include "charts/basemap_runtime.hpp"
 #include "core/daylight.hpp"
+#include "core/raster.hpp"
 #include "downloader/chart_provider.hpp"
+#include "facade/runtime/noaa_view_loader.hpp"
+#include "facade/runtime/palette_loader.hpp"
+#include "facade/runtime/viewer.hpp"
 #include "noaa/noaa_catalog.hpp"
 #include "render/window_scale.hpp"
 #include "residency.hpp"
@@ -34,6 +35,7 @@ Provider sourceOf(const std::string& id) {
 struct Session : native::app::ChartRuntime {
     native::ChartPalette requestedPalette = options.sources.portrayal.palette;
     bool overzoom{}, rasterEligible{true};
+    std::map<std::string, bool, std::less<>> depthGeometry;
     std::uint64_t revision{};
     native::SafetyConfiguration safety{options.sources.portrayalRevision, options.sources.portrayal};
     std::shared_ptr<native::ChartQuilt> quilt = std::make_shared<native::ChartQuilt>();
@@ -89,6 +91,7 @@ struct Session : native::app::ChartRuntime {
             s.invalidate();
         }
         auto& plan = activation.plan();
+        std::unique_lock stackLock(s.snapshotMutex);
         s.stack.clear();
         double scale = native::displayedScale(view);
         for (auto& key : keys) {
@@ -110,7 +113,35 @@ struct Session : native::app::ChartRuntime {
                                s.hidden.contains(key.id),
                                key.replaced,
                                key.scale > 0 && scale < key.scale});
+            auto& entry = s.stack.back();
+            entry.s101 = key.s101;
+            if (auto& index = options.sources.providerCatalogue; index) {
+                if (auto found = index->find(key.id); found != index->end()) {
+                    entry.edition = found->second.edition;
+                    entry.update = found->second.update;
+                    entry.issueDate = found->second.issueDate;
+                }
+            }
+            if (auto resident = std::ranges::find_if(charts, [&](const auto& item) { return item->id() == key.id; });
+                resident != charts.end()) {
+                const auto& item = **resident;
+                entry.raster = bool(item.rasterPage);
+                if (auto& page = item.rasterPage; page) {
+                    entry.rasterDepthUnits = page->depthUnits;
+                    entry.edition = page->edition;
+                    entry.update = page->revision;
+                    entry.issueDate = page->publicationDate;
+                } else if (auto it = depthGeometry.find(key.id); it != depthGeometry.end()) {
+                    entry.hasContourOrSoundingGeometry = it->second;
+                }
+                entry.expectedUpdate = item.encSource.expectedUpdate;
+                if (!item.issueDate.empty())
+                    entry.issueDate = item.issueDate;
+                if (item.safetyPortrayal)
+                    entry.effectiveSafetyContourMeters = item.safetyPortrayal->effectiveContour;
+            }
         }
+        stackLock.unlock();
         bool zoom = std::ranges::any_of(s.stack, [](auto& e) { return e.active && e.overzoom; });
         if (std::exchange(overzoom, zoom) != zoom)
             s.bus->publish(OverzoomChanged{zoom});
@@ -219,6 +250,15 @@ struct Session : native::app::ChartRuntime {
                 activation.activatePortrayal(u->safety->effective.revision);
                 stale = true;
             }
+            for (const auto& id : u->retiredCells)
+                depthGeometry.erase(id);
+            for (const auto& item : u->charts) {
+                if (item.rasterPage || item.tiles.empty())
+                    continue;
+                depthGeometry[item.id()] |= std::ranges::any_of(item.tiles, [](const auto& tile) {
+                    return tile.layer == native::ChartLayer::contours || tile.layer == native::ChartLayer::soundings;
+                });
+            }
             native::applyResidents(*u, charts, renderer, activation, bounds, initial, stackCenter, limits, stale);
             if (u->finished)
                 initial = false;
@@ -273,17 +313,33 @@ struct WindowSurface final : detail::Surface {
     SDL_Window* window;
     std::unique_ptr<Session> session;
     native::Renderer renderer;
+    std::shared_ptr<native::ResourceManager> budget;
     std::unique_ptr<native::app::ChartRuntime> reference;
     WindowSurface(Scene& s, SDL_Window* w, OwnedWindow handle, vulkan::Composition hooks,
                   const native::RendererOptions* viewer)
         : owned(std::move(handle)), window(w), session(viewer ? nullptr : std::make_unique<Session>(s)),
           renderer(window, viewer ? *viewer : session->options.rendering) {
+        if (viewer)
+            budget = viewer->resources;
         renderer.setComposition(hooks);
     }
     ~WindowSurface() override {
         reference.reset();
         session.reset();
     }
+    std::shared_ptr<native::WorkerPool> inspectionPool() override {
+        if (session)
+            return session->pool;
+        if (reference)
+            return reference->pool;
+        return {};
+    }
+    std::shared_ptr<native::ResourceManager> inspectionBudget() override {
+        if (session)
+            return session->options.sources.resources;
+        return budget;
+    }
+    Presentation& presentation() override { return renderer; }
     SurfaceSize size() const override {
         int width{}, height{};
         SDL_Vulkan_GetDrawableSize(window, &width, &height);
@@ -292,6 +348,7 @@ struct WindowSurface final : detail::Surface {
     std::string name() const override { return renderer.deviceName(); }
     void resize() override { renderer.resize(); }
     void update(Scene& s) override {
+        native::PackScope packScope(s.mounts);
         if (!session) {
             if (!reference)
                 throw std::runtime_error("Session unavailable, detach and reattach target");
@@ -305,7 +362,10 @@ struct WindowSurface final : detail::Surface {
             renderer.setTerrainTiles({});
             session.reset();
             renderer.resetAtlas();
-            s.stack.clear();
+            {
+                std::lock_guard lock(s.snapshotMutex);
+                s.stack.clear();
+            }
             s.stackChanged = true;
             session = std::make_unique<Session>(s, std::move(resources));
         }
@@ -399,17 +459,22 @@ struct WindowTarget final : detail::Target {
     SDL_Window* window{};
     unsigned width{}, height{};
     vulkan::Composition hooks;
+    bool overlayOnly{};
     const native::RendererOptions* viewer{};
     native::Renderer* device{};
     std::unique_ptr<native::app::ChartRuntime> reference;
     std::unique_ptr<detail::Surface> open(Scene& s) override {
+        native::PackScope packScope(s.mounts);
         OwnedWindow owned(nullptr, SDL_DestroyWindow);
         if (!window && width && height && width <= 16384 && height <= 16384)
             owned.reset(SDL_CreateWindow("BBN offscreen", 0, 0, width, height, SDL_WINDOW_HIDDEN | SDL_WINDOW_VULKAN));
         if (!window && !owned)
             throw std::invalid_argument("A Vulkan SDL window is required");
         auto w = window ? window : owned.get();
-        auto surface = std::make_unique<WindowSurface>(s, w, std::move(owned), hooks, viewer);
+        std::optional<native::RendererOptions> graphics;
+        if (overlayOnly)
+            graphics = native::app::sessionOptions(s.settings).rendering;
+        auto surface = std::make_unique<WindowSurface>(s, w, std::move(owned), hooks, graphics ? &*graphics : viewer);
         surface->reference = std::move(reference);
         device = &surface->renderer;
         return surface;
@@ -418,6 +483,12 @@ struct WindowTarget final : detail::Target {
 } // namespace
 RenderTarget sdl::windowTarget(SDL_Window* window) {
     return vulkan::windowTarget(window, {});
+}
+RenderTarget sdl::overlayTarget(SDL_Window* window) {
+    auto target = std::make_shared<WindowTarget>();
+    target->window = window;
+    target->overlayOnly = true;
+    return RenderTarget(target);
 }
 RenderTarget sdl::offscreenTarget(unsigned width, unsigned height) {
     auto t = std::make_shared<WindowTarget>();

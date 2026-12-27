@@ -2,8 +2,8 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "ui_widgets/touch_controls.hpp"
-#include "ui_widgets/panel_colors.hpp"
+#include "touch_controls.hpp"
+#include "panel_colors.hpp"
 
 #include <algorithm>
 #include <array>

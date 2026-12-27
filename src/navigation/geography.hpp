@@ -1,4 +1,5 @@
 #pragma once
+#include "facade/include/bbn/chart/environment.hpp"
 #include "charts/navigation_queries.hpp"
 #include "navigation/indicators.hpp"
 #include <chrono>
@@ -7,13 +8,6 @@
 namespace chart::navigation {
 
 using Utc = std::chrono::system_clock::time_point;
-struct Sample {
-    GeoPoint position;
-    double metresAway;
-    double depth;
-    std::string units, datum;
-    bool uncertain;
-};
 struct Depth {
     StoredDatasetMetadata chart;
     std::vector<Sample> soundings;
@@ -46,14 +40,6 @@ struct Geography {
         return {};
     }
 };
-
-// A charted depth in the selected unit. Converted values round toward the
-// shallower hundredth. An unknown source unit leaves the value unconverted.
-struct DisplayDepth {
-    double value;
-    std::string units;
-};
-DisplayDepth displayDepth(double value, std::string_view units, SoundingUnit selected);
 
 // Synchronous worker functions. Use a background thread with a read-only store.
 Geography geography(const FeatureStore&, GeoPoint, double radiusMetres = 250, std::stop_token = {});

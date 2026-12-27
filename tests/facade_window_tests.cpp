@@ -1,7 +1,10 @@
 #include <SDL.h>
+#include <algorithm>
 #include <atomic>
 #include <bbn/chart/adapters/vulkan.hpp>
 #include <bbn/chart/chartplotter.hpp>
+#include <cstdlib>
+#include <ctime>
 #include <iostream>
 #include <thread>
 using namespace bbn::chart;
@@ -33,6 +36,9 @@ int main(int argc, char** argv) {
     options.charts.view = GeoBounds{-71.06, 42.34, -71.02, 42.36};
     Hooks hooks;
     std::atomic<unsigned> wakes{};
+    const bool measure = std::getenv("BBN_FACADE_TIMING");
+    using Clock = std::chrono::steady_clock;
+    const auto start = Clock::now();
     auto engine = Engine::create(options).value();
     auto& r = engine->rendering();
     auto target = vulkan::windowTarget(window.get(),
@@ -71,6 +77,9 @@ int main(int argc, char** argv) {
         engine->processEvents();
         if (r.needsFrame())
             CHECK(r.renderFrame());
+        if (measure && !ready.empty())
+            std::cout << "first_chart_ms=" << std::chrono::duration<double, std::milli>(Clock::now() - start).count()
+                      << '\n';
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     if (!failed.empty())
@@ -91,7 +100,7 @@ int main(int argc, char** argv) {
     CHECK(r.update() && r.renderFrame());
     stack = layers.chartStack();
     CHECK(stack.size() == 1 && stack.front().hidden && !stack.front().active);
-    CHECK(layers.status(Layer::shorelines).effective);  // Independent worldwide shoreline.
+    CHECK(layers.status(Layer::shorelines).effective); // Independent worldwide shoreline.
     CHECK(layers.isolate(ready));
     CHECK(r.update() && r.renderFrame());
     stack = layers.chartStack();
@@ -101,14 +110,16 @@ int main(int argc, char** argv) {
     layers.restoreAutomaticSelection();
     auto& overlays = engine->overlays();
     auto ships = overlays.createGroup("Ships").value();
-    Pixel marker{300,180};
-    auto location=r.screenToGeo(marker);
-    auto symbol=overlays.add(ships,{.geometry=OverlaySymbol{{location.longitude,location.latitude}, 0},
-                                   .style={0xff0088ff,0xff0088ff,2,28}}).value();
+    Pixel marker{300, 180};
+    auto location = r.screenToGeo(marker);
+    auto symbol = overlays
+                      .add(ships, {.geometry = OverlaySymbol{{location.longitude, location.latitude}, 0},
+                                   .style = {0xff0088ff, 0xff0088ff, 2, 28}})
+                      .value();
     CHECK(r.update() && r.capture());
-    auto hits=overlays.pick(marker).value();
+    auto hits = overlays.pick(marker).value();
     CHECK(!hits.empty() && hits.front().id == symbol);
-    CHECK(overlays.setVisible(ships,false));
+    CHECK(overlays.setVisible(ships, false));
     CHECK(r.update() && r.capture());
     CHECK(overlays.pick(marker).value().empty());
     CHECK(layers.hide(Layer::graticule));
@@ -125,6 +136,39 @@ int main(int argc, char** argv) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     CHECK(idle);
+    if (measure) {
+        // Idle with no new submissions. Include worker activity in process CPU.
+        auto wall = Clock::now();
+        auto cpu = std::clock();
+        std::this_thread::sleep_for(std::chrono::seconds(2));
+        const auto seconds = std::chrono::duration<double>(Clock::now() - wall).count();
+        std::cout << "idle_cpu_percent=" << (std::clock() - cpu) * 100. / CLOCKS_PER_SEC / seconds << '\n';
+        std::vector<double> times;
+        auto& camera = engine->actions();
+        for (int frame = 0; frame < 210; ++frame) {
+            auto begin = Clock::now();
+            const bool out = frame % 30 < 15;
+            camera.panByPixels({out ? 2. : -2., 0});
+            camera.zoomAt({320, 200}, out ? 1.005 : 1. / 1.005);
+            engine->processEvents();
+            r.update().value();
+            CHECK(r.renderFrame().value());
+            if (frame >= 10)
+                times.push_back(std::chrono::duration<double, std::milli>(Clock::now() - begin).count());
+        }
+        std::ranges::sort(times);
+        std::cout << "pan_zoom_ms p50=" << times[99] << " p95=" << times[189] << " p99=" << times[197] << '\n';
+        unsigned events{};
+        auto moved = engine->events().subscribe<ViewChanged>([&](const auto&) { ++events; });
+        const auto begin = Clock::now();
+        for (unsigned i = 0; i < 20000; ++i) {
+            camera.panByPixels({i % 2 ? 1. : -1., 0});
+            engine->processEvents();
+        }
+        CHECK(events == 20000);
+        std::cout << "pan_dispatch_ns="
+                  << std::chrono::duration<double, std::nano>(Clock::now() - begin).count() / events << '\n';
+    }
     CHECK(hooks.valid && hooks.prepare && hooks.draw == hooks.prepare);
     std::cout << "Loaded " << ready << " on " << r.statistics().device << std::endl;
     r.detach();
@@ -153,7 +197,8 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 500 && ready.empty(); ++i) {
         CHECK(display.update());
         raster->processEvents();
-        if (display.needsFrame()) CHECK(display.renderFrame());
+        if (display.needsFrame())
+            CHECK(display.renderFrame());
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     CHECK(!ready.empty());

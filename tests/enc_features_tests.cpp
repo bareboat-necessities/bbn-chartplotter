@@ -2,7 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "app/background_loader.hpp"
+#include "facade/runtime/background_loader.hpp"
 #include "charts/chart_plan.hpp"
 #include "charts/charts.hpp"
 #include "charts/inventory_store.hpp"

@@ -3,6 +3,7 @@
 */
 
 #pragma once
+#include "facade/include/bbn/chart/sources.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -18,7 +19,7 @@ inline constexpr std::string_view worldReliefCacheDirectory = "world-relief-v1";
 // Native GEBCO source identifiers. Only pack exports keep the complete grid.
 inline constexpr std::string_view worldIdentifierGrid = "gebco-2026-types.nc";
 
-enum class WorldReliefResolution { coarse, medium, full };
+;
 
 WorldReliefResolution parseWorldReliefResolution(std::string_view value);
 std::string_view worldReliefResolutionName(WorldReliefResolution resolution);

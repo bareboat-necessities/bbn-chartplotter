@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "charts/pack_context.hpp"
 #include "platform/files.hpp"
 #include "charts/basemap_runtime.hpp"
 #include "charts/pack_roots.hpp"
@@ -121,7 +122,7 @@ public:
     BackgroundInstall(WorkerPool& workers, const std::filesystem::path& cache, const ResourceManager& resources,
                       const std::shared_ptr<Wakeup>& wake)
         : workers_(workers), cache_(cache), resources_(resources), wake_(wake),
-          worker_([this](std::stop_token stop) { run(stop); }) {}
+          worker_([this, mounts=currentPacks()](std::stop_token stop) { PackScope packScope(mounts); run(stop); }) {}
 
     void setIdle(bool idle) {
         const std::lock_guard lock(mutex_);

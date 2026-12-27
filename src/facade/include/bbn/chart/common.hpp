@@ -28,6 +28,7 @@ enum class ErrorCode {
     storage,
     insufficientSpace,
     incompatiblePack,
+    agreementRequired,
     corruptData,
     resourceLimit,
     rendering,

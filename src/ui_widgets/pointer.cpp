@@ -2,8 +2,8 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "ui_widgets/pointer.hpp"
-#include "render/window_scale.hpp"
+#include "pointer.hpp"
+#include <bbn/chart/adapters/window_scale.hpp>
 
 #include <SDL.h>
 

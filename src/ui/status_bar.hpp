@@ -4,10 +4,10 @@
 
 #pragma once
 
-#include "portrayal/palette.hpp"
-#include "render/overlays.hpp"
-#include "ui/status_content.hpp"
-#include "ui_widgets/pointer.hpp"
+#include <bbn/chart/palette.hpp>
+#include <bbn/chart/drawing.hpp>
+#include "status_content.hpp"
+#include "../ui_widgets/pointer.hpp"
 
 #include <optional>
 #include <span>

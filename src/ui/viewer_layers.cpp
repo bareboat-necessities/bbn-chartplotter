@@ -2,9 +2,9 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "ui/language.hpp"
-#include "ui/viewer_layers.hpp"
-#include "core/navigation.hpp"
+#include <bbn/chart/language.hpp>
+#include "viewer_layers.hpp"
+#include <bbn/chart/camera.hpp>
 
 #include <algorithm>
 #include <string>

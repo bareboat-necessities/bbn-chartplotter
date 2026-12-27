@@ -2,9 +2,9 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "ui/language.hpp"
-#include "ui/navigation_layout.hpp"
-#include "ui/viewer_ui.hpp"
+#include <bbn/chart/language.hpp>
+#include "navigation_layout.hpp"
+#include "viewer_ui.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -17,10 +17,14 @@
 namespace chart::app {
 using widgets::TouchControls;
 
-ViewerUi::ViewerUi(Renderer& renderer, SelectionInspector& inspector, bool touchCrosshair,
-                   ViewerLayers& layers, LayerMenuOptions options, TouchMode touchMode)
+ViewerUi::ViewerUi(bbn::chart::Presentation& renderer, SelectionInspector& inspector, bool touchCrosshair,
+                   ViewerLayers& layers, LayerMenuOptions options, TouchMode touchMode, bbn::chart::Storage* storage)
     : renderer_(renderer), inspector_(inspector), layers_(layers), options_(options), crosshair_(touchCrosshair),
-      packs_(options.offline), touchMode_(touchMode) {
+      packs_(options.offline, [storage](const auto& request, std::stop_token stop, std::ostream& log) {
+          if (!storage) return bbn::chart::Result<bbn::chart::PackReport>{
+              bbn::chart::Error{bbn::chart::ErrorCode::unavailable, "Pack storage unavailable"}};
+          return storage->processPacks(request, stop, log);
+      }, storage ? storage->noaaAgreement() : std::string_view{}), touchMode_(touchMode) {
     for (int i = 0; i < SDL_GetNumTouchDevices(); ++i)
         touchscreen_ |= SDL_GetTouchDeviceType(SDL_GetTouchDevice(i)) == SDL_TOUCH_DEVICE_DIRECT;
     traceStatus_ = std::getenv("BBN_STATUS_TRACE") != nullptr;
@@ -38,7 +42,10 @@ ViewerUi::Action ViewerUi::applyLayers(Interaction& interaction) {
     layerMenu_.setEntries(layers_.entries(options_));
     if (layers_.providers == previous.providers && layers_.display == previous.display &&
         layers_.reliefStyle == previous.reliefStyle) return Action::redraw;
-    renderer_.setChartDisplay(layers_.display);
+    const auto& display=layers_.display;
+    renderer_.displayLayers(display.layers,display.nautical,static_cast<bbn::chart::Units>(display.soundingUnit),
+                            static_cast<bbn::chart::Density>(display.visibility.mode),display.visibility.symbolDensity,
+                            display.visibility.soundingDensity);
     if (layers_.reliefStyle != previous.reliefStyle) interaction.setReliefStyle(layers_.reliefStyle);
     const bool providersChanged = layers_.providers.charts != previous.providers.charts;
     if (providersChanged && !piano_.quilt()->reference.empty() &&
@@ -466,7 +473,7 @@ void ViewerUi::drawTouch(const UiFrame& frame, std::string editor) {
         renderer_.applyUiBatch(touch_.reject());
 }
 
-void ViewerUi::draw(UiFrame frame, const ActivePlan& plan) {
+void ViewerUi::draw(UiFrame frame, const bbn::chart::StackSummary& plan) {
     auto editor = frame.status.editor;
     if (auto batch = statusBar_.draw(frame.logical, frame.palette, frame.batchMode ? StatusContent{} : std::move(frame.status))) {
         if (!renderer_.applyUiBatch(std::move(*batch)).rejected.empty()) {
@@ -493,23 +500,18 @@ void ViewerUi::draw(UiFrame frame, const ActivePlan& plan) {
     layoutMob(frame, !editor.empty() && touchActive());
     // The frame ends above the bars that fill the width of the window. The
     // narrower piano floats over it, so that it does not move the frame.
-    renderer_.setGraticule(layers_.graticule ? std::optional{GraticuleStyle{frame.palette,
-        statusHeight() + (crosshair_.visible() ? 96 : 0)}} : std::nullopt);
+    renderer_.grid(layers_.graticule ? std::optional{static_cast<bbn::chart::Palette>(frame.palette)} : std::nullopt,
+                   statusHeight() + (crosshair_.visible() ? 96 : 0));
     nightDrawn_.reset();
     if (layers_.nightShadow && nightShadowStrength(frame.view, frame.logical) > 0) nightDrawn_ = utcNow();
     renderer_.setNightShadow(nightDrawn_ ? std::optional{subsolarPoint(*nightDrawn_)} : std::nullopt);
     basicPortrayal_ = !frame.batchMode && !frame.worldOverview && !frame.official && layers_.display.showsNautical() &&
-        std::ranges::any_of(plan.charts, [](const auto& entry) { return entry.chart->atlas && entry.chart->atlas->basic; });
+        std::ranges::any_of(plan.charts, [](const auto& entry) { return entry.basicSymbols; });
     drawMeasure(frame);
     const bool community = layers_.display.showsNautical() && std::ranges::any_of(plan.charts,
-        [](const auto& entry) { return chart::isCommunityChart(entry.chart->id()); });
+        [](const auto& entry) { return entry.community; });
     unsigned depth = 0;
-    if (community) for (const auto& entry : plan.charts) {
-        if (!chart::isCommunityChart(entry.chart->id())) continue;
-        const auto& version = entry.chart->sourcePackageVersion;
-        if (version.starts_with("hydro-") || version.starts_with("grid-") ||
-            version.starts_with("points-") || version.starts_with("syltgrid-")) depth = 1;
-    }
+    if (community && std::ranges::any_of(plan.charts, &bbn::chart::PaintedChart::communityDepth)) depth = 1;
     updateAttribution(community || (frame.osmBasemap && (layers_.display.layers & chart::basemapLayers) != 0),
                       frame, community, depth);
     indicators(frame, plan);

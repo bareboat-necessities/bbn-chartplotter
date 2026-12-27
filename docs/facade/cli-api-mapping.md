@@ -1,6 +1,6 @@
 # CLI mapping
 
-Configuration rows name EngineOptions members in the same order as the flags. The separate action and storage rows classify commands still handled by the application. An unprefixed input or one after `--` adds a path to `charts.localInputs`. `-h` aliases `--help`.
+Configuration rows name EngineOptions members in the same order as the flags. The application parses the terminal spelling. The SDL runner accepts a JobRequest, which combines EngineOptions with BatchOptions. Storage::submit accepts the same batch fields with the current engine settings. An unprefixed input or one after `--` adds a path to `charts.localInputs`. `-h` aliases `--help`.
 
 | Flags | Destination |
 | --- | --- |
@@ -33,3 +33,22 @@ Configuration rows name EngineOptions members in the same order as the flags. Th
 | `--list-packs` `--list-installed-packs` `--list-pack-regions` `--pack-info` `--pack-status` `--check-pack-updates` | Storage for prepared pack discovery |
 | `--download-pack` `--download-pack-region` `--download-packs-bbox` `--download-packs-radius` `--download-packs-noaa-usa` `--download-packs-osea-australia` `--download-packs-osea-europe` `--download-packs-osea-japan` `--with-3d` `--with-shapes` `--with-tides-currents` | Storage for pack selection and transfers |
 | `--install-pack` `--install-pack-dir` `--verify-pack` `--verify-packs` `--remove-pack` `--update-pack` `--update-packs` `--prune-packs` `--dry-run` `--accept-noaa-enc` | Storage for pack installation, verification, consent and maintenance |
+
+## Action and job fields
+
+| CLI group | Typed entry point |
+| --- | --- |
+| PNG, limits and demos | Rendering::snapshot or JobRequest.snapshot, frames, overlayDemo, overlayBenchmark |
+| Chart source metadata | Layers::providers or BatchOptions.listChartProviders |
+| Relief discovery and verification | reliefCommand with providers, providerInfo, status, verify or prune and optional reliefProviderInfo |
+| Station preparation and download aliases | hydroTides, hydroCurrents, EngineOptions.hydro.region and network.offline |
+| Brazil, CM93 | downloadBrazilRasterSnapshot, brazilRasterDirectory, cm93Directory, cm93Offsets |
+| Provider and radius downloads | Storage::run with downloadProvider or downloadRadius and collection or radius |
+| Preparation and pruning | prepareOnly, prepareCached, prepareCellList, prepareCatalogue, pruneCache |
+| Geographical and global relief acquisition | prepareRelief, reliefRadiusArea, prepareCachedRelief, worldResolution, reliefCommand, worldReliefImport, reliefDownloadBbox, reliefDownloadRadius |
+| Basemap | basemapInstall, prepareBasemap, basemapImport, wrapBasemapAntimeridian, basemapStatus |
+| Pack listing and status | PackAction::available, installed, regions, info, check |
+| Published packs | PackAction::install with ids, regions, collections, bounds, radii, matchingTerrain, shapes, tidesCurrents |
+| USB, updates and maintenance | installMedia with media, verify, remove, update, prune, allInstalled, preview, acceptNoaaAgreement |
+
+The separate chart-pdf tool uses the same exporter as exportPdf. PdfRequest selects the source, panel, local archive, layout, output, scale, grid, magnetic point and supplementary tables. EngineOptions supplies the cache, catalogue, offline, refresh, palette and safety settings. The independent chart-query utility remains a terminal inspection tool. The engine supports in-process queries through Queries.

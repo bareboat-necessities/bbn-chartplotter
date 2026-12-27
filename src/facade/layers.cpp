@@ -1,5 +1,8 @@
 #include "scene.hpp"
 #include "selection.hpp"
+#ifndef BBN_CHART_CAMERA_ONLY
+#include "downloader/chart_provider.hpp"
+#endif
 namespace bbn::chart {
 namespace {
 constexpr std::array providerNames{"NOAA ENC",         "Local charts", "USACE Inland ENC",
@@ -12,27 +15,28 @@ bool supported(Layer l) {
 LayerStatus Layers::status(Layer l) const {
     if (l >= Layer::count || int(l) < 0)
         return {false, false, VisibilityReason::unsupported};
-    auto requested = scene.requested[unsigned(l)];
+    const auto state = scene.snapshot();
+    auto requested = state.requested[unsigned(l)];
     if (!supported(l))
         return {requested, false, VisibilityReason::unsupported};
     if (!requested)
         return {false, false, VisibilityReason::disabled};
     if (((l <= Layer::soundings || (l >= Layer::rasterCharts && l <= Layer::lights)) &&
-         !scene.requested[unsigned(Layer::nauticalCharts)]) ||
-        (l >= Layer::basemapWater && l <= Layer::basemapCoastline && !scene.requested[unsigned(Layer::basemap)]))
+         !state.requested[unsigned(Layer::nauticalCharts)]) ||
+        (l >= Layer::basemapWater && l <= Layer::basemapCoastline && !state.requested[unsigned(Layer::basemap)]))
         return {true, false, VisibilityReason::parentDisabled};
-    if (l == Layer::underwaterRelief && !scene.requested[unsigned(Layer::terrain)])
+    if (l == Layer::underwaterRelief && !state.requested[unsigned(Layer::terrain)])
         return {true, false, VisibilityReason::parentDisabled};
-    if ((l == Layer::terrain || l == Layer::underwaterRelief) && !::chart::usesRelief(scene.camera.view()))
+    if ((l == Layer::terrain || l == Layer::underwaterRelief) && !::chart::usesRelief(state.view))
         return {true, false, VisibilityReason::outsideScale};
-    if (scene.available[unsigned(l)])
+    if (state.available[unsigned(l)])
         return {true, true, VisibilityReason::visible};
     return {true, false,
-            scene.limited   ? VisibilityReason::resourceLimited
-            : scene.loading ? VisibilityReason::loading
-            : scene.failed  ? VisibilityReason::failed
-            : scene.surface ? VisibilityReason::noCoverage
-                            : VisibilityReason::noData};
+            state.limited    ? VisibilityReason::resourceLimited
+            : state.loading  ? VisibilityReason::loading
+            : state.failed   ? VisibilityReason::failed
+            : state.attached ? VisibilityReason::noCoverage
+                             : VisibilityReason::noData};
 }
 Result<void> Layers::change(Layer l, bool visible) {
     if (scene.closed)
@@ -73,6 +77,7 @@ Result<void> Layers::change(Layer l, bool visible) {
         return r.error();
     scene.sync();
     scene.requested[unsigned(l)] = visible;
+    scene.publishState();
     scene.stackChanged = true;
     scene.invalidate();
     scene.bus->publish(LayerChanged{l, visible});
@@ -107,13 +112,31 @@ Result<void> Layers::enableProvider(Provider p, bool enabled) {
     return {};
 }
 std::vector<ProviderInfo> Layers::providers() const {
-    auto& active = scene.settings.charts.providers;
+    auto active = scene.options.get(&EngineOptions::charts).providers;
     std::vector<ProviderInfo> result;
-    for (unsigned i = 0; i < providerNames.size(); i++)
-        result.push_back({Provider(i), providerNames[i], std::ranges::find(active, Provider(i)) != active.end()});
+    for (unsigned i = 0; i < providerNames.size(); i++) {
+        auto provider = Provider(i);
+        auto& info = result.emplace_back(
+            ProviderInfo{provider, providerNames[i], std::ranges::find(active, provider) != active.end()});
+        info.supported = provider != Provider::euris;
+        if (provider == Provider::local)
+            info.id = "local";
+        else if (provider == Provider::euris)
+            info.id = "euris";
+#ifndef BBN_CHART_CAMERA_ONLY
+        else {
+            const auto& source = ::chart::chartProvider(static_cast<::chart::ChartProvider>(provider));
+            info.id = source.id;
+            info.product = source.product;
+            info.producer = source.producer;
+            info.terms = source.terms;
+        }
+#endif
+    }
     return result;
 }
 std::vector<ChartEntry> Layers::chartStack() const {
+    std::lock_guard lock(scene.snapshotMutex);
     return scene.stack;
 }
 Result<void> Layers::choose(const std::string& id, bool single, bool hide) {
@@ -126,7 +149,10 @@ Result<void> Layers::choose(const std::string& id, bool single, bool hide) {
             (void)scene.actions.setScale(entry->nativeScale);
         scene.bus->publish(ChartSelected{id});
     }
-    entry->hidden = hide;
+    {
+        std::lock_guard lock(scene.snapshotMutex);
+        entry->hidden = hide;
+    }
     scene.stackChanged = true;
     scene.invalidate();
     return {};
@@ -145,8 +171,11 @@ void Layers::restoreAutomaticSelection() {
     scene.single = false;
     scene.editions.clear();
     scene.hidden.clear();
-    for (auto& entry : scene.stack)
-        entry.hidden = false;
+    {
+        std::lock_guard lock(scene.snapshotMutex);
+        for (auto& entry : scene.stack)
+            entry.hidden = false;
+    }
     scene.stackChanged = true;
     scene.invalidate();
 }

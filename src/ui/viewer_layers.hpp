@@ -3,11 +3,12 @@
 */
 
 #pragma once
+#include <bbn/chart/panels.hpp>
 
-#include "core/chart_layers.hpp"
-#include "downloader/chart_provider.hpp"
-#include "ui/layer_menu.hpp"
-#include "ui/magnification.hpp"
+#include <bbn/chart/layer_catalogue.hpp>
+#include <bbn/chart/chart_stack.hpp>
+#include "layer_menu.hpp"
+#include "magnification.hpp"
 
 #include <array>
 #include <cstdint>
@@ -18,13 +19,6 @@
 
 namespace chart::app {
 
-struct ProviderLayers {
-    ChartProviderSelection charts{0};
-    bool noaaTiles{};
-
-    bool operator==(const ProviderLayers&) const = default;
-};
-
 inline std::string_view providerLabel(ChartProvider provider) {
     switch (provider) {
     case ChartProvider::local: return "Local ENC files";
@@ -34,7 +28,7 @@ inline std::string_view providerLabel(ChartProvider provider) {
     case ChartProvider::peru: return "Peru raster";
     case ChartProvider::openseamap: return "OpenSeaMap (OSEA)";
     case ChartProvider::cm93: return "C-MAP CM93";
-    default: return chartProvider(provider).title;
+    default: return "NOAA ENC";
     }
 }
 
@@ -50,28 +44,6 @@ inline std::optional<ChartProvider> providerForLayer(std::uint64_t id) {
     }
     return {};
 }
-
-struct BuiltInLayer {
-    chart::ChartLayer layer;
-    std::string_view option;
-    std::string_view label;
-
-    [[nodiscard]] constexpr std::uint64_t id() const { return static_cast<std::uint64_t>(layer); }
-};
-
-inline constexpr std::array builtInLayers{
-    BuiltInLayer{chart::ChartLayer::relief, "relief", "3D relief"},
-    BuiltInLayer{chart::ChartLayer::areas, "areas", "Chart areas"},
-    BuiltInLayer{chart::ChartLayer::contours, "contours", "Contours"},
-    BuiltInLayer{chart::ChartLayer::symbols, "symbols", "Chart symbols"},
-    BuiltInLayer{chart::ChartLayer::soundings, "soundings", "Depth soundings"},
-    BuiltInLayer{chart::ChartLayer::coverage, "coverage", "Chart coverage"},
-    BuiltInLayer{chart::ChartLayer::coastline, "coastline", "Bundled coastline"},
-    BuiltInLayer{chart::ChartLayer::basemapWater, "basemap-water", "Basemap water"},
-    BuiltInLayer{chart::ChartLayer::basemapLand, "basemap-land", "Basemap land"},
-    BuiltInLayer{chart::ChartLayer::basemapInlandWater, "basemap-inland-water", "Inland water"},
-    BuiltInLayer{chart::ChartLayer::basemapCoastline, "basemap-coastline", "Basemap coastline"},
-};
 
 struct TerrainPresentationOption {
     chart::ReliefPresentation mode;

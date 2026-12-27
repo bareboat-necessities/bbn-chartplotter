@@ -1,3 +1,5 @@
+#pragma once
+#include "facade/include/bbn/chart/palette.hpp"
 /*
   Copyright (c) 2026 Mikhail Grushinskiy
 */
@@ -12,10 +14,6 @@
 #include <vector>
 
 namespace chart {
-
-enum class ChartPalette { day, dusk, night };
-
-std::string_view palette_name(ChartPalette palette);
 
 class PaletteColors {
 public:

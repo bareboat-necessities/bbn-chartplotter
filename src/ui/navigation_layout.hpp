@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/chart.hpp"
+#include <bbn/chart/map_types.hpp>
 
 #include <algorithm>
 #include <cstddef>

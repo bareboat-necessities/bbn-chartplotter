@@ -2,6 +2,7 @@
 #pragma once
 
 #include "sqlite/sqlite.hpp"
+#include "charts/pack_context.hpp"
 
 #include <algorithm>
 #include <filesystem>
@@ -22,17 +23,6 @@ inline constexpr int packVersion = 2;
 
 // One snapshot per activation. Readers never walk staging directories or
 // resolve stored absolute paths. A registry moved with its parent still works.
-namespace pack_roots_detail {
-struct Box { double west, east, south, north; };
-using Extents = std::map<std::filesystem::path, std::vector<Box>>;
-inline Extents extents;
-using InventoryEntry = std::pair<std::filesystem::path, std::shared_ptr<InventoryStore>>;
-inline std::list<InventoryEntry> inventories;
-inline std::size_t generation{};
-inline std::mutex mutex;
-inline std::vector<std::filesystem::path> roots;
-}
-
 inline void setPackRoot(const std::filesystem::path& directory) {
     namespace fs = std::filesystem;
     std::vector<fs::path> next;
@@ -64,24 +54,24 @@ inline void setPackRoot(const std::filesystem::path& directory) {
             if (!rows.null(2)) extents[root].push_back({rows.real(2),rows.real(3),rows.real(4),rows.real(5)});
         }
     }
-    std::scoped_lock lock(pack_roots_detail::mutex);
-    pack_roots_detail::roots.swap(next);
-    pack_roots_detail::extents.swap(extents);
-    pack_roots_detail::inventories.clear();
-    ++pack_roots_detail::generation;
+    std::scoped_lock lock(currentPacks()->mutex);
+    currentPacks()->roots.swap(next);
+    currentPacks()->extents.swap(extents);
+    currentPacks()->inventories.clear();
+    ++currentPacks()->generation;
 }
 
 inline std::size_t packGeneration() {
-    std::scoped_lock lock(pack_roots_detail::mutex);
-    return pack_roots_detail::generation;
+    std::scoped_lock lock(currentPacks()->mutex);
+    return currentPacks()->generation;
 }
 
 inline bool packIntersects(const std::filesystem::path& root, double west, double south,
                            double east, double north) {
     if (east < west) east += 360;
-    std::scoped_lock lock(pack_roots_detail::mutex);
-    const auto entry = pack_roots_detail::extents.find(root);
-    if (entry == pack_roots_detail::extents.end()) return true;
+    std::scoped_lock lock(currentPacks()->mutex);
+    const auto entry = currentPacks()->extents.find(root);
+    if (entry == currentPacks()->extents.end()) return true;
     for (const auto& box : entry->second) {
         if (box.south > north || box.north < south) continue;
         for (int shift : {-360, 0, 360}) if (box.west + shift <= east && box.east + shift >= west) return true;
@@ -90,8 +80,8 @@ inline bool packIntersects(const std::filesystem::path& root, double west, doubl
 }
 
 inline std::vector<std::filesystem::path> packRoots() {
-    std::scoped_lock lock(pack_roots_detail::mutex);
-    return pack_roots_detail::roots;
+    std::scoped_lock lock(currentPacks()->mutex);
+    return currentPacks()->roots;
 }
 
 inline std::vector<std::filesystem::path> vectorPackRoots(std::string_view prefix = {}) {

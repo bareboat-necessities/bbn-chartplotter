@@ -3,6 +3,8 @@
 */
 
 #pragma once
+#include "facade/include/bbn/chart/sources.hpp"
+#include "facade/include/bbn/chart/chart_stack.hpp"
 
 #include "core/chart.hpp"
 
@@ -14,43 +16,6 @@
 #include <vector>
 
 namespace chart {
-
-// Longitude and latitude in degrees. West greater than east crosses the antimeridian.
-struct ChartArea {
-    double west;
-    double south;
-    double east;
-    double north;
-
-    bool operator==(const ChartArea&) const = default;
-};
-
-// Interactive choices are keyed by loader identity, independent of resident
-// pages, provider switches and the lifetime of the on-screen controls.
-struct ChartQuilt {
-    std::set<std::string, std::less<>> hidden;
-    std::string reference;
-    bool single{};
-    // Charts drawn in place of a newer S-57 or S-101 chart of the same cell.
-    std::set<std::string, std::less<>> editions{};
-};
-
-// Value snapshot at the chart center, including usable sheets obscured by
-// another chart. Bounds and optional polygon are in the view's longitude copy.
-struct ChartStackEntry {
-    std::string id;
-    std::uint32_t scale{};
-    unsigned band{};
-    Bounds bounds;
-    std::vector<std::uint8_t> polygon{};
-    std::string name{};
-    bool available{true}; // Keep a failed manual choice until it recovers or leaves the center.
-    std::string sharedCell{}; // Set when both an S-57 and an S-101 chart show the cell.
-    bool s101{};
-    bool replaced{}; // The other one is drawn.
-
-    bool operator==(const ChartStackEntry&) const = default;
-};
 
 struct ChartViewport {
     ChartArea area;

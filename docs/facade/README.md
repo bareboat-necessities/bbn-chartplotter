@@ -1,6 +1,8 @@
-# Chart engine foundation
+# BBN Chart Engine SDK
 
-The C++20 target `BBN::ChartEngine` supports data-only sessions, configuration, events and asynchronous work. It can build with CMake 3.25 and a C++20 standard library with threads. The standalone configuration skips SDL, Vulkan, GDAL and the viewer.
+The C++20 target `BBN::ChartEngine` supports data-only sessions, configuration, events and asynchronous work. It can build with CMake 3.25 and a C++20 standard library with threads. A library-only build includes the full chart stack. A separate `-DBBN_CAMERA_ONLY=ON` build skips native data dependencies, graphics and SDK installation.
+
+Start with [building and installing](getting-started.md), [architecture](architecture.md), [lifecycle](lifecycle.md) and [migrating a host](migration.md). Use [events](events.md) and [errors](errors.md) to integrate asynchronous operations. See also [storage](storage.md) and [UI integration](ui-integration.md).
 
 ```sh
 cmake -S . -B build-engine -DBBN_BUILD_CHARTPLOTTER=OFF

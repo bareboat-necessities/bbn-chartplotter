@@ -1,8 +1,7 @@
 // Exercise the SDL panel and worker without a Vulkan device or network.
-#include "packs/manager.hpp"
 #include "packs/noaa_agreement.hpp"
 #include "portrayal/palette.hpp"
-#include "render/renderer.hpp"
+#include <bbn/chart/drawing.hpp>
 #include "ui/pack_manager.hpp"
 
 #include <SDL.h>
@@ -25,38 +24,49 @@ void expect(bool condition, const char* message) {
 }
 } // namespace
 
-int bbn::packs::run(const std::vector<std::string>& args, std::ostream& out, const std::atomic_bool* cancel,
-                    const Console&) {
-    expect(cancel, "Missing cancellation flag");
-    if (args.front() == "--list-packs" || args.front() == "--list-installed-packs") {
-        if (args.front() == "--list-packs") ++onlineRequests;
-        else if (args.back() == "--offline") ++offlineRequests;
-        out << R"({"available_space":5000000000,"packs":[
-            {"id":"osea-japan","name":"Japan","type":"vector","installed_revision":"1",
-             "revision":"2","terrain":"osea-japan-3d","coverage":{"type":"MultiPolygon",
-             "coordinates":[[[[135,30],[142,30],[142,40],[135,40],[135,30]]]]}},
-            {"id":"other","name":"Other","type":"vector","revision":"1","installed_revision":"1"}
-        ]})";
-    } else if (args == std::vector<std::string>{"--download-pack", "osea-japan", "--with-3d"}) {
+namespace api = bbn::chart;
+api::Result<api::PackReport> process(const api::PackRequest& args, std::stop_token stop, std::ostream& out) {
+    using enum api::PackAction;
+    expect(stop.stop_possible(), "Missing cancellation flag");
+    api::PackReport result;
+    if (args.action == available || args.action == installed) {
+        if (args.action == available) ++onlineRequests;
+        else ++offlineRequests;
+        result.availableBytes = 5000000000ULL;
+        auto& japan = result.packs.emplace_back();
+        japan.id="osea-japan";
+        japan.name="Japan";
+        japan.type="vector";
+        japan.installedRevision="1";
+        japan.revision="2";
+        japan.terrain="osea-japan-3d";
+        japan.coverage={{{{135,30},{142,30},{142,40},{135,40},{135,30}}}};
+        auto& other=result.packs.emplace_back();
+        other.id="other";
+        other.name="Other";
+        other.type="vector";
+        other.installedRevision=other.revision="1";
+    } else if (args.action == install && args.ids.at(0)=="osea-japan" && args.matchingTerrain) {
         if (++downloads == 1) {
-            while (!cancel->load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            return 1;
+            while (!stop.stop_requested()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            return api::Error{api::ErrorCode::cancelled,"Cancelled"};
         }
-    } else if (args == std::vector<std::string>{"--install-pack", "東京.bbnpak"}) {
+    } else if (args.action == installMedia && args.media.at(0).u8string()==u8"東京.bbnpak") {
         out << "1/2 bytes\n2/2 bytes\nChecking osea-japan\n" << std::flush;
-        while (!checked && !cancel->load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        while (!checked && !stop.stop_requested()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         ++installs;
-    } else if (args == std::vector<std::string>{"--install-pack","east.bbnpak"}) return agreementRequired;
-    else if (args == std::vector<std::string>{"--install-pack","east.bbnpak","--accept-noaa-enc"}) ++installs;
-    else throw std::runtime_error("Unexpected pack operation");
-    return 0;
+    } else if (args.action==installMedia && args.media.at(0)=="east.bbnpak") {
+        if (!args.acceptNoaaAgreement) return api::Error{api::ErrorCode::agreementRequired,"Consent required"};
+        ++installs;
+    } else throw std::runtime_error("Unexpected pack operation");
+    return result;
 }
 
 // This target links only the panel and coordinate transforms.
-class chart::Renderer::Impl {};
-chart::Renderer::Renderer(SDL_Window*, RendererOptions) {}
-chart::Renderer::~Renderer() = default;
-chart::OverlayBatchResult chart::Renderer::applyUiBatch(OverlayBatch batch) {
+struct TestCanvas final : bbn::chart::ScreenCanvas {
+    chart::OverlayBatchResult applyUiBatch(chart::OverlayBatch batch) override;
+};
+chart::OverlayBatchResult TestCanvas::applyUiBatch(OverlayBatch batch) {
     buttons.clear();
     for (const auto& d : batch.upsert)
         if (auto p = std::get_if<OverlayAnnotation>(&d.geometry)) buttons[p->text] = p->position;
@@ -65,8 +75,8 @@ chart::OverlayBatchResult chart::Renderer::applyUiBatch(OverlayBatch batch) {
 
 namespace {
 void exercise() {
-    app::PackManager panel(false);
-    Renderer renderer(nullptr);
+    app::PackManager panel(false,process,bbn::packs::noaaAgreement);
+    TestCanvas renderer;
     const Point size{800, 480};
     auto draw = [&] {
         panel.draw(renderer, size, ChartPalette::day, {.center = toProjected({140,35})}, {});

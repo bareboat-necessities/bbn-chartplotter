@@ -1,5 +1,9 @@
-#include "app/cli/commands.hpp"
+#include "app/cli/arguments.hpp"
 #include "charts/feature_shards.hpp"
+#include "facade/processing/commands.hpp"
+#include "facade/runtime.hpp"
+#include "relief/relief_loader.hpp"
+#include <bbn/chart/adapters/session.hpp>
 #include <bbn/chart/options.hpp>
 #include <stdexcept>
 #include <vector>
@@ -11,7 +15,7 @@ chart::app::Options parseArgs(std::vector<std::string> args) {
     std::vector<char*> argv;
     for (auto& arg : args)
         argv.push_back(arg.data());
-    return chart::app::cli::parse(static_cast<int>(args.size()), argv.data());
+    return chart::app::cli::resolve(chart::app::cli::parse(static_cast<int>(args.size()), argv.data()));
 }
 int main() {
     const auto defaults = api::Options::defaults();
@@ -31,6 +35,30 @@ int main() {
         parsed.preparationJobs != 3 || parsed.sources.portrayal.safety_depth != 7.5 || parsed.showGraticule != false ||
         parsed.tilt != 80)
         throw std::runtime_error("CLI options lost");
+    api::EngineOptions custom;
+    custom.network.offline = true;
+    custom.storage.cacheDirectory = ".";
+    custom.hydro.provider = api::HydroProvider::norway;
+    custom.hydro.tides = false;
+    custom.hydro.currents = false;
+    custom.hydro.days = 5;
+    custom.terrain.showWater = false;
+    auto plan = api::sdl::plan(custom);
+    if (plan.settings.hydroProvider != chart::hydro::Provider::norway || !plan.settings.noTides ||
+        !plan.settings.noCurrents || plan.settings.hydroDays != 5 || plan.settings.reliefStyle.showWater)
+        throw std::runtime_error("Session lost hydrographic or relief settings");
+    using chart::app::SessionPurpose;
+    auto cached = chart::app::sessionOptions(custom, {}, SessionPurpose::cachedRelief);
+    if (cached.reliefProviders != chart::allCachedReliefProviders || !cached.prepareCachedRelief)
+        throw std::runtime_error("Untargeted cached preparation omitted providers");
+    auto offline = parseArgs({"chartplotter", "--cache-dir=.", "--offline", "--prepare-relief"});
+    if (!offline.prepareCachedRelief || offline.reliefProviders != cached.reliefProviders)
+        throw std::runtime_error("Implicit offline relief selection differs from cached preparation");
+    custom.terrain.providers = std::vector{api::ReliefProvider::etopo};
+    auto targeted = chart::app::sessionOptions(custom, {}, SessionPurpose::cachedRelief);
+    if (std::ranges::count(targeted.reliefProviders, true) != 1 ||
+        !targeted.reliefProviders[unsigned(chart::ReliefProvider::etopo)])
+        throw std::runtime_error("Explicit relief selection ignored");
     try {
         parseArgs({"chartplotter", "--packs-only", "--offline"});
     } catch (const std::invalid_argument&) {

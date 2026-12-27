@@ -3,14 +3,15 @@
 */
 
 #pragma once
+#include <bbn/chart/marks.hpp>
 
-#include "core/coordinates.hpp"
-#include "core/daylight.hpp"
-#include "navigation/state.hpp"
-#include "portrayal/palette.hpp"
-#include "render/overlays.hpp"
-#include "ui_widgets/overlay_painter.hpp"
-#include "ui_widgets/pointer.hpp"
+#include <bbn/chart/coordinates.hpp>
+#include <bbn/chart/daylight.hpp>
+#include <bbn/chart/fix.hpp>
+#include <bbn/chart/palette.hpp>
+#include <bbn/chart/drawing.hpp>
+#include "../ui_widgets/overlay_painter.hpp"
+#include "../ui_widgets/pointer.hpp"
 
 #include <SDL.h>
 
@@ -26,17 +27,6 @@
 
 namespace chart {
 
-// Where and when a person went over the side.
-struct ManOverboardMark {
-    UtcTime pressed{};
-    // Empty until somebody sets it on the chart, when there was no usable GPS position.
-    std::optional<GeoPoint> position{};
-    // Age of an old or lost GPS position. Zero for a current one, or a place set on the chart.
-    std::chrono::seconds fixAge{};
-
-    bool operator==(const ManOverboardMark&) const = default;
-};
-
 // A button that marks the boat's position at the moment it is touched, then a
 // panel that leads back to it. A tap, a hold and a key all work. Nothing moves or
 // removes a mark by accident: pressing again only shows it, and ending asks first.
@@ -50,7 +40,7 @@ public:
     // Other plotters want the button held, so holding this one works as well.
     static constexpr std::chrono::milliseconds holdTime{800};
     // An older GPS position would mislead more than it helps.
-    static constexpr std::chrono::seconds maximumFixAge{120};
+    static constexpr std::chrono::seconds maximumFixAge{maximumMarkFixAge};
 
     struct Frame {
         Point size{};
@@ -183,12 +173,6 @@ private:
     std::optional<std::tuple<GeoPoint, GeoPoint, double, ChartPalette>> line_;
 };
 
-// The mark of the last session, kept beside its last view until it is ended. Once
-// they return, a write and a removal survive a power cut.
-[[nodiscard]] std::optional<ManOverboardMark> readManOverboard(const std::filesystem::path& cacheDirectory);
-void writeManOverboard(const std::filesystem::path& cacheDirectory, const ManOverboardMark& mark);
-// Leaves a mark that another viewer has started since.
-void removeManOverboard(const std::filesystem::path& cacheDirectory, const ManOverboardMark& ended);
 // For the log: time, position and where it came from.
 [[nodiscard]] std::string describe(const ManOverboardMark& mark);
 
