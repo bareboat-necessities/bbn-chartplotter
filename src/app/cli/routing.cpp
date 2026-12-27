@@ -121,6 +121,22 @@ int routeCommand(int argc, char **argv) {
             if (count < 1 || count > 5 || std::floor(count) != count)
                 throw std::invalid_argument("Expected 1-5 alternatives");
             request.alternatives = static_cast<unsigned>(count);
+        } else if (arg == "--routing-visibility-vertices" || arg == "--routing-edge-budget" ||
+                   arg == "--routing-portal-budget") {
+            auto v = number(value);
+            if (!(v > 0 && v <= 10000000 && std::floor(v) == v))
+                throw std::invalid_argument("Expected positive integer budget");
+            if (arg == "--routing-edge-budget")
+                request.edgeBudget = static_cast<unsigned>(v);
+            else if (arg == "--routing-portal-budget")
+                request.portalBudget = static_cast<unsigned>(v);
+            else
+                request.visibilityVertexBudget = static_cast<unsigned>(v);
+        } else if (arg == "--routing-algorithm") {
+            if (value == "dijkstra")
+                request.algorithm = RoutingAlgorithm::dijkstra;
+            else if (value != "astar")
+                throw std::invalid_argument("Expected astar or dijkstra");
         } else if (arg == "--routing-mode") {
             if (value == "shortestDistance")
                 request.mode = RoutingMode::shortestDistance;
@@ -132,6 +148,12 @@ int routeCommand(int argc, char **argv) {
                 request.mode = RoutingMode::greatestClearance;
             else if (value == "fastestPassage")
                 request.mode = RoutingMode::fastestPassage;
+            else if (value == "avoidOpeningBridges")
+                request.mode = RoutingMode::avoidOpeningBridges;
+            else if (value == "avoidLocks")
+                request.mode = RoutingMode::avoidLocks;
+            else if (value == "minimumWaitingTime")
+                request.mode = RoutingMode::minimumWaitingTime;
             else if (value != "balanced")
                 throw std::invalid_argument("Unknown routing mode");
         } else if (arg == "--minimum-turning-radius")
@@ -200,7 +222,7 @@ int routeCommand(int argc, char **argv) {
         auto info = engine->routing().indexStatus(action == "--verify-routing");
         if (!info)
             throw std::runtime_error(info.error().message);
-        std::cout << nlohmann::json{{"bytes", info.value().bytes}, {"outlines", info.value().outlines}}.dump() << '\n'
+        std::cout << nlohmann::json{{"bytes", info.value().bytes}, {"outlines", info.value().outlines}, {"triangles", info.value().triangles}}.dump() << '\n'
                   << std::flush;
         return std::cout ? 0 : 1;
     }
@@ -265,6 +287,8 @@ int routeCommand(int argc, char **argv) {
                        {"turningRadius", p.minimumTurningRadiusMeters}};
     json["statistics"] = {{"graphVertices", r.statistics.graphVertices},
                           {"visibilityTests", r.statistics.visibilityTests},
+                          {"meshTriangles", r.statistics.meshTriangles},
+                          {"searchExpansions", r.statistics.searchExpansions},
                           {"searchRegions", r.statistics.regions},
                           {"validationPasses", r.statistics.validationPasses},
                           {"calculationMilliseconds", r.statistics.elapsed.count()}};

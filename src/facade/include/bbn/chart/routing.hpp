@@ -8,7 +8,10 @@ enum class RoutingMode {
     fewestTurns,
     fastestPassage,
     greatestClearance,
-    preferredChannels
+    preferredChannels,
+    avoidOpeningBridges,
+    avoidLocks,
+    minimumWaitingTime
 };
 enum class ProfileOrigin { explicitInput, saved, active, navigation };
 struct RoutingProfile {
@@ -65,6 +68,8 @@ struct RoutingRequest {
     std::optional<UtcTime> departure;
     bool accountForTides{}, accountForCurrents{};
     std::optional<PassageConditions> conditions;
+    double channelWeight{.15}, turnPenaltyMeters{5}, clearanceWeight{.20}, durationWeight{.25};
+    unsigned visibilityVertexBudget{2048}, portalBudget{12}, edgeBudget{500000};
 };
 enum class RouteStatus {
     validatedCandidate,
@@ -146,6 +151,7 @@ struct RouteCandidate {
 struct RoutingStatistics {
     std::size_t graphVertices{}, visibilityTests{}, regions{}, validationPasses{};
     std::chrono::milliseconds elapsed{};
+    std::size_t searchExpansions{}, meshTriangles{};
 };
 struct RoutingResult {
     RoutingStatistics statistics;
@@ -185,7 +191,7 @@ private:
 };
 struct RoutingIndexStatus {
     std::uintmax_t bytes{};
-    std::int64_t outlines{};
+    std::int64_t outlines{}, triangles{};
 };
 struct RoutingEstimate {
     double directNauticalMiles, corridorRadiusMeters;

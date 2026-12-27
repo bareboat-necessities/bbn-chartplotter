@@ -1,9 +1,12 @@
 #pragma once
 #include <bbn/chart/engine.hpp>
 #include <map>
+#include <array>
 
 namespace bbn::chart::routing {
-Result<void> prepareGeometry(Observations &, const StorageOptions &, std::stop_token);
+std::span<const std::filesystem::path> observedPacks(const Observations &);
+using Mesh = std::vector<std::array<GeoPosition, 3>>;
+Result<void> prepareGeometry(Observations &, const StorageOptions &, std::stop_token, Mesh * = nullptr);
 // A cell that excludes the whole query can still supersede an older edition.
 class Generations {
 public:

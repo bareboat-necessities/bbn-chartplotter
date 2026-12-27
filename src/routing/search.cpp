@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <numeric>
 #include <queue>
 #include <set>
 #include <array>
@@ -37,6 +38,30 @@ struct Projection : OGRDefaultGeometryVisitor {
         p->setY(xy.y);
     }
 };
+// Length inside the other track's tolerance band is insensitive to splitting
+// a straight leg. Use only for ranking, never for hazard tests.
+bool equivalent(const Path &a, const Path &b, double tolerance) {
+    if (a == b)
+        return true;
+    Projection frame;
+    frame.centre = {a.front().longitude, a.front().latitude};
+    auto line = [&](const Path &path) {
+        OGRLineString result;
+        for (auto point : path) {
+            auto p = frame.project({point.longitude, point.latitude});
+            result.addPoint(p.x, p.y);
+        }
+        return result;
+    };
+    auto first = line(a), second = line(b);
+    auto overlaps = [&](auto &x, auto &y) {
+        Shape band(y.Buffer(tolerance, 8));
+        Shape unique(band ? x.Difference(band.get()) : nullptr);
+        return unique && (unique->IsEmpty() || OGR_G_Length(OGRGeometry::ToHandle(unique.get())) < x.get_Length() * .05);
+    };
+    return overlaps(first, second) && overlaps(second, first);
+}
+
 struct Vertices : OGRDefaultGeometryVisitor {
     std::vector<XY> points;
     using OGRDefaultGeometryVisitor::visit;
@@ -53,7 +78,118 @@ struct Graph {
         nullptr, OGRDestroyPreparedGeometry};
     std::set<std::pair<size_t, size_t>> used;
     std::vector<std::vector<signed char>> visible;
-    size_t tests{};
+    size_t tests{}, expansions{};
+    Mesh mesh;
+    size_t visibilityVertexBudget{2048};
+    std::vector<std::vector<size_t>> adjacency;
+
+    // Probe actual connected intervals of the eroded water mask at a
+    // boundary. A narrow interval can lie between all three nominal portals.
+    void addPortals(Path &portals, size_t budget) const {
+        if (portals.size() < 3)
+            return;
+        OGRLineString cross;
+        for (auto i : {1,2}) {
+            auto xy = projection.project({portals[i].longitude, portals[i].latitude});
+            cross.addPoint(xy.x, xy.y);
+        }
+        Shape intervals(water->Intersection(&cross));
+        if (!intervals)
+            return;
+        auto collect = [&](auto &self, const OGRGeometry &part) -> void {
+            if (portals.size() >= budget)
+                return;
+            if (wkbFlatten(part.getGeometryType()) == wkbLineString) {
+                const auto *line = part.toLineString();
+                if (line->get_Length() < 1)
+                    return;
+                OGRPoint middle;
+                line->Value(line->get_Length() / 2, &middle);
+                XY candidate{middle.getX(), middle.getY()};
+                for (auto p : portals)
+                    if (projection.project({p.longitude, p.latitude}).distance(candidate) < 1)
+                        return;
+                portals.push_back(projection.inverse(candidate));
+            } else if (OGR_GT_IsSubClassOf(part.getGeometryType(), wkbGeometryCollection)) {
+                for (auto child : *part.toGeometryCollection())
+                    self(self, *child);
+            }
+        };
+        collect(collect, *intervals);
+    }
+
+    bool sparse(std::stop_token stop) {
+        // Identical edge midpoints also join independently prepared cells and
+        // packs. Unknown or blocked triangles can never authorize travel.
+        auto &nodes = vertices.points;
+        auto samples = std::move(nodes);
+        nodes.assign(samples.begin(), samples.begin() + 2);
+        adjacency.resize(2);
+        std::map<std::pair<double,double>,size_t> ids;
+        for (const auto &triangle : mesh) {
+            if (stop.stop_requested())
+                return false;
+            if (nodes.size() > 60000)
+                break;
+            std::array<size_t,3> corners{};
+            for (size_t i = 0; i < 3; ++i) {
+                auto p = triangle[i];
+                auto [it, added] = ids.emplace(std::pair{p.longitude,p.latitude}, nodes.size());
+                if (added) {
+                    nodes.push_back(projection.project({p.longitude,p.latitude}));
+                    adjacency.emplace_back();
+                }
+                corners[i] = it->second;
+            }
+            for (auto a : corners)
+                for (auto b : corners)
+                    if (a != b)
+                        adjacency[a].push_back(b);
+        }
+        // Keep a bounded set of boundary vertices for obstructions that
+        // are represented separately from the depth polygons.
+        for (size_t i = 2; i < samples.size(); ++i) {
+            nodes.push_back(samples[i]);
+            adjacency.emplace_back();
+        }
+        // Unequal edge subdivisions and overlapping cells have no shared
+        // midpoint. Join neighbours in four projections. Long links are
+        // useful in open water. Every connector gets the same mask test
+        // as an original edge when expanded, including inter-pack links.
+        std::vector<size_t> order(nodes.size() - 2);
+        std::iota(order.begin(), order.end(), 2);
+        for (XY axis : {XY{1,0}, XY{0,1}, XY{1,1}, XY{1,-1}}) {
+            if (stop.stop_requested())
+                return false;
+            std::ranges::sort(order, {}, [&](size_t i) {
+                return std::pair{nodes[i].x * axis.x + nodes[i].y * axis.y, i};
+            });
+            for (size_t i = 1; i < order.size(); ++i) {
+                auto u = order[i-1], v = order[i];
+                adjacency[u].push_back(v);
+                adjacency[v].push_back(u);
+            }
+        }
+        for (auto &edges : adjacency) {
+            std::ranges::sort(edges);
+            edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+        }
+        return nodes.size() > 2;
+    }
+
+    std::vector<size_t> connectors(size_t endpoint) const {
+        auto &nodes = vertices.points;
+        std::vector<size_t> near;
+        for (size_t i = 2; i < nodes.size(); ++i)
+            near.push_back(i);
+        auto limit = std::min<size_t>(near.size(), 64);
+        std::partial_sort(near.begin(), near.begin() + limit, near.end(), [&](size_t a, size_t b) {
+            return nodes[a].distance(nodes[endpoint]) < nodes[b].distance(nodes[endpoint]);
+        });
+        near.resize(limit);
+        return near;
+    }
+
 
     bool build(const Observations &data, GeoPosition start, GeoPosition end, const RoutingProfile &p,
                const PassageConditions *levels, double reach, RoutingMode mode, std::stop_token stop) {
@@ -78,10 +214,19 @@ struct Graph {
             if (stop.stop_requested())
                 return false;
             bool blocked = exclusion(f, p, levels).has_value();
+            // This changes only proposal generation. A valid direct
+            // passage is retained if the preference has no detour.
+            const bool lock = f.id.type == "LOKBSN" || f.objectClass == "LOKBSN" ||
+                              f.id.type == "LockBasin" || f.objectClass == "LockBasin";
+            const bool opening = f.id.type == "SpanOpening" || f.objectClass == "SpanOpening";
+            if ((mode == RoutingMode::avoidOpeningBridges && opening) ||
+                (mode == RoutingMode::avoidLocks && lock) ||
+                (mode == RoutingMode::minimumWaitingTime && (lock || opening)))
+                blocked = true;
             bool depth = !f.modeled && !f.id.type.starts_with("osea:") && f.chart.producer != "C-MAP (CM93 v2)" &&
                          std::ranges::any_of(f.depths, [](auto &d) { return d.kind == DepthKind::area; });
             bool channel =
-                mode == RoutingMode::preferredChannels && (f.objectClass == "FAIRWY" || f.id.type == "Fairway" ||
+                (mode == RoutingMode::preferredChannels || mode == RoutingMode::balanced) && (f.objectClass == "FAIRWY" || f.id.type == "Fairway" ||
                                                            f.id.type == "FAIRWY" || f.objectClass == "Fairway");
             bool coverage = f.id.type == "DataCoverage" || f.objectClass == "M_COVR" || f.id.type == "M_COVR" ||
                             f.objectClass == "DataCoverage";
@@ -184,8 +329,8 @@ struct Graph {
             if (wider)
                 wider->accept(&vertices);
         }
-        if (nodes.size() > 2048)
-            return false;
+        if (nodes.size() > visibilityVertexBudget)
+            return sparse(stop);
         visible.assign(nodes.size(), std::vector<signed char>(nodes.size(), -1));
         return true;
     }
@@ -198,6 +343,11 @@ struct Graph {
         std::vector<double> cost(nodes.size(), std::numeric_limits<double>::infinity());
         std::vector<size_t> prev(nodes.size());
         std::vector<bool> closed(nodes.size());
+        const bool sparseGraph = !adjacency.empty();
+        auto starts = sparseGraph ? connectors(0) : std::vector<size_t>{};
+        starts.push_back(1);
+        auto finishes = sparseGraph ? connectors(1) : std::vector<size_t>{};
+        std::ranges::sort(finishes);
         cost[0] = 0;
         queue.emplace(0, 0);
         while (!queue.empty() && !stop.stop_requested()) {
@@ -206,6 +356,7 @@ struct Graph {
             if (closed[u])
                 continue;
             closed[u] = true;
+            ++expansions;
             if (u == 1) {
                 Path result{b};
                 while (u) {
@@ -218,38 +369,53 @@ struct Graph {
                 std::ranges::reverse(result);
                 return result;
             }
-            for (size_t v = 1; v < nodes.size(); ++v) {
+            std::vector<size_t> outgoing;
+            if (sparseGraph) {
+                outgoing = u == 0 ? starts : adjacency[u];
+                if (std::ranges::binary_search(finishes, u))
+                    outgoing.push_back(1);
+            }
+            auto count = sparseGraph ? outgoing.size() : nodes.size()-1;
+            for (size_t j = 0; j < count; ++j) {
+                size_t v = sparseGraph ? outgoing[j] : j+1;
                 if (closed[v])
                     continue;
                 double length = nodes[u].distance(nodes[v]);
-                if (length < .01)
+                if (length < .01 && !sparseGraph)
                     continue;
                 auto next = cost[u] + length * (used.contains({u, v}) ? 4. : 1.) +
-                            (mode == RoutingMode::fewestTurns ? 100. : 0.);
+                            (mode == RoutingMode::fewestTurns ? 100. :
+                             mode == RoutingMode::balanced ? request.turnPenaltyMeters : 0.);
                 if (next >= cost[v])
                     continue;
                 OGRLineString line;
                 line.addPoint(nodes[u].x, nodes[u].y);
                 line.addPoint(nodes[v].x, nodes[v].y);
-                if (visible[u][v] < 0) {
-                    if (++tests > 250000 || stop.stop_requested())
+                if (sparseGraph) {
+                    if (++tests > request.edgeBudget || stop.stop_requested())
+                        return {};
+                    if (OGRPreparedGeometryContains(prepared.get(), OGRGeometry::ToHandle(&line)) != 1)
+                        continue;
+                } else if (visible[u][v] < 0) {
+                    if (++tests > request.edgeBudget || stop.stop_requested())
                         return {};
                     visible[u][v] = visible[v][u] =
                         OGRPreparedGeometryContains(prepared.get(), OGRGeometry::ToHandle(&line)) == 1;
                 }
-                if (!visible[u][v])
+                if (!sparseGraph && !visible[u][v])
                     continue;
                 // All penalties are nonnegative. Distance stays an admissible lower bound.
                 if (channels) {
                     Shape outside(line.Difference(channels.get()));
                     if (outside && !outside->IsEmpty())
-                        next += std::max(0., OGR_G_Length(OGRGeometry::ToHandle(outside.get())));
+                        next += (mode == RoutingMode::balanced ? request.channelWeight : 1.) *
+                                std::max(0., OGR_G_Length(OGRGeometry::ToHandle(outside.get())));
                 }
                 if (banks) {
                     auto clearance = line.Distance(banks.get());
                     next += length / (1 + std::max(0., clearance) / 10.);
                 }
-                if (mode == RoutingMode::fastestPassage && request.accountForCurrents) {
+                if (mode == RoutingMode::fastestPassage && request.accountForCurrents && length > 0) {
                     double east = *request.conditions->eastCurrentMetersPerSecond,
                            north = *request.conditions->northCurrentMetersPerSecond;
                     double dx = (nodes[v].x - nodes[u].x) / length, dy = (nodes[v].y - nodes[u].y) / length;
@@ -274,8 +440,8 @@ struct Graph {
     }
 };
 
-// Split long legs into overlapping local charts. A frontier contains up to
-// three portals at each section boundary. Retain the shortest path to each
+// Split long legs into overlapping local charts and probe water intervals
+// at each section boundary. Retain the shortest path to each
 // reachable portal while releasing the previous chart and visibility graph.
 Path regionalPath(Queries &q, const StorageOptions &storage, const RoutingRequest &request, double reach,
                   RoutingStatistics &stats, std::stop_token stop) {
@@ -311,11 +477,13 @@ Path regionalPath(Queries &q, const StorageOptions &storage, const RoutingReques
             return {};
         (void)selectDetail(survey.value(), span, reach, request.vessel,
                            request.accountForTides ? &*request.conditions : nullptr, stop);
-        (void)prepareGeometry(survey.value(), storage, stop);
         Graph graph;
+        graph.visibilityVertexBudget = request.visibilityVertexBudget;
+        (void)prepareGeometry(survey.value(), storage, stop, &graph.mesh);
         if (!graph.build(survey.value(), previous, next, request.vessel,
                          request.accountForTides ? &*request.conditions : nullptr, reach, request.mode, stop))
             return {};
+        graph.addPortals(portals, request.portalBudget);
         stats.graphVertices += graph.vertices.points.size();
         std::vector<Prefix> following;
         for (auto v : portals) {
@@ -330,6 +498,8 @@ Path regionalPath(Queries &q, const StorageOptions &storage, const RoutingReques
                 for (size_t j = 0; j < 2; ++j) {
                     auto point = j ? v : u;
                     graph.vertices.points[j] = graph.projection.project({point.longitude, point.latitude});
+                    if (graph.visible.empty())
+                        continue;
                     std::ranges::fill(graph.visible[j], -1);
                     for (auto &row : graph.visible)
                         row[j] = -1;
@@ -352,6 +522,8 @@ Path regionalPath(Queries &q, const StorageOptions &storage, const RoutingReques
                 following.push_back(std::move(best));
         }
         stats.visibilityTests += graph.tests;
+        stats.searchExpansions += graph.expansions;
+        stats.meshTriangles += graph.mesh.size();
         if (following.empty() || stats.visibilityTests > 1000000)
             return {};
         previous = next;
@@ -371,6 +543,22 @@ RoutingProfile fromNavigation(const NavigationSnapshot &nav) {
         std::hypot(nav.vessel.antennaForwardMeters.value_or(0), nav.vessel.antennaStarboardMeters.value_or(0));
     return p;
 }
+// Compare only independently checked itineraries. Deeper water has
+// diminishing benefit beyond half a draft of reserve. Express time and
+// angular effort as equivalent metres, preserving a common cost scale.
+double balancedCost(const RouteCandidate &c, const RoutingRequest &r) {
+    auto metres = c.distanceNauticalMiles * 1852.;
+    auto reserve = *c.minimumUnderKeelClearanceMeters - c.vessel.minimumUnderKeelClearanceMeters;
+    auto shallow = std::clamp(1. - 2 * reserve / *c.vessel.draftMeters, 0., 1.);
+    double cost = metres * (1. + r.clearanceWeight * shallow);
+    if (c.duration && c.vessel.cruisingSpeedKnots)
+        cost += r.durationWeight * c.duration->count() * *c.vessel.cruisingSpeedKnots * 1852. / 3600.;
+    for (size_t i = 1; i < c.legs.size(); ++i) {
+        auto turn = std::abs(std::remainder(c.legs[i].bearingTrue - c.legs[i-1].bearingTrue, 360.));
+        cost += r.turnPenaltyMeters * (1. + turn / 90.);
+    }
+    return cost;
+}
 } // namespace
 
 RoutingResult calculate(Queries &q, const StorageOptions &storage, const RoutingRequest &request, std::stop_token stop,
@@ -380,7 +568,32 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
     points.push_back(request.destination);
     const auto &profile = request.vessel;
     auto report = validate(q, points, profile, stop, &request, false, &storage);
-    const bool optimize =
+    // If a legal direct passage runs close to the minimum depth, price a
+    // second proposal through deeper water. The larger margin only guides
+    // this proposal. The original assessment and vessel remain unchanged.
+    if (report.hasValidatedRoute() && request.mode == RoutingMode::balanced && request.clearanceWeight > 0 &&
+        request.alternatives == 1 && !stop.stop_requested() &&
+        *report.preferred().minimumUnderKeelClearanceMeters <
+            profile.minimumUnderKeelClearanceMeters + .25 * *profile.draftMeters) {
+        auto deeper = request;
+        deeper.mode = RoutingMode::shortestDistance;
+        deeper.vessel.minimumUnderKeelClearanceMeters += .25 * *profile.draftMeters;
+        auto option = calculate(q, storage, deeper, stop, progress);
+        auto stats = option.statistics;
+        stats.validationPasses += 1;
+        if (option.hasValidatedRoute() && option.preferred().waypoints != points) {
+            auto checked = validate(q, option.preferred().waypoints, profile, stop, &request);
+            ++stats.validationPasses;
+            if (checked.hasValidatedRoute() && balancedCost(checked.preferred(), request) <
+                                               balancedCost(report.preferred(), request))
+                report = std::move(checked);
+        }
+        report.statistics = stats;
+        return report;
+    }
+    const bool preferUnscheduled = request.mode == RoutingMode::avoidOpeningBridges ||
+        request.mode == RoutingMode::avoidLocks || request.mode == RoutingMode::minimumWaitingTime;
+    const bool optimize = preferUnscheduled ||
         request.mode == RoutingMode::preferredChannels || request.mode == RoutingMode::greatestClearance;
     // A missing crossing observation blocks that feature, not every path.
     const bool missingInputs = report.status == RouteStatus::missingEnvironmentalData &&
@@ -444,8 +657,9 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
                 (void)selectDetail(survey.value(), std::span(points).subspan(i, 2), reach, profile,
                                    request.accountForTides && request.conditions ? &*request.conditions : nullptr,
                                    stop);
-                (void)prepareGeometry(survey.value(), storage, stop);
+                (void)prepareGeometry(survey.value(), storage, stop, &graphs[i].mesh);
             }
+            graphs[i].visibilityVertexBudget = request.visibilityVertexBudget;
             if (!survey ||
                 !graphs[i].build(survey.value(), points[i], points[i + 1], profile,
                                  request.accountForTides && request.conditions ? &*request.conditions : nullptr, reach,
@@ -470,13 +684,40 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
                 break;
             if (path == points && report.candidates.size() >= request.alternatives)
                 break;
-            if (path == points || std::ranges::any_of(report.candidates, [&](auto &r) { return r.waypoints == path; }))
+            auto overlap = std::ranges::find_if(report.candidates, [&](const auto &r) {
+                return equivalent(r.waypoints, path, std::max(1., *profile.beamMeters / 2));
+            });
+            // A short bypass between mandatory stops can avoid the only
+            // scheduled crossing on a long and otherwise identical track.
+            if (path == points || (overlap != report.candidates.end() &&
+                (!preferUnscheduled || overlap->waypoints == path)))
                 continue;
             ++stats.validationPasses;
             auto checked = validate(q, path, profile, stop, &request);
             if (!checked.hasValidatedRoute())
                 continue;
-            if (!report.hasValidatedRoute())
+            if (preferUnscheduled && report.hasValidatedRoute()) {
+                auto cost = [&](const RouteCandidate &candidate) -> std::int64_t {
+                    if (request.mode == RoutingMode::avoidLocks)
+                        return candidate.locks.size();
+                    if (request.mode == RoutingMode::avoidOpeningBridges)
+                        return std::ranges::count_if(candidate.crossings, &OverheadPassage::openingRequired);
+                    std::chrono::seconds transit{};
+                    for (const auto &leg : candidate.legs)
+                        transit += leg.transitAllowance;
+                    return transit.count();
+                };
+                if (overlap != report.candidates.end()) {
+                    if (cost(checked.preferred()) >= cost(*overlap))
+                        continue;
+                    *overlap = std::move(checked.candidates.front());
+                } else {
+                    report.candidates.push_back(std::move(checked.candidates.front()));
+                }
+                std::ranges::stable_sort(report.candidates, {}, cost);
+                if (report.candidates.size() > request.alternatives)
+                    report.candidates.pop_back();
+            } else if (!report.hasValidatedRoute())
                 report = std::move(checked);
             else if (optimize && attempt == 0 && report.candidates.front().waypoints == points) {
                 report.candidates.insert(report.candidates.begin(), std::move(checked.candidates.front()));
@@ -490,6 +731,8 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
         for (auto &g : graphs) {
             stats.graphVertices += g.vertices.points.size();
             stats.visibilityTests += g.tests;
+            stats.searchExpansions += g.expansions;
+            stats.meshTriangles += g.mesh.size();
         }
         if (report.hasValidatedRoute())
             break;
@@ -517,6 +760,10 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
     else if (request.mode == RoutingMode::fewestTurns)
         std::ranges::stable_sort(report.candidates, {},
                                  [](auto &r) { return 1852 * r.distanceNauticalMiles + 100 * r.legs.size(); });
+    else if (request.mode == RoutingMode::balanced)
+        std::ranges::stable_sort(report.candidates, {}, [&](const auto &route) {
+            return balancedCost(route, request);
+        });
     else if (!optimize)
         std::ranges::sort(report.candidates, {}, &RouteCandidate::distanceNauticalMiles);
     return report;
@@ -562,6 +809,16 @@ RoutingTask Routing::calculate(RoutingRequest request) const {
     auto op = engine.submit([data, &q = engine.queries(), &storage = engine.storage(),
                              settings = engine.options().snapshot(), request = std::move(request)](
                                 std::stop_token stop, const auto &progress) mutable -> Result<void> {
+        if (request.edgeBudget < 1 || request.edgeBudget > 10000000)
+            return Error{ErrorCode::invalidArgument, "Expected 1-10000000 edge tests per window"};
+        if (request.visibilityVertexBudget < 2 || request.visibilityVertexBudget > 2048 ||
+            request.portalBudget < 3 || request.portalBudget > 32)
+            return Error{ErrorCode::invalidArgument, "Expected 2-2048 visibility vertices and 3-32 portals"};
+        if (!(request.channelWeight >= 0 && request.channelWeight <= 100 &&
+              request.clearanceWeight >= 0 && request.clearanceWeight <= 100 &&
+              request.durationWeight >= 0 && request.durationWeight <= 100 &&
+              request.turnPenaltyMeters >= 0 && request.turnPenaltyMeters <= 100000))
+            return Error{ErrorCode::invalidArgument, "Invalid routing cost weights"};
         if (request.alternatives < 1 || request.alternatives > 5 || request.via.size() > 32)
             return Error{ErrorCode::invalidArgument, "Expected 1-5 candidates and at most 32 via points"};
         if (request.mode == RoutingMode::fastestPassage && !request.vessel.cruisingSpeedKnots)
