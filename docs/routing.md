@@ -1,4 +1,6 @@
 # Offline passage planning
+See [navigation connectivity](routing/navigation-graph.md), [SQLite storage](routing/sqlite-storage.md), [packs](routing/routing-packs.md), [pathfinding](routing/pathfinding.md) and [measurements](routing/benchmarks.md).
+
 
 Build with the SQLite feature database enabled. Start an engine with the local cache directory or an explicit feature database. A validation task needs no surface, display or event loop.
 
@@ -50,7 +52,7 @@ In the viewer, Ctrl+click marks departure, then destination. Use Ctrl+Shift+clic
 
 Call `routing().guidance(candidate, activeLeg)` with a zero-based leg index to read guidance from a fresh fix. Cross-track (positive to starboard) and along-track distances use a spherical approximation. Time to the waypoint assumes constant positive velocity made good. The caller controls leg changes.
 
-Detour searches reuse simplified geographic outlines in the cache's routing.sqlite. Geometry is keyed by source fingerprint, WKB hash and generator table version, independent of vessel. Read failure falls back to source geometry. To warm this cache for a small region, use `chartplotter --prepare-routing west,south,east,north --cache-dir ./cache` with decimal degrees. Regional preparation streams spatial candidates from local and mounted stores in batches. A bounding box may cache extra outlines. Successful preparation establishes no survey, coverage or clearance claim. Rebuilds leave obsolete outline entries until the disposable file is removed. The outline cache does not replace a feature database or store a complete regional graph.
+Detour searches reuse triangle connectivity and simplified geographic outlines in the cache's routing.sqlite. Geometry is keyed by source fingerprint, WKB hash and generator table version, independent of vessel. Read failure falls back to source geometry. To warm this cache for a small region, use `chartplotter --prepare-routing west,south,east,north --cache-dir ./cache` with decimal degrees. Regional preparation streams spatial candidates from local and mounted stores in batches. A bounding box may cache extra outlines. Successful preparation establishes no survey, coverage or clearance claim. A full scan retires obsolete source fingerprints. Search still requires the original feature databases.
 
 ## Time and water levels
 
@@ -98,7 +100,7 @@ chartplotter --routing-status --cache-dir ./fixture
 chartplotter --verify-routing --cache-dir ./fixture
 ```
 
-Without a bounding box, `--prepare-routing` runs the same bulk operation as `--prepare-routing-cached`. Bulk and regional preparation scan indexed candidates from the local store and the running engine’s mounted chart packs. Both batch geometry and reuse unchanged outlines. Search can also read optional routing.sqlite components of mounted vector packs. Unsupported index tables do not authorize clearance. Verification checks local SQLite integrity and individual outline checksums.
+Without a bounding box, `--prepare-routing` runs the same bulk operation as `--prepare-routing-cached`. Bulk and regional preparation scan indexed candidates from the local store and the running engine’s mounted chart packs. Both batch geometry and reuse unchanged connectivity records and outlines. Search can also read optional routing.sqlite components of mounted vector packs. Unsupported index tables do not authorize clearance. Verification checks local SQLite integrity and individual mesh and outline checksums.
 
 An isolated straight two-vertex SpanFixed feature can qualify if its fixed height is resolved, the encoded horizontal clearance covers the whole span, the full vessel corridor stays off the ends and no operating conditions or associations are pending. The validator accepts an overhead cable only with a resolved safe clearance. Unconfirmed openings and aggregate bridge features remain blocked. Inspect the candidate's crossings for feature identities and clearance references.
 

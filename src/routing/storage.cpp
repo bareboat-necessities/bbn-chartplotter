@@ -1,4 +1,4 @@
-#include "internal.hpp"
+#include "mesh.hpp"
 #include "facade/scene.hpp"
 #include "charts/charts.hpp"
 #include "charts/feature_store.hpp"
@@ -8,6 +8,7 @@
 #include <ogr_geometry.h>
 #include <cstdlib>
 #include <numbers>
+#include <set>
 #include <bbn/chart/coordinates.hpp>
 #include <cmath>
 #include <format>
@@ -15,7 +16,7 @@
 namespace bbn::chart {
 namespace routing {
 static Result<void> prepareGeometry(Observations &, const StorageOptions &, std::stop_token,
-                                    std::span<const std::filesystem::path>);
+                                    std::span<const std::filesystem::path>, Mesh * = nullptr);
 }
 namespace {
 namespace fs = std::filesystem;
@@ -92,7 +93,7 @@ Result<void> Routing::setActiveProfile(const RoutingProfile &p) const {
 }
 Result<void> Routing::storeProfile(std::string_view name, const RoutingProfile &p, bool activate) const try {
     if (!named(name) || !routing::valid(p) || p.preferredMode < RoutingMode::balanced ||
-        p.preferredMode > RoutingMode::preferredChannels ||
+        p.preferredMode > RoutingMode::minimumWaitingTime ||
         (p.cruisingSpeedKnots && !(*p.cruisingSpeedKnots > 0 && std::isfinite(*p.cruisingSpeedKnots))))
         return Error{ErrorCode::invalidArgument, "Invalid profile"};
     auto db = navigation(engine.options().snapshot().storage);
@@ -191,7 +192,7 @@ static Result<RoutingProfile> loadProfile(const StorageOptions &options, std::op
     p.name = s.textView(0);
     p.profileId = s.integer(18);
     p.revision = s.integer(19);
-    if (s.integer(20) < 0 || s.integer(20) > int(RoutingMode::preferredChannels))
+    if (s.integer(20) < 0 || s.integer(20) > int(RoutingMode::minimumWaitingTime))
         return Error{ErrorCode::corruptData, "Invalid routing preference"};
     p.preferredMode = RoutingMode(s.integer(20));
     p.requireTides = s.integer(21);
@@ -586,7 +587,7 @@ fs::path cacheRoot(const StorageOptions &settings) {
     return settings.cacheDirectory.empty() ? ::chart::defaultCacheDirectory() : settings.cacheDirectory;
 }
 
-// The index stores outlines only. Spatial candidates are a superset of
+// Connectivity and outlines are search hints only. Spatial candidates are a superset of
 // these shapes. Resolving survey associations here would tie preparation
 // to the query budget for a whole region, including non-navigable land.
 Result<Operation> prepareOutlines(Engine &engine, std::optional<GeoBounds> region) {
@@ -612,6 +613,9 @@ Result<Operation> prepareOutlines(Engine &engine, std::optional<GeoBounds> regio
                 paths.push_back(root / "features.sqlite");
         bool found = false;
         std::size_t pages = 0;
+        // The complete scan is the one place that knows the active
+        // source generations. Never evict during partial or failed scans.
+        std::set<std::string> generations;
         Observations batch;
         std::size_t bytes = 0;
         auto flush = [&]() -> Result<void> {
@@ -627,8 +631,10 @@ Result<Operation> prepareOutlines(Engine &engine, std::optional<GeoBounds> regio
             if (stop.stop_requested())
                 return false;
             found = true;
-            if (f.geometry.size() < 512 || f.summary.fingerprint.empty())
+            if ((f.geometry.size() < 512 && !routing::meshSource(f.summary.sourceType)) || f.summary.fingerprint.empty())
                 return true;
+            if (!region)
+                generations.emplace(f.summary.fingerprint);
             if (bytes + f.geometry.size() > (4U << 20)) {
                 if (auto outcome = flush(); !outcome) {
                     batchError = outcome.error();
@@ -637,6 +643,7 @@ Result<Operation> prepareOutlines(Engine &engine, std::optional<GeoBounds> regio
             }
             auto &feature = batch.features.emplace_back();
             feature.id.fingerprint = f.summary.fingerprint;
+            feature.id.type = f.summary.sourceType;
             feature.geometryWkb.assign(f.geometry.begin(), f.geometry.end());
             bytes += f.geometry.size();
             return true;
@@ -665,6 +672,32 @@ Result<Operation> prepareOutlines(Engine &engine, std::optional<GeoBounds> regio
             return outcome;
         if (generation != packGeneration())
             return Error{ErrorCode::unavailable, "Chart pack selection changed"};
+        if (!region && !stop.stop_requested()) {
+            try {
+                auto db = open(cacheRoot(settings) / "routing.sqlite");
+                sqlite::execute(db.get(), "CREATE TEMP TABLE live(fingerprint TEXT PRIMARY KEY) WITHOUT ROWID");
+                sqlite::Statement add(db.get(), "INSERT INTO live VALUES(?)");
+                sqlite::execute(db.get(), "BEGIN");
+                for (auto &key : generations) {
+                    if (stop.stop_requested())
+                        return Error{ErrorCode::cancelled, "Preparation cancelled"};
+                    add.bind(1,key);
+                    add.run();
+                }
+                // Strip only the final colon and 16 digest characters. A
+                // fingerprint may itself contain a colon.
+                for (auto table : {"mesh_v1", "outlines_v1"}) {
+                    auto prune = std::format("DELETE FROM {} WHERE substr(key,1,length(key)-17) "
+                                             "NOT IN (SELECT fingerprint FROM live)", table);
+                    sqlite::execute(db.get(), prune.c_str());
+                }
+                if (stop.stop_requested())
+                    return Error{ErrorCode::cancelled, "Preparation cancelled"};
+                sqlite::execute(db.get(), "COMMIT");
+            } catch (const std::exception &e) {
+                return storageError(e);
+            }
+        }
         return {};
     });
 }
@@ -698,6 +731,16 @@ Result<RoutingIndexStatus> Routing::indexStatus(bool verify) const try {
             return Error{ErrorCode::corruptData, "Invalid routing database"};
         status.outlines = count.integer(0);
     }
+    sqlite::Statement schema(db.get(), "SELECT 1 FROM sqlite_master WHERE type='table' AND name='mesh_v1'");
+    if (schema.row()) {
+        sqlite::Statement tiles(db.get(), "SELECT checksum,portals FROM mesh_v1");
+        while (tiles.row()) {
+            auto bytes = tiles.bytes(1);
+            if (verify && (checksum(bytes) != tiles.integer(0) || !routing::decodeMesh(bytes, nullptr)))
+                return Error{ErrorCode::corruptData, "Invalid navigation connectivity"};
+            status.triangles += bytes.size() / 24;
+        }
+    }
     return status;
 } catch (const std::exception &e) {
     return storageError(e);
@@ -705,24 +748,36 @@ Result<RoutingIndexStatus> Routing::indexStatus(bool verify) const try {
 
 namespace routing {
 // Only reduce geometry for graph construction. The validator always reads original features.
-Result<void> prepareGeometry(Observations &data, const StorageOptions &settings, std::stop_token stop) {
+Result<void> prepareGeometry(Observations &data, const StorageOptions &settings, std::stop_token stop, Mesh *mesh) {
     try {
         auto base = cacheRoot(settings);
         ::chart::PackScope scope(std::make_shared<::chart::pack_roots_detail::Registry>());
         ::chart::setPackRoot(settings.packDirectory.empty() ? base / "packs" : settings.packDirectory);
-        return prepareGeometry(data, settings, stop, ::chart::chartPackRoots());
+        return prepareGeometry(data, settings, stop, ::chart::chartPackRoots(), mesh);
     } catch (const std::exception &e) {
         return storageError(e);
     }
 }
 
 static Result<void> prepareGeometry(Observations &data, const StorageOptions &settings, std::stop_token stop,
-                                    std::span<const fs::path> roots) {
+                                    std::span<const fs::path> roots, Mesh *mesh) {
     try {
         auto base = settings.cacheDirectory.empty() ? ::chart::defaultCacheDirectory() : settings.cacheDirectory;
         auto db = open(base / "routing.sqlite");
+        // Enforce the configured disk budget without reducing the limit
+        // below an existing file. Free pages can be reused on refresh.
+        sqlite::Statement pageSize(db.get(), "PRAGMA page_size");
+        if (pageSize.row() && pageSize.integer(0) > 0 && settings.diskCacheMiB) {
+            auto pages = (std::uint64_t(settings.diskCacheMiB) << 20) / pageSize.integer(0);
+            pageSize.reset();
+            auto limit = std::format("PRAGMA max_page_count={}", pages);
+            sqlite::execute(db.get(), limit.c_str());
+        }
         sqlite::execute(db.get(), "CREATE TABLE IF NOT EXISTS outlines_v1(key TEXT PRIMARY KEY,wkb BLOB NOT "
                                   "NULL,checksum INTEGER NOT NULL) WITHOUT ROWID");
+        sqlite::execute(db.get(), "CREATE TABLE IF NOT EXISTS mesh_v1(key TEXT PRIMARY KEY,portals BLOB NOT "
+                                  "NULL,checksum INTEGER NOT NULL) WITHOUT ROWID");
+        sqlite::Statement saveMesh(db.get(), "INSERT OR REPLACE INTO mesh_v1 VALUES(?,?,?)");
         sqlite::Statement read(db.get(), "SELECT wkb,checksum FROM outlines_v1 WHERE key=?");
         sqlite::Statement write(db.get(), "INSERT OR REPLACE INTO outlines_v1 VALUES(?,?,?)");
         sqlite::execute(db.get(), "BEGIN");
@@ -743,16 +798,61 @@ static Result<void> prepareGeometry(Observations &data, const StorageOptions &se
                 // Optional pack index may use a newer generator.
             }
         }
+        std::vector<std::unique_ptr<sqlite::Statement>> readers;
+        for (auto &pack : packs) {
+            try {
+                readers.push_back(std::make_unique<sqlite::Statement>(
+                    pack.get(), "SELECT checksum,portals FROM mesh_v1 WHERE key=?"));
+            } catch (const sqlite::Error &) {
+                // Older packs contain outlines only.
+            }
+        }
+        readers.push_back(std::make_unique<sqlite::Statement>(
+            db.get(), "SELECT checksum,portals FROM mesh_v1 WHERE key=?"));
         size_t written = 0;
         for (auto &f : data.features) {
             if (stop.stop_requested())
                 return Error{ErrorCode::cancelled, "Preparation cancelled"};
             auto &bytes = f.geometryWkb;
-            if (bytes.size() < 512 || f.id.fingerprint.empty())
+            const bool water = meshSource(f.id.type);
+            if ((!water && bytes.size() < 512) || f.id.fingerprint.empty())
                 continue;
             ::chart::Xxh64 hash;
             hash.add(bytes.data(), bytes.size());
             auto key = std::format("{}:{:016x}", f.id.fingerprint, hash.value());
+            if (water) {
+                bool loaded = false;
+                for (auto &reader : readers) {
+                    if (!reader)
+                        continue;
+                    try {
+                        reader->bind(1, key);
+                        if (reader->row()) {
+                            auto blob = reader->bytes(1);
+                            loaded = checksum(blob) == reader->integer(0) && decodeMesh(blob, nullptr);
+                            if (loaded && mesh)
+                                decodeMesh(blob, mesh);
+                        }
+                        reader->reset();
+                    } catch (const sqlite::Error &) {
+                        reader.reset();
+                    }
+                    if (loaded)
+                        break;
+                }
+                if (!loaded) {
+                    auto portals = triangulate(bytes, stop);
+                    if (decodeMesh(portals, mesh)) {
+                        saveMesh.bind(1, key);
+                        saveMesh.bind(2, portals);
+                        saveMesh.bind(3, checksum(portals));
+                        saveMesh.run();
+                        saveMesh.reset();
+                    }
+                }
+            }
+            if (bytes.size() < 512)
+                continue;
             bool hit = false;
             for (auto &stmt : prepared) {
                 if (!stmt)

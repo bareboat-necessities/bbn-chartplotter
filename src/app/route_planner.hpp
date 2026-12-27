@@ -19,10 +19,11 @@ class RoutePlanner {
     }
     std::size_t segment{};
     bbn::chart::RoutingMode mode{bbn::chart::RoutingMode::balanced};
-    bool guiding{};
+    bool guiding{}, modeSelected{};
     std::chrono::steady_clock::time_point refresh{};
-    static constexpr std::array<std::string_view, 6> modes{"Balanced", "Distance",  "Fewest turns",
-                                                           "Fastest",  "Clearance", "Fairways"};
+    static constexpr std::array<std::string_view, 9> modes{"Balanced", "Distance",  "Fewest turns",
+                                                           "Fastest",  "Clearance", "Fairways",
+                                                           "Avoid openings", "Avoid locks", "Least delay"};
     std::optional<bbn::chart::RoutingTask> task;
     std::shared_ptr<const bbn::chart::RoutingResult> result;
     std::size_t selected{}, count{};
@@ -159,7 +160,7 @@ public:
         request.destination = p;
         request.via.assign(points.begin() + 1, points.end());
         request.vessel = profile.value();
-        request.mode = mode;
+        request.mode = modeSelected ? mode : request.vessel.preferredMode;
         request.alternatives = 3;
         task = e.routing().calculate(std::move(request));
         draw(e, "Calculating passage...");
@@ -182,8 +183,17 @@ public:
                 draw(e, "Could not select vessel profile");
                 return;
             }
-        } else
+            modeSelected = false;
+        }
+        if (auto profile = selectedProfile(e)) {
+            profileName = profile.value().name;
+            if (!modeSelected)
+                mode = profile.value().preferredMode;
+        }
+        if (!vessel) {
             mode = static_cast<bbn::chart::RoutingMode>((static_cast<unsigned>(mode) + 1) % modes.size());
+            modeSelected = true;
+        }
         draw(e, std::format("Next plan   {}   {}", profileName, modes[static_cast<unsigned>(mode)]));
     }
     void ownship(bbn::chart::Engine &e) {

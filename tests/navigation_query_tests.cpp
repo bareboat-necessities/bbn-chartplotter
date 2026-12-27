@@ -817,7 +817,7 @@ void testRoutingShards(const std::filesystem::path& directory) {
         if(missing) require(!r->hasValidatedRoute() && !r->issues.empty(),"Ignored missing feature shard");
         else {
             require(r->hasValidatedRoute(),"Paged four-shard routing failed");
-            require(bool(e->routing().indexStatus(true)),"No automatic direct-route preparation");
+            require(e->routing().indexStatus(true).value().triangles==2,"Missing rectangular water connectivity");
         }
         e->shutdown();
     };
@@ -825,6 +825,14 @@ void testRoutingShards(const std::filesystem::path& directory) {
     {
         auto name=(directory/"routing.sqlite").u8string();
         auto db=sqlite::open(reinterpret_cast<const char*>(name.c_str()),SQLITE_OPEN_READWRITE);
+        sqlite::execute(db.get(),"INSERT INTO mesh_v1 SELECT 'retired:0123456789abcdef',portals,checksum FROM mesh_v1 LIMIT 1");
+        sqlite::execute(db.get(),"UPDATE mesh_v1 SET checksum=checksum+1");
+        auto e=api::Engine::create(options).value();
+        e->start().value();
+        require(!e->routing().indexStatus(true),"Corrupt mesh accepted");
+        e->routing().prepareCached().value().wait().value();
+        require(e->routing().indexStatus(true).value().triangles==2,"Mesh repair failed");
+        e->shutdown();
         sqlite::execute(db.get(),"INSERT INTO outlines_v1 VALUES('invalid',X'00',0)");
     }
     {
@@ -1304,6 +1312,14 @@ void testRouting(const std::filesystem::path& path) {
     require(lock->hasValidatedRoute() && lock->preferred().locks.size()==1 &&
         *lock->preferred().duration==*open->preferred().duration+permit.transitAllowance &&
         lock->preferred().minimumUnderKeelClearanceMeters==.75,"Lock transit or sill clearance");
+    for (auto mode : {api::RoutingMode::avoidLocks, api::RoutingMode::minimumWaitingTime}) {
+        auto alternate=accessRequest;
+        alternate.mode=mode;
+        auto bypass=engine->routing().calculate(alternate).waitForResult().value();
+        require(bypass->hasValidatedRoute() && bypass->preferred().locks.empty() &&
+                bypass->preferred().waypoints.size()>2,"Available lock bypass not selected");
+        engine->processEvents();
+    }
     permit.transitAllowance=std::chrono::hours(1);
     require(recheck()->status==missingEnvironmentalData,"Used expired lock confirmation");
     permit.minimumSillDepthMeters=1.9;
@@ -1418,6 +1434,57 @@ void testRouting(const std::filesystem::path& path) {
         require(longTrip->hasValidatedRoute() && longTrip->statistics.regions==2 &&
                 longTrip->preferred().waypoints.size()>2,"Off-axis regional portal not used");
         engine->processEvents();
+    }
+    {
+        auto waterway=cell;
+        auto shelf=feature("shelf","DepthArea","DEPARE",rectangle(-.001,-.0007,.001,.0007));
+        shelf.sourceAttributes={{"DRVAL1",2.55},{"DRVAL2",3.0}};
+        waterway.features.push_back(shelf);
+        writer.replace("local","test.000","shelf",waterway);
+        api::RoutingRequest trip;
+        trip.start=points.front();
+        trip.destination=points.back();
+        trip.vessel=profile;
+        trip.mode=api::RoutingMode::shortestDistance;
+        auto shortTrip=engine->routing().calculate(trip).waitForResult().value();
+        trip.mode=api::RoutingMode::balanced;
+        auto deepTrip=engine->routing().calculate(trip).waitForResult().value();
+        require(shortTrip->hasValidatedRoute() && deepTrip->hasValidatedRoute() &&
+                shortTrip->preferred().waypoints.size()==2 && deepTrip->preferred().waypoints.size()>2 &&
+                deepTrip->preferred().vessel==profile &&
+                deepTrip->preferred().minimumWaterDepthMeters>shortTrip->preferred().minimumWaterDepthMeters,
+                "Balanced mode missed deeper bypass or changed the vessel");
+        engine->processEvents();
+    }
+    {
+        // Force prepared connectivity rather than a dense visibility matrix.
+        auto lake = rectangle(-.012,-.005,.012,.005);
+        auto hole = rectangle(-.001,-.002,.001,.002);
+        lake.addRing(hole.getExteriorRing());
+        auto meshCell=cell;
+        auto depth=feature("lake","DepthArea","DEPARE",lake);
+        depth.sourceAttributes=water.sourceAttributes;
+        meshCell.features={coverage("cover",box), depth, feature("island","LandArea","LNDARE",hole)};
+        writer.replace("local","test.000","mesh",meshCell);
+        engine->routing().prepareCached().value().wait().value();
+        api::RoutingRequest sparse;
+        sparse.start=points.front();
+        sparse.destination=points.back();
+        sparse.vessel=profile;
+        sparse.visibilityVertexBudget=2;
+        auto result=engine->routing().calculate(sparse).waitForResult().value();
+        require(result->hasValidatedRoute() && result->statistics.searchExpansions>0 &&
+                result->statistics.meshTriangles>0 && result->preferred().waypoints.size()>2 &&
+                engine->routing().validate(result->preferred().waypoints,profile).waitForResult().value()->hasValidatedRoute(),
+                "Prepared channel connectivity failed");
+        sparse.algorithm=api::RoutingAlgorithm::dijkstra;
+        auto reference=engine->routing().calculate(sparse).waitForResult().value();
+        require(reference->hasValidatedRoute() && std::abs(reference->preferred().distanceNauticalMiles-
+                result->preferred().distanceNauticalMiles)<1e-8,"Prepared A* differs from Dijkstra");
+        sparse.edgeBudget=1;
+        auto bounded=engine->routing().calculate(sparse).waitForResult().value();
+        require(!bounded->hasValidatedRoute() && bounded->status==api::RouteStatus::searchLimitReached,
+                "Connectivity budget exhaustion should be inconclusive");
     }
     auto island = feature("island","LandArea","LNDARE",rectangle(-.001,-.002,.001,.002));
     cell.features.push_back(island);
