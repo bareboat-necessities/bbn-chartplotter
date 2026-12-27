@@ -141,7 +141,8 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
         }
         return Action::redraw;
     }
-    if (hintArea_ && !menuOpen()) {
+    // A touch menu can open between drawing the prompt and the next tap.
+    if (hintArea_ && canSuggestPacks()) {
         auto p=widgets::pointerEvent(event,size);
         if(p && p->phase==widgets::PointerEvent::Phase::down && p->primary() &&
            widgets::contains(*hintArea_,p->position)) {
@@ -572,10 +573,10 @@ void ViewerUi::draw(UiFrame frame, const bbn::chart::StackSummary& plan) {
             fix == navigation::Fix::enhanced || fix == navigation::Fix::degraded)) {
         boat = GeoPoint{p->longitude, p->latitude};
     }
-    const bool covered=piano_.centerChart(frame.view.center)!=nullptr;
-    if(covered)dismissed_=false;
-    if(suggestPacks&&!frame.batchMode&&!frame.worldOverview&&!covered&&!dismissed_&&!menuOpen()
-       &&frame.logical.x>=400&&frame.logical.y>=320&&layers_.display.showsNautical()){
+    const bool covered = piano_.centerChart(frame.view.center) != nullptr;
+    if (covered) dismissed_ = false;
+    if (canSuggestPacks() && !frame.batchMode && !frame.worldOverview && !covered &&
+        frame.logical.x >= 400 && frame.logical.y >= 320 && layers_.display.showsNautical()) {
         auto x=frame.logical.x/2, a=std::min(234.,x-8), y=frame.logical.y-statusHeight()-110;
         hintArea_=Bounds{x-a,y,x+a,y+56};
         auto paint=hint_.painter();

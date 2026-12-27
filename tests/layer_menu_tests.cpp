@@ -310,6 +310,16 @@ SDL_Event key(SDL_Keycode symbol, Uint16 modifiers = KMOD_NONE) {
     return event;
 }
 
+SDL_Event finger(Uint32 type, chart::Point at, chart::Point size) {
+    SDL_Event event{};
+    event.type = type;
+    event.tfinger.touchId = 1;
+    event.tfinger.fingerId = 1;
+    event.tfinger.x = static_cast<float>(at.x / size.x);
+    event.tfinger.y = static_cast<float>(at.y / size.y);
+    return event;
+}
+
 void presentMenu(chart::LayerMenu& menu, chart::Renderer& renderer) {
     const chart::View view{{0, 0}, 500, 0, 0};
     for (int attempt = 0; attempt < 10; ++attempt) {
@@ -419,6 +429,43 @@ void testViewerUiPresentation() {
     press(SDLK_b, KMOD_CTRL);
     present();
     expect(!ui.piano().height() && ui.statusHeight(), "Ctrl+B did not hide just the piano");
+
+    // On an 800 x 480 chart the same point falls on the coverage prompt,
+    // a menu tile and the digit 2. Only the topmost control should receive it.
+    const Point overlap{350, frame.logical.y - ui.statusHeight() - 96};
+    const auto tap = [&](Point at) {
+        for (const auto type : {SDL_FINGERDOWN, SDL_FINGERUP})
+            (void)ui.handle(finger(type, at, frame.logical), frame.logical, interaction);
+        return ui.takeInput();
+    };
+    const auto checkPromptHidden = [&] {
+        const auto count = present().uiElements;
+        ui.suggestPacks = false;
+        expect(present().uiElements == count, "Coverage prompt was drawn over touch controls");
+        ui.suggestPacks = true;
+        present();
+    };
+    const auto bare = present().uiElements;
+    ui.suggestPacks = true;
+    expect(present().uiElements > bare, "Missing coverage did not offer chart packs");
+    const auto buttons = ui.touchControls().buttons();
+    tap({buttons.east - 24, buttons.north - 24});
+    checkPromptHidden();
+    expect(ui.touchControls().menuOpen(), "Touch menu did not open over the coverage prompt");
+    const auto tile = tap(overlap);
+    expect(tile && tile->type == SDL_KEYDOWN && !ui.menuOpen(), "Coverage prompt intercepted a menu tile");
+    frame.status.editor = "Safety contour (m) 5_";
+    checkPromptHidden();
+    expect(ui.touchControls().keypadOpen(), "Keypad did not open over the coverage prompt");
+    const auto digit = tap(overlap);
+    expect(digit && digit->type == SDL_TEXTINPUT && digit->text.text[0] == '2' && !ui.menuOpen(),
+           "Coverage prompt intercepted a keypad digit");
+    frame.status.editor.clear();
+    present();
+    tap(overlap);
+    expect(ui.menuOpen(), "Coverage prompt did not return after the keypad closed");
+    press(SDLK_ESCAPE);
+    ui.suggestPacks = false;
     frame.batchMode = true;
     present();
     expect(!ui.statusHeight(), "Status appeared on a batch render");
@@ -784,16 +831,6 @@ void testNumericPointerAndKeyboard() {
     const auto changes = menu.takeChanges();
     expect(changes.size() == 1 && changes.front() == chart::LayerVisibilityChange{8, true, 30},
            "Mouse plus and Right did not increment the intended entry twice");
-}
-
-SDL_Event finger(Uint32 type, chart::Point at, chart::Point size) {
-    SDL_Event event{};
-    event.type = type;
-    event.tfinger.touchId = 1;
-    event.tfinger.fingerId = 1;
-    event.tfinger.x = static_cast<float>(at.x / size.x);
-    event.tfinger.y = static_cast<float>(at.y / size.y);
-    return event;
 }
 
 void testLayersOnPhoneInLandscape() {

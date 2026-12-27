@@ -116,6 +116,9 @@ private:
     // A menu or a full page of details is over the chart. The keypad covers it too, but
     // opens and closes only as a frame is drawn.
     [[nodiscard]] bool chartCovered() const;
+    [[nodiscard]] bool canSuggestPacks() const {
+        return suggestPacks && !dismissed_ && !chartCovered() && !touch_.keypadOpen();
+    }
     void layoutMob(const UiFrame& frame, bool keypad);
     void drawMob(const UiFrame& frame);
     // The part of the window without panels, for the boat and the mark.
