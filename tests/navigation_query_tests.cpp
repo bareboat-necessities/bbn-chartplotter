@@ -947,6 +947,7 @@ void testOverviewReferral(const std::filesystem::path &path) {
         check(false);
     };
     auto test = detail;
+    request.vessel.minimumLateralClearanceMeters = 1; // The exclusion starts 2.2 m off axis.
     test.features.push_back(coverage("edge-gap", rectangle(-.0001, .00002, .0001, .00005), 2));
     change(test);
     test = detail;
@@ -1181,6 +1182,39 @@ void testRouting(const std::filesystem::path& path) {
     OGRLineString deck;
     deck.addPoint(0,-.0002);
     deck.addPoint(0,.0002);
+    {
+        std::vector<GeoPoint> sections(1025,GeoPoint{0,0});
+        require(fitsCorridorBudget(sections),"Maximum number of query sections refused");
+        sections.back()={1,0};
+        require(!fitsCorridorBudget(sections),"Multi-section long leg omitted from query budget");
+        sections.push_back({0,0});
+        require(!fitsCorridorBudget(sections),"Oversized maneuver accepted");
+    }
+    auto s57=feature("deck","Bridge","BRIDGE",deck);
+    s57.sourceAttributes={{"VERCLR",16.},{"CATBRG",std::int64_t{1}},{"HORCLR",45.}};
+    cell.features.push_back(s57);
+    writer.replace("local","test.000","s57-span",cell);
+    profile.minimumTurningRadiusMeters=25;
+    auto straightSpan=validate(validatedCandidate);
+    require(straightSpan->preferred().crossings.size()==1 &&
+            straightSpan->preferred().corridorRadiusMeters<2, "Straight crossing charged for turning");
+    profile.minimumTurningRadiusMeters=0;
+    cell.features.back().sourceAttributes.back()={"HORCLR",20.};
+    writer.replace("local","test.000","s57-unsited",cell);
+    validate(insufficientWidth);
+    {
+        auto passage=probe;
+        passage.destination=points.back();
+        auto required=engine->routing().requiredData(passage).value();
+        required.operation.wait().value();
+        require(std::ranges::any_of(required.result().value()->issues, [](const auto &i){
+            return i.status==api::RouteStatus::insufficientWidth;
+        }), "Survey accepted a bridge without sufficient span geometry");
+    }
+    cell.features.back().sourceAttributes.pop_back();
+    writer.replace("local","test.000","s57-unknown",cell);
+    validate(insufficientEvidence);
+    cell.features.pop_back();
     auto span=feature("span","SpanFixed","SpanFixed_Line",deck);
     span.sourceAttributes={{"verticalClearanceFixed.verticalClearanceValue",16.0},
                            {"horizontalClearanceFixed.horizontalClearanceValue",45.0}};
@@ -1493,7 +1527,10 @@ void testRouting(const std::filesystem::path& path) {
     engine->processEvents();
     cell.features.back() = feature("rock","UnderwaterAwashRock","UWTROC",OGRPoint(.000123,.00002));
     writer.replace("local","test.000","three",cell);
+    validate(validatedCandidate); // The rock is 2.2 m abeam, outside the 1.75 m half width.
+    profile.minimumLateralClearanceMeters=1;
     validate(prohibitedPassage);
+    profile.minimumLateralClearanceMeters=0;
     cell.features.back() = feature("wreck","Wreck","WRECKS",OGRPoint(.000111,0));
     writer.replace("local","test.000","wreck",cell);
     validate(prohibitedPassage);
@@ -1523,6 +1560,41 @@ void testRouting(const std::filesystem::path& path) {
     validate(prohibitedPassage);
     profile.beamMeters=3;
     profile.minimumTurningRadiusMeters=50;
+    validate(validatedCandidate);
+    auto obstacle=cell.features.back();
+    for (double lon : {-.01003,.01003}) {
+        cell.features.back()=feature("end","UnderwaterAwashRock","UWTROC",OGRPoint(lon,0));
+        writer.replace("local","test.000",lon<0?"stern":"bow",cell);
+        validate(prohibitedPassage);
+    }
+    cell.features.back()=feature("bend","UnderwaterAwashRock","UWTROC",OGRPoint(-.000132,.000132));
+    writer.replace("local","test.000","arc",cell);
+    auto bend=engine->routing().validate({{0,-.001},{0,0},{.001,0}},profile).waitForResult().value();
+    require(bend->status==prohibitedPassage,"Mid-turn collision missed");
+    cell.features.back()=feature("corner","UnderwaterAwashRock","UWTROC",OGRPoint(0,0));
+    writer.replace("local","test.000","virtual-corner",cell);
+    api::RoutingRequest turning;
+    turning.vessel=profile;
+    turning.vessel.cruisingSpeedKnots=5;
+    turning.accountForTides=true;
+    turning.departure=std::chrono::system_clock::now();
+    turning.conditions.emplace();
+    turning.conditions->from=*turning.departure-std::chrono::minutes(1);
+    turning.conditions->until=*turning.departure+std::chrono::hours(1);
+    turning.conditions->soundingDatum="MLLW";
+    turning.conditions->minimumWaterLevelMeters=0;
+    auto fillet=engine->routing().validatePassage({{0,-.001},{0,0},{.001,0}},turning).waitForResult().value();
+    require(fillet->hasValidatedRoute(),"Tangent arc should miss virtual corner");
+    fix.position=api::GeoPosition{0,-.001};
+    fix.timestamp=std::chrono::system_clock::now();
+    engine->navigation().update(fix).value();
+    require(bool(engine->routing().saveSession("fillet",fillet->preferred(),0)),
+            "Timed session required steering to a virtual waypoint");
+    auto tracking=engine->routing().guidance(fillet->preferred(),0);
+    require(!tracking && tracking.error().message.find("Turn tracking")!=std::string::npos,
+            "Straight guidance targeted an unverified virtual waypoint");
+    cell.features.back()=obstacle;
+    writer.replace("local","test.000","abeam-again",cell);
     auto turn=engine->routing().validate({{0,0},{0,.0001},{.001,.0001}},profile).waitForResult().value();
     require(turn->status==insufficientWidth,"Turn with inadequate tangent allowed");
     profile.minimumTurningRadiusMeters=0;
@@ -1817,7 +1889,10 @@ int main(int argc,char** argv) {
             cell.features.push_back(bridge);
         } else if(scenario=="gap"){
             cell.features.push_back(coverage("missing",rectangle(.004,-.02,.02,.02),2));
-        } else if(scenario!="ocean")return 2;
+        } else if(scenario=="narrow") {
+            cell.features.push_back(feature("bank-n","LandArea","LNDARE",rectangle(-.00065,.000045,.00065,.0003)));
+            cell.features.push_back(feature("bank-s","LandArea","LNDARE",rectangle(-.00065,-.0003,.00065,-.000045)));
+        } else if(scenario!="ocean" && scenario!="turn")return 2;
         writer.replace("local","test.000","fixture-v2-"+std::string(scenario),cell);
         return 0;
     }

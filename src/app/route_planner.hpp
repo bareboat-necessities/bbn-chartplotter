@@ -40,13 +40,23 @@ class RoutePlanner {
             for (size_t j = routes.size(); j > 0; --j) {
                 auto i = (selected + j - 1) % routes.size();
                 OverlayPolyline line;
-                for (auto p : routes[i].waypoints)
+                const auto &route = routes[i];
+                const bool fillet = route.vessel.minimumTurningRadiusMeters > 0 && route.sweepAxis.size() > 2;
+                for (auto p : fillet ? route.sweepAxis : route.waypoints)
                     line.points.push_back({p.longitude, p.latitude});
+                if (fillet) {
+                    // Bow and stern extensions describe the sweep only.
+                    auto a = route.waypoints.front(), b = route.waypoints.back();
+                    line.points.front() = {a.longitude, a.latitude};
+                    line.points.back() = {b.longitude, b.latitude};
+                }
                 if (i == selected) {
                     const auto &candidate = routes[i];
-                    double radius = candidate.corridorRadiusMeters;
-                    for (auto &leg : candidate.legs) {
-                        GeoPoint a{leg.start.longitude, leg.start.latitude}, b{leg.end.longitude, leg.end.latitude};
+                    const auto &axis = candidate.sweepAxis.empty() ? candidate.waypoints : candidate.sweepAxis;
+                    for (size_t part = 1; part < axis.size(); ++part) {
+                        double radius = candidate.sweepAxis.empty() ? candidate.corridorRadiusMeters
+                                                                   : candidate.sweepRadiiMeters.at(part-1);
+                        GeoPoint a{axis[part-1].longitude, axis[part-1].latitude}, b{axis[part].longitude, axis[part].latitude};
                         auto track = geodesicInverse(a, b);
                         OverlayPolygon strip;
                         auto &ring = strip.rings.emplace_back();

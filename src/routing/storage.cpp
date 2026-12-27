@@ -348,7 +348,18 @@ Result<void> Routing::saveRoute(std::string_view name, const RouteCandidate &rou
     return storePlan(engine.options().snapshot().storage, name, {&route, 1});
 }
 Result<void> Routing::saveSession(std::string_view name, const RouteCandidate &route, size_t active) const {
-    if (route.assumptions ? !guidance(route, active) : needsRevalidation(route))
+    if (active >= route.legs.size())
+        return Error{ErrorCode::invalidArgument, "Invalid session leg"};
+    if (route.assumptions) {
+        // A checkpoint records progress. It need not offer steering to a
+        // virtual waypoint, but still requires a fresh, eligible fix.
+        auto nav = engine.navigation().snapshot();
+        if (!nav.state.position || nav.stale || nav.state.fix == FixQuality::lost ||
+            nav.state.fix == FixQuality::absent ||
+            remainingValidityAt(route, active, *nav.state.position, std::chrono::system_clock::now()) !=
+                RouteValidity::current)
+            return Error{ErrorCode::invalidState, "Revalidate before saving guidance"};
+    } else if (needsRevalidation(route))
         return Error{ErrorCode::invalidState, "Revalidate before saving guidance"};
     return storePlan(engine.options().snapshot().storage, name, {&route, 1}, active);
 }
@@ -518,6 +529,10 @@ Result<RouteGuidance> Routing::guidance(const RouteCandidate &route, std::size_t
         return Error{ErrorCode::unavailable, "Fresh position required"};
     if (activeLeg >= route.legs.size() || !(route.distanceNauticalMiles > 0))
         return Error{ErrorCode::invalidArgument, "Invalid route leg"};
+    // A turn intersection can be outside every verified capsule. The
+    // straight-leg tracker cannot safely target that virtual waypoint.
+    if (route.vessel.minimumTurningRadiusMeters > 0 && route.legs.size() > 1)
+        return Error{ErrorCode::unavailable, "Turn tracking unavailable for a filleted route"};
     if (remainingValidityAt(route, activeLeg, *state.position, std::chrono::system_clock::now()) != RouteValidity::current)
         return Error{ErrorCode::invalidState, "Revalidate remaining passage"};
     auto &leg = route.legs[activeLeg];
