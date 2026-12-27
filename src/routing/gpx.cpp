@@ -58,7 +58,12 @@ std::string writeRouteGpx(const RouteCandidate &route) {
         if (error != std::errc{}) throw std::runtime_error("Cannot format GPX coordinate");
         return std::string(buffer, end);
     };
-    if (route.waypoints.size() > 2 && route.vessel.minimumTurningRadiusMeters > 0)
+    bool scheduledWait = false;
+    for (const auto &leg : route.legs)
+        scheduledWait |= leg.waitAfterArrival.has_value();
+    if (scheduledWait)
+        xml += "<desc>Requires a scheduled stop. GPX omits holding and environmental constraints. Revalidate before use.</desc>";
+    else if (route.waypoints.size() > 2 && route.vessel.minimumTurningRadiusMeters > 0)
         xml += "<desc>Requires independent swept-path validation. Minimum turn radius " +
                decimal(route.vessel.minimumTurningRadiusMeters) + " m. Waypoints are not the vessel track.</desc>";
     for (auto p : route.waypoints)

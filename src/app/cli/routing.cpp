@@ -281,7 +281,13 @@ int routeCommand(int argc, char **argv) {
     auto &r = *result.value();
     nlohmann::json json = {{"validated", r.hasValidatedRoute()}, {"status", int(r.status)}};
     json["profile"] = {{"name", p.name}, {"revision", p.revision},
+                       {"lengthMeters", p.lengthMeters.value_or(0)}, {"beamMeters", p.beamMeters.value_or(0)},
+                       {"draftMeters", p.draftMeters.value_or(0)}, {"airDraftMeters", p.airDraftMeters.value_or(0)},
                        {"minimumUKC", p.minimumUnderKeelClearanceMeters},
+                       {"motionMeters", p.motionAllowanceMeters}, {"squatMeters", p.squatAllowanceMeters},
+                       {"positionErrorMeters", p.horizontalPositionUncertaintyMeters},
+                       {"chartErrorMeters", p.chartPositionUncertaintyMeters},
+                       {"heightErrorMeters", p.heightUncertaintyMeters}, {"depthErrorMeters", p.depthUncertaintyMeters},
                        {"minimumOverhead", p.minimumOverheadClearanceMeters},
                        {"minimumLateral", p.minimumLateralClearanceMeters},
                        {"turningRadius", p.minimumTurningRadiusMeters}};
@@ -296,6 +302,14 @@ int routeCommand(int argc, char **argv) {
         json["gapsLonLat"].push_back({g.longitude, g.latitude});
     for (auto &issue : r.issues) {
         nlohmann::json diagnostic = {{"reason", issue.reason}, {"status", int(issue.status)}};
+        if (!issue.datum.empty())
+            diagnostic["datum"] = issue.datum;
+        if (issue.requiredMeters)
+            diagnostic["requiredMeters"] = *issue.requiredMeters;
+        if (issue.availableMeters)
+            diagnostic["availableMeters"] = *issue.availableMeters;
+        if (issue.uncertaintyMeters)
+            diagnostic["uncertaintyMeters"] = *issue.uncertaintyMeters;
         if (issue.leg)
             diagnostic["leg"] = *issue.leg;
         if (issue.position)

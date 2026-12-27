@@ -39,3 +39,21 @@ the same adjustment to an HSW-referenced structure would require an
 independent local transformation. No general offset follows from this
 enumeration. Check object and regional overrides before using dataset
 metadata.
+
+## Scoped gauge adjustments
+
+For an otherwise usable local datum pass a GaugeReference in
+PassageConditions.soundingGauge or clearanceGauge. Obtain the exact
+LocalDatumOrigin from the chart query, including generation and metadata
+record. Supply gauge and authority identifiers, a certified connected disk
+(up to 50 km), signed offset to the chart reference and positive uncertainty.
+The transformation must be valid for the entire conditions interval.
+
+Add the offset to the gauge reading. Subtract transformation uncertainty
+from the minimum for depth and add it to the maximum for overhead clearance.
+Gauge reading error must already be covered by the input extrema. A gauge
+cannot substitute for the survey or operation evidence. Do not combine a
+gauge correction with a TideReference. The synthetic local datum 24 case
+tests these rules. Neither real Inland ENC probe has sufficient evidence
+for such a transformation. In particular, GDAL's partial Inland ENC
+dictionary still raises incompleteModel independently of the vertical datum.

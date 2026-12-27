@@ -351,7 +351,7 @@ Result<void> Routing::saveRoute(std::string_view name, const RouteCandidate &rou
 Result<void> Routing::saveSession(std::string_view name, const RouteCandidate &route, size_t active) const {
     if (active >= route.legs.size())
         return Error{ErrorCode::invalidArgument, "Invalid session leg"};
-    if (route.assumptions) {
+    if (route.assumptions || !route.legConditions.empty()) {
         // A checkpoint records progress. It need not offer steering to a
         // virtual waypoint, but still requires a fresh, eligible fix.
         auto nav = engine.navigation().snapshot();
@@ -419,6 +419,8 @@ Result<std::vector<GeoPosition>> Routing::loadRoute(std::string_view name) const
 
 RouteValidity Routing::evidenceValidity(const RouteCandidate &route) const {
     using enum RouteValidity;
+    if (route.intent.forecastRevision && route.forecastGeneration != route.intent.forecastRevision->load())
+        return revalidationRequired;
     if (!engine.queries().current(route.revision))
         return chartChanged;
     const auto &p = route.vessel;
@@ -432,10 +434,33 @@ RouteValidity Routing::evidenceValidity(const RouteCandidate &route) const {
     return current;
 }
 
+std::optional<PassageWindow> RouteCandidate::passageWindow() const {
+    if (!departureWindow || !duration || !estimatedArrival)
+        return {};
+    PassageWindow window{departureWindow->earliest, departureWindow->latest, *estimatedArrival,
+                         *duration, {}, intent.arrivalUncertainty, minimumUnderKeelClearanceMeters,
+                         minimumOverheadClearanceMeters, {}};
+    for (size_t i = 0; i < legs.size(); ++i) {
+        const auto &leg = legs[i];
+        window.transitAllowance += leg.transitAllowance;
+        if (leg.waitAfterArrival)
+            window.expectedWaiting += leg.waitAfterArrival->delay;
+        if (leg.waitAfterArrival || (minimumUnderKeelClearanceMeters && leg.minimumUnderKeelClearanceMeters == minimumUnderKeelClearanceMeters) ||
+            (minimumOverheadClearanceMeters && leg.minimumOverheadClearanceMeters == minimumOverheadClearanceMeters) ||
+            (i < legConditions.size() && leg.estimatedArrival && intent.departure &&
+             legConditions[i].until - (*leg.estimatedArrival - *intent.departure) - intent.arrivalUncertainty ==
+                 window.latestDeparture))
+            window.limitingLegs.push_back(i);
+    }
+    return window;
+}
+
 RouteValidity Routing::validityAt(const RouteCandidate &route, UtcTime utc) const {
     using enum RouteValidity;
     if (auto status = evidenceValidity(route); status != current)
         return status;
+    if (!route.legConditions.empty() && utc >= route.legConditions.front().until)
+        return environmentalDataExpired;
     if (route.assumptions && utc >= route.assumptions->until)
         return environmentalDataExpired;
     if (route.assumptions && (!route.departureWindow || !route.duration))
@@ -462,14 +487,19 @@ RouteValidity Routing::remainingValidityAt(const RouteCandidate &route, size_t a
         return positionUnavailable;
     if (active >= route.legs.size())
         return revalidationRequired;
-    if (!route.assumptions)
+    bool geographic = !route.legConditions.empty();
+    if (geographic && route.legConditions.size() != route.legs.size())
+        return revalidationRequired;
+    if (!geographic && !route.assumptions)
         return current;
-    if (utc < route.assumptions->from)
-        return beforeDepartureWindow;
-    if (utc >= route.assumptions->until)
-        return environmentalDataExpired;
     double seconds = 0;
     for (size_t i = active; i < route.legs.size(); ++i) {
+        auto &bounds = geographic ? route.legConditions[i] : *route.assumptions;
+        auto entry = utc + std::chrono::seconds(static_cast<long long>(std::ceil(seconds)));
+        if (entry < bounds.from)
+            return beforeDepartureWindow;
+        if (entry >= bounds.until)
+            return environmentalDataExpired;
         auto &leg = route.legs[i];
         double distance = leg.distanceNauticalMiles * 1852;
         if (i == active) {
@@ -484,12 +514,25 @@ RouteValidity Routing::remainingValidityAt(const RouteCandidate &route, size_t a
         if (!(leg.speedOverGroundKnots.value_or(0) > 0))
             return revalidationRequired;
         seconds += distance * 3600 / (1852 * *leg.speedOverGroundKnots) + leg.transitAllowance.count();
+        if (!(seconds >= 0 && seconds <= 732 * 86400.))
+            return revalidationRequired;
+        auto remaining = std::chrono::seconds(static_cast<long long>(std::ceil(seconds)));
+        if (geographic)
+            seconds = double(remaining.count());
+        auto bound = remaining + route.intent.arrivalUncertainty;
+        if (leg.waitAfterArrival) {
+            auto &hold = *leg.waitAfterArrival;
+            if (utc > UtcTime::max() - remaining || utc + remaining < hold.from)
+                return revalidationRequired;
+            bound += hold.delay;
+            seconds += hold.delay.count();
+            if (utc > UtcTime::max() - bound || utc + bound > hold.until)
+                return insufficientRemainingTime;
+        }
+        if (utc > UtcTime::max() - bound || utc + bound > bounds.until)
+            return insufficientRemainingTime;
     }
-    if (!(seconds >= 0 && seconds <= 732 * 86400.))
-        return revalidationRequired;
-    auto remaining = std::chrono::seconds(static_cast<long long>(std::ceil(seconds)));
-    return utc > UtcTime::max() - remaining || utc + remaining > route.assumptions->until
-               ? insufficientRemainingTime : current;
+    return current;
 }
 
 RoutingTask Routing::validateRemaining(const RouteCandidate &route, size_t active, GeoPosition pos, UtcTime utc) const {
@@ -521,6 +564,101 @@ RoutingTask Routing::revalidate(const RouteCandidate &route, UtcTime utc) const 
     if (route.waypoints.empty())
         return {Error{ErrorCode::invalidArgument, "Empty itinerary"}, {}};
     return validateRemaining(route, 0, route.waypoints.front(), utc);
+}
+
+Result<RouteProgress> Routing::monitor(const RouteCandidate &route, size_t active, UtcTime utc,
+                                       std::optional<RouteValidity> previous) const {
+    if (active >= route.legs.size())
+        return Error{ErrorCode::invalidArgument, "Invalid monitored leg"};
+    RouteProgress report;
+    const auto nav = engine.navigation().snapshot();
+    auto finish = [&]() -> Result<RouteProgress> {
+        if (previous && *previous != report.validity)
+            engine.queries().scene.bus->publish(RouteValidityChanged{route.id, *previous, report.validity});
+        return std::move(report);
+    };
+    if (nav.stale || !nav.state.position || nav.state.fix == FixQuality::absent || nav.state.fix == FixQuality::lost)
+        return finish();
+    const auto &fix = *nav.state.position;
+    report.validity = remainingValidityAt(route, active, fix, utc);
+    auto geo = [](GeoPosition p) { return GeoPoint{p.longitude, p.latitude}; };
+    auto &first = route.legs[active];
+    auto to = ::chart::geodesicInverse(geo(fix), geo(first.end));
+    auto from = ::chart::geodesicInverse(geo(first.start), geo(fix));
+    auto tolerance = route.vessel.horizontalPositionUncertaintyMeters + .25;
+    auto angle = (from.initialBearingDegrees - first.bearingTrue) * std::numbers::pi / 180;
+    // The straight-leg estimate cannot determine progress around a fillet.
+    bool virtualCorner = route.vessel.minimumTurningRadiusMeters > 0 && route.legs.size() > 1;
+    if (!virtualCorner) {
+        report.offRoute = std::abs(from.distanceMetres * std::sin(angle)) > tolerance ||
+                          from.distanceMetres * std::cos(angle) < -tolerance ||
+                          from.distanceMetres > first.distanceNauticalMiles * 1852 + tolerance;
+        if (!first.waitAfterArrival && !report.offRoute && to.distanceMetres <= tolerance && active + 1 < route.legs.size())
+            report.nextLeg = active + 1;
+    }
+    if (report.validity == RouteValidity::current && (report.offRoute || virtualCorner ||
+        nav.state.horizontalAccuracyMeters.value_or(0) > route.vessel.horizontalPositionUncertaintyMeters))
+        report.validity = RouteValidity::revalidationRequired;
+    report.recalculateSuggested = report.validity != RouteValidity::current;
+    if (report.recalculateSuggested)
+        return finish();
+
+    auto lower = [](auto &value, auto other) {
+        if (other && (!value || *other < *value))
+            value = other;
+    };
+    double elapsed{};
+    bool timed = true;
+    for (size_t i = active; i < route.legs.size(); ++i) {
+        const auto &leg = route.legs[i];
+        lower(report.minimumUnderKeelClearanceMeters, leg.minimumUnderKeelClearanceMeters);
+        lower(report.minimumOverheadClearanceMeters, leg.minimumOverheadClearanceMeters);
+        report.upcomingPassages.insert(report.upcomingPassages.end(), leg.operatingPassages.begin(),
+                                       leg.operatingPassages.end());
+        if (!timed)
+            continue;
+        double distance = i == active ? to.distanceMetres : leg.distanceNauticalMiles * 1852.;
+        auto speed = leg.speedOverGroundKnots.value_or(0.);
+        if (i == active && nav.state.speedOverGroundKnots && nav.state.courseOverGroundTrue && distance > tolerance) {
+            const double vmg = *nav.state.speedOverGroundKnots *
+                std::cos((*nav.state.courseOverGroundTrue - to.initialBearingDegrees) * std::numbers::pi / 180);
+            // Do not shorten a certified passage time based on one fast fix.
+            speed = speed > 0 ? std::min(speed, vmg) : vmg;
+        }
+        if (!(speed > 0)) {
+            timed = false;
+            continue;
+        }
+        elapsed += distance * 3600 / (1852 * speed) + leg.transitAllowance.count();
+        if (!(elapsed >= 0 && elapsed < 732 * 86400.)) {
+            timed = false;
+            continue;
+        }
+        auto remaining = std::chrono::seconds(static_cast<long long>(std::ceil(elapsed)));
+        if (leg.waitAfterArrival)
+            remaining += leg.waitAfterArrival->delay;
+        if (!route.legConditions.empty())
+            elapsed = double(remaining.count());
+        auto bound = remaining + route.intent.arrivalUncertainty;
+        if (utc > UtcTime::max() - bound) {
+            timed = false;
+            continue;
+        }
+        if ((leg.waitAfterArrival && utc + bound > leg.waitAfterArrival->until) ||
+            (!route.legConditions.empty() && utc + bound > route.legConditions[i].until) ||
+            (route.assumptions && utc + bound > route.assumptions->until)) {
+            report.validity = RouteValidity::insufficientRemainingTime;
+            report.recalculateSuggested = true;
+            return finish();
+        }
+    }
+    if (timed)
+        report.estimatedArrival = utc + std::chrono::seconds(static_cast<long long>(std::ceil(elapsed)));
+    else if (!route.legConditions.empty() || route.assumptions) {
+        report.validity = RouteValidity::revalidationRequired;
+        report.recalculateSuggested = true;
+    }
+    return finish();
 }
 
 Result<RouteGuidance> Routing::guidance(const RouteCandidate &route, std::size_t activeLeg) const {

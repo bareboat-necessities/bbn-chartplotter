@@ -23,5 +23,6 @@ std::vector<OverviewReplacement> selectDetail(Observations &, std::span<const Ge
                                               const RoutingProfile &, const PassageConditions *, std::stop_token);
 std::optional<RouteIssue> exclusion(const Feature &, const RoutingProfile &, const PassageConditions * = nullptr);
 RoutingResult validate(Queries &, const std::vector<GeoPosition> &, const RoutingProfile &, std::stop_token,
-                       const RoutingRequest * = nullptr, bool endpoint = false, const StorageOptions *cache = nullptr);
+                       const RoutingRequest * = nullptr, bool endpoint = false, const StorageOptions *cache = nullptr,
+                       bool allHeadings = false);
 } // namespace bbn::chart::routing

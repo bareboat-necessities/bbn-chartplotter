@@ -1144,6 +1144,8 @@ void testRouting(const std::filesystem::path& path) {
         auto imported = routing.validatePassage(api::readRouteGpx(api::writeRouteGpx(plan->preferred())).value(),{})
                             .waitForResult().value();
         require(imported->preferred().vessel == saved, "GPX verification lost profile");
+        auto namedPlan=routing.calculate(points.front(), points.back(), routing.profile("yacht").value())
+                            .waitForResult().value();
         yacht.minimumUnderKeelClearanceMeters = 1.5;
         routing.saveProfile("yacht",yacht).value();
         auto edited = routing.activeProfile().value();
@@ -1151,6 +1153,8 @@ void testRouting(const std::filesystem::path& path) {
                 routing.validity(plan->preferred())==api::RouteValidity::profileChanged,"Stale profile accepted");
         require(!routing.calculate(points.front(),points.back()).waitForResult().value()->hasValidatedRoute(),
                 "Edited UKC ignored");
+        require(!routing.recalculate(namedPlan->preferred(),points.front()).waitForResult(),
+                "Recalculation reused a superseded named profile");
         routing.deleteProfile("yacht").value();
         require(!routing.activeProfile(), "Deleted profile active");
         routing.setActiveProfile("test").value();
@@ -1414,6 +1418,118 @@ void testRouting(const std::filesystem::path& path) {
         require(!routing.recalculate(r,points.front(),0,conditions.from,low).waitForResult().value()->hasValidatedRoute(),
                 "Recalculation ignored updated level");
     }
+    {
+        auto dynamic = timed;
+        dynamic.via = {{0,0}};
+        dynamic.conditions.reset();
+        dynamic.accountForCurrents = true;
+        dynamic.environment = [conditions](api::GeoPosition start, api::GeoPosition, double, api::UtcTime when,
+                                            std::stop_token) -> api::Result<api::PassageConditions> {
+            auto c = conditions;
+            if (start.longitude >= 0 && when < api::UtcTime{}+std::chrono::minutes(4))
+                return api::Error{api::ErrorCode::unavailable,"Called downstream station before arrival"};
+            c.eastCurrentMetersPerSecond = start.longitude < 0 ? 1. : -1.;
+            c.northCurrentMetersPerSecond = 0;
+            c.minimumWaterLevelMeters = start.longitude < 0 ? .5 : .3;
+            return c;
+        };
+        auto revision=std::make_shared<std::atomic<std::uint64_t>>(7);
+        dynamic.forecastRevision=revision;
+        dynamic.arrivalUncertainty=std::chrono::seconds(30);
+        auto forecast=engine->routing().findDepartureWindows(dynamic).waitForResult().value();
+        require(forecast->hasValidatedRoute(),"Missing location-aware forecast");
+        auto &r=forecast->preferred();
+        require(r.sweepAxis==r.waypoints && r.sweepRadiiMeters==std::vector<double>(2,r.corridorRadiusMeters),
+                "Geographic itinerary omitted checked all-heading capsules");
+        require(r.legConditions.size()==2 && r.legs.front().speedOverGroundKnots>r.legs.back().speedOverGroundKnots &&
+                *r.legs.front().minimumUnderKeelClearanceMeters>*r.legs.back().minimumUnderKeelClearanceMeters &&
+                r.departureWindow->latest==conditions.until-*r.duration-dynamic.arrivalUncertainty,"Lost crossing-specific bounds");
+        require(!engine->routing().revalidate(r,r.departureWindow->latest+std::chrono::seconds(1))
+                 .waitForResult().value()->hasValidatedRoute(),"Delayed leg exceeded forecast interval");
+        auto report=r.passageWindow();
+        require(report && report->limitingLegs==std::vector<std::size_t>{1} &&
+                report->arrivalUncertainty==dynamic.arrivalUncertainty,"Missing limiting forecast leg");
+        ++*revision;
+        require(engine->routing().validityAt(r,*dynamic.departure)==api::RouteValidity::revalidationRequired,
+                "Revised forecast remained eligible");
+        dynamic.departureSamples=3;
+        dynamic.environment=[conditions](auto start, auto, double, api::UtcTime when, auto)
+                -> api::Result<api::PassageConditions> {
+            if (when < api::UtcTime{}+std::chrono::minutes(30))
+                return api::Error{api::ErrorCode::unavailable,"Closed until 00:30"};
+            auto c=conditions;
+            c.eastCurrentMetersPerSecond=c.northCurrentMetersPerSecond=0;
+            c.speedThroughWaterKnots=start.longitude<0 ? 4. : 5.;
+            return c;
+        };
+        auto scan=engine->routing().findDepartureWindows(dynamic).waitForResult().value();
+        require(scan->hasValidatedRoute() && scan->candidates.size()==1 &&
+                scan->preferred().departureWindow->earliest==api::UtcTime{}+std::chrono::minutes(30) &&
+                std::abs(*scan->preferred().legs.front().speedOverGroundKnots-4.)<1.e-9,
+                "Window scan missed later departure or ignored speed constraint");
+        using namespace std::chrono;
+        dynamic.departureSamples=1;
+        dynamic.environment=[conditions](auto start, auto, double, api::UtcTime when, auto)
+                -> api::Result<api::PassageConditions> {
+            auto c=conditions;
+            if (start.longitude>=0) {
+                c.from=api::UtcTime{}+minutes(15);
+                if (when<c.from) return api::Error{api::ErrorCode::unavailable,"Downstream closed"};
+            }
+            c.eastCurrentMetersPerSecond=c.northCurrentMetersPerSecond=0;
+            return c;
+        };
+        auto trial=[&] {
+            return engine->routing().validatePassage({dynamic.start,{0,0},dynamic.destination},dynamic)
+                .waitForResult().value();
+        };
+        require(!trial()->hasValidatedRoute(),"Waited without a certified holding area");
+        dynamic.holdingOptions={{{0,0},100,conditions.from,conditions.until,minutes(20),"Test harbor"},
+                                {{0,0},100,conditions.from,conditions.until,minutes(15),"Test harbor"}};
+        auto held=trial();
+        require(held->hasValidatedRoute(),"Certified wait did not reach later opening");
+        auto &plan=held->preferred();
+        require(plan.passageWindow()->expectedWaiting==minutes(15) &&
+                plan.legs.front().waitAfterArrival->delay==minutes(15) &&
+                plan.estimatedArrival==*dynamic.departure+*plan.duration &&
+                api::writeRouteGpx(plan).find("scheduled stop")!=std::string::npos &&
+                engine->routing().remainingValidityAt(plan,0,dynamic.start,*dynamic.departure)==api::RouteValidity::current,
+                "Lost intermediate wait on a non-FIFO itinerary");
+        dynamic.holdingOptions.front().radiusMeters=.1;
+        dynamic.holdingOptions.back().until=conditions.from+minutes(15);
+        require(!trial()->hasValidatedRoute(),"Accepted an undersized or expired holding area");
+    }
+    {
+        auto local=cell;
+        local.metadata.depthDatum="24";
+        writer.replace("local","test.000","gauge",local);
+        auto observed=engine->queries().depthAt({0,0}).value();
+        auto origin=observed.features.at(0).depths.at(0).localOrigin;
+        require(origin.has_value(),"Missing gauge metadata origin");
+        auto gauge=timed;
+        gauge.conditions->soundingDatum="24";
+        auto check=[&] {
+            return engine->routing().validatePassage(points,gauge).waitForResult().value();
+        };
+        require(!check()->hasValidatedRoute(),"Numeric datum accepted for an unscoped gauge");
+        gauge.conditions->soundingGauge=api::GaugeReference{*origin,"River","Fixture authority",{0,0},3000,.25,.1};
+        auto good=check();
+        require(good->hasValidatedRoute() && std::abs(*good->preferred().minimumWaterDepthMeters-3.65)<1.e-8,
+                "Gauge datum or uncertainty ignored");
+        gauge.conditions->soundingGauge->radiusMeters=10;
+        require(!check()->hasValidatedRoute(),"Out of scope gauge");
+        auto needs=engine->routing().requiredData(gauge).value();
+        needs.operation.wait().value();
+        require(std::ranges::any_of(needs.result().value()->issues, [](const auto &issue) {
+            return issue.status==api::RouteStatus::missingEnvironmentalData &&
+                   issue.reason=="Outside confirmed gauge reach";
+        }),"Data survey missed out of scope gauge");
+        gauge.conditions->soundingGauge->radiusMeters=3000;
+        gauge.conditions->soundingGauge->origin.fingerprint="other";
+        require(!check()->hasValidatedRoute(),"Unrelated gauge generation");
+        writer.replace("local","test.000","plain",cell);
+        engine->processEvents();
+    }
     auto high=calculate();
     require(high->hasValidatedRoute() && high->preferred().minimumUnderKeelClearanceMeters==.75 &&
             high->preferred().estimatedArrival.has_value(),"Tidal lower bound failed");
@@ -1619,6 +1735,21 @@ void testRouting(const std::filesystem::path& path) {
     auto guidance=engine->routing().guidance(own->preferred(),0).value();
     require(guidance.timeToWaypoint && guidance.velocityMadeGoodKnots.value()>4.99 &&
             std::abs(guidance.crossTrackMeters)<.01,"Guidance did not use fix");
+    {
+        auto monitor=engine->routing().monitor(own->preferred(),0,fix.timestamp).value();
+        require(monitor.validity==api::RouteValidity::current && !monitor.offRoute && !monitor.recalculateSuggested,
+                "Current monitor reported stale guidance");
+        bool notified=false;
+        auto subscription=engine->events().subscribe<api::RouteValidityChanged>([&](const auto &event){
+            notified = event.route==own->preferred().id && event.current==api::RouteValidity::revalidationRequired;
+        });
+        fix.position=api::GeoPosition{.001,0};
+        fix.timestamp=std::chrono::system_clock::now();
+        engine->navigation().update(fix).value();
+        auto off=engine->routing().monitor(own->preferred(),0,fix.timestamp,monitor.validity).value();
+        engine->processEvents();
+        require(off.offRoute && off.recalculateSuggested && notified,"Missed off-route notification");
+    }
     auto polar=own->preferred();
     auto &leg=polar.legs.front();
     leg.start={60,-60};

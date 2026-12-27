@@ -996,8 +996,36 @@ struct MetadataAssociations {
 struct EdgeNodes {
     std::map<std::string, GeoPoint> positions;
 
-    Shape assemble(const ChartFeature& edge, const FeatureStore& store, const DatasetVersionRef& version,
-                   ResourceReservation& scratch, std::stop_token stop) {
+    void preload(std::span<const ChartFeature> edges, const FeatureStore& store, const DatasetVersionRef& version,
+                 ResourceReservation& scratch, std::stop_token stop) {
+        std::vector<ChartRecordKey> keys;
+        std::set<std::string> seen;
+        auto read = [&] {
+            for (auto& node : store.metadataRecords(version, keys, scratch, stop)) {
+                auto geometry = node ? parseShape(node->geometry) : nullptr;
+                if (!geometry || wkbFlatten(geometry->getGeometryType()) != wkbPoint) continue;
+                const auto* point = geometry->toPoint();
+                if (std::abs(point->getX()) <= 180 && std::abs(point->getY()) <= 90)
+                    positions.emplace(node->sourceId, GeoPoint{point->getX(), point->getY()});
+            }
+            keys.clear();
+        };
+        for (const auto& edge : edges) {
+            if (stop.stop_requested()) return;
+            if (edge.sourceType != "Edge" || !featureAttribute(edge.sourceAttributes, "RCNM")) continue;
+            for (auto key : {"NAME_RCID_0", "NAME_RCID_1"}) {
+                const auto* value = featureAttribute(edge.sourceAttributes, key);
+                if (!value) continue;
+                const auto id = attributeText(*value);
+                if (id.empty() || id.size() > 10 || !seen.emplace(id).second) continue;
+                keys.push_back({RecordKind::spatial, "ConnectedNode:" + id, "ConnectedNode"});
+                if (keys.size() == 64) read();
+            }
+        }
+        if (!keys.empty()) read();
+    }
+
+    Shape assemble(const ChartFeature& edge) const {
         GeoPoint endpoints[2]{};
         bool found[2]{};
         for (const auto* suffix : {"_0", "_1"}) {
@@ -1012,15 +1040,7 @@ struct EdgeNodes {
             if (found[index]) return {};
             const auto name = "ConnectedNode:" + id;
             auto it = positions.find(name);
-            if (it == positions.end()) {
-                const auto node = store.metadataRecord(version, {RecordKind::spatial, name, "ConnectedNode"},
-                                                       scratch, stop);
-                auto geometry = node ? parseShape(node->geometry) : nullptr;
-                if (!geometry || wkbFlatten(geometry->getGeometryType()) != wkbPoint) return {};
-                const auto* point = geometry->toPoint();
-                if (!(std::abs(point->getX()) <= 180 && std::abs(point->getY()) <= 90)) return {};
-                it = positions.emplace(name, GeoPoint{point->getX(), point->getY()}).first;
-            }
+            if (it == positions.end()) return {};
             endpoints[index] = it->second;
             found[index] = true;
         }
@@ -1046,6 +1066,21 @@ MetadataAssociations metadataAssociations(const Geos& geos, const FeatureStore& 
     MetadataAssociations associated;
     associated.reference = std::midpoint(extent.west, extent.west <= extent.east ? extent.east : extent.east + 360);
     std::set<std::tuple<RecordKind, std::string, std::string>> seen;
+    std::vector<ChartRecordKey> keys;
+    auto read = [&] {
+        try {
+            for (auto& record : store.metadataRecords(match.dataset.version, keys, scratch, stop)) {
+                if (record) associated.records.push_back(std::move(*record));
+                else associated.complete = false;
+            }
+        } catch (const ResourcePressure&) {
+            issue(result, NavigationQueryIssue::resourcePressure);
+            associated.complete = false;
+        } catch (const std::runtime_error&) {
+            associated.complete = false;
+        }
+        keys.clear();
+    };
     for (const auto& link : match.links) {
         if (stop.stop_requested()) {
             associated.complete = false;
@@ -1065,12 +1100,18 @@ MetadataAssociations metadataAssociations(const Geos& geos, const FeatureStore& 
             associated.complete = false;
             break;
         }
+        keys.push_back(key);
+        if (keys.size() == 64) read();
+    }
+    if (!keys.empty()) read();
+    const auto split = std::stable_partition(associated.records.begin(), associated.records.end(), [](const auto& record) {
+        return record.kind != RecordKind::spatial;
+    });
+    associated.direct = static_cast<std::size_t>(split - associated.records.begin());
+    EdgeNodes nodes;
+    if (match.dataset.metadata.standard == EncStandard::s57) {
         try {
-            if (auto record = store.metadataRecord(match.dataset.version, *link.target, scratch, stop)) {
-                associated.records.push_back(std::move(*record));
-            } else {
-                associated.complete = false;
-            }
+            nodes.preload({split, associated.records.end()}, store, match.dataset.version, scratch, stop);
         } catch (const ResourcePressure&) {
             issue(result, NavigationQueryIssue::resourcePressure);
             associated.complete = false;
@@ -1078,11 +1119,6 @@ MetadataAssociations metadataAssociations(const Geos& geos, const FeatureStore& 
             associated.complete = false;
         }
     }
-    const auto split = std::stable_partition(associated.records.begin(), associated.records.end(), [](const auto& record) {
-        return record.kind != RecordKind::spatial;
-    });
-    associated.direct = static_cast<std::size_t>(split - associated.records.begin());
-    EdgeNodes nodes;
     for (auto record = split; record != associated.records.end(); ++record) {
         if (stop.stop_requested()) {
             associated.complete = false;
@@ -1092,7 +1128,7 @@ MetadataAssociations metadataAssociations(const Geos& geos, const FeatureStore& 
         if (match.dataset.metadata.standard == EncStandard::s57 && record->sourceType == "Edge" &&
             featureAttribute(record->sourceAttributes, "RCNM")) {
             try {
-                geometry = nodes.assemble(*record, store, match.dataset.version, scratch, stop);
+                geometry = nodes.assemble(*record);
             } catch (const ResourcePressure&) {
                 issue(result, NavigationQueryIssue::resourcePressure);
             } catch (const std::runtime_error&) {

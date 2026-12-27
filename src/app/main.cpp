@@ -33,12 +33,22 @@ int main(int argc, char** argv) {
         SDL_SetMainReady();
 #endif
         chart::ui::selectLanguage();
-        std::filesystem::path packDirectory;
+        std::filesystem::path packDirectory, routePreview;
         bool managePacks = false;
         int kept = 1;
         for (int i = 1; i < argc; ++i) {
             const std::string_view input(argv[i]);
             const auto arg = input.substr(0, input.find('='));
+#ifdef BBN_CHART_QUERIES
+            if (arg == "--snapshot-route") {
+                if (!routePreview.empty() || (arg.size() == input.size() && ++i >= argc))
+                    throw std::invalid_argument("Expected one --snapshot-route GPX file");
+                routePreview = utf8Path(arg.size() == input.size() ? std::string_view(argv[i]) : input.substr(arg.size()+1));
+                if (routePreview.empty())
+                    throw std::invalid_argument("Empty preview route path");
+                continue;
+            }
+#endif
             if (arg == "--packs-dir") {
                 if (arg.size() < input.size())
                     packDirectory = utf8Path(input.substr(arg.size() + 1));
@@ -64,6 +74,8 @@ int main(int argc, char** argv) {
         }
         argc = kept;
         argv[argc] = nullptr;
+        if (managePacks && !routePreview.empty())
+            throw std::invalid_argument("Cannot combine a route preview with pack management");
         if (managePacks) {
             auto cache = chart::defaultCacheDirectory();
             api::PackConsole console;
@@ -109,8 +121,14 @@ int main(int argc, char** argv) {
             return 0;
         }
         request.configuration.storage.packDirectory = std::move(packDirectory);
+        if (!routePreview.empty() && (request.snapshot.empty() || !request.configuration.network.offline ||
+                                      request.overlayDemo || request.snapshot == routePreview ||
+                                      (std::filesystem::exists(request.snapshot) &&
+                                       std::filesystem::equivalent(request.snapshot, routePreview))))
+            throw std::invalid_argument("Use --snapshot-route with --offline and a separate --snapshot PNG");
         return api::sdl::run(
-            std::move(request), [](auto plan) { chart::app::show(std::move(plan)); }, chart::app::showOverlayDemo);
+            std::move(request), [routePreview](auto plan) { chart::app::show(std::move(plan), nullptr, routePreview); },
+            chart::app::showOverlayDemo);
     } catch (const std::exception& error) {
         std::cerr << "chartplotter: " << error.what() << '\n';
         return 1;

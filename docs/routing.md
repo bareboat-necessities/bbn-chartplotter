@@ -1,4 +1,7 @@
 # Offline passage planning
+
+Start with the [architecture](routing/architecture.md), [depth evidence](routing/depth-evidence.md), [real chart tests](routing/regional-validation.md) and [limitations](routing/limitations.md).
+
 See [navigation connectivity](routing/navigation-graph.md), [SQLite storage](routing/sqlite-storage.md), [packs](routing/routing-packs.md), [pathfinding](routing/pathfinding.md) and [measurements](routing/benchmarks.md).
 
 
@@ -50,15 +53,20 @@ Add `--save-vessel-profile default` to a route command with explicit vessel sett
 
 In the viewer, Ctrl+click marks departure, then destination. Use Ctrl+Shift+click for intermediate points. Ctrl+Alt+Enter uses the chart centre and Shift adds a via point. Ctrl+Alt+Tab cycles alternatives. Ctrl+Alt+S saves the selected plan as `viewer`. Ctrl+Alt+L loads and validates it with the selected profile. Ctrl+Alt+Esc cancels or clears the plan. No plan is automatically activated. The viewer needs prepared SQLite chart features and a saved vessel profile. On a touch display open Route planning in the menu. Pan the chart to position each stop at the centre, then choose Start or end or Add via. The Main menu tile returns to normal controls.
 
-Call `routing().guidance(candidate, activeLeg)` with a zero-based leg index to read guidance from a fresh fix. Cross-track (positive to starboard) and along-track distances use a spherical approximation. Time to the waypoint assumes constant positive velocity made good. The caller controls leg changes.
+Call `routing().guidance(candidate, activeLeg)` with a zero-based leg index to read guidance from a fresh fix. Cross-track (positive to starboard) and along-track distances use a spherical approximation. Time to the waypoint assumes constant positive velocity made good. The caller controls leg changes. Multi-leg plans with positive turn radius cannot use the straight-leg tracker.
 
 Detour searches reuse triangle connectivity and simplified geographic outlines in the cache's routing.sqlite. Geometry is keyed by source fingerprint, WKB hash and generator table version, independent of vessel. Read failure falls back to source geometry. To warm this cache for a small region, use `chartplotter --prepare-routing west,south,east,north --cache-dir ./cache` with decimal degrees. Regional preparation streams spatial candidates from local and mounted stores in batches. A bounding box may cache extra outlines. Successful preparation establishes no survey, coverage or clearance claim. A full scan retires obsolete source fingerprints. Search still requires the original feature databases.
 
 ## Time and water levels
 
+Use a [geographic forecast callback](routing/environmental-routing.md) for
+different conditions by leg and [departure sampling](routing/passage-windows.md)
+to test later starts. See [local gauge transformations](routing/inland-datums.md)
+for chart-specific adjustments. The following example uses one interval.
+
 Set `RoutingRequest::departure` to UTC and `vessel.cruisingSpeedKnots` to through-water speed. Candidates expose elapsed time and leg arrivals. To enable water levels or currents, set `accountForTides` or `accountForCurrents` and provide `PassageConditions`. The caller must establish that the bounds apply throughout the search region for the entire UTC interval. Include prediction uncertainty in those bounds. The minimum water level adds to depth. The maximum level at a crossing subtracts from available overhead clearance. Each reference must independently match the corresponding chart reference. A constant east/north current vector in m/s affects forward speed after correcting for cross current.
 
-The implementation rejects expired or incompatible data. Timing assumes constant vessel speed and uses initial course on each leg. GPX stores geometry only. To revalidate that geometry under new conditions use `validatePassage(points, request)` or pass the same departure, speed and environmental arguments to `--validate-route`. The supplied points replace the itinerary in the request. Prepare any downloads first.
+The implementation rejects expired or incompatible data. Timing assumes constant vessel speed and uses initial course on each leg. GPX stores geometry only. To revalidate that geometry under new conditions use `validatePassage(points, request)` or pass the same departure, speed and environmental arguments to `--validate-route`. The supplied points must include every mandatory stop in order. Prepare any downloads first.
 
 ### Offline predictions and river stages
 
