@@ -26,15 +26,23 @@ int routeCommand(int argc, char **argv) {
     EngineOptions options;
     options.network.offline = true;
     RoutingRequest request;
+    std::optional<GeoBounds> prepare;
     auto &p = request.vessel;
     bool from = false, to = false;
-    std::string input, report, output;
+    std::string input, report, output, profile, saveProfile;
     for (int i = 1; i < argc; ++i) {
         std::string_view arg = argv[i];
         if (++i == argc)
             throw std::invalid_argument("Missing routing option value");
         std::string value = argv[i];
-        if (arg == "--validate-route")
+        if (arg == "--prepare-routing") {
+            auto first = value.find(',');
+            auto sep = first == value.npos ? value.npos : value.find(',', first + 1);
+            if (sep == value.npos)
+                throw std::invalid_argument("Expected west,south,east,north");
+            auto sw = position(value.substr(0, sep)), ne = position(value.substr(sep + 1));
+            prepare = GeoBounds{sw.longitude, sw.latitude, ne.longitude, ne.latitude};
+        } else if (arg == "--validate-route")
             input = value;
         else if (arg == "--route-from") {
             request.start = position(value);
@@ -66,6 +74,10 @@ int routeCommand(int argc, char **argv) {
             options.storage.cacheDirectory = value;
         else if (arg == "--feature-db")
             options.storage.featureDatabase = value;
+        else if (arg == "--vessel-profile")
+            profile = value;
+        else if (arg == "--save-vessel-profile")
+            saveProfile = value;
         else if (arg == "--vessel-draft")
             p.draftMeters = number(value);
         else if (arg == "--vessel-air-draft")
@@ -90,6 +102,29 @@ int routeCommand(int argc, char **argv) {
     auto started = engine->start();
     if (!started)
         throw std::runtime_error(started.error().message);
+    if (prepare) {
+        auto op = engine->routing().prepare(*prepare);
+        if (!op)
+            throw std::runtime_error(op.error().message);
+        auto done = op.value().wait();
+        if (!done)
+            throw std::runtime_error(done.error().message);
+        return 0;
+    }
+    if (!profile.empty()) {
+        if (p.lengthMeters || p.draftMeters || p.airDraftMeters || p.beamMeters || p.minimumTurningRadiusMeters ||
+            p.minimumUnderKeelClearanceMeters || p.minimumOverheadClearanceMeters || p.minimumLateralClearanceMeters)
+            throw std::invalid_argument("Use either profile or explicit vessel settings");
+        auto loaded = engine->routing().profile(profile);
+        if (!loaded)
+            throw std::runtime_error(loaded.error().message);
+        p = loaded.value();
+    }
+    if (!saveProfile.empty()) {
+        auto saved = engine->routing().saveProfile(saveProfile, p);
+        if (!saved)
+            throw std::runtime_error(saved.error().message);
+    }
     auto run = [&] {
         if (from && to && input.empty())
             return engine->routing().calculate(request);

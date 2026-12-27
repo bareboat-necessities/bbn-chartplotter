@@ -683,6 +683,8 @@ void testRouting(const std::filesystem::path& path) {
     writer.replace("local", "test.000", "one", cell);
     api::EngineOptions options;
     options.storage.featureDatabase = path;
+    options.storage.cacheDirectory = path.parent_path()/"cache";
+    options.storage.navigationDatabase = path.parent_path()/"navigation.sqlite";
     options.network.offline = true;
     auto engine = api::Engine::create(options).value();
     engine->start().value();
@@ -701,7 +703,13 @@ void testRouting(const std::filesystem::path& path) {
         engine->processEvents();
         return result.value();
     };
+    engine->routing().prepare({-.01,-.01,.01,.01}).value().wait().value();
+    require(std::filesystem::exists(options.storage.cacheDirectory/"routing.sqlite"),"Missing routing cache");
     auto direct = validate(validatedCandidate);
+    engine->routing().saveProfile("test",profile).value();
+    require(engine->routing().profile("test").value().draftMeters==2,"Profile round trip failed");
+    engine->routing().saveRoute("passage",direct->preferred()).value();
+    require(engine->routing().loadRoute("passage").value()==points,"Stored route changed coordinates");
     require(direct->preferred().minimumUnderKeelClearanceMeters == 1, "Wrong minimum UKC");
     require(api::readRouteGpx(api::writeRouteGpx(direct->preferred())).value() == points, "GPX round trip");
     require(!api::readRouteGpx("<gpx><rte/></gpx>"), "Empty GPX accepted");
@@ -752,6 +760,18 @@ void testRouting(const std::filesystem::path& path) {
     auto via=engine->routing().calculateVia(points.front(),{{.001,0}},points.back()).waitForResult().value();
     require(via->hasValidatedRoute() && via->preferred().waypoints.size()==3, "Missing via point");
     require(!engine->routing().calculateTo(points.back()).waitForResult(), "Fabricated ownship position");
+    api::NavigationState fix;
+    fix.position=points.front();
+    fix.fix=api::FixQuality::standard;
+    fix.timestamp=std::chrono::system_clock::now();
+    fix.courseOverGroundTrue=90;
+    fix.speedOverGroundKnots=5;
+    engine->navigation().update(fix).value();
+    auto own=engine->routing().calculateTo(points.back()).waitForResult().value();
+    require(own->hasValidatedRoute(),"Missing ownship route");
+    auto guidance=engine->routing().guidance(own->preferred(),0).value();
+    require(guidance.timeToWaypoint && guidance.velocityMadeGoodKnots.value()>4.99 &&
+            std::abs(guidance.crossTrackMeters)<.01,"Guidance did not use fix");
     engine->processEvents();
     cell.features.back() = feature("rock","UnderwaterAwashRock","UWTROC",OGRPoint(.000123,.00002));
     writer.replace("local","test.000","three",cell);

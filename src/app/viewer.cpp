@@ -4,6 +4,9 @@
 
 #include "../ui/viewer_ui.hpp"
 #include "host.hpp"
+#ifdef BBN_CHART_QUERIES
+#include "route_planner.hpp"
+#endif
 #include <SDL_vulkan.h>
 #include <iostream>
 #include <utility>
@@ -39,6 +42,27 @@ struct ViewerState {
     bool markPending = false;    // The disk may not agree yet.
     std::chrono::steady_clock::time_point nextMarkSave{};
     static constexpr std::chrono::seconds markRetry{2};
+#ifdef BBN_CHART_QUERIES
+    RoutePlanner planner{};
+    bool planInput(const SDL_Event& event, Point size) {
+        if (ui.menuOpen() || !(SDL_GetModState() & KMOD_CTRL)) return false;
+        auto& engine=interaction.engine();
+        if (event.type==SDL_KEYDOWN && !event.key.repeat) {
+            auto key=event.key.keysym.sym;
+            if (key==SDLK_ESCAPE) planner.clear(engine);
+            else if (key==SDLK_TAB || key==SDLK_s) return planner.review(engine,key==SDLK_s);
+            else if (key==SDLK_RETURN) {
+                auto p=toGeographic(interaction.view().center);
+                planner.mark(engine,{p.latitude,p.longitude},SDL_GetModState()&KMOD_SHIFT);
+            } else return false;
+        } else if (event.type==SDL_MOUSEBUTTONDOWN && event.button.button==SDL_BUTTON_LEFT && size.x>0 && size.y>0) {
+            const auto view=chart::presentationView(interaction.view(),layers.display);
+            auto p=toGeographic(ChartCoordinates(view,size,size).projectedAtScreen({double(event.button.x),double(event.button.y)}));
+            planner.mark(engine,{p.latitude,p.longitude},SDL_GetModState()&KMOD_SHIFT);
+        } else return false;
+        return true;
+    }
+#endif
     bool handleDisplayInput(const SDL_Event& event) {
         if (event.type != SDL_KEYDOWN || event.key.repeat)
             return false;
@@ -224,6 +248,9 @@ struct ViewerState {
             closeSafetyInput();
         else if (!ui.menuOpen() && handleSafetyInput(event))
             return;
+#ifdef BBN_CHART_QUERIES
+        if (planInput(event,size)) { dirty=true;return; }
+#endif
         if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_FOCUS_LOST)
             dirty = true;
         const auto magnification = layers.magnification;
@@ -304,6 +331,9 @@ struct ViewerState {
             auto wait = session.waitMilliseconds(visible, ui.nightShown());
             if (visible && (feed || ui.orientation.moving))
                 wait = ui.orientation.moving ? 16 : 40;
+#ifdef BBN_CHART_QUERIES
+            if (planner.pending()) wait=std::min(50,wait.value_or(50));
+#endif
             if (clock)
                 wait = std::min(wait.value_or(4000), int(clock->count()));
             if (wait) {
@@ -320,6 +350,9 @@ struct ViewerState {
     void run() {
         while (running) {
             interaction.engine().processEvents();
+#ifdef BBN_CHART_QUERIES
+            dirty |= planner.finish(interaction.engine());
+#endif
             keepManOverboard();
             session.beginFrame();
             pumpEvents();
