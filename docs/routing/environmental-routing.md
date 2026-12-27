@@ -65,3 +65,9 @@ Inspect `RouteLeg::waitAfterArrival` at the inbound waypoint. Its ETA is
 the arrival **before** waiting. The monitor suppresses leg advancement at
 this point. Confirm the actual end of the wait, advance the leg and
 revalidate with the current fix and UTC. GPX warns of the omitted schedule.
+
+The geographic candidate exposes its checked all-heading capsules as
+`sweepAxis` and `sweepRadiiMeters`. Each radius applies to the segment
+between successive axis points. A static gauge outside its certified reach
+produces a missing-environmental-data issue in both `requiredData` and
+passage validation.

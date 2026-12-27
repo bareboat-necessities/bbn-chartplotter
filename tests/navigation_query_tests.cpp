@@ -1439,6 +1439,8 @@ void testRouting(const std::filesystem::path& path) {
         auto forecast=engine->routing().findDepartureWindows(dynamic).waitForResult().value();
         require(forecast->hasValidatedRoute(),"Missing location-aware forecast");
         auto &r=forecast->preferred();
+        require(r.sweepAxis==r.waypoints && r.sweepRadiiMeters==std::vector<double>(2,r.corridorRadiusMeters),
+                "Geographic itinerary omitted checked all-heading capsules");
         require(r.legConditions.size()==2 && r.legs.front().speedOverGroundKnots>r.legs.back().speedOverGroundKnots &&
                 *r.legs.front().minimumUnderKeelClearanceMeters>*r.legs.back().minimumUnderKeelClearanceMeters &&
                 r.departureWindow->latest==conditions.until-*r.duration-dynamic.arrivalUncertainty,"Lost crossing-specific bounds");
@@ -1516,6 +1518,12 @@ void testRouting(const std::filesystem::path& path) {
                 "Gauge datum or uncertainty ignored");
         gauge.conditions->soundingGauge->radiusMeters=10;
         require(!check()->hasValidatedRoute(),"Out of scope gauge");
+        auto needs=engine->routing().requiredData(gauge).value();
+        needs.operation.wait().value();
+        require(std::ranges::any_of(needs.result().value()->issues, [](const auto &issue) {
+            return issue.status==api::RouteStatus::missingEnvironmentalData &&
+                   issue.reason=="Outside confirmed gauge reach";
+        }),"Data survey missed out of scope gauge");
         gauge.conditions->soundingGauge->radiusMeters=3000;
         gauge.conditions->soundingGauge->origin.fingerprint="other";
         require(!check()->hasValidatedRoute(),"Unrelated gauge generation");

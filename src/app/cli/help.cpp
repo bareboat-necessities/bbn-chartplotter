@@ -16,6 +16,7 @@ Usage
 #ifdef BBN_CHART_QUERIES
 R"(Passage planning with indexed charts
   --route-from LON,LAT --route-to LON,LAT [--route-via LON,LAT]
+  --snapshot-route FILE.gpx       Recheck a GPX with the selected vessel for an offline snapshot.
   --validate-route ROUTE.gpx       Use a vessel profile or supply dimensions in metres.
   --vessel-profile NAME | --vessel-length M --vessel-beam M --vessel-draft M --vessel-air-draft M
   --minimum-ukc M --minimum-overhead-clearance M --minimum-lateral-clearance M
@@ -225,7 +226,6 @@ Viewer and diagnostics
   --tilt DEG                      Set tilt from overhead (0-80 degrees).
   --size WIDTHxHEIGHT             Set the window size (default 1280x800).
   --frames COUNT                  Exit after presenting COUNT frames.
-  --snapshot-route FILE.gpx       Recheck a GPX with the selected vessel for an offline snapshot.
   --snapshot FILE.png             Save a PNG after chart preparation and exit.
   --touch-controls auto|on|off    Show the zoom and menu buttons (default auto).
                                   On, or auto with a touchscreen or phone, adds

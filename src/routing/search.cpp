@@ -835,6 +835,8 @@ RoutingResult Routing::evaluateSchedule(Queries &q, const RoutingRequest &intent
     combined.dataPolicy = intent.dataPolicy;
     combined.via = intent.via;
     combined.waypoints = points;
+    // The geographic evaluator below checks an all-heading capsule on every leg.
+    combined.sweepAxis = points;
     auto entry = *intent.departure;
     auto latest = UtcTime::max();
     auto lower = [](auto &value, auto other) {
@@ -895,6 +897,7 @@ RoutingResult Routing::evaluateSchedule(Queries &q, const RoutingRequest &intent
         }
         if (entry - *intent.departure > std::chrono::hours(24*366))
             return fail(searchLimitReached, "Itinerary duration limit exceeded", i-1);
+        combined.sweepRadiiMeters.push_back(part.corridorRadiusMeters);
         combined.legConditions.push_back(*part.assumptions);
         combined.legs.push_back(std::move(leg));
         combined.distanceNauticalMiles += part.distanceNauticalMiles;

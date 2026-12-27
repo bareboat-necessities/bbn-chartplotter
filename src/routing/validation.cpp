@@ -563,6 +563,36 @@ struct Sweep {
     }
 };
 
+static const char *gaugeRequirement(const PassageConditions &water, bool tides,
+                                    const ::chart::NavigationQuery &corridor) {
+    if (!water.soundingGauge && !water.clearanceGauge)
+        return nullptr;
+    if (!tides || water.station || !water.minimumWaterLevelMeters || !std::isfinite(water.lowLevel()) ||
+        (water.clearanceGauge && (!water.maximumLevelAtCrossingsMeters ||
+            !std::isfinite(water.highLevel()) || water.clearanceDatum.empty())))
+        return "Provide independent gauge bounds and chart references";
+    for (const auto *gauge : {&water.soundingGauge, &water.clearanceGauge}) {
+        if (!*gauge)
+            continue;
+        auto &site = **gauge;
+        if (site.authority.empty() || site.gauge.empty() || site.origin.fingerprint.empty() ||
+            !std::isfinite(site.offsetMeters) || !(site.uncertaintyMeters > 0 && std::isfinite(site.uncertaintyMeters)) ||
+            !(site.radiusMeters > 0 && site.radiusMeters <= 50000 &&
+              std::abs(site.centre.latitude) <= 90 && std::abs(site.centre.longitude) <= 180))
+            return "Unverified gauge transformation";
+        GeoPoint centre{site.centre.longitude, site.centre.latitude};
+        for (size_t i = 1; i < corridor.points.size(); ++i) {
+            auto a = corridor.points[i-1], b = corridor.points[i];
+            auto bound = (::chart::geodesicInverse(centre, a).distanceMetres +
+                          ::chart::geodesicInverse(centre, b).distanceMetres +
+                          ::chart::geodesicInverse(a, b).distanceMetres) * .5;
+            if (!(bound + corridor.radiusMetres <= site.radiusMeters))
+                return "Outside confirmed gauge reach";
+        }
+    }
+    return nullptr;
+}
+
 RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points, const RoutingProfile &p,
                        std::stop_token stop, const RoutingRequest *request, bool endpoint,
                        const StorageOptions *cache, bool allHeadings) {
@@ -623,31 +653,8 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
                          !std::isfinite(*conditions->eastCurrentMetersPerSecond) ||
                          !std::isfinite(*conditions->northCurrentMetersPerSecond)))
             return fail(missingEnvironmentalData, "Missing current vector");
-        if (conditions->soundingGauge || conditions->clearanceGauge) {
-            if (!tides || conditions->station || !std::isfinite(water->lowLevel()) ||
-                (water->clearanceGauge && (!water->maximumLevelAtCrossingsMeters ||
-                    !std::isfinite(water->highLevel()) || water->clearanceDatum.empty())))
-                return fail(missingEnvironmentalData, "Provide independent gauge bounds and chart references");
-            for (const auto *gauge : {&water->soundingGauge, &water->clearanceGauge}) {
-                if (!*gauge)
-                    continue;
-                auto &site = **gauge;
-                if (site.authority.empty() || site.gauge.empty() || site.origin.fingerprint.empty() ||
-                    !std::isfinite(site.offsetMeters) || !(site.uncertaintyMeters > 0 && std::isfinite(site.uncertaintyMeters)) ||
-                    !(site.radiusMeters > 0 && site.radiusMeters <= 50000 &&
-                      std::abs(site.centre.latitude) <= 90 && std::abs(site.centre.longitude) <= 180))
-                    return fail(missingEnvironmentalData, "Unverified gauge transformation");
-                GeoPoint centre{site.centre.longitude, site.centre.latitude};
-                for (size_t i = 1; i < corridor.points.size(); ++i) {
-                    auto a = corridor.points[i-1], b = corridor.points[i];
-                    auto bound = (::chart::geodesicInverse(centre, a).distanceMetres +
-                                  ::chart::geodesicInverse(centre, b).distanceMetres +
-                                  ::chart::geodesicInverse(a, b).distanceMetres) * .5;
-                    if (!(bound + corridor.radiusMetres <= site.radiusMeters))
-                        return fail(missingEnvironmentalData, "Outside confirmed gauge reach");
-                }
-            }
-        }
+        if (auto issue = gaugeRequirement(*conditions, tides, corridor))
+            return fail(missingEnvironmentalData, issue);
         if (conditions->station) {
             const auto &site = *conditions->station;
             // Every point of a geodesic leg lies within this triangle-inequality bound.
@@ -1014,6 +1021,10 @@ Result<QueryTask<RouteSurvey>> Routing::survey(RoutingRequest r, bool evaluate) 
             if (stop.stop_requested())
                 return Error{ErrorCode::cancelled, "Survey cancelled"};
             if (evaluate) {
+                if (r.conditions) {
+                    if (auto issue = routing::gaugeRequirement(*r.conditions, r.accountForTides, corridor))
+                        out.issues.push_back({RouteStatus::missingEnvironmentalData, issue, {}});
+                }
                 if (!data.complete)
                     out.issues.push_back({RouteStatus::insufficientEvidence, "Incomplete query or chart metadata", {}});
                 if (out.coverage != Coverage::covered)
