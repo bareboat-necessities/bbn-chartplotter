@@ -759,6 +759,14 @@ void testRouting(const std::filesystem::path& path) {
     engine->routing().prepare({-.01,-.01,.01,.01}).value().wait().value();
     require(std::filesystem::exists(options.storage.cacheDirectory/"routing.sqlite"),"Missing routing cache");
     auto direct = validate(validatedCandidate);
+    auto inspected=engine->routing().inspectSegment(direct->preferred().id,0).value();
+    require(inspected.minimumChartedDepthMeters==3 && inspected.sources.size()==1,"Missing segment evidence");
+    require(engine->routing().recalculate(direct->preferred(),{0,-.005}).waitForResult().value()->hasValidatedRoute(),
+            "Local recalculation failed");
+    auto incomplete=engine->routing().calculate({0,-.04},points.back(),profile);
+    auto rejection=incomplete.waitForResult().value();
+    require(!rejection->hasValidatedRoute() && !engine->routing().explainFailure(incomplete.handle().value().id()).value().empty(),
+            "Missing endpoint failure");
     engine->routing().saveProfile("test",profile).value();
     require(engine->routing().profile("test").value().draftMeters==2,"Profile round trip failed");
     engine->routing().saveRoute("passage",direct->preferred()).value();
@@ -812,6 +820,11 @@ void testRouting(const std::filesystem::path& path) {
     conditions.soundingDatum="MLLW";
     conditions.minimumWaterLevelMeters=.5;
     timed.conditions=conditions;
+    auto low=conditions;
+    low.minimumWaterLevelMeters=-.5;
+    auto windows=engine->routing().findDepartureWindows(timed,{low,conditions}).waitForResult().value();
+    require(windows->candidates.size()==1 && windows->preferred().departureWindow->earliest==timed.departure &&
+        windows->preferred().departureWindow->latest==conditions.until-*windows->preferred().duration,"Incorrect passage window");
     auto high=calculate();
     require(high->hasValidatedRoute() && high->preferred().minimumUnderKeelClearanceMeters==.75 &&
             high->preferred().estimatedArrival.has_value(),"Tidal lower bound failed");

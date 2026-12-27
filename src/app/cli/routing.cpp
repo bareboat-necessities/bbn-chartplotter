@@ -170,8 +170,20 @@ int routeCommand(int argc, char **argv) {
         throw std::runtime_error(result.error().message);
     auto &r = *result.value();
     nlohmann::json json = {{"validated", r.hasValidatedRoute()}, {"status", int(r.status)}};
-    for (auto &issue : r.issues)
-        json["issues"].push_back(issue.reason);
+    json["statistics"] = {{"graphVertices", r.statistics.graphVertices},
+                          {"visibilityTests", r.statistics.visibilityTests},
+                          {"searchRegions", r.statistics.regions},
+                          {"validationPasses", r.statistics.validationPasses},
+                          {"calculationMilliseconds", r.statistics.elapsed.count()}};
+    for (auto &issue : r.issues) {
+        nlohmann::json diagnostic = {{"reason", issue.reason}, {"status", int(issue.status)}};
+        if (issue.feature) {
+            diagnostic["feature"] = issue.feature->sourceId;
+            diagnostic["class"] = issue.feature->type;
+            diagnostic["fingerprint"] = issue.feature->fingerprint;
+        }
+        json["issues"].push_back(std::move(diagnostic));
+    }
     for (auto &s : r.sources)
         json["sources"].push_back(
             {{"cell", s.cell}, {"fingerprint", s.fingerprint}, {"edition", s.edition}, {"update", s.update}});
@@ -185,6 +197,19 @@ int routeCommand(int argc, char **argv) {
         }
         for (auto &candidate : r.candidates) {
             nlohmann::json item = {{"distanceNM", candidate.distanceNauticalMiles}};
+            item["radiusMeters"] = candidate.corridorRadiusMeters;
+            item["minimumUKCMeters"] = candidate.minimumUnderKeelClearanceMeters.value();
+            for (auto &leg : candidate.legs) {
+                nlohmann::json section = {{"distanceNM", leg.distanceNauticalMiles},
+                                          {"bearingTrue", leg.bearingTrue},
+                                          {"depthMeters", leg.minimumAvailableDepthMeters.value()},
+                                          {"minimumUKCMeters", leg.minimumUnderKeelClearanceMeters.value()}};
+                if (leg.minimumOverheadClearanceMeters)
+                    section["minimumOverheadMeters"] = *leg.minimumOverheadClearanceMeters;
+                for (auto &source : leg.sources)
+                    section["cells"].push_back(source.cell);
+                item["legs"].push_back(std::move(section));
+            }
             for (auto point : candidate.waypoints)
                 item["lonLat"].push_back({point.longitude, point.latitude});
             json["candidates"].push_back(std::move(item));

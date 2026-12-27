@@ -7,5 +7,5 @@ double radius(const RoutingProfile &);
 bool valid(const RoutingProfile &);
 std::optional<RouteIssue> exclusion(const Feature &, const RoutingProfile &, const PassageConditions * = nullptr);
 RoutingResult validate(Queries &, const std::vector<GeoPosition> &, const RoutingProfile &, std::stop_token,
-                       const RoutingRequest * = nullptr);
+                       const RoutingRequest * = nullptr, bool endpoint = false);
 } // namespace bbn::chart::routing

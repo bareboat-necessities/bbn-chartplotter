@@ -52,9 +52,14 @@ struct RouteIssue {
     std::string reason;
     std::optional<FeatureId> feature;
 };
+enum class RouteId : std::uint64_t {};
 struct RouteLeg {
     GeoPosition start, end;
     double distanceNauticalMiles{}, bearingTrue{};
+    std::optional<double> minimumChartedDepthMeters, minimumAvailableDepthMeters, minimumUnderKeelClearanceMeters,
+        minimumOverheadClearanceMeters, minimumPassageWidthMeters;
+    std::vector<Source> sources;
+    Coverage coverage{Coverage::unknown};
     std::optional<double> speedOverGroundKnots;
     std::optional<UtcTime> estimatedArrival;
 };
@@ -64,7 +69,15 @@ struct OverheadPassage {
     std::optional<double> widthMeters;
     std::string clearanceDatum;
 };
+struct DepartureWindow {
+    UtcTime earliest, latest;
+};
 struct RouteCandidate {
+    RouteId id{};
+    RoutingProfile vessel;
+    std::vector<GeoPosition> via;
+    RoutingDataPolicy dataPolicy{RoutingDataPolicy::allAvailable};
+    std::optional<DepartureWindow> departureWindow;
     std::vector<GeoPosition> waypoints;
     std::vector<RouteLeg> legs;
     double distanceNauticalMiles{}, corridorRadiusMeters{};
@@ -76,7 +89,12 @@ struct RouteCandidate {
     std::optional<double> minimumOverheadClearanceMeters;
     std::vector<Source> sources;
 };
+struct RoutingStatistics {
+    std::size_t graphVertices{}, visibilityTests{}, regions{}, validationPasses{};
+    std::chrono::milliseconds elapsed{};
+};
 struct RoutingResult {
+    RoutingStatistics statistics;
     RouteStatus status{RouteStatus::failed};
     std::vector<RouteCandidate> candidates;
     std::vector<RouteIssue> issues;
@@ -117,13 +135,18 @@ struct RoutingIndexStatus {
 };
 class Routing {
 public:
+    RoutingTask alternatives(RoutingRequest) const;
+    RoutingTask recalculate(const RouteCandidate &, GeoPosition currentPosition) const;
+    RoutingTask findDepartureWindows(RoutingRequest, std::vector<PassageConditions> intervals = {}) const;
+    Result<RouteLeg> inspectSegment(RouteId, std::size_t segment) const;
+    Result<std::vector<RouteIssue>> explainFailure(OperationId) const;
     Result<Operation> prepare(GeoBounds) const;
     Result<Operation> prepareCached() const;
-    Result<RoutingIndexStatus> indexStatus(bool verify=false) const;
-    Result<RouteGuidance> guidance(const RouteCandidate&, std::size_t activeLeg) const;
-    Result<void> saveProfile(std::string_view, const RoutingProfile&) const;
+    Result<RoutingIndexStatus> indexStatus(bool verify = false) const;
+    Result<RouteGuidance> guidance(const RouteCandidate &, std::size_t activeLeg) const;
+    Result<void> saveProfile(std::string_view, const RoutingProfile &) const;
     Result<RoutingProfile> profile(std::string_view) const;
-    Result<void> saveRoute(std::string_view, const RouteCandidate&) const;
+    Result<void> saveRoute(std::string_view, const RouteCandidate &) const;
     Result<std::vector<GeoPosition>> loadRoute(std::string_view) const;
     RoutingTask calculate(RoutingRequest) const;
     RoutingTask calculate(GeoPosition, GeoPosition, RoutingProfile) const;
@@ -134,7 +157,10 @@ public:
 
 private:
     friend class Engine;
-    explicit Routing(Engine &owner) : engine(owner) {}
+    explicit Routing(Engine &);
+    struct History;
+    std::shared_ptr<History> history;
+    RoutingTask track(Result<Operation>, std::shared_ptr<RoutingResult>) const;
     Engine &engine;
 };
 } // namespace bbn::chart

@@ -1289,6 +1289,34 @@ bool closer(const NavigationMatch& a, const NavigationMatch& b) {
 
 } // namespace
 
+std::vector<std::size_t> corridorLegs(const NavigationQuery& query, std::span<const std::uint8_t> wkb,
+                                      std::stop_token stop) {
+    std::vector<std::size_t> legs;
+    const auto shape = parseShape(wkb);
+    if (!shape) return legs;
+    const Geos geos;
+    NavigationQuery leg;
+    leg.kind = NavigationQueryKind::corridor;
+    leg.radiusMetres = query.radiusMetres;
+    for (std::size_t i=1; i<query.points.size() && !stop.stop_requested(); ++i) {
+        ResourceReservation working;
+        leg.points = {query.points[i-1],query.points[i]};
+        for (const auto& part : queryParts(geos,leg,working,stop)) {
+            const auto copies = projectedCopies(geos,part,*shape,nullptr,stop);
+            if (copies.incomplete) throw std::runtime_error("Incomplete leg evidence projection");
+            if (std::ranges::any_of(copies.geometry,[&](auto& copy){
+                const auto match = copy ? GEOSIntersects_r(geos,part.predicate.get(),copy.get()) : 2;
+                if (match==2) throw std::runtime_error("Cannot intersect leg evidence");
+                return match==1;
+            })) {
+                legs.push_back(i-1);
+                break;
+            }
+        }
+    }
+    return legs;
+}
+
 bool clearsSpanEnds(const NavigationQuery& query, std::span<const std::uint8_t> wkb,
                      double width, std::stop_token stop) {
     const auto shape = parseShape(wkb);

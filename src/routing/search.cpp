@@ -203,6 +203,21 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
     if (report.status == RouteStatus::missingEnvironmentalData || report.status == RouteStatus::failed ||
         !valid(profile) || stop.stop_requested() || (report.hasValidatedRoute() && request.alternatives == 1))
         return report;
+    // Mandatory endpoints cannot be moved by the search. A zero-length native
+    // corridor produces the same metric cap as either end of a moving leg.
+    if (!report.hasValidatedRoute()) {
+        for (size_t i = 0; i < points.size(); ++i) {
+            auto cap = validate(q, {points[i], points[i]}, profile, stop, &request, true);
+            if (!cap.hasValidatedRoute()) {
+                auto label = i == 0 ? "Departure" : i + 1 == points.size() ? "Destination" : "Via point";
+                for (auto &issue : cap.issues)
+                    issue.reason = std::string(label) + ": " + issue.reason;
+                return cap;
+            }
+        }
+    }
+    RoutingStatistics stats;
+    stats.validationPasses = 1;
     constexpr double limits[] = {250, 1000, 5000, 20000, 90000};
     for (auto reach : limits) {
         if (reach <= radius(profile) * 2)
@@ -212,6 +227,7 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
         for (size_t i = 0; i < graphs.size(); ++i) {
             if (stop.stop_requested())
                 return report;
+            ++stats.regions;
             auto survey = q.routingEvidence(std::span(points).subspan(i, 2), reach, stop, request.dataPolicy);
             if (survey)
                 (void)prepareGeometry(survey.value(), storage, stop);
@@ -239,6 +255,7 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
                 break;
             if (path == points || std::ranges::any_of(report.candidates, [&](auto &r) { return r.waypoints == path; }))
                 continue;
+            ++stats.validationPasses;
             auto checked = validate(q, path, profile, stop, &request);
             if (!checked.hasValidatedRoute())
                 continue;
@@ -249,6 +266,10 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
             if (report.candidates.size() >= request.alternatives)
                 break;
         }
+        for (auto &g : graphs) {
+            stats.graphVertices += g.vertices.points.size();
+            stats.visibilityTests += g.tests;
+        }
         if (report.hasValidatedRoute())
             break;
         progress(reach / 100000.);
@@ -257,6 +278,7 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
         report.status = RouteStatus::searchLimitReached;
         report.issues.push_back({report.status, "No verified detour within bounded visibility search", {}});
     }
+    report.statistics = stats;
     std::ranges::sort(report.candidates, {}, &RouteCandidate::distanceNauticalMiles);
     return report;
 }
@@ -324,13 +346,82 @@ RoutingTask Routing::calculate(RoutingRequest request) const {
                 }
             }
         }
+        auto begin = std::chrono::steady_clock::now();
         *data = routing::calculate(q, settings.storage, request, stop, progress);
+        data->statistics.elapsed =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begin);
+        if (!data->statistics.validationPasses)
+            data->statistics.validationPasses = 1;
         if (stop.stop_requested())
             return Error{ErrorCode::cancelled, "Routing cancelled"};
         return {};
     });
-    return {std::move(op), data};
+    return track(std::move(op), data);
 }
+RoutingTask Routing::alternatives(RoutingRequest request) const {
+    if (request.alternatives == 1)
+        request.alternatives = 3;
+    return calculate(std::move(request));
+}
+
+RoutingTask Routing::recalculate(const RouteCandidate &route, GeoPosition current) const {
+    if (route.waypoints.empty() || route.assumptions || !route.via.empty())
+        return {Error{ErrorCode::invalidArgument,
+                      "Supply remaining via points and current conditions in a new routing request"},
+                {}};
+    RoutingRequest request;
+    request.start = current;
+    request.destination = route.waypoints.back();
+    request.vessel = route.vessel;
+    request.dataPolicy =
+        route.dataPolicy == RoutingDataPolicy::installedOnly ? route.dataPolicy : RoutingDataPolicy::allAvailable;
+    return calculate(std::move(request));
+}
+
+RoutingTask Routing::findDepartureWindows(RoutingRequest request, std::vector<PassageConditions> intervals) const {
+    if (intervals.empty() && request.conditions)
+        intervals.push_back(*request.conditions);
+    if (intervals.empty() || intervals.size() > 24 || (!request.accountForTides && !request.accountForCurrents) ||
+        request.via.size() > 32 || request.dataPolicy == RoutingDataPolicy::acquireMissing ||
+        request.dataPolicy == RoutingDataPolicy::refreshAndAcquire)
+        return {Error{ErrorCode::invalidArgument, "Provide 1-24 environmental intervals and local chart evidence"}, {}};
+    auto data = std::make_shared<RoutingResult>();
+    auto op = engine.submit(
+        [data, &q = engine.queries(), settings = engine.options().snapshot().storage, request = std::move(request),
+         intervals = std::move(intervals)](std::stop_token stop, const auto &progress) mutable -> Result<void> {
+            const auto earliest = request.departure;
+            request.alternatives = 1;
+            data->status = RouteStatus::missingEnvironmentalData;
+            for (size_t i = 0; i < intervals.size(); ++i) {
+                if (stop.stop_requested())
+                    return Error{ErrorCode::cancelled, "Window search cancelled"};
+                const auto &interval = intervals[i];
+                request.departure = std::max(interval.from, earliest.value_or(interval.from));
+                request.conditions = interval;
+                auto checked = routing::calculate(q, settings, request, stop, [](double) {});
+                if (checked.hasValidatedRoute()) {
+                    auto &candidate = checked.candidates.front();
+                    candidate.departureWindow->earliest = *request.departure;
+                    data->candidates.push_back(std::move(candidate));
+                    data->status = RouteStatus::validatedCandidate;
+                    data->sources.insert(data->sources.end(), checked.sources.begin(), checked.sources.end());
+                } else if (!data->hasValidatedRoute()) {
+                    data->status = checked.status;
+                    data->issues = std::move(checked.issues);
+                }
+                progress(double(i + 1) / intervals.size());
+            }
+            if (stop.stop_requested())
+                return Error{ErrorCode::cancelled, "Window search cancelled"};
+            if (data->hasValidatedRoute()) {
+                data->issues.clear();
+                std::ranges::sort(data->candidates, {}, [](const auto &r) { return r.departureWindow->earliest; });
+            }
+            return {};
+        });
+    return track(std::move(op), data);
+}
+
 RoutingTask Routing::calculate(GeoPosition a, GeoPosition b, RoutingProfile p) const {
     RoutingRequest request;
     request.start = a;

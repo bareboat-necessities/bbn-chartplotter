@@ -89,3 +89,21 @@ chartplotter --verify-routing --cache-dir ./fixture
 Bulk preparation scans indexed candidates, batches geometry and reuses unchanged outlines. Search can also read optional routing.sqlite components of mounted vector packs. Unsupported index tables do not authorize clearance. Verification checks local SQLite integrity and individual outline checksums.
 
 An isolated straight two-vertex SpanFixed feature can qualify if its fixed height is resolved, the encoded horizontal clearance covers the whole span, the full vessel corridor stays off the ends and no operating conditions or associations are pending. The validator accepts an overhead cable only with a resolved safe clearance. Opening spans and bridge aggregates remain blocked. Inspect the candidate's crossings for feature identities and clearance references.
+
+## Inspection and time windows
+
+Call `inspectSegment(candidate.id, index)` for the zero-based leg report or `explainFailure(task.handle().value().id())` after completion. The engine remembers the last 64 operations by weak reference. Retain the task or result while inspecting it. Recalculation from a new position supports static routes without intermediate stops. Submit a new request with remaining stops and updated conditions for other routes.
+
+For `findDepartureWindows(request, intervals)` supply up to 24 independent UTC intervals for already indexed charts. Each must bound conditions for the entire trip. The planner tests each interval separately and reports the earliest eligible departure and latest departure that would fit the trip within it. A window cannot span two forecasts. Inspect the assumptions returned with each candidate.
+
+## Rhine check
+
+With an ELWIS Inland ENC cache, run the following probe in longitude,latitude order. Both points were selected from intersections of latitude lines with the charted fairway. The vessel is hypothetical.
+
+```sh
+chartplotter --route-from 7.59382932764072,50.307 --route-to 7.59118766586484,50.312 \
+  --vessel-length 10 --vessel-beam 3 --vessel-draft 1 --vessel-air-draft 3 \
+  --cache-dir ./live-elwis --offline --route-report rhine.json
+```
+
+Cell 1W7RH580 edition 11 update 0 returned insufficient evidence at departure for DEPARE 1F306A6B70FF0088. No route was accepted. A fairway alone cannot establish water depth. This run used a Debian amd64 development build. The command took 0.45 seconds with peak RSS 46,764 KiB. Bulk preparation of the three cached cells took 0.40 seconds and produced 269 reusable outlines in 909,312 bytes. Two malformed rings could not be simplified. The cache passed the SQLite and checksum checks. Source geometry remains mandatory for validation.

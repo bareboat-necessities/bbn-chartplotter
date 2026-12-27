@@ -3,8 +3,51 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <atomic>
+#include <deque>
+#include <mutex>
 
 namespace bbn::chart {
+struct Routing::History {
+    std::mutex mutex;
+    std::deque<std::pair<Operation, std::weak_ptr<const RoutingResult>>> entries;
+};
+Routing::Routing(Engine &e) : engine(e), history(std::make_shared<History>()) {}
+RoutingTask Routing::track(Result<Operation> op, std::shared_ptr<RoutingResult> data) const {
+    if (op) {
+        std::lock_guard lock(history->mutex);
+        if (history->entries.size() >= 64)
+            history->entries.pop_front();
+        history->entries.emplace_back(op.value(), data);
+    }
+    return {std::move(op), std::move(data)};
+}
+Result<RouteLeg> Routing::inspectSegment(RouteId route, size_t index) const {
+    std::lock_guard lock(history->mutex);
+    for (auto &[op, ref] : history->entries) {
+        if (op.state() != OperationState::completed)
+            continue;
+        if (auto result = ref.lock())
+            for (auto &item : result->candidates)
+                if (item.id == route) {
+                    if (index >= item.legs.size())
+                        return Error{ErrorCode::invalidArgument, "Invalid segment"};
+                    return item.legs[index];
+                }
+    }
+    return Error{ErrorCode::unavailable, "Expired or unknown route"};
+}
+Result<std::vector<RouteIssue>> Routing::explainFailure(OperationId id) const {
+    std::lock_guard lock(history->mutex);
+    for (auto &[op, ref] : history->entries)
+        if (op.id() == id) {
+            if (auto outcome = op.result(); !outcome)
+                return outcome.error();
+            if (auto result = ref.lock())
+                return result->issues;
+        }
+    return Error{ErrorCode::unavailable, "Expired or unknown routing operation"};
+}
 Result<std::shared_ptr<const RoutingResult>> RoutingTask::waitForResult() const {
     if (!operation)
         return operation.error();
@@ -23,7 +66,7 @@ RoutingTask Routing::validate(std::vector<GeoPosition> points, RoutingProfile ve
             return Error{ErrorCode::cancelled, "Validation cancelled"};
         return {};
     });
-    return {std::move(op), data};
+    return track(std::move(op), data);
 }
 
 namespace routing {
@@ -152,7 +195,7 @@ std::optional<RouteIssue> exclusion(const Feature &f, const RoutingProfile &p, c
 }
 
 RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points, const RoutingProfile &p,
-                       std::stop_token stop, const RoutingRequest *request) {
+                       std::stop_token stop, const RoutingRequest *request, bool endpoint) {
     RoutingResult result;
     auto fail = [&](RouteStatus status, std::string message) {
         result.status = status;
@@ -172,6 +215,13 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
         corridor.points.push_back({point.longitude, point.latitude});
     }
     RouteCandidate route;
+    static std::atomic<std::uint64_t> nextId{1};
+    route.id = RouteId(nextId.fetch_add(1, std::memory_order_relaxed));
+    route.vessel = p;
+    if (request) {
+        route.via = request->via;
+        route.dataPolicy = request->dataPolicy;
+    }
     route.waypoints = points;
     route.corridorRadiusMeters = corridor.radiusMetres;
     auto conditions = request && request->conditions ? &*request->conditions : nullptr;
@@ -195,7 +245,7 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
     }
     double elapsed{};
     double consumed{};
-    for (size_t i = 1; i < points.size(); ++i) {
+    for (size_t i = 1; !endpoint && i < points.size(); ++i) {
         auto leg = ::chart::geodesicInverse(corridor.points[i - 1], corridor.points[i]);
         double tangent{};
         if (i + 1 < points.size()) {
@@ -207,7 +257,11 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
             return fail(insufficientWidth, "Insufficient leg length for turn or duplicate waypoint");
         consumed = tangent;
         route.distanceNauticalMiles += leg.distanceMetres / 1852.;
-        RouteLeg detail{points[i - 1], points[i], leg.distanceMetres / 1852., leg.initialBearingDegrees, {}, {}};
+        RouteLeg detail;
+        detail.start = points[i - 1];
+        detail.end = points[i];
+        detail.distanceNauticalMiles = leg.distanceMetres / 1852.;
+        detail.bearingTrue = leg.initialBearingDegrees;
         if (p.cruisingSpeedKnots) {
             double speed = *p.cruisingSpeedKnots * 1852 / 3600;
             if (currents) {
@@ -245,6 +299,17 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
     result.sources = std::move(data.coverageSources);
     result.gaps = std::move(data.gaps);
     std::vector<::chart::CorridorEvidence> areas(result.sources.size());
+    auto lower = [](std::optional<double> &target, double value) {
+        if (!target || value < *target)
+            target = value;
+    };
+    auto legs = [&](const Feature &f) {
+        if (endpoint)
+            return std::vector<std::size_t>{};
+        if (route.legs.size() == 1)
+            return std::vector<std::size_t>{0};
+        return ::chart::corridorLegs(corridor, f.geometryWkb, stop);
+    };
     std::string datum;
     for (auto &f : data.features) {
         if (auto problem = exclusion(f, p, water)) {
@@ -262,6 +327,11 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
             double available = *metres(d) - (water ? *water->maximumLevelAtCrossingsMeters : 0.);
             route.crossings.push_back({f.id, available, width, d.datum});
             double clearance = available - *p.airDraftMeters - p.motionAllowanceMeters;
+            for (auto i : legs(f)) {
+                lower(route.legs[i].minimumOverheadClearanceMeters, clearance);
+                if (width)
+                    lower(route.legs[i].minimumPassageWidthMeters, *width);
+            }
             if (!route.minimumOverheadClearanceMeters || clearance < *route.minimumOverheadClearanceMeters)
                 route.minimumOverheadClearanceMeters = clearance;
             continue;
@@ -289,8 +359,21 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
                 auto depth = metres(d);
                 if (!depth)
                     return fail(insufficientEvidence, "Unknown lower depth bound");
+                double charted = *depth;
                 if (water)
                     *depth += *water->minimumWaterLevelMeters;
+                for (auto i : legs(f)) {
+                    auto &detail = route.legs[i];
+                    lower(detail.minimumChartedDepthMeters, charted);
+                    lower(detail.minimumAvailableDepthMeters, *depth);
+                    lower(detail.minimumUnderKeelClearanceMeters,
+                          *depth - *p.draftMeters - p.squatAllowanceMeters - p.motionAllowanceMeters);
+                    if (std::ranges::none_of(detail.sources, [&](const Source &s) {
+                            return s.fingerprint == source->fingerprint && s.source == source->source &&
+                                   s.member == source->member;
+                        }))
+                        detail.sources.push_back(*source);
+                }
                 area.depths.push_back(f.geometryWkb);
                 if (!route.minimumWaterDepthMeters || *depth < *route.minimumWaterDepthMeters)
                     route.minimumWaterDepthMeters = *depth;
@@ -309,7 +392,14 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
         return fail(insufficientEvidence, "No continuous qualifying depth coverage");
     route.minimumUnderKeelClearanceMeters =
         *route.minimumWaterDepthMeters - *p.draftMeters - p.squatAllowanceMeters - p.motionAllowanceMeters;
+    for (auto &leg : route.legs) {
+        if (!leg.minimumAvailableDepthMeters)
+            return fail(insufficientEvidence, "Incomplete leg depth report");
+        leg.coverage = Coverage::covered;
+    }
     route.sources = result.sources;
+    if (route.assumptions && route.duration)
+        route.departureWindow = DepartureWindow{route.assumptions->from, route.assumptions->until - *route.duration};
     result.candidates.push_back(std::move(route));
     result.status = validatedCandidate;
     return result;
