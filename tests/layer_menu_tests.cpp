@@ -829,12 +829,19 @@ void testLayersOnPhoneInLandscape() {
            "Fingers changed other layers than they touched");
 }
 
-#if defined(BBN_CHART_QUERIES) && defined(BBN_HAS_FEATURE_DATABASE)
-constexpr int menuTiles = 21;
-#elif defined(BBN_HAS_FEATURE_DATABASE) || defined(BBN_CHART_QUERIES)
-constexpr int menuTiles = 20;
+// Geographic information adds one tile before Settings. The fixture has
+// neither a vessel position nor an original raster sheet.
+#ifdef BBN_HAS_FEATURE_DATABASE
+constexpr int settingsTile = 17;
 #else
-constexpr int menuTiles = 19;
+constexpr int settingsTile = 16;
+#endif
+// Settings, Full screen, optional Route planning, Man overboard, Exit.
+#ifdef BBN_CHART_QUERIES
+constexpr int routeTile = settingsTile + 2;
+constexpr int menuTiles = routeTile + 3;
+#else
+constexpr int menuTiles = settingsTile + 4;
 #endif
 
 void testViewerUiByTouch() {
@@ -868,7 +875,8 @@ void testViewerUiByTouch() {
         }
         throw std::runtime_error("Phone controls did not settle");
     };
-    // The viewer intercepts routing shortcuts before handing other keys to ViewerUi.
+    // The viewer intercepts settings and routing shortcuts before ViewerUi.
+    bool settingsRequested = false;
 #ifdef BBN_CHART_QUERIES
     SDL_Keycode routeKey=SDLK_UNKNOWN;
 #endif
@@ -876,6 +884,10 @@ void testViewerUiByTouch() {
         for (const auto type : {SDL_FINGERDOWN, SDL_FINGERUP}) {
             ui.handle(finger(type, at, frame.logical), frame.logical, interaction);
             while (const auto typed = ui.takeInput()) {
+                if (typed->type == SDL_KEYDOWN && typed->key.keysym.sym == SDLK_F6) {
+                    settingsRequested = true;
+                    continue;
+                }
 #ifdef BBN_CHART_QUERIES
                 const auto key=typed->key.keysym;
                 if ((key.mod & KMOD_CTRL) && (key.mod & KMOD_ALT)) {
@@ -900,9 +912,12 @@ void testViewerUiByTouch() {
         const auto top = bottom-8-stride*rows;
         return Point{index % 2 ? 270. : 90., top + stride*(index/2+.5)};
     };
+    tap(menu);
+    tap(tile(settingsTile, menuTiles));
+    expect(settingsRequested && !ui.touchControls().menuOpen(), "Settings did not request setup by finger");
 #ifdef BBN_CHART_QUERIES
     tap(menu);
-    tap(tile(menuTiles-3,menuTiles));
+    tap(tile(routeTile, menuTiles));
     expect(ui.routingMenu,"Route planning could not be opened by finger");
     tap(tile(4,21));
     expect(routeKey==SDLK_RETURN,"Start or end did not select the chart centre");
