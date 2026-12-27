@@ -284,6 +284,10 @@ def run_suite(args, work):
     cli("no CM93 provider without an import", *cache, "--list-chart-providers", expect="cm93-v2  disabled")
     cli("CM93 is never downloaded", *cache, "--chart-provider", "cm93", "--download-radius=-73.9,40.1,5",
         status=1, expect="--import-cm93")
+    cli("wrapping needs a basemap import", *cache, "--wrap-basemap-antimeridian",
+        status=1, expect="requires --import-basemap")
+    cli("world resolution needs a relief command", *cache, "--relief-resolution", "medium",
+        status=1, expect="requires a world relief install or import")
     cli("CM93 offsets need an import", *cache, "--apply-cm93-offsets", status=1, expect="requires --import-cm93")
     cli("import CM93 cells", *cache, *offline, "--import-cm93", cm93,
         expect="imported 4 | retained 0 | rejected 0\nPrepare all imported cells with: "
