@@ -7,6 +7,8 @@
 #include <format>
 #include <charconv>
 #include <cctype>
+#include <cstdlib>
+#include <iostream>
 #include <ranges>
 namespace chart::app::setup {
 bool ready(api::EngineOptions c) {
@@ -39,11 +41,6 @@ std::string tr(std::string_view key) {
     static const std::map<std::string_view, std::pair<std::string_view, std::string_view>> words{
         {"Welcome to BBN Chartplotter", {"Bienvenido a BBN Chartplotter", "Willkommen bei BBN Chartplotter"}},
         {"My boat", {"Mi barco", "Mein Boot"}},
-        {"Antenna elevation", {"Elevación de la antena", "Antennenhöhe"}},
-        {"Above waterline", {"Sobre la línea de flotación", "Über der Wasserlinie"}},
-        {"Below waterline", {"Bajo la línea de flotación", "Unter der Wasserlinie"}},
-        {"At waterline", {"En la línea de flotación", "Auf der Wasserlinie"}},
-        {"Unknown elevation", {"Elevación desconocida", "Höhe unbekannt"}},
         {"GPS antenna", {"Antena GPS", "GPS-Antenne"}},
         {"Charts and storage", {"Cartas y almacenamiento", "Karten und Speicher"}},
         {"Installing chart data", {"Instalando cartas", "Kartendaten installieren"}},
@@ -138,7 +135,7 @@ struct Wizard : widgets::SetupControls {
     fs::path media;
     Report inventory, catalogue;
     std::optional<Report> plan;
-    bool remote{}, verified{};
+    bool remote{}, verified{}, verifying{};
     Wizard(Profile &p, fs::path f, const api::JobRequest &job, Overrides o, int start)
         : profile(p), j(p.data), file(std::move(f)), original(job), flags(o), step(start),
           repair(start == 3 && p.complete()) {
@@ -620,11 +617,13 @@ struct Wizard : widgets::SetupControls {
         });
     }
     void install() {
+        verifying = false;
         auto r = request();
         go(4);
         jobs.start(config, r, [this](auto &) { verify(); });
     }
     void verify() {
+        verifying = true;
         go(4);
         jobs.start(config, verifyBase(), [this](auto &) {
             jobs.start(config, {}, [this](auto &report) {
@@ -836,9 +835,10 @@ struct Wizard : widgets::SetupControls {
                 row(id + "    " + tr(stages[int(e.stage)]) +
                     std::format("    {:.0f}%", 100 * e.overallFraction.value_or(0)));
                 if (e.stage == Stage::downloading || e.stage == Stage::extracting) {
-                    row(sizeText(e.bytesDownloaded) + " / " + sizeText(e.bytesToDownload) + "   ·   " +
-                        sizeText(e.bytesPerSecond) + "/s   " +
-                        (e.remaining ? std::to_string(e.remaining->count()) + " s" : ""));
+                    if (e.bytesToDownload)
+                        row(sizeText(e.bytesDownloaded) + " / " + sizeText(e.bytesToDownload) + "   ·   " +
+                            sizeText(e.bytesPerSecond) + "/s   " +
+                            (e.remaining ? std::to_string(e.remaining->count()) + " s" : ""));
                     row("Extracted    " + sizeText(e.bytesExtracted) + " / " + sizeText(e.bytesToExtract));
                 }
             }
@@ -1011,6 +1011,8 @@ struct Wizard : widgets::SetupControls {
             info = config.network.offline     ? "Offline for this session"
                    : config.network.packsOnly ? "Packs only for this session"
                                               : "Online for this session";
+        if (step == 4 && verifying && jobs.task && jobs.task->operation.state() != api::OperationState::paused)
+            info = tr("Verifying") + "   ·   " + tr("World basemap") + " + IHO";
         if (step == 3 && repair && info.empty())
             info = "Repair installation";
         if (step == 3 && info.empty() && !plan && !sheet)
@@ -1233,6 +1235,8 @@ bool wizard(Profile &profile, const fs::path &file, const api::JobRequest &job, 
         ui.ink = color(239, 212, 183);
         ui.accent = color(136, 186, 185);
     }
+    const bool trace = std::getenv("BBN_STATUS_TRACE") != nullptr;
+    int lastStep = -1;
     bool dirty = true;
     while (!ui.quit) {
         if (ui.jobs.poll())
@@ -1250,6 +1254,11 @@ bool wizard(Profile &profile, const fs::path &file, const api::JobRequest &job, 
             if (!frame)
                 throw std::runtime_error(frame.error().message);
             dirty = !frame.value();
+            if (trace && !dirty && !ui.jobs.task && lastStep != ui.step) {
+                // Report ready pages without exposing vessel details or file paths.
+                std::clog << "Setup status | " << titles[ui.step] << '\n' << std::flush;
+                lastStep = ui.step;
+            }
         }
         SDL_Event event{};
         if (SDL_WaitEventTimeout(&event, dirty ? 16 : 200)) {

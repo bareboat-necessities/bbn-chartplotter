@@ -17,6 +17,8 @@ int main() {
         check(language() == code);
         check((tr("Layers") == "Layers") == (language() == "en"));
         check((tr("Look ahead") == "Look ahead") == (language() == "en"));
+        for (auto label : {"Antenna elevation", "Above waterline", "Below waterline", "At waterline", "Unknown elevation"})
+            check((tr(label) == label) == (language() == "en"));
         check(tr("US5PORT1") == "US5PORT1" && tr("").empty());
     }
     selectLanguage("de");
