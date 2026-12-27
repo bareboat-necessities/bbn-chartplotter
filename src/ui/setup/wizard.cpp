@@ -1249,8 +1249,12 @@ bool wizard(Profile &profile, const fs::path &file, const api::JobRequest &job, 
                                  width / 480., height / 480.}));
     };
     scale();
-    auto engine = api::Engine::create().value();
-    engine->start().value();
+    auto made = api::Engine::create();
+    if (!made)
+        throw std::runtime_error(made.error().message);
+    auto engine = std::move(made.value());
+    if (auto started = engine->start(); !started)
+        throw std::runtime_error(started.error().message);
     auto attached = engine->rendering().attach(api::sdl::overlayTarget(window.get()));
     if (!attached)
         throw std::runtime_error(attached.error().message);
