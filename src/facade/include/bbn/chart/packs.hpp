@@ -35,6 +35,7 @@ struct PackInstallProgress {
     std::optional<double> overallFraction;
     std::optional<std::chrono::seconds> remaining;
     std::string message;
+    unsigned activeTransfers{};
 };
 struct PackRequest {
     PackAction action{PackAction::installed};
