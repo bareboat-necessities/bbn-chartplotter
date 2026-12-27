@@ -790,6 +790,19 @@ void testRouting(const std::filesystem::path& path) {
     auto guidance=engine->routing().guidance(own->preferred(),0).value();
     require(guidance.timeToWaypoint && guidance.velocityMadeGoodKnots.value()>4.99 &&
             std::abs(guidance.crossTrackMeters)<.01,"Guidance did not use fix");
+    auto polar=own->preferred();
+    auto &leg=polar.legs.front();
+    leg.start={60,-60};
+    leg.end={60,60};
+    auto arc=geodesicInverse({-60,60},{60,60});
+    leg.bearingTrue=arc.initialBearingDegrees;
+    polar.distanceNauticalMiles=leg.distanceNauticalMiles=arc.distanceMetres/1852;
+    auto middle=geodesicDirect({-60,60},arc.initialBearingDegrees,arc.distanceMetres/2);
+    fix.position=api::GeoPosition{middle.latitude,middle.longitude};
+    fix.timestamp=std::chrono::system_clock::now();
+    engine->navigation().update(fix).value();
+    auto tangent=engine->routing().guidance(polar,0).value();
+    require(std::abs(tangent.desiredTrackTrue-90)<.001,"Geodesic midpoint used initial bearing");
     engine->processEvents();
     cell.features.back() = feature("rock","UnderwaterAwashRock","UWTROC",OGRPoint(.000123,.00002));
     writer.replace("local","test.000","three",cell);
