@@ -123,6 +123,7 @@ std::uint64_t navigationScope(const NavigationQuery& query) {
     for (const auto& hole : query.holes) addPoints(hole);
     if (query.kind == NavigationQueryKind::nearest || query.kind == NavigationQueryKind::corridor) {
         addScalar(query.radiusMetres);
+        for (double radius : query.segmentRadii) addScalar(radius);
     }
     add(query.shallowDepthMetres.has_value());
     if (query.shallowDepthMetres) addScalar(*query.shallowDepthMetres);
@@ -497,6 +498,10 @@ std::vector<QueryPart> queryParts(const Geos& geos, const NavigationQuery& query
     } else if (query.kind != NavigationQueryKind::corridor) {
         parts.push_back(geographicPart(geos, query));
     } else {
+        if (!query.segmentRadii.empty() &&
+            (query.segmentRadii.size() + 1 != query.points.size() ||
+             !std::ranges::all_of(query.segmentRadii, [](double r) { return r > 0 && r <= 100000; })))
+            throw std::invalid_argument("Invalid swept path radii");
         double previousLongitude = query.points.front().longitude;
         for (std::size_t i = 1; i < query.points.size() && !stop.stop_requested(); ++i) {
             const auto from = query.points[i - 1];
@@ -515,7 +520,8 @@ std::vector<QueryPart> queryParts(const Geos& geos, const NavigationQuery& query
                 auto centre = midpoint;
                 centre.longitude = alignedLongitude(midpoint.longitude, previousLongitude);
                 previousLongitude = centre.longitude;
-                addMetricPart(geos, parts, centre, first, last, length / 2, query.radiusMetres, false);
+                addMetricPart(geos, parts, centre, first, last, length / 2,
+                              query.segmentRadii.empty() ? query.radiusMetres : query.segmentRadii[i-1], false);
                 first = last;
             }
         }
@@ -990,8 +996,36 @@ struct MetadataAssociations {
 struct EdgeNodes {
     std::map<std::string, GeoPoint> positions;
 
-    Shape assemble(const ChartFeature& edge, const FeatureStore& store, const DatasetVersionRef& version,
-                   ResourceReservation& scratch, std::stop_token stop) {
+    void preload(std::span<const ChartFeature> edges, const FeatureStore& store, const DatasetVersionRef& version,
+                 ResourceReservation& scratch, std::stop_token stop) {
+        std::vector<ChartRecordKey> keys;
+        std::set<std::string> seen;
+        auto read = [&] {
+            for (auto& node : store.metadataRecords(version, keys, scratch, stop)) {
+                auto geometry = node ? parseShape(node->geometry) : nullptr;
+                if (!geometry || wkbFlatten(geometry->getGeometryType()) != wkbPoint) continue;
+                const auto* point = geometry->toPoint();
+                if (std::abs(point->getX()) <= 180 && std::abs(point->getY()) <= 90)
+                    positions.emplace(node->sourceId, GeoPoint{point->getX(), point->getY()});
+            }
+            keys.clear();
+        };
+        for (const auto& edge : edges) {
+            if (stop.stop_requested()) return;
+            if (edge.sourceType != "Edge" || !featureAttribute(edge.sourceAttributes, "RCNM")) continue;
+            for (auto key : {"NAME_RCID_0", "NAME_RCID_1"}) {
+                const auto* value = featureAttribute(edge.sourceAttributes, key);
+                if (!value) continue;
+                const auto id = attributeText(*value);
+                if (id.empty() || id.size() > 10 || !seen.emplace(id).second) continue;
+                keys.push_back({RecordKind::spatial, "ConnectedNode:" + id, "ConnectedNode"});
+                if (keys.size() == 64) read();
+            }
+        }
+        if (!keys.empty()) read();
+    }
+
+    Shape assemble(const ChartFeature& edge) const {
         GeoPoint endpoints[2]{};
         bool found[2]{};
         for (const auto* suffix : {"_0", "_1"}) {
@@ -1006,15 +1040,7 @@ struct EdgeNodes {
             if (found[index]) return {};
             const auto name = "ConnectedNode:" + id;
             auto it = positions.find(name);
-            if (it == positions.end()) {
-                const auto node = store.metadataRecord(version, {RecordKind::spatial, name, "ConnectedNode"},
-                                                       scratch, stop);
-                auto geometry = node ? parseShape(node->geometry) : nullptr;
-                if (!geometry || wkbFlatten(geometry->getGeometryType()) != wkbPoint) return {};
-                const auto* point = geometry->toPoint();
-                if (!(std::abs(point->getX()) <= 180 && std::abs(point->getY()) <= 90)) return {};
-                it = positions.emplace(name, GeoPoint{point->getX(), point->getY()}).first;
-            }
+            if (it == positions.end()) return {};
             endpoints[index] = it->second;
             found[index] = true;
         }
@@ -1040,6 +1066,21 @@ MetadataAssociations metadataAssociations(const Geos& geos, const FeatureStore& 
     MetadataAssociations associated;
     associated.reference = std::midpoint(extent.west, extent.west <= extent.east ? extent.east : extent.east + 360);
     std::set<std::tuple<RecordKind, std::string, std::string>> seen;
+    std::vector<ChartRecordKey> keys;
+    auto read = [&] {
+        try {
+            for (auto& record : store.metadataRecords(match.dataset.version, keys, scratch, stop)) {
+                if (record) associated.records.push_back(std::move(*record));
+                else associated.complete = false;
+            }
+        } catch (const ResourcePressure&) {
+            issue(result, NavigationQueryIssue::resourcePressure);
+            associated.complete = false;
+        } catch (const std::runtime_error&) {
+            associated.complete = false;
+        }
+        keys.clear();
+    };
     for (const auto& link : match.links) {
         if (stop.stop_requested()) {
             associated.complete = false;
@@ -1059,12 +1100,18 @@ MetadataAssociations metadataAssociations(const Geos& geos, const FeatureStore& 
             associated.complete = false;
             break;
         }
+        keys.push_back(key);
+        if (keys.size() == 64) read();
+    }
+    if (!keys.empty()) read();
+    const auto split = std::stable_partition(associated.records.begin(), associated.records.end(), [](const auto& record) {
+        return record.kind != RecordKind::spatial;
+    });
+    associated.direct = static_cast<std::size_t>(split - associated.records.begin());
+    EdgeNodes nodes;
+    if (match.dataset.metadata.standard == EncStandard::s57) {
         try {
-            if (auto record = store.metadataRecord(match.dataset.version, *link.target, scratch, stop)) {
-                associated.records.push_back(std::move(*record));
-            } else {
-                associated.complete = false;
-            }
+            nodes.preload({split, associated.records.end()}, store, match.dataset.version, scratch, stop);
         } catch (const ResourcePressure&) {
             issue(result, NavigationQueryIssue::resourcePressure);
             associated.complete = false;
@@ -1072,11 +1119,6 @@ MetadataAssociations metadataAssociations(const Geos& geos, const FeatureStore& 
             associated.complete = false;
         }
     }
-    const auto split = std::stable_partition(associated.records.begin(), associated.records.end(), [](const auto& record) {
-        return record.kind != RecordKind::spatial;
-    });
-    associated.direct = static_cast<std::size_t>(split - associated.records.begin());
-    EdgeNodes nodes;
     for (auto record = split; record != associated.records.end(); ++record) {
         if (stop.stop_requested()) {
             associated.complete = false;
@@ -1086,7 +1128,7 @@ MetadataAssociations metadataAssociations(const Geos& geos, const FeatureStore& 
         if (match.dataset.metadata.standard == EncStandard::s57 && record->sourceType == "Edge" &&
             featureAttribute(record->sourceAttributes, "RCNM")) {
             try {
-                geometry = nodes.assemble(*record, store, match.dataset.version, scratch, stop);
+                geometry = nodes.assemble(*record);
             } catch (const ResourcePressure&) {
                 issue(result, NavigationQueryIssue::resourcePressure);
             } catch (const std::runtime_error&) {
@@ -1365,6 +1407,18 @@ bool closer(const NavigationMatch& a, const NavigationMatch& b) {
 
 } // namespace
 
+bool fitsCorridorBudget(std::span<const GeoPoint> points) {
+    if (points.size() > maximumSections + 1) return false;
+    std::size_t sections{};
+    for (std::size_t i = 1; i < points.size(); ++i) {
+        const auto leg = geodesicInverse(points[i-1], points[i]);
+        if (!std::isfinite(leg.distanceMetres)) return false;
+        sections += std::max(1u, static_cast<unsigned>(std::ceil(leg.distanceMetres / corridorSectionMetres)));
+        if (sections > maximumSections) return false;
+    }
+    return true;
+}
+
 std::vector<std::size_t> corridorLegs(const NavigationQuery& query, std::span<const std::uint8_t> wkb,
                                       std::stop_token stop) {
     std::vector<std::size_t> legs;
@@ -1377,6 +1431,7 @@ std::vector<std::size_t> corridorLegs(const NavigationQuery& query, std::span<co
     for (std::size_t i=1; i<query.points.size() && !stop.stop_requested(); ++i) {
         ResourceReservation working;
         leg.points = {query.points[i-1],query.points[i]};
+        if (!query.segmentRadii.empty()) leg.radiusMetres = query.segmentRadii.at(i-1);
         for (const auto& part : queryParts(geos,leg,working,stop)) {
             const auto copies = projectedCopies(geos,part,*shape,nullptr,stop);
             if (copies.incomplete) throw std::runtime_error("Incomplete leg evidence projection");

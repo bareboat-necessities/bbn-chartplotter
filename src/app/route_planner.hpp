@@ -4,6 +4,7 @@
 #include <format>
 #include <algorithm>
 #include <iostream>
+#include <fstream>
 
 namespace chart::app {
 class RoutePlanner {
@@ -19,16 +20,18 @@ class RoutePlanner {
     }
     std::size_t segment{};
     bbn::chart::RoutingMode mode{bbn::chart::RoutingMode::balanced};
-    bool guiding{};
+    bool guiding{}, modeSelected{};
+    std::optional<bbn::chart::RouteValidity> previousValidity;
     std::chrono::steady_clock::time_point refresh{};
-    static constexpr std::array<std::string_view, 6> modes{"Balanced", "Distance",  "Fewest turns",
-                                                           "Fastest",  "Clearance", "Fairways"};
+    static constexpr std::array<std::string_view, 9> modes{"Balanced", "Distance",  "Fewest turns",
+                                                           "Fastest",  "Clearance", "Fairways",
+                                                           "Avoid openings", "Avoid locks", "Least delay"};
     std::optional<bbn::chart::RoutingTask> task;
     std::shared_ptr<const bbn::chart::RoutingResult> result;
     std::size_t selected{}, count{};
     static constexpr bbn::chart::OverlayId base = 1ULL << 46;
 
-    void draw(bbn::chart::Engine &engine, std::string message) {
+    void draw(bbn::chart::Engine &engine, std::string message, bool preview = false) {
         using namespace bbn::chart;
         OverlayBatch batch;
         auto add = [&](OverlayGeometry geometry, OverlayStyle style) {
@@ -40,13 +43,23 @@ class RoutePlanner {
             for (size_t j = routes.size(); j > 0; --j) {
                 auto i = (selected + j - 1) % routes.size();
                 OverlayPolyline line;
-                for (auto p : routes[i].waypoints)
+                const auto &route = routes[i];
+                const bool fillet = route.vessel.minimumTurningRadiusMeters > 0 && route.sweepAxis.size() > 2;
+                for (auto p : fillet ? route.sweepAxis : route.waypoints)
                     line.points.push_back({p.longitude, p.latitude});
+                if (fillet) {
+                    // Bow and stern extensions describe the sweep only.
+                    auto a = route.waypoints.front(), b = route.waypoints.back();
+                    line.points.front() = {a.longitude, a.latitude};
+                    line.points.back() = {b.longitude, b.latitude};
+                }
                 if (i == selected) {
                     const auto &candidate = routes[i];
-                    double radius = candidate.corridorRadiusMeters;
-                    for (auto &leg : candidate.legs) {
-                        GeoPoint a{leg.start.longitude, leg.start.latitude}, b{leg.end.longitude, leg.end.latitude};
+                    const auto &axis = candidate.sweepAxis.empty() ? candidate.waypoints : candidate.sweepAxis;
+                    for (size_t part = 1; part < axis.size(); ++part) {
+                        double radius = candidate.sweepAxis.empty() ? candidate.corridorRadiusMeters
+                                                                   : candidate.sweepRadiiMeters.at(part-1);
+                        GeoPoint a{axis[part-1].longitude, axis[part-1].latitude}, b{axis[part].longitude, axis[part].latitude};
                         auto track = geodesicInverse(a, b);
                         OverlayPolygon strip;
                         auto &ring = strip.rings.emplace_back();
@@ -77,6 +90,12 @@ class RoutePlanner {
                 }
             }
         } else {
+            if (preview) {
+                OverlayPolyline line;
+                for (auto p : editor.points())
+                    line.points.push_back({p.longitude, p.latitude});
+                add(std::move(line), {0xff2233ccU, 0, 4.});
+            }
             if (result)
                 for (auto p : result->gaps)
                     add(OverlaySymbol{{p.longitude, p.latitude}, 0, OverlayGlyph::diamond},
@@ -91,11 +110,47 @@ class RoutePlanner {
             batch.remove.push_back(base + i);
         count = batch.upsert.size();
         auto applied = engine.overlays().apply(std::move(batch));
-        if (!applied || !applied.value().rejected.empty())
+        if (!applied || !applied.value().rejected.empty()) {
+            if (preview)
+                throw std::runtime_error("Incomplete route preview overlay");
             std::cerr << "Cannot display route overlays\n";
+        }
     }
 
 public:
+    // Snapshot sessions only. Never infer eligibility from an exported
+    // file or load a persisted result as current evidence.
+    void preview(bbn::chart::Engine &engine, const std::filesystem::path &file) {
+        std::ifstream input(file, std::ios::binary | std::ios::ate);
+        auto size = input.tellg();
+        if (size < 0 || size > (8<<20))
+            throw std::runtime_error("Cannot open preview GPX");
+        std::string xml(static_cast<size_t>(size), char{});
+        if (!input.seekg(0).read(xml.data(), size))
+            throw std::runtime_error("Truncated preview GPX");
+        auto points = bbn::chart::readRouteGpx(xml);
+        if (!points)
+            throw std::runtime_error(points.error().message);
+        auto profile = selectedProfile(engine);
+        if (!profile)
+            throw std::runtime_error("Select a routing profile before taking a route snapshot");
+        editor.replace(std::move(points).value()).value();
+        bbn::chart::RoutingRequest request;
+        request.vessel = profile.value();
+        request.dataPolicy = bbn::chart::RoutingDataPolicy::localCacheOnly;
+        auto outcome = engine.routing().validatePassage(editor.points(), request).waitForResult();
+        if (!outcome)
+            throw std::runtime_error(outcome.error().message);
+        result = outcome.value();
+        if (result->hasValidatedRoute()) {
+            if (engine.routing().needsRevalidation(result->preferred()))
+                throw std::runtime_error("Route changed during snapshot validation");
+            draw(engine, {}, true);
+        } else {
+            auto reason = result->issues.empty() ? "Check route evidence" : result->issues.front().reason;
+            draw(engine, "UNVERIFIED GPX    " + reason, true);
+        }
+    }
     bool reviewing() const { return result && result->hasValidatedRoute(); }
     void restore(bbn::chart::Engine &e) {
         if (pending() || guiding)
@@ -149,7 +204,7 @@ public:
         request.destination = p;
         request.via.assign(points.begin() + 1, points.end());
         request.vessel = profile.value();
-        request.mode = mode;
+        request.mode = modeSelected ? mode : request.vessel.preferredMode;
         request.alternatives = 3;
         task = e.routing().calculate(std::move(request));
         draw(e, "Calculating passage...");
@@ -172,8 +227,17 @@ public:
                 draw(e, "Could not select vessel profile");
                 return;
             }
-        } else
+            modeSelected = false;
+        }
+        if (auto profile = selectedProfile(e)) {
+            profileName = profile.value().name;
+            if (!modeSelected)
+                mode = profile.value().preferredMode;
+        }
+        if (!vessel) {
             mode = static_cast<bbn::chart::RoutingMode>((static_cast<unsigned>(mode) + 1) % modes.size());
+            modeSelected = true;
+        }
         draw(e, std::format("Next plan   {}   {}", profileName, modes[static_cast<unsigned>(mode)]));
     }
     void ownship(bbn::chart::Engine &e) {
@@ -222,8 +286,10 @@ public:
         if (!result || !result->hasValidatedRoute())
             return;
         const auto &candidate = result->candidates[selected];
-        if (activate)
+        if (activate) {
+            previousValidity.reset();
             guiding = !guiding;
+        }
         if (direction > 0 && segment + 1 < candidate.legs.size())
             ++segment;
         if (direction < 0 && segment)
@@ -243,6 +309,14 @@ public:
         if (!leg.sources.empty())
             text += std::format("    {} ed. {}", leg.sources.front().cell, leg.sources.front().edition);
         if (guiding) {
+            auto check = e.routing().monitor(candidate, segment, std::chrono::system_clock::now(), previousValidity);
+            if (!check || check.value().validity != bbn::chart::RouteValidity::current) {
+                guiding = false;
+                draw(e, check && check.value().offRoute ? "Off route. Revalidate passage" :
+                                                          "Check position and revalidate passage");
+                return;
+            }
+            previousValidity = check.value().validity;
             auto current = e.routing().guidance(candidate, segment);
             if (current)
                 text += std::format("    XTE {:.0f} m    DTW {:.0f} m", current.value().crossTrackMeters,

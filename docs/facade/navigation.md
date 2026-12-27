@@ -9,3 +9,30 @@ Call setOrientation to choose north, course, heading or manual rotation. The nat
 Use queries().enableContexts() once on the owner thread to activate the existing geographic and water workers. Feed cursor positions with setCursor. The next rendering().update submits screen center, cursor and boat locations, including in a data-only session. Subscribe to ContextUpdated and read context(Context::ownBoat), context(Context::screenCenter) or context(Context::cursor). The first snapshot may lack observations. Check sampled, unavailable, incomplete and coverage. The native throttling rules for shoreline and geographic updates still apply. Disable the workers before changing their database or provider, then enable again.
 
 When contexts are enabled, the hydro worker supplies tide and current layers. Heights are in metres relative to the station datum. Current arrows show direction of flow and speeds in m/s. The markers update when new predictions arrive or the minute deadline is reached.
+
+## Request a passage
+
+The [installed headless example](../../examples/headless-routing/main.cpp)
+uses the public facade and a data-only engine. Set the active profile once
+after [configuring a vessel](../routing/vessel-profiles.md).
+
+```cpp
+auto created = bbn::chart::Engine::create(options);
+if (!created) throw std::runtime_error(created.error().message);
+auto engine = std::move(created).value();
+engine->start().value();
+auto &routing = engine->routing();
+routing.setActiveProfile("cruising-yacht").value();
+auto task = routing.calculate(start, destination);
+auto result = task.waitForResult();
+if (result && result.value()->hasValidatedRoute()) {
+    const auto &route = result.value()->preferred();
+    // Consume route.waypoints, route.legs and the validated maneuver geometry.
+}
+engine->shutdown();
+```
+
+Check both operation errors and result issues. Supply a full request for
+[environmental planning](../routing/environmental-routing.md). If chart or
+vessel settings change, rerun the [validity checks](../routing/route-validation.md).
+The host selects the active leg and must explicitly accept any replacement.

@@ -1,0 +1,16 @@
+region,provider,from_lon,from_lat,to_lon,to_lat
+lower-bay,noaa,-74.033,40.563,-73.982,40.512
+new-york-harbor,noaa,-74.038,40.661,-74.013,40.696
+east-river,noaa,-73.996,40.703,-73.954,40.748
+hudson,noaa,-73.989,40.827,-73.937,40.886
+long-island-sound,noaa,-72.368,41.214,-72.063,41.252
+boston,noaa,-71.023,42.343,-70.897,42.346
+chesapeake,noaa,-76.449,38.962,-76.327,38.900
+intracoastal,noaa,-80.051,26.746,-80.045,26.695
+florida-keys,noaa,-81.849,24.538,-81.727,24.515
+miami,noaa,-80.154,25.803,-80.161,25.751
+san-francisco,noaa,-122.465,37.819,-122.368,37.853
+puget-sound,noaa,-122.378,47.602,-122.510,47.663
+great-lakes,noaa,-87.604,41.891,-87.553,41.842
+usace,usace,-90.183826,38.615241,-90.18201,38.620146
+elwis,elwis,7.59382932764072,50.307,7.59118766586484,50.312

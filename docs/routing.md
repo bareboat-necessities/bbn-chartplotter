@@ -1,5 +1,10 @@
 # Offline passage planning
 
+Start with the [architecture](routing/architecture.md), [depth evidence](routing/depth-evidence.md), [real chart tests](routing/regional-validation.md) and [limitations](routing/limitations.md).
+
+See [navigation connectivity](routing/navigation-graph.md), [SQLite storage](routing/sqlite-storage.md), [packs](routing/routing-packs.md), [pathfinding](routing/pathfinding.md) and [measurements](routing/benchmarks.md).
+
+
 Build with the SQLite feature database enabled. Start an engine with the local cache directory or an explicit feature database. A validation task needs no surface, display or event loop.
 
 ```cpp
@@ -26,7 +31,7 @@ The routing command must come first. Supply one GPX route with 2–2048 points. 
 
 The validator uses the mounted chart packs and local feature store, including shards. It checks the geodesic corridor against the original indexed vector features. It intersects depth areas with their own cell coverage after removing exclusions. It retains adverse observations across overlaps, with the narrow exception for explicit NOAA survey referrals described below. For the same producer and cell, a higher numeric edition or a later numeric update in that edition takes precedence for positive coverage. A superseded depth area cannot fill a gap in the replacement. Unknown edition order provides no basis for discarding a hazard. Modeled data, CM93 and individual soundings cannot establish continuous depth. The minimum reported UKC subtracts draft, squat and motion from the lowest applicable depth, including limiting soundings, contours and confirmed sill depths. Only qualifying depth areas can establish continuous depth. Required clearance and depth uncertainty are additional acceptance thresholds. For each observation the validator takes the maximum of the configured vertical allowance and the resolved chart accuracy, including applicable survey areas. It rejects ambiguous accuracy and horizontal uncertainty outside the configured corridor allowance. A local datum (code 24) is scoped to its source generation and metadata origin. Equal codes from unrelated local references cannot establish continuous clearance.
 
-The footprint encloses all headings about the vessel centre using the half diagonal plus allowances, turning radius and geometric tolerance. Turn tangent distances must fit adjacent legs. This conservative bound can reject narrow passages. A restriction, bridge without independently verified span, or unconfirmed gate blocks acceptance. Static validation excludes water levels, currents and operational windows. Only charted conditions and supported feature classes are checked. Survey metadata and regional restrictions may be incomplete. Revalidate after updates and before use. A candidate is for planning only and cannot guarantee safe passage.
+The [swept footprint](routing/geometry.md) uses beam and lateral allowances on straight legs and bounded rotating hulls at tangent turns. See [bridge evidence](routing/bridge-clearance.md) and [inland references](routing/inland-datums.md). A restriction, bridge without independently verified span, or unconfirmed gate blocks acceptance. Static validation excludes water levels, currents and operational windows. Only charted conditions and supported feature classes are checked. Survey metadata and regional restrictions may be incomplete. Revalidate after updates and before use. A candidate is for planning only and cannot guarantee safe passage.
 
 ## Generate a passage
 
@@ -48,15 +53,20 @@ Add `--save-vessel-profile default` to a route command with explicit vessel sett
 
 In the viewer, Ctrl+click marks departure, then destination. Use Ctrl+Shift+click for intermediate points. Ctrl+Alt+Enter uses the chart centre and Shift adds a via point. Ctrl+Alt+Tab cycles alternatives. Ctrl+Alt+S saves the selected plan as `viewer`. Ctrl+Alt+L loads and validates it with the selected profile. Ctrl+Alt+Esc cancels or clears the plan. No plan is automatically activated. The viewer needs prepared SQLite chart features and a saved vessel profile. On a touch display open Route planning in the menu. Pan the chart to position each stop at the centre, then choose Start or end or Add via. The Main menu tile returns to normal controls.
 
-Call `routing().guidance(candidate, activeLeg)` with a zero-based leg index to read guidance from a fresh fix. Cross-track (positive to starboard) and along-track distances use a spherical approximation. Time to the waypoint assumes constant positive velocity made good. The caller controls leg changes.
+Call `routing().guidance(candidate, activeLeg)` with a zero-based leg index to read guidance from a fresh fix. Cross-track (positive to starboard) and along-track distances use a spherical approximation. Time to the waypoint assumes constant positive velocity made good. The caller controls leg changes. Multi-leg plans with positive turn radius cannot use the straight-leg tracker.
 
-Detour searches reuse simplified geographic outlines in the cache's routing.sqlite. Geometry is keyed by source fingerprint, WKB hash and generator table version, independent of vessel. Read failure falls back to source geometry. To warm this cache for a small region, use `chartplotter --prepare-routing west,south,east,north --cache-dir ./cache` with decimal degrees. Regional preparation streams spatial candidates from local and mounted stores in batches. A bounding box may cache extra outlines. Successful preparation establishes no survey, coverage or clearance claim. Rebuilds leave obsolete outline entries until the disposable file is removed. The outline cache does not replace a feature database or store a complete regional graph.
+Detour searches reuse triangle connectivity and simplified geographic outlines in the cache's routing.sqlite. Geometry is keyed by source fingerprint, WKB hash and generator table version, independent of vessel. Read failure falls back to source geometry. To warm this cache for a small region, use `chartplotter --prepare-routing west,south,east,north --cache-dir ./cache` with decimal degrees. Regional preparation streams spatial candidates from local and mounted stores in batches. A bounding box may cache extra outlines. Successful preparation establishes no survey, coverage or clearance claim. A full scan retires obsolete source fingerprints. Search still requires the original feature databases.
 
 ## Time and water levels
 
+Use a [geographic forecast callback](routing/environmental-routing.md) for
+different conditions by leg and [departure sampling](routing/passage-windows.md)
+to test later starts. See [local gauge transformations](routing/inland-datums.md)
+for chart-specific adjustments. The following example uses one interval.
+
 Set `RoutingRequest::departure` to UTC and `vessel.cruisingSpeedKnots` to through-water speed. Candidates expose elapsed time and leg arrivals. To enable water levels or currents, set `accountForTides` or `accountForCurrents` and provide `PassageConditions`. The caller must establish that the bounds apply throughout the search region for the entire UTC interval. Include prediction uncertainty in those bounds. The minimum water level adds to depth. The maximum level at a crossing subtracts from available overhead clearance. Each reference must independently match the corresponding chart reference. A constant east/north current vector in m/s affects forward speed after correcting for cross current.
 
-The implementation rejects expired or incompatible data. Timing assumes constant vessel speed and uses initial course on each leg. GPX stores geometry only. To revalidate that geometry under new conditions use `validatePassage(points, request)` or pass the same departure, speed and environmental arguments to `--validate-route`. The supplied points replace the itinerary in the request. Prepare any downloads first.
+The implementation rejects expired or incompatible data. Timing assumes constant vessel speed and uses initial course on each leg. GPX stores geometry only. To revalidate that geometry under new conditions use `validatePassage(points, request)` or pass the same departure, speed and environmental arguments to `--validate-route`. The supplied points must include every mandatory stop in order. Prepare any downloads first.
 
 ### Offline predictions and river stages
 
@@ -98,7 +108,7 @@ chartplotter --routing-status --cache-dir ./fixture
 chartplotter --verify-routing --cache-dir ./fixture
 ```
 
-Without a bounding box, `--prepare-routing` runs the same bulk operation as `--prepare-routing-cached`. Bulk and regional preparation scan indexed candidates from the local store and the running engine’s mounted chart packs. Both batch geometry and reuse unchanged outlines. Search can also read optional routing.sqlite components of mounted vector packs. Unsupported index tables do not authorize clearance. Verification checks local SQLite integrity and individual outline checksums.
+Without a bounding box, `--prepare-routing` runs the same bulk operation as `--prepare-routing-cached`. Bulk and regional preparation scan indexed candidates from the local store and the running engine’s mounted chart packs. Both batch geometry and reuse unchanged connectivity records and outlines. Search can also read optional routing.sqlite components of mounted vector packs. Unsupported index tables do not authorize clearance. Verification checks local SQLite integrity and individual mesh and outline checksums.
 
 An isolated straight two-vertex SpanFixed feature can qualify if its fixed height is resolved, the encoded horizontal clearance covers the whole span, the full vessel corridor stays off the ends and no operating conditions or associations are pending. The validator accepts an overhead cable only with a resolved safe clearance. Unconfirmed openings and aggregate bridge features remain blocked. Inspect the candidate's crossings for feature identities and clearance references.
 
