@@ -180,7 +180,7 @@ std::optional<RouteIssue> exclusion(const Feature &f, const RoutingProfile &p, c
                 return issue(insufficientHeight, "Insufficient overhead clearance");
         }
         // Never treat a bridge aggregate or an opening span as an individually located fixed span.
-        bool fixed = f.id.type == "SpanFixed" && width && *width >= 2 * radius(p);
+        bool fixed = type(f, {"SpanFixed"}) && width && *width >= 2 * radius(p);
         bool safeCable = type(f, {"CBLOHD", "CableOverhead"});
         if (!f.modeled && !f.id.type.starts_with("osea:") && f.chart.producer != "C-MAP (CM93 v2)" &&
             f.depths.size() == 1 && f.associations.empty() && f.supportingText.empty() &&
@@ -338,8 +338,7 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
         }
         if (f.overhead) {
             auto width = number(f, "horizontalClearanceFixed.horizontalClearanceValue");
-            if (f.id.type == "SpanFixed" &&
-                (!width || !::chart::clearsSpanEnds(corridor, f.geometryWkb, *width, stop))) {
+            if (type(f, {"SpanFixed"}) && (!width || !::chart::clearsSpanEnds(corridor, f.geometryWkb, *width, stop))) {
                 result.issues.push_back({insufficientWidth, "Unconfirmed usable span or pier proximity", f.id});
                 continue;
             }

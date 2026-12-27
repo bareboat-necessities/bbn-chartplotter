@@ -174,3 +174,17 @@ for scenario in island shoal bridge tide gap channel wreck tilt; do
     capture/routing-capture "./test-$scenario" "$scenario.png" "$scenario"
 done
 ```
+
+## Additional source checks
+
+A USACE Inland ENC download near St. Louis prepared U37MO000 edition 27 update 1 and U37UM155 edition 102 update 1. The chart reader reported incomplete national attributes. A local offline check used two vertices on U37UM155's RECTRC.
+
+```sh
+chartplotter --route-from -90.183826,38.615241 --route-to -90.18201,38.620146 \
+  --vessel-length 10 --vessel-beam 3 --vessel-draft 1 --vessel-air-draft 3 \
+  --cache-dir ./live-usace --offline --route-report mississippi.json
+```
+
+The engine rejected departure on DEPARE 02296070AC2F0001 because the chart could not establish qualifying depth evidence. Local Debian amd64 preparation took 2.70 s with 89,732 KiB peak RSS. The verified outline file was 12,095,488 bytes for 1,629 outlines. The negative passage check took 3.43 s and 58,384 KiB. Neither this nor the Rhine run establishes real-world clearance.
+
+The [IHO S-164 test data](https://github.com/iho-ohi/S-101-Test-Datasets/tree/main/S-164/TestDataSets) were indexed separately with the released Trixie 1178 build of Chartplotter because the system GDAL 3.10 lacks its S-101 driver. The routing build then read those SQLite shards offline. On 10100AA_SAFCO edition 1 update 0 a short artificial passage from (-104.93, 39.611) to (-104.92, 39.611) returned unresolved DepthArea 270 at departure. With the same longitudes and latitude 39.91, 10100AA_NAVHZ edition 1 update 0 returned UnsurveyedArea 335. These are conformance test coordinates, not real geographic passages. No IHO data are included here.

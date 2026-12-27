@@ -815,7 +815,7 @@ void testRouting(const std::filesystem::path& path) {
     OGRLineString deck;
     deck.addPoint(0,-.0002);
     deck.addPoint(0,.0002);
-    auto span=feature("span","SpanFixed","SpanFixed",deck);
+    auto span=feature("span","SpanFixed","SpanFixed_Line",deck);
     span.sourceAttributes={{"verticalClearanceFixed.verticalClearanceValue",16.0},
                            {"horizontalClearanceFixed.horizontalClearanceValue",45.0}};
     cell.features.push_back(span);
@@ -836,6 +836,18 @@ void testRouting(const std::filesystem::path& path) {
     auto under=engine->routing().calculate(crossing).waitForResult().value();
     require(under->hasValidatedRoute() && under->preferred().minimumOverheadClearanceMeters==1.5,
             "Tide did not reduce overhead clearance");
+    levels.maximumLevelAtCrossingsMeters.reset();
+    auto bypass=engine->routing().calculate(crossing).waitForResult().value();
+    require(bypass->hasValidatedRoute() && bypass->preferred().crossings.empty() &&
+            bypass->preferred().waypoints.size()>2,"Missing local bridge data blocked verified detour");
+    auto future=crossing;
+    future.departure=std::chrono::system_clock::now()+std::chrono::hours(24);
+    future.conditions->from=*future.departure;
+    future.conditions->until=*future.departure+std::chrono::hours(1);
+    future.conditions->maximumLevelAtCrossingsMeters=.5;
+    auto plan=engine->routing().calculate(future).waitForResult().value();
+    require(plan->hasValidatedRoute() && engine->routing().needsRevalidation(plan->preferred()) &&
+            !engine->routing().saveSession("early",plan->preferred(),0),"Premature environmental session");
     levels.maximumLevelAtCrossingsMeters=3.;
     auto around=engine->routing().calculate(crossing).waitForResult().value();
     require(around->hasValidatedRoute() && around->preferred().waypoints.size()>2 &&
@@ -938,6 +950,24 @@ void testRouting(const std::filesystem::path& path) {
     auto& first=generated->candidates.front();
     auto& second=generated->candidates.back();
     require(first.waypoints[1].latitude * second.waypoints[1].latitude < 0, "Duplicate island alternatives");
+    // Each chart covers only one side of the island. Both must be credited.
+    for(int sign:{-1,1}) {
+        auto patch=cell;
+        patch.metadata.cell=sign==1?"NORTH":"SOUTH";
+        auto band=rectangle(-.003,.00206*sign-.0004,.003,.00206*sign+.0004);
+        patch.features={coverage("patch",band)};
+        writer.replace("patch",patch.metadata.cell,"v1",patch);
+    }
+    auto turns=request;
+    turns.mode=api::RoutingMode::fewestTurns;
+    auto ranked=engine->routing().calculate(turns).waitForResult().value();
+    auto cost=[](const auto& c){return c.distanceNauticalMiles*1852+c.legs.size()*100;};
+    require(ranked->candidates.size()==2 && cost(ranked->preferred())<=cost(ranked->candidates.back()),
+            "Preferred alternative violates turn objective");
+    for(auto id:{"NORTH","SOUTH"})
+        require(std::ranges::any_of(ranked->sources,[&](auto &s){return s.cell==id;}),"Alternative source missing");
+    writer.removeOlderMembers("patch","v2");
+    engine->processEvents();
     auto shoal=feature("shoal","DepthArea","DEPARE",rectangle(-.002,-.005,.002,.005));
     shoal.sourceAttributes={{"DRVAL1",1.5},{"DRVAL2",8.}};
     cell.features.back()=shoal;
@@ -967,6 +997,19 @@ void testRouting(const std::filesystem::path& path) {
     auto guidance=engine->routing().guidance(own->preferred(),0).value();
     require(guidance.timeToWaypoint && guidance.velocityMadeGoodKnots.value()>4.99 &&
             std::abs(guidance.crossTrackMeters)<.01,"Guidance did not use fix");
+    auto polar=own->preferred();
+    auto &leg=polar.legs.front();
+    leg.start={60,-60};
+    leg.end={60,60};
+    auto arc=geodesicInverse({-60,60},{60,60});
+    leg.bearingTrue=arc.initialBearingDegrees;
+    polar.distanceNauticalMiles=leg.distanceNauticalMiles=arc.distanceMetres/1852;
+    auto middle=geodesicDirect({-60,60},arc.initialBearingDegrees,arc.distanceMetres/2);
+    fix.position=api::GeoPosition{middle.latitude,middle.longitude};
+    fix.timestamp=std::chrono::system_clock::now();
+    engine->navigation().update(fix).value();
+    auto tangent=engine->routing().guidance(polar,0).value();
+    require(std::abs(tangent.desiredTrackTrue-90)<.001,"Geodesic midpoint used initial bearing");
     engine->processEvents();
     cell.features.back() = feature("rock","UnderwaterAwashRock","UWTROC",OGRPoint(.000123,.00002));
     writer.replace("local","test.000","three",cell);

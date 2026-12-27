@@ -304,8 +304,9 @@ Result<std::vector<GeoPosition>> Routing::loadRoute(std::string_view name) const
 }
 
 bool Routing::needsRevalidation(const RouteCandidate &route) const {
+    const auto now = std::chrono::system_clock::now();
     return !engine.queries().current(route.revision) ||
-           (route.assumptions && std::chrono::system_clock::now() >= route.assumptions->until);
+           (route.assumptions && (now < route.assumptions->from || now >= route.assumptions->until));
 }
 
 Result<RouteGuidance> Routing::guidance(const RouteCandidate &route, std::size_t activeLeg) const {
@@ -328,10 +329,17 @@ Result<RouteGuidance> Routing::guidance(const RouteCandidate &route, std::size_t
     RouteGuidance g;
     g.activeWaypoint = leg.end;
     g.bearingTrue = to.initialBearingDegrees;
-    g.desiredTrackTrue = leg.bearingTrue;
+    // Follow the tangent of the WGS84 leg at the projected position.
+    // Use a short forward step even at a waypoint, where the remaining
+    // displacement can be zero or point back along the leg.
     g.distanceMeters = to.distanceMetres;
     g.crossTrackMeters = earth * std::asin(std::sin(arc) * std::sin(angle));
     g.alongTrackMeters = earth * std::atan2(std::sin(arc) * std::cos(angle), std::cos(arc));
+    const auto along = std::clamp(g.alongTrackMeters, 0., leg.distanceNauticalMiles * 1852.);
+    const auto start = geo(leg.start);
+    const auto here = ::chart::geodesicDirect(start, leg.bearingTrue, along);
+    const auto ahead = ::chart::geodesicDirect(start, leg.bearingTrue, along + 10.);
+    g.desiredTrackTrue = ::chart::geodesicInverse(here, ahead).initialBearingDegrees;
     g.remainingMeters = g.distanceMeters;
     for (auto i = activeLeg + 1; i < route.legs.size(); ++i)
         g.remainingMeters += route.legs[i].distanceNauticalMiles * 1852;

@@ -255,8 +255,10 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
     auto report = validate(q, points, profile, stop, &request);
     const bool optimize =
         request.mode == RoutingMode::preferredChannels || request.mode == RoutingMode::greatestClearance;
-    if (report.status == RouteStatus::missingEnvironmentalData || report.status == RouteStatus::failed ||
-        !valid(profile) || stop.stop_requested() ||
+    // A missing crossing observation blocks that feature, not every path.
+    const bool missingInputs = report.status == RouteStatus::missingEnvironmentalData &&
+                               std::ranges::any_of(report.issues, [](const RouteIssue &i) { return !i.feature; });
+    if (missingInputs || report.status == RouteStatus::failed || !valid(profile) || stop.stop_requested() ||
         (report.hasValidatedRoute() && !optimize && request.alternatives == 1))
         return report;
     // Mandatory endpoints cannot be moved by the search. A zero-length native
@@ -342,6 +344,18 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
     if (!report.hasValidatedRoute()) {
         report.status = RouteStatus::searchLimitReached;
         report.issues.push_back({report.status, "No verified detour within bounded visibility search", {}});
+    }
+    // Report the union of the retained candidates, including alternatives
+    // selected before a better channel or clearance solution was found.
+    if (report.hasValidatedRoute()) {
+        report.sources.clear();
+        for (const auto &candidate : report.candidates)
+            for (const auto &source : candidate.sources)
+                if (std::ranges::none_of(report.sources, [&](const Source &other) {
+                        return source.source == other.source && source.member == other.member &&
+                               source.fingerprint == other.fingerprint;
+                    }))
+                    report.sources.push_back(source);
     }
     report.statistics = stats;
     if (request.mode == RoutingMode::fastestPassage)
