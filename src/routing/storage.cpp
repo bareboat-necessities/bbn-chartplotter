@@ -43,6 +43,7 @@ sqlite::Connection navigation(const StorageOptions &options) {
       CREATE TABLE IF NOT EXISTS profiles_v1(name TEXT PRIMARY KEY,length REAL,beam REAL,draft REAL,air REAL,
         ukc REAL,overhead REAL,lateral REAL,turn REAL,speed REAL,position_error REAL,chart_error REAL,
         depth_error REAL,height_error REAL,squat REAL,motion REAL);
+      CREATE TABLE IF NOT EXISTS waypoints_v1(name TEXT PRIMARY KEY,latitude REAL NOT NULL,longitude REAL NOT NULL);
       CREATE TABLE IF NOT EXISTS routes_v1(name TEXT PRIMARY KEY,gpx TEXT NOT NULL);
     )");
     return db;
@@ -88,6 +89,43 @@ Result<RoutingProfile> Routing::profile(std::string_view name) const try {
         p.cruisingSpeedKnots = s.real(9);
     if (!routing::valid(p))
         return Error{ErrorCode::corruptData, "Invalid saved dimensions"};
+    return p;
+} catch (const std::exception &e) {
+    return storageError(e);
+}
+
+Result<std::vector<std::string>> Routing::profiles() const try {
+    auto db = navigation(engine.options().snapshot().storage);
+    sqlite::Statement s(db.get(), "SELECT name FROM profiles_v1 ORDER BY name");
+    std::vector<std::string> list;
+    while (s.row())
+        list.push_back(s.text(0));
+    return list;
+} catch (const std::exception &e) {
+    return storageError(e);
+}
+Result<void> Routing::saveWaypoint(std::string_view name, GeoPosition point) const try {
+    if (!named(name) || !(std::abs(point.latitude) <= 90 && std::abs(point.longitude) <= 180))
+        return Error{ErrorCode::invalidArgument, "Invalid waypoint"};
+    auto db = navigation(engine.options().snapshot().storage);
+    sqlite::Statement s(db.get(), "INSERT OR REPLACE INTO waypoints_v1 VALUES(?,?,?)");
+    s.bind(1, name);
+    s.bind(2, point.latitude);
+    s.bind(3, point.longitude);
+    s.run();
+    return {};
+} catch (const std::exception &e) {
+    return storageError(e);
+}
+Result<GeoPosition> Routing::waypoint(std::string_view name) const try {
+    auto db = navigation(engine.options().snapshot().storage);
+    sqlite::Statement s(db.get(), "SELECT latitude,longitude FROM waypoints_v1 WHERE name=?");
+    s.bind(1, name);
+    if (!s.row())
+        return Error{ErrorCode::unavailable, "Unknown waypoint"};
+    GeoPosition p{s.real(0), s.real(1)};
+    if (!(std::abs(p.latitude) <= 90 && std::abs(p.longitude) <= 180))
+        return Error{ErrorCode::corruptData, "Invalid stored waypoint"};
     return p;
 } catch (const std::exception &e) {
     return storageError(e);

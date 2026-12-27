@@ -51,6 +51,13 @@ struct ViewerState {
             auto key=event.key.keysym.sym;
             if (key==SDLK_ESCAPE) planner.clear(engine);
             else if (key==SDLK_TAB || key==SDLK_s) return planner.review(engine,key==SDLK_s);
+            else if (key==SDLK_o) planner.ownship(engine);
+            else if (key==SDLK_p || key==SDLK_m) planner.choose(engine,key==SDLK_p);
+            else if (key==SDLK_LEFT || key==SDLK_RIGHT || key==SDLK_i || key==SDLK_g)
+                planner.inspect(engine,key==SDLK_LEFT?-1:key==SDLK_RIGHT?1:0,key==SDLK_g);
+            else if (key==SDLK_BACKSPACE) planner.edit(engine,'d');
+            else if (key==SDLK_z || key==SDLK_y || key==SDLK_r || key==SDLK_v || key==SDLK_e)
+                planner.edit(engine,static_cast<char>(key));
             else if (key==SDLK_RETURN) {
                 auto p=toGeographic(interaction.view().center);
                 planner.mark(engine,{p.latitude,p.longitude},SDL_GetModState()&KMOD_SHIFT);

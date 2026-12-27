@@ -12,7 +12,7 @@ struct Routing::History {
     std::mutex mutex;
     std::deque<std::pair<Operation, std::weak_ptr<const RoutingResult>>> entries;
 };
-Routing::Routing(Engine &e) : engine(e), history(std::make_shared<History>()) {}
+Routing::Routing(Engine &e) : history(std::make_shared<History>()), engine(e) {}
 RoutingTask Routing::track(Result<Operation> op, std::shared_ptr<RoutingResult> data) const {
     if (op) {
         std::lock_guard lock(history->mutex);
@@ -61,7 +61,11 @@ RoutingTask Routing::validate(std::vector<GeoPosition> points, RoutingProfile ve
     auto data = std::make_shared<RoutingResult>();
     auto op = engine.submit([data, &q = engine.queries(), points = std::move(points),
                              vessel](std::stop_token stop, const auto &) -> Result<void> {
+        auto start = std::chrono::steady_clock::now();
         *data = routing::validate(q, points, vessel, stop);
+        data->statistics.validationPasses = 1;
+        data->statistics.elapsed =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
         if (stop.stop_requested())
             return Error{ErrorCode::cancelled, "Validation cancelled"};
         return {};
@@ -131,6 +135,16 @@ std::optional<RouteIssue> exclusion(const Feature &f, const RoutingProfile &p, c
                               "CONVYR", "Conveyor",
                               "DRYDOC", "DryDock"}))
         return issue(prohibitedPassage, "Land, obstruction or prohibited passage");
+    if (type(f, {"FAIRWY", "Fairway", "NAVLNE", "NavigationLine", "RECTRC", "RecommendedTrack", "ISTZNE",
+                 "InshoreTrafficZone"})) {
+        auto direction = number(f, "TRAFIC");
+        if (!direction)
+            direction = number(f, "trafficFlow");
+        if (direction && *direction != 4)
+            return issue(conditional, "Directional passage requires confirmed traffic flow");
+    }
+    if (auto level = number(f, "WATLEV"); level && (*level == 2 || *level == 4 || *level == 5))
+        return issue(insufficientEvidence, "Exposed or drying feature requires verification");
     if (f.restricted ||
         type(f, {"OSPARE", "OffshoreProductionArea", "DMPGRD", "DumpingGround", "GATCON", "Gate", "LOKBSN", "LockBasin",
                  "PRCARE", "PrecautionaryArea", "MIPARE", "MilitaryPracticeArea"}))
@@ -405,4 +419,101 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
     return result;
 }
 } // namespace routing
+} // namespace bbn::chart
+
+namespace bbn::chart {
+Result<QueryTask<RouteSurvey>> Routing::coverage(RoutingRequest r) const { return survey(std::move(r), false); }
+Result<QueryTask<RouteSurvey>> Routing::requiredData(RoutingRequest r) const { return survey(std::move(r), true); }
+Result<QueryTask<RouteSurvey>> Routing::survey(RoutingRequest r, bool evaluate) const {
+    if (auto checked = estimate(r); !checked)
+        return checked.error();
+    return engine.queries().async<RouteSurvey>(
+        [r = std::move(r), evaluate](const Queries &queries, std::stop_token stop) -> Result<RouteSurvey> {
+            std::vector<GeoPosition> points{r.start};
+            points.insert(points.end(), r.via.begin(), r.via.end());
+            points.push_back(r.destination);
+            ::chart::NavigationQuery corridor;
+            corridor.kind = ::chart::NavigationQueryKind::corridor;
+            corridor.radiusMetres = routing::radius(r.vessel);
+            for (auto p : points)
+                corridor.points.push_back({p.longitude, p.latitude});
+            auto observed = queries.routingEvidence(points, corridor.radiusMetres, stop, r.dataPolicy);
+            if (!observed)
+                return observed.error();
+            auto &data = observed.value();
+            RouteSurvey out;
+            out.sources = std::move(data.coverageSources);
+            out.gaps = std::move(data.gaps);
+            std::vector<::chart::CorridorEvidence> areas(out.sources.size());
+            std::string reference;
+            bool compatible = true;
+            for (const auto &f : data.features) {
+                if (stop.stop_requested())
+                    return Error{ErrorCode::cancelled, "Survey cancelled"};
+                if (f.modeled || f.id.fingerprint.empty() || f.id.type.starts_with("osea:") ||
+                    f.chart.producer == "C-MAP (CM93 v2)")
+                    continue;
+                auto s = std::ranges::find_if(out.sources, [&](auto &source) {
+                    return source.source == f.id.source && source.member == f.id.member &&
+                           source.fingerprint == f.id.fingerprint;
+                });
+                if (s == out.sources.end())
+                    continue;
+                auto &area = areas[s - out.sources.begin()];
+                if (routing::type(f, {"M_COVR", "DataCoverage"})) {
+                    if (routing::number(f, "CATCOV") == 2)
+                        area.exclusions.push_back(f.geometryWkb);
+                    else
+                        area.coverage.push_back(f.geometryWkb);
+                }
+                if (routing::type(f, {"DEPARE", "DepthArea", "DRGARE", "DredgedArea"}))
+                    for (const auto &d : f.depths)
+                        if (d.kind == DepthKind::area && routing::metres(d)) {
+                            if (!reference.empty() && d.datum != reference)
+                                compatible = false;
+                            reference = d.datum;
+                            area.depths.push_back(f.geometryWkb);
+                        }
+                if (evaluate) {
+                    if (auto issue = routing::exclusion(
+                            f, r.vessel,
+                            r.accountForTides && r.conditions && r.conditions->minimumWaterLevelMeters ? &*r.conditions
+                                                                                                       : nullptr))
+                        out.issues.push_back(std::move(*issue));
+                }
+            }
+            if (data.complete) {
+                out.coverage = ::chart::coversCorridor(corridor, areas, false, stop) ? Coverage::covered
+                               : out.sources.empty()                                 ? Coverage::uncovered
+                                                                                     : Coverage::partial;
+                if (out.coverage == Coverage::covered) {
+                    out.gaps.clear();
+                    out.continuousChartedDepth = compatible && ::chart::coversCorridor(corridor, areas, true, stop);
+                }
+            }
+            if (stop.stop_requested())
+                return Error{ErrorCode::cancelled, "Survey cancelled"};
+            if (evaluate) {
+                if (!data.complete)
+                    out.issues.push_back({RouteStatus::insufficientEvidence, "Incomplete query or chart metadata", {}});
+                if (out.coverage != Coverage::covered)
+                    out.issues.push_back({RouteStatus::incompleteCoverage, "Require full chart coverage", {}});
+                if (!out.continuousChartedDepth)
+                    out.issues.push_back({RouteStatus::insufficientEvidence,
+                                          "Require continuous depth areas with compatible references",
+                                          {}});
+                if ((r.accountForTides || r.accountForCurrents) &&
+                    (!r.departure || !r.conditions || !r.vessel.cruisingSpeedKnots ||
+                     *r.departure < r.conditions->from || *r.departure >= r.conditions->until ||
+                     (r.accountForTides &&
+                      (!r.conditions->minimumWaterLevelMeters || r.conditions->soundingDatum.empty())) ||
+                     (r.accountForCurrents &&
+                      (!r.conditions->eastCurrentMetersPerSecond || !r.conditions->northCurrentMetersPerSecond))))
+                    out.issues.push_back({RouteStatus::missingEnvironmentalData,
+                                          "Require speed and applicable environmental observations at departure",
+                                          {}});
+            }
+            return out;
+        });
+}
 } // namespace bbn::chart
