@@ -51,16 +51,17 @@ double radius(const RoutingProfile &p) {
 
 namespace {
 std::optional<double> number(const Feature &f, std::string_view key) {
-    for (auto &a : f.sourceAttributes)
-        if (a.name == key) {
-            double v{};
-            auto last = a.value.data() + a.value.size();
-            auto r = std::from_chars(a.value.data(), last, v);
-            if (r.ec == std::errc{} && r.ptr == last && std::isfinite(v))
-                return v;
-            return {};
-        }
-    return {};
+    for (const auto *attributes : {&f.sourceAttributes, &f.attributes})
+        for (const auto &a : *attributes)
+            if (a.name == key) {
+                double v{};
+                auto last = a.value.data() + a.value.size();
+                auto r = std::from_chars(a.value.data(), last, v);
+                if (r.ec == std::errc{} && r.ptr == last && std::isfinite(v))
+                    return v;
+                return {};
+            }
+        return {};
 }
 bool type(const Feature &f, std::initializer_list<std::string_view> names) {
     return std::ranges::any_of(names, [&](auto n) { return f.id.type == n || f.objectClass == n; });
@@ -176,7 +177,7 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
             continue;
         auto &area = areas[source - result.sources.begin()];
         if (type(f, {"M_COVR", "DataCoverage"})) {
-            if (number(f, "CATCOV") == 2)
+            if (number(f, "CATCOV") == 2 || number(f, "categoryOfCoverage") == 2)
                 area.exclusions.push_back(f.geometryWkb);
             else
                 area.coverage.push_back(f.geometryWkb);
