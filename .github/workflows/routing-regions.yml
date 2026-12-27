@@ -1,0 +1,61 @@
+name: Live regional passage probe
+on:
+  workflow_dispatch:
+    inputs:
+      region:
+        description: One geographic case from tests/routing_regions.csv
+        type: choice
+        options: [elwis, usace, lower-bay, new-york-harbor, east-river, hudson, long-island-sound, boston, chesapeake, intracoastal, florida-keys, miami, san-francisco, puget-sound, great-lakes]
+        required: true
+      accept_noaa:
+        description: I accept https://charts.noaa.gov/ENCs/Agreement.shtml for this NOAA run
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: routing-region-${{ inputs.region }}
+  cancel-in-progress: true
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    container: ${{ github.run_attempt == '1' && 'docker.io/library/debian:trixie' || 'public.ecr.aws/docker/library/debian:trixie' }}
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check selected provider
+        if: inputs.region != 'elwis' && inputs.region != 'usace' && !inputs.accept_noaa
+        run: |
+          echo 'Review and accept the NOAA ENC agreement before running a NOAA case.'
+          exit 1
+      - name: Install build and offscreen rendering dependencies
+        run: |
+          apt-get -o Acquire::Retries=3 update -qq
+          apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            build-essential ca-certificates cmake fonts-dejavu-core git glslang-tools ninja-build pkg-config time python3 \
+            libarchive-dev liblzma-dev libcairo2-dev libcurl4-openssl-dev libgdal-dev libgeos-dev libhdf5-dev liblua5.4-dev \
+            libnetcdf-dev libpng-dev libpango1.0-dev libfribidi-dev librsvg2-dev mesa-vulkan-drivers xvfb xauth \
+            libsdl2-dev libsqlite3-dev libssl-dev libvulkan-dev libxml2-dev nlohmann-json3-dev libzstd-dev zlib1g-dev zstd
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          cmake --build build --parallel 4 --target chartplotter
+      - name: Acquire once, run offline, recheck GPX and render
+        env:
+          REGION: ${{ inputs.region }}
+          ACCEPT_NOAA: ${{ inputs.accept_noaa }}
+        run: |
+          flags=()
+          if [[ $ACCEPT_NOAA == true ]]; then flags+=(--accept-noaa-enc); fi
+          python3 tests/routing_live.py build/chartplotter caches reports "$REGION" "${flags[@]}"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: passage-${{ inputs.region }}
+          path: reports/
+          retention-days: 7

@@ -83,12 +83,15 @@ RoutingTask Routing::validatePassage(std::vector<GeoPosition> points, RoutingReq
     auto op = engine.submit([data, &q = engine.queries(), points = std::move(points),
                              request = std::move(request)](std::stop_token stop, const auto &) mutable -> Result<void> {
         auto start = std::chrono::steady_clock::now();
-        if (auto tide = resolveTide(q, request, stop); !tide) {
+        if (request.environment)
+            *data = evaluateItinerary(q, request, points, stop);
+        else if (auto tide = resolveTide(q, request, stop); !tide) {
             data->status = RouteStatus::missingEnvironmentalData;
             data->issues.push_back({data->status, tide.error().message, {}});
         } else
             *data = routing::validate(q, points, request.vessel, stop, &request);
-        data->statistics.validationPasses = 1;
+        if (!data->statistics.validationPasses)
+            data->statistics.validationPasses = 1;
         data->statistics.elapsed =
             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
         if (stop.stop_requested())
@@ -237,6 +240,12 @@ static bool fixedDeck(const Feature &f) {
     return type(f, {"BRIDGE"}) && number(f, "CATBRG") == 1 && number(f, "HORCLR") &&
            !operationalNotes(f, true) && f.chart.units == "m" && !f.chart.fingerprint.empty();
 }
+static bool matchesOrigin(const DepthEvidence &d, const std::optional<GaugeReference> &gauge) {
+    if (!gauge)
+        return !d.localOrigin && d.datum != "24";
+    return d.localOrigin && gauge->origin == *d.localOrigin && !d.localOrigin->fingerprint.empty();
+}
+
 std::optional<RouteIssue> exclusion(const Feature &f, const RoutingProfile &p, const PassageConditions *water) {
     auto issue = [&](RouteStatus status, std::string reason) { return RouteIssue{status, std::move(reason), f.id}; };
     // The generic query role "prohibitedArea" also covers activities
@@ -312,16 +321,23 @@ std::optional<RouteIssue> exclusion(const Feature &f, const RoutingProfile &p, c
             if (d.kind != DepthKind::verticalClearance)
                 continue;
             if (water && (!water->maximumLevelAtCrossingsMeters || water->clearanceDatum != d.datum ||
-                          !std::isfinite(*water->maximumLevelAtCrossingsMeters) || (d.localOrigin || d.datum == "24")))
+                          !std::isfinite(*water->maximumLevelAtCrossingsMeters) || !matchesOrigin(d, water->clearanceGauge)))
                 return issue(missingEnvironmentalData, "Unknown water level relative to crossing datum");
             auto h = metres(d);
             if (!h)
                 return issue(insufficientEvidence, "Unknown crossing height or vertical reference");
-            double available = *h - (water ? *water->maximumLevelAtCrossingsMeters : 0.);
-            if (available < *p.airDraftMeters + p.minimumOverheadClearanceMeters + p.motionAllowanceMeters +
-                                std::max({p.heightUncertaintyMeters, d.verticalAccuracyMeters.value_or(0.),
-                                          number(f, "VERACC").value_or(0.)}))
-                return issue(insufficientHeight, "Insufficient overhead clearance");
+            double available = *h - (water ? water->highLevel() : 0.);
+            auto error = std::max({p.heightUncertaintyMeters, d.verticalAccuracyMeters.value_or(0.),
+                                   number(f, "VERACC").value_or(0.)});
+            auto required = *p.airDraftMeters + p.minimumOverheadClearanceMeters + p.motionAllowanceMeters + error;
+            if (available < required) {
+                auto problem = issue(insufficientHeight, "Insufficient overhead clearance");
+                problem.availableMeters = available;
+                problem.requiredMeters = required;
+                problem.uncertaintyMeters = error;
+                problem.datum = d.datum;
+                return problem;
+            }
         }
         if (opening && *width >= 2 * straightRadius(p) && f.depths.front().kind == DepthKind::verticalClearance)
             return {};
@@ -362,13 +378,21 @@ std::optional<RouteIssue> exclusion(const Feature &f, const RoutingProfile &p, c
                              " in " + f.chart.cell + ". Verify survey quality and local gauge relationship");
             return issue(insufficientEvidence, "Unresolved survey quality or reference for sounding datum " + d.datum);
         }
-        if (water && (d.datum != water->soundingDatum || (d.localOrigin || d.datum == "24")))
+        if (water && (d.datum != water->soundingDatum || !matchesOrigin(d, water->soundingGauge)))
             return issue(missingEnvironmentalData, "Water level reference does not match depth datum");
-        if (*depth + (water ? *water->minimumWaterLevelMeters : 0.) <
-            *p.draftMeters + p.minimumUnderKeelClearanceMeters + p.squatAllowanceMeters + p.motionAllowanceMeters +
-                std::max({p.depthUncertaintyMeters, d.verticalAccuracyMeters.value_or(0.),
-                          number(f, "SOUACC").value_or(0.)}))
-            return issue(insufficientDepth, "Lower depth bound below requirement");
+        auto error = std::max({p.depthUncertaintyMeters, d.verticalAccuracyMeters.value_or(0.),
+                               number(f, "SOUACC").value_or(0.)});
+        auto required = *p.draftMeters + p.minimumUnderKeelClearanceMeters + p.squatAllowanceMeters +
+                        p.motionAllowanceMeters + error;
+        auto available = *depth + (water ? water->lowLevel() : 0.);
+        if (available < required) {
+            auto problem = issue(insufficientDepth, "Lower depth bound below requirement");
+            problem.availableMeters = available;
+            problem.requiredMeters = required;
+            problem.uncertaintyMeters = error;
+            problem.datum = d.datum;
+            return problem;
+        }
     }
     return {};
 }
@@ -380,7 +404,7 @@ std::vector<OverviewReplacement> selectDetail(Observations &data, std::span<cons
                                               const RoutingProfile &p, const PassageConditions *water,
                                               std::stop_token stop) {
     std::vector<OverviewReplacement> decisions;
-    if (!data.complete || data.coverageSources.size() < 2 || (water && !water->minimumWaterLevelMeters))
+    if (!data.complete || data.coverageSources.size() < 2 || (water && (!water->minimumWaterLevelMeters || water->soundingGauge)))
         return decisions;
     const auto official = [](const Source &s) {
         return s.producer == "550" && s.cell.starts_with("US") && s.cell.size() == 8 &&
@@ -459,7 +483,7 @@ std::vector<OverviewReplacement> selectDetail(Observations &data, std::span<cons
                     if (d.kind != DepthKind::area || d.datum != overview.datum || d.units != "m" || metres(d) != 0 ||
                         !d.upperValue || !std::isfinite(*d.upperValue) || d.verticalAccuracyMeters ||
                         d.horizontalAccuracyMeters ||
-                        *d.upperValue + (water ? *water->minimumWaterLevelMeters : 0.) <=
+                        *d.upperValue + (water ? water->lowLevel() : 0.) <=
                             *p.draftMeters + p.minimumUnderKeelClearanceMeters + p.squatAllowanceMeters +
                                 p.motionAllowanceMeters + p.depthUncertaintyMeters)
                         return false;
@@ -541,7 +565,7 @@ struct Sweep {
 
 RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points, const RoutingProfile &p,
                        std::stop_token stop, const RoutingRequest *request, bool endpoint,
-                       const StorageOptions *cache) {
+                       const StorageOptions *cache, bool allHeadings) {
     RoutingResult result;
     auto fail = [&](RouteStatus status, std::string message) {
         result.status = status;
@@ -599,6 +623,31 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
                          !std::isfinite(*conditions->eastCurrentMetersPerSecond) ||
                          !std::isfinite(*conditions->northCurrentMetersPerSecond)))
             return fail(missingEnvironmentalData, "Missing current vector");
+        if (conditions->soundingGauge || conditions->clearanceGauge) {
+            if (!tides || conditions->station || !std::isfinite(water->lowLevel()) ||
+                (water->clearanceGauge && (!water->maximumLevelAtCrossingsMeters ||
+                    !std::isfinite(water->highLevel()) || water->clearanceDatum.empty())))
+                return fail(missingEnvironmentalData, "Provide independent gauge bounds and chart references");
+            for (const auto *gauge : {&water->soundingGauge, &water->clearanceGauge}) {
+                if (!*gauge)
+                    continue;
+                auto &site = **gauge;
+                if (site.authority.empty() || site.gauge.empty() || site.origin.fingerprint.empty() ||
+                    !std::isfinite(site.offsetMeters) || !(site.uncertaintyMeters > 0 && std::isfinite(site.uncertaintyMeters)) ||
+                    !(site.radiusMeters > 0 && site.radiusMeters <= 50000 &&
+                      std::abs(site.centre.latitude) <= 90 && std::abs(site.centre.longitude) <= 180))
+                    return fail(missingEnvironmentalData, "Unverified gauge transformation");
+                GeoPoint centre{site.centre.longitude, site.centre.latitude};
+                for (size_t i = 1; i < corridor.points.size(); ++i) {
+                    auto a = corridor.points[i-1], b = corridor.points[i];
+                    auto bound = (::chart::geodesicInverse(centre, a).distanceMetres +
+                                  ::chart::geodesicInverse(centre, b).distanceMetres +
+                                  ::chart::geodesicInverse(a, b).distanceMetres) * .5;
+                    if (!(bound + corridor.radiusMetres <= site.radiusMeters))
+                        return fail(missingEnvironmentalData, "Outside confirmed gauge reach");
+                }
+            }
+        }
         if (conditions->station) {
             const auto &site = *conditions->station;
             // Every point of a geodesic leg lies within this triangle-inequality bound.
@@ -634,7 +683,14 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
         detail.distanceNauticalMiles = leg.distanceMetres / 1852.;
         detail.bearingTrue = leg.initialBearingDegrees;
         if (p.cruisingSpeedKnots) {
-            double speed = *p.cruisingSpeedKnots * 1852 / 3600;
+            auto knots = *p.cruisingSpeedKnots;
+            if ((tides || currents) && conditions->speedThroughWaterKnots) {
+                auto local = *conditions->speedThroughWaterKnots;
+                if (!(local > 0 && local <= knots))
+                    return fail(missingEnvironmentalData, "Invalid operating speed for segment");
+                knots = local;
+            }
+            double speed = knots * 1852 / 3600;
             if (currents) {
                 double angle = leg.initialBearingDegrees * std::numbers::pi / 180.;
                 double east = *conditions->eastCurrentMetersPerSecond, north = *conditions->northCurrentMetersPerSecond;
@@ -664,7 +720,7 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
     Sweep sweep;
     // Constant-current tracks can require a crab angle. Without heading
     // bounds retain the all-heading envelope.
-    bool swept = !endpoint && !currents;
+    bool swept = !endpoint && !currents && !allHeadings;
     if (swept) {
         auto shape = corridor;
         swept = sweep.build(shape, route);
@@ -708,6 +764,8 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
     for (auto &f : data.features) {
         if (auto problem = exclusion(f, p, water)) {
             problem->chart = f.chart;
+            if (problem->datum.empty() && f.depths.size() == 1)
+                problem->datum = f.depths.front().datum;
             if (endpoint)
                 problem->position = points.front();
             else if (auto affected = legs(f); !affected.empty())
@@ -727,6 +785,8 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
             // Charge each affected leg to avoid undercounting repeated transits.
             for (auto i : affected) {
                 delays[i] += access->transitAllowance;
+                if (lock)
+                    route.legs[i].operatingPassages.push_back(f.id);
                 if (lock) {
                     auto &leg = route.legs[i];
                     lower(leg.minimumPassageWidthMeters, access->availableWidthMeters);
@@ -748,10 +808,11 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
                 continue;
             }
             const auto &d = f.depths.front();
-            double available = *metres(d) - (water ? *water->maximumLevelAtCrossingsMeters : 0.);
+            double available = *metres(d) - (water ? water->highLevel() : 0.);
             route.crossings.push_back({f.id, available, width, d.datum, opening});
             double clearance = available - *p.airDraftMeters - p.motionAllowanceMeters;
             for (auto i : legs(f)) {
+                route.legs[i].operatingPassages.push_back(f.id);
                 lower(route.legs[i].minimumOverheadClearanceMeters, clearance);
                 if (width)
                     lower(route.legs[i].minimumPassageWidthMeters, *width);
@@ -789,7 +850,7 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
                     return fail(insufficientEvidence, "Unknown lower depth bound");
                 double charted = *depth;
                 if (water)
-                    *depth += *water->minimumWaterLevelMeters;
+                    *depth += water->lowLevel();
                 for (auto i : legs(f)) {
                     auto &detail = route.legs[i];
                     lower(detail.minimumChartedDepthMeters, charted);
@@ -848,8 +909,13 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
         (void)prepareGeometry(data, *cache, stop);
     route.revision = data.revision;
     route.sources = result.sources;
-    if (route.assumptions && route.duration)
-        route.departureWindow = DepartureWindow{route.assumptions->from, route.assumptions->until - *route.duration};
+    if (route.assumptions && route.duration) {
+        auto bound = *route.duration + request->arrivalUncertainty;
+        if (*request->departure > UtcTime::max() - bound ||
+            *request->departure + bound > route.assumptions->until)
+            return fail(missingEnvironmentalData, "Arrival uncertainty exceeds forecast coverage");
+        route.departureWindow = DepartureWindow{route.assumptions->from, route.assumptions->until - bound};
+    }
     result.candidates.push_back(std::move(route));
     result.status = validatedCandidate;
     return result;

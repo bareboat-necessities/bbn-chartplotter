@@ -1,5 +1,7 @@
 #pragma once
 #include "queries.hpp"
+#include <functional>
+#include <atomic>
 
 namespace bbn::chart {
 enum class RoutingMode {
@@ -45,6 +47,14 @@ struct TideReference {
     double radiusMeters{}, uncertaintyMeters{}, soundingOffsetMeters{};
     std::optional<double> clearanceOffsetMeters;
 };
+// The supplier certifies this transformation throughout the conditions
+// interval and connected geographic disk, including gauge representativeness.
+struct GaugeReference {
+    LocalDatumOrigin origin;
+    std::string gauge, authority;
+    GeoPosition centre;
+    double radiusMeters{}, offsetMeters{}, uncertaintyMeters{};
+};
 // Caller-certified bounds applicable throughout the planning region and UTC interval.
 // Water levels already include prediction uncertainty, relative to the named references.
 struct PassageConditions {
@@ -54,8 +64,21 @@ struct PassageConditions {
     std::optional<double> eastCurrentMetersPerSecond, northCurrentMetersPerSecond;
     std::vector<PassageAccess> confirmedOpen;
     std::optional<TideReference> station;
+    // A certified local speed through water for this segment.
+    std::optional<double> speedThroughWaterKnots{};
+    std::optional<GaugeReference> soundingGauge{}, clearanceGauge{};
+    double lowLevel() const {
+        return *minimumWaterLevelMeters + (soundingGauge ? soundingGauge->offsetMeters - soundingGauge->uncertaintyMeters : 0.);
+    }
+    double highLevel() const {
+        return *maximumLevelAtCrossingsMeters + (clearanceGauge ? clearanceGauge->offsetMeters + clearanceGauge->uncertaintyMeters : 0.);
+    }
 };
 enum class RoutingAlgorithm { astar, dijkstra };
+// Certify the complete geodesic capsule at the indicated entry time.
+// Invoked on the routing worker. Return unavailable for unverified waters.
+using PassageEnvironment = std::function<Result<PassageConditions>(
+    GeoPosition, GeoPosition, double radiusMeters, UtcTime, std::stop_token)>;
 struct RoutingRequest {
     GeoPosition start, destination;
     std::vector<GeoPosition> via;
@@ -70,6 +93,14 @@ struct RoutingRequest {
     std::optional<PassageConditions> conditions;
     double channelWeight{.15}, turnPenaltyMeters{5}, clearanceWeight{.20}, durationWeight{.25};
     unsigned visibilityVertexBudget{2048}, portalBudget{12}, edgeBudget{500000};
+    PassageEnvironment environment{};
+    // Certified upper bound on additional lateness at any crossing.
+    std::chrono::seconds arrivalUncertainty{};
+    // findDepartureWindows samples up to 24 independent departure times.
+    unsigned departureSamples{1};
+    std::chrono::seconds departureStep{std::chrono::minutes(30)};
+    // Shared with external forecast providers. Increment on revision.
+    std::shared_ptr<const std::atomic<std::uint64_t>> forecastRevision{};
 };
 enum class RouteStatus {
     validatedCandidate,
@@ -97,6 +128,8 @@ struct RouteIssue {
     std::optional<std::size_t> leg{};
     std::optional<GeoPosition> position{};
     std::optional<Source> chart{};
+    std::optional<double> requiredMeters{}, availableMeters{}, uncertaintyMeters{};
+    std::string datum{};
 };
 enum class RouteId : std::uint64_t {};
 struct RouteLeg {
@@ -109,6 +142,7 @@ struct RouteLeg {
     std::optional<double> speedOverGroundKnots;
     std::optional<UtcTime> estimatedArrival;
     std::chrono::seconds transitAllowance{};
+    std::vector<FeatureId> operatingPassages{};
 };
 struct OverheadPassage {
     FeatureId feature;
@@ -120,12 +154,21 @@ struct OverheadPassage {
 struct DepartureWindow {
     UtcTime earliest, latest;
 };
+struct PassageWindow {
+    UtcTime earliestDeparture, latestDeparture, estimatedArrival;
+    std::chrono::seconds expectedDuration{}, transitAllowance{}, arrivalUncertainty{};
+    std::optional<double> minimumUnderKeelClearanceMeters, minimumOverheadClearanceMeters;
+    std::vector<std::size_t> limitingLegs;
+};
 struct OverviewReplacement {
     Source detailedChart;
     std::vector<FeatureId> features;
 };
 struct RouteCandidate {
     RoutingRequest intent{};
+    std::optional<std::uint64_t> forecastGeneration{};
+    std::optional<PassageWindow> passageWindow() const;
+    std::vector<PassageConditions> legConditions{};
     // Metric capsules, including longitudinal end extensions and bounded turn chords.
     std::vector<GeoPosition> sweepAxis{};
     std::vector<double> sweepRadiiMeters{};
@@ -165,6 +208,18 @@ struct RoutingResult {
 };
 Result<std::vector<GeoPosition>> readRouteGpx(std::string_view);
 std::string writeRouteGpx(const RouteCandidate &);
+struct RouteValidityChanged {
+    RouteId route;
+    RouteValidity previous, current;
+};
+struct RouteProgress {
+    RouteValidity validity{RouteValidity::positionUnavailable};
+    bool offRoute{}, recalculateSuggested{};
+    std::optional<std::size_t> nextLeg;
+    std::optional<UtcTime> estimatedArrival;
+    std::optional<double> minimumUnderKeelClearanceMeters, minimumOverheadClearanceMeters;
+    std::vector<FeatureId> upcomingPassages;
+};
 struct RouteGuidance {
     GeoPosition activeWaypoint;
     double bearingTrue{}, desiredTrackTrue{}, distanceMeters{}, crossTrackMeters{}, alongTrackMeters{},
@@ -261,6 +316,8 @@ public:
     RoutingTask recalculate(const RouteCandidate &, GeoPosition, std::size_t activeLeg, UtcTime,
                             std::optional<PassageConditions> refreshed = {}) const;
     bool needsRevalidation(const RouteCandidate &) const;
+    Result<RouteProgress> monitor(const RouteCandidate &, std::size_t activeLeg, UtcTime,
+                                  std::optional<RouteValidity> previous = {}) const;
     Result<RouteGuidance> guidance(const RouteCandidate &, std::size_t activeLeg) const;
     Result<void> saveProfile(std::string_view, const RoutingProfile &) const;
     Result<RoutingProfile> profile(std::string_view) const;
@@ -281,6 +338,8 @@ private:
     friend class Engine;
     explicit Routing(Engine &);
     Result<QueryTask<RouteSurvey>> survey(RoutingRequest, bool evaluate) const;
+    static RoutingResult evaluateItinerary(Queries &, const RoutingRequest &, const std::vector<GeoPosition> &,
+                                           std::stop_token);
     static Result<void> resolveTide(const Queries &, RoutingRequest &, std::stop_token);
     Result<void> resolveProfile(RoutingRequest &) const;
     RouteValidity evidenceValidity(const RouteCandidate &) const;

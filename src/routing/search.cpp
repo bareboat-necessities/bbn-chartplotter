@@ -759,6 +759,101 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
 } // namespace bbn::chart::routing
 
 namespace bbn::chart {
+// Evaluate each leg against a caller-certified envelope at its actual entry
+// time. Conditions must cover the entire spatial corridor and time interval.
+// No interpolation between gauges or implicit waiting at a waypoint.
+RoutingResult Routing::evaluateItinerary(Queries &q, const RoutingRequest &intent,
+                                         const std::vector<GeoPosition> &points, std::stop_token stop) {
+    using enum RouteStatus;
+    RoutingResult out;
+    auto fail = [&](RouteStatus status, std::string reason, size_t leg = 0) {
+        out.status = status;
+        out.issues.push_back({status, std::move(reason), {}, leg});
+        return out;
+    };
+    if (points.size() < 2 || points.size() > 2048 || !routing::valid(intent.vessel) ||
+        !intent.departure || !intent.vessel.cruisingSpeedKnots || intent.conditions ||
+        !(intent.accountForTides || intent.accountForCurrents))
+        return fail(missingEnvironmentalData, "Provide a vessel, speed, departure and one geographic forecast source");
+    if (intent.vessel.minimumTurningRadiusMeters > 0 && points.size() > 2)
+        return fail(conditional, "A turn straddling separate forecasts requires joint maneuver bounds");
+    RouteCandidate combined;
+    combined.vessel = intent.vessel;
+    combined.intent = intent;
+    if (intent.forecastRevision)
+        combined.forecastGeneration = intent.forecastRevision->load();
+    combined.dataPolicy = intent.dataPolicy;
+    combined.via = intent.via;
+    combined.waypoints = points;
+    auto entry = *intent.departure;
+    auto latest = UtcTime::max();
+    auto lower = [](auto &value, auto other) {
+        if (other && (!value || *other < *value))
+            value = other;
+    };
+    for (size_t i = 1; i < points.size(); ++i) {
+        if (stop.stop_requested())
+            return fail(cancelled, "Forecast evaluation cancelled", i-1);
+        auto r = intent;
+        r.environment = {};
+        r.via.clear();
+        r.start = points[i-1];
+        r.destination = points[i];
+        r.departure = entry;
+        if (!(std::abs(r.start.latitude) <= 90 && std::abs(r.start.longitude) <= 180 &&
+              std::abs(r.destination.latitude) <= 90 && std::abs(r.destination.longitude) <= 180))
+            return fail(failed, "Invalid geographic forecast position", i-1);
+        auto c = intent.environment(r.start, r.destination, routing::radius(r.vessel), entry, stop);
+        if (!c)
+            return fail(missingEnvironmentalData, c.error().message, i-1);
+        r.conditions = std::move(c).value();
+        if (auto tide = resolveTide(q, r, stop); !tide)
+            return fail(missingEnvironmentalData, tide.error().message, i-1);
+        // All-heading caps protect the rotating hull at shared waypoints.
+        auto result = routing::validate(q, {r.start, r.destination}, r.vessel, stop, &r, false, nullptr, true);
+        ++out.statistics.validationPasses;
+        if (!result.hasValidatedRoute()) {
+            for (auto &issue : result.issues)
+                issue.leg = i-1;
+            result.statistics = out.statistics;
+            return result;
+        }
+        auto &part = result.preferred();
+        if (!combined.revision) {
+            combined.revision = part.revision;
+            combined.id = part.id;
+            combined.corridorRadiusMeters = part.corridorRadiusMeters;
+        }
+        if (!q.current(combined.revision) || !q.current(part.revision))
+            return fail(insufficientEvidence, "Chart evidence changed during forecast evaluation", i-1);
+        auto elapsed = entry - *intent.departure;
+        latest = std::min(latest, part.departureWindow->latest - elapsed);
+        entry = *part.estimatedArrival;
+        if (entry - *intent.departure > std::chrono::hours(24*366))
+            return fail(searchLimitReached, "Itinerary duration limit exceeded", i-1);
+        combined.legConditions.push_back(*part.assumptions);
+        combined.legs.push_back(part.legs.front());
+        combined.distanceNauticalMiles += part.distanceNauticalMiles;
+        lower(combined.minimumWaterDepthMeters, part.minimumWaterDepthMeters);
+        lower(combined.minimumUnderKeelClearanceMeters, part.minimumUnderKeelClearanceMeters);
+        lower(combined.minimumOverheadClearanceMeters, part.minimumOverheadClearanceMeters);
+        auto append = [](auto &to, const auto &from) { to.insert(to.end(), from.begin(), from.end()); };
+        append(combined.crossings, part.crossings);
+        append(combined.locks, part.locks);
+        append(combined.overviewReplacements, part.overviewReplacements);
+        append(combined.sources, part.sources);
+    }
+    if (intent.forecastRevision && combined.forecastGeneration != intent.forecastRevision->load())
+        return fail(missingEnvironmentalData, "Forecast changed while validating itinerary");
+    combined.estimatedArrival = entry;
+    combined.duration = std::chrono::duration_cast<std::chrono::seconds>(entry - *intent.departure);
+    combined.departureWindow = DepartureWindow{*intent.departure, latest};
+    out.sources = combined.sources;
+    out.candidates.push_back(std::move(combined));
+    out.status = validatedCandidate;
+    return out;
+}
+
 Result<RoutingProfile> Routing::effectiveProfile() const {
     auto saved = activeProfile();
     auto nav = routing::fromNavigation(engine.navigation().snapshot());
@@ -777,6 +872,11 @@ Result<RoutingProfile> Routing::effectiveProfile() const {
 }
 
 Result<void> Routing::resolveProfile(RoutingRequest &request) const {
+    if (request.forecastRevision && !request.environment)
+        return Error{ErrorCode::invalidArgument, "Forecast revision requires a refreshable source"};
+    if (request.arrivalUncertainty < std::chrono::seconds::zero() ||
+        request.arrivalUncertainty > std::chrono::hours(24 * 366))
+        return Error{ErrorCode::invalidArgument, "Invalid arrival uncertainty"};
     if (request.vessel == RoutingProfile{}) {
         auto p = effectiveProfile();
         if (!p)
@@ -785,6 +885,15 @@ Result<void> Routing::resolveProfile(RoutingRequest &request) const {
     }
     if (request.vessel.origin == ProfileOrigin::navigation)
         return Error{ErrorCode::invalidState, "Confirm clearance allowances with an explicit or active profile"};
+    if (request.vessel.origin == ProfileOrigin::saved || request.vessel.origin == ProfileOrigin::active) {
+        auto current = request.vessel.origin == ProfileOrigin::active ? effectiveProfile() : profile(request.vessel.name);
+        if (!current || current.value().profileId != request.vessel.profileId ||
+            current.value().revision != request.vessel.revision)
+            return Error{ErrorCode::invalidState, "Refresh changed vessel configuration"};
+        if (request.vessel.origin == ProfileOrigin::active)
+            request.vessel.horizontalPositionUncertaintyMeters = std::max(
+                request.vessel.horizontalPositionUncertaintyMeters, current.value().horizontalPositionUncertaintyMeters);
+    }
     request.accountForTides |= request.vessel.requireTides;
     request.accountForCurrents |= request.vessel.requireCurrents;
     return {};
@@ -868,7 +977,44 @@ RoutingTask Routing::calculate(RoutingRequest request) const {
             }
         }
         auto begin = std::chrono::steady_clock::now();
-        if (auto tide = resolveTide(q, request, stop); !tide) {
+        if (request.environment) {
+            auto path = request.via;
+            path.insert(path.begin(), request.start);
+            path.push_back(request.destination);
+            *data = evaluateItinerary(q, request, path, stop);
+            // Use static proposals as a bounded spatial frontier. A chart-only
+            // proposal is never returned until every leg passes the forecast.
+            if ((!data->hasValidatedRoute() || request.alternatives > 1) && !stop.stop_requested() &&
+                request.departure && request.vessel.minimumTurningRadiusMeters == 0 && !request.conditions) {
+                auto seed = request;
+                seed.environment = {};
+                seed.vessel.requireTides = seed.vessel.requireCurrents = false;
+                seed.accountForTides = seed.accountForCurrents = false;
+                seed.alternatives = 5;
+                auto proposals = routing::calculate(q, settings.storage, seed, stop, progress);
+                auto stats = proposals.statistics;
+                stats.validationPasses += data->statistics.validationPasses;
+                for (const auto &proposal : proposals.candidates) {
+                    if (stop.stop_requested() || data->candidates.size() >= request.alternatives)
+                        break;
+                    if (proposal.waypoints == path)
+                        continue;
+                    auto verified = evaluateItinerary(q, request, proposal.waypoints, stop);
+                    stats.validationPasses += verified.statistics.validationPasses;
+                    if (!verified.hasValidatedRoute())
+                        continue;
+                    if (!data->hasValidatedRoute())
+                        *data = std::move(verified);
+                    else {
+                        data->sources.insert(data->sources.end(), verified.sources.begin(), verified.sources.end());
+                        data->candidates.push_back(std::move(verified.candidates.front()));
+                    }
+                }
+                if (request.mode == RoutingMode::fastestPassage)
+                    std::ranges::stable_sort(data->candidates, {}, &RouteCandidate::duration);
+                data->statistics = stats;
+            }
+        } else if (auto tide = resolveTide(q, request, stop); !tide) {
             data->status = RouteStatus::missingEnvironmentalData;
             data->issues.push_back({data->status, tide.error().message, {}});
         } else
@@ -915,6 +1061,8 @@ RoutingTask Routing::recalculate(const RouteCandidate &route, GeoPosition curren
     if (!request.via.empty() && current == request.via.front())
         request.via.erase(request.via.begin());
     request.departure = departure;
+    if (refreshed && request.environment)
+        return {Error{ErrorCode::invalidArgument, "Update the geographic forecast source"}, {}};
     if (refreshed)
         request.conditions = std::move(refreshed);
     return calculate(std::move(request));
@@ -923,6 +1071,58 @@ RoutingTask Routing::recalculate(const RouteCandidate &route, GeoPosition curren
 RoutingTask Routing::findDepartureWindows(RoutingRequest request, std::vector<PassageConditions> intervals) const {
     if (auto resolved = resolveProfile(request); !resolved)
         return {resolved.error(), {}};
+    if (request.environment && intervals.empty() && !request.conditions) {
+        if (request.departureSamples == 1)
+            return calculate(std::move(request));
+        if (!request.departure || request.departureSamples < 1 || request.departureSamples > 24 ||
+            request.departureStep <= std::chrono::seconds::zero() || request.departureStep > std::chrono::hours(24) ||
+            *request.departure > UtcTime::max() - request.departureStep * (request.departureSamples - 1) ||
+            request.via.size() > 32 || request.dataPolicy == RoutingDataPolicy::acquireMissing ||
+            request.dataPolicy == RoutingDataPolicy::refreshAndAcquire)
+            return {Error{ErrorCode::invalidArgument, "Use 1-24 departures, a positive step up to 24 h and local charts"}, {}};
+        auto data = std::make_shared<RoutingResult>();
+        auto op = engine.submit([data, &q = engine.queries(), request = std::move(request)]
+            (std::stop_token stop, const auto &progress) mutable -> Result<void> {
+            auto start = std::chrono::steady_clock::now();
+            auto initial = *request.departure;
+            auto path = request.via;
+            path.insert(path.begin(), request.start);
+            path.push_back(request.destination);
+            auto revision = request.forecastRevision ? request.forecastRevision->load() : 0;
+            // Test independent times, including times after a failed sample.
+            // Never infer feasibility in a gap between confirmed intervals.
+            for (unsigned i = 0; i < request.departureSamples; ++i) {
+                if (stop.stop_requested())
+                    return Error{ErrorCode::cancelled, "Window search cancelled"};
+                request.departure = initial + request.departureStep * i;
+                auto checked = evaluateItinerary(q, request, path, stop);
+                data->statistics.validationPasses += checked.statistics.validationPasses;
+                if (checked.hasValidatedRoute()) {
+                    auto &candidate = checked.candidates.front();
+                    if (data->candidates.empty() ||
+                        candidate.departureWindow->latest > data->candidates.back().departureWindow->latest) {
+                        data->sources.insert(data->sources.end(), checked.sources.begin(), checked.sources.end());
+                        data->candidates.push_back(std::move(candidate));
+                    }
+                    data->status = RouteStatus::validatedCandidate;
+                    data->issues.clear();
+                } else if (!data->hasValidatedRoute()) {
+                    data->status = checked.status;
+                    data->issues = std::move(checked.issues);
+                }
+                progress(double(i+1)/request.departureSamples);
+            }
+            if ((request.forecastRevision && revision != request.forecastRevision->load()) ||
+                std::ranges::any_of(data->candidates, [&](const auto &c) { return !q.current(c.revision); }))
+                return Error{ErrorCode::unavailable, "Forecast or chart changed during window search"};
+            data->statistics.elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - start);
+            return {};
+        });
+        return track(std::move(op), data);
+    }
+    if (request.environment)
+        return {Error{ErrorCode::invalidArgument, "Select one forecast source"}, {}};
     if (intervals.empty() && request.conditions)
         intervals.push_back(*request.conditions);
     if (intervals.empty() || intervals.size() > 24 || (!request.accountForTides && !request.accountForCurrents) ||
