@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.25)
+project(automatic-routing LANGUAGES CXX)
+if(NOT TARGET BBN::ChartEngine)
+    find_package(BBNChartEngine CONFIG REQUIRED)
+endif()
+add_executable(automatic-routing main.cpp)
+target_link_libraries(automatic-routing PRIVATE BBN::ChartEngine)

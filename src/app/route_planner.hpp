@@ -1,12 +1,21 @@
 #pragma once
 #include <bbn/chart/chartplotter.hpp>
+#include <bbn/chart/coordinates.hpp>
 #include <format>
+#include <algorithm>
 #include <iostream>
 
 namespace chart::app {
 class RoutePlanner {
     using Position = bbn::chart::GeoPosition;
-    std::vector<Position> points;
+    bbn::chart::RouteEditor editor;
+    std::string profileName = "default";
+    std::size_t segment{};
+    bbn::chart::RoutingMode mode{bbn::chart::RoutingMode::balanced};
+    bool guiding{};
+    std::chrono::steady_clock::time_point refresh{};
+    static constexpr std::array<std::string_view, 6> modes{"Balanced", "Distance",  "Fewest turns",
+                                                           "Fastest",  "Clearance", "Fairways"};
     std::optional<bbn::chart::RoutingTask> task;
     std::shared_ptr<const bbn::chart::RoutingResult> result;
     std::size_t selected{}, count{};
@@ -26,8 +35,31 @@ class RoutePlanner {
                 OverlayPolyline line;
                 for (auto p : routes[i].waypoints)
                     line.points.push_back({p.longitude, p.latitude});
+                if (i == selected) {
+                    const auto &candidate = routes[i];
+                    double radius = candidate.corridorRadiusMeters;
+                    for (auto &leg : candidate.legs) {
+                        GeoPoint a{leg.start.longitude, leg.start.latitude}, b{leg.end.longitude, leg.end.latitude};
+                        auto track = geodesicInverse(a, b);
+                        OverlayPolygon strip;
+                        auto &ring = strip.rings.emplace_back();
+                        for (int k = 0; k <= 12; ++k)
+                            ring.push_back(geodesicDirect(a, track.initialBearingDegrees + 90 + 15 * k, radius));
+                        for (int k = 0; k <= 12; ++k)
+                            ring.push_back(geodesicDirect(b, track.finalBearingDegrees - 90 + 15 * k, radius));
+                        ring.push_back(ring.front());
+                        add(std::move(strip), {0x7547239bU, 0x337532c4U, 1, 10});
+                    }
+                }
                 add(line, {i == selected ? 0xffdf27cbU : 0xff967762U, 0, i == selected ? 4. : 2.});
                 if (i == selected) {
+                    if (guiding) {
+                        auto &leg = routes[i].legs[segment];
+                        OverlayPolyline active;
+                        active.points = {{leg.start.longitude, leg.start.latitude},
+                                         {leg.end.longitude, leg.end.latitude}};
+                        add(active, {0xff338020U, 0, 6.});
+                    }
                     for (auto p : line.points)
                         add(OverlaySymbol{p, 0, OverlayGlyph::diamond}, {0xff441144U, 0xffffceffU, 1, 9});
                     if (message.empty())
@@ -38,7 +70,11 @@ class RoutePlanner {
                 }
             }
         } else {
-            for (auto p : points)
+            if (result)
+                for (auto p : result->gaps)
+                    add(OverlaySymbol{{p.longitude, p.latitude}, 0, OverlayGlyph::diamond},
+                        {0xff111177U, 0xff0055ffU, 2, 14});
+            for (auto p : editor.points())
                 add(OverlaySymbol{{p.longitude, p.latitude}, 0, OverlayGlyph::diamond},
                     {0xff441144U, 0xffffceffU, 1, 12});
         }
@@ -53,27 +89,50 @@ class RoutePlanner {
     }
 
 public:
+    bool reviewing() const { return result && result->hasValidatedRoute(); }
+    void restore(bbn::chart::Engine &e) {
+        if (pending() || guiding)
+            return;
+        auto saved = e.routing().loadRoute("viewer");
+        if (!saved) {
+            draw(e, saved.error().message);
+            return;
+        }
+        clear(e);
+        editor.replace(std::move(saved).value()).value();
+        edit(e, 'v');
+    }
     bool pending() const { return task.has_value(); }
     void clear(bbn::chart::Engine &e) {
         if (task)
             task->cancel();
         task.reset();
         result.reset();
-        points.clear();
+        editor = {};
+        segment = 0;
+        guiding = false;
         selected = 0;
         draw(e, {});
     }
     void mark(bbn::chart::Engine &e, Position p, bool via) {
         if (pending())
             return;
+        if (guiding)
+            return;
         if (result)
             clear(e);
+        auto &points = editor.points();
         if (points.empty() || via) {
-            points.push_back(p);
-            draw(e, "Planning: Ctrl+click destination, Ctrl+Shift+click via, Ctrl+Esc clear");
+            if (points.size() >= 33) {
+                draw(e, "Limit of 32 via points");
+                return;
+            }
+            if (!editor.insert(points.size(), p))
+                return;
+            draw(e, "Planning: Ctrl+click destination, Ctrl+Shift+click via, Ctrl+Alt+Esc clear");
             return;
         }
-        auto profile = e.routing().profile("default");
+        auto profile = e.routing().profile(profileName);
         if (!profile) {
             draw(e, "Configure vessel with --save-vessel-profile default");
             return;
@@ -83,13 +142,124 @@ public:
         request.destination = p;
         request.via.assign(points.begin() + 1, points.end());
         request.vessel = profile.value();
+        request.mode = mode;
         request.alternatives = 3;
         task = e.routing().calculate(std::move(request));
         draw(e, "Calculating passage...");
     }
+    void choose(bbn::chart::Engine &e, bool vessel) {
+        if (pending() || guiding)
+            return;
+        if (vessel) {
+            auto available = e.routing().profiles();
+            if (!available || available.value().empty()) {
+                draw(e, "Save a vessel profile first");
+                return;
+            }
+            auto &names = available.value();
+            auto it = std::ranges::find(names, profileName);
+            profileName = it == names.end() || ++it == names.end() ? names.front() : *it;
+        } else
+            mode = static_cast<bbn::chart::RoutingMode>((static_cast<unsigned>(mode) + 1) % modes.size());
+        draw(e, std::format("Next plan   {}   {}", profileName, modes[static_cast<unsigned>(mode)]));
+    }
+    void ownship(bbn::chart::Engine &e) {
+        if (pending() || guiding)
+            return;
+        auto nav = e.navigation().snapshot();
+        using enum bbn::chart::FixQuality;
+        if (nav.stale || !nav.state.position || nav.state.fix == absent || nav.state.fix == lost) {
+            draw(e, "Current ownship position unavailable");
+            return;
+        }
+        clear(e);
+        mark(e, *nav.state.position, false);
+    }
+    void edit(bbn::chart::Engine &e, char action) {
+        if (pending() || guiding)
+            return;
+        if (result) {
+            if (result->hasValidatedRoute())
+                editor.replace(result->candidates[selected].waypoints).value();
+            result.reset();
+            selected = segment = 0;
+        }
+        if (action == 'z')
+            editor.undo();
+        if (action == 'y')
+            editor.redo();
+        if (action == 'r')
+            editor.reverse().value();
+        if (action == 'd' && !editor.points().empty())
+            editor.erase(editor.points().size() - 1).value();
+        if (action == 'v') {
+            auto profile = e.routing().profile(profileName);
+            if (!profile || editor.points().size() < 2) {
+                draw(e, "Need a vessel profile and two points");
+                return;
+            }
+            task = e.routing().validate(editor.points(), profile.value());
+            draw(e, "Checking edited plan...");
+            return;
+        }
+        draw(e, std::format("Editing {} points    Ctrl+Shift+click append    Ctrl+Alt+V validate",
+                            editor.points().size()));
+    }
+    void inspect(bbn::chart::Engine &e, int direction, bool activate) {
+        if (!result || !result->hasValidatedRoute())
+            return;
+        const auto &candidate = result->candidates[selected];
+        if (activate)
+            guiding = !guiding;
+        if (direction > 0 && segment + 1 < candidate.legs.size())
+            ++segment;
+        if (direction < 0 && segment)
+            --segment;
+        auto &leg = candidate.legs[segment];
+        auto distance = leg.distanceNauticalMiles < .1 ? std::format("{:.1f} m", leg.distanceNauticalMiles * 1852.)
+                                                       : std::format("{:.2f} NM", leg.distanceNauticalMiles);
+        auto text = std::format("Leg {}/{}    {}    {:.0f} T    UKC {:.1f} m", segment + 1, candidate.legs.size(),
+                                distance, leg.bearingTrue, *leg.minimumUnderKeelClearanceMeters);
+        if (leg.minimumPassageWidthMeters)
+            text += std::format("    Width {:.1f} m", *leg.minimumPassageWidthMeters);
+        if (leg.estimatedArrival)
+            text +=
+                std::format("    ETA {:%H:%M} UTC", std::chrono::floor<std::chrono::minutes>(*leg.estimatedArrival));
+        if (leg.minimumOverheadClearanceMeters)
+            text += std::format("    Overhead {:.1f} m", *leg.minimumOverheadClearanceMeters);
+        if (!leg.sources.empty())
+            text += std::format("    {} ed. {}", leg.sources.front().cell, leg.sources.front().edition);
+        if (guiding) {
+            auto current = e.routing().guidance(candidate, segment);
+            if (current)
+                text += std::format("    XTE {:.0f} m    DTW {:.0f} m", current.value().crossTrackMeters,
+                                    current.value().distanceMeters);
+            else {
+                guiding = false;
+                text += "    " + current.error().message;
+            }
+        }
+        draw(e, text);
+    }
     bool finish(bbn::chart::Engine &e) {
-        if (!task)
-            return false;
+        if (!task) {
+            auto now = std::chrono::steady_clock::now();
+            if (!reviewing() || now < refresh)
+                return false;
+            refresh = now + std::chrono::seconds(1);
+            if (e.routing().needsRevalidation(result->candidates[selected])) {
+                guiding = false;
+                editor.replace(result->candidates[selected].waypoints).value();
+                result.reset();
+                selected = segment = 0;
+                draw(e, "Chart data changed. Validate the route again.");
+                return true;
+            }
+            if (!guiding)
+                return false;
+            inspect(e, 0, false);
+            return true;
+        }
         if (auto &op = task->handle(); op) {
             using enum bbn::chart::OperationState;
             auto state = op.value().state();
@@ -102,15 +272,27 @@ public:
             draw(e, done.error().message);
         else {
             result = done.value();
-            draw(e, result->issues.empty() ? std::string{} : result->issues.front().reason);
+            std::string summary;
+            if (!result->issues.empty()) {
+                auto &issue = result->issues.front();
+                summary = issue.reason;
+                if (issue.feature)
+                    summary += "    " + issue.feature->type + " " + issue.feature->sourceId;
+            }
+            draw(e, std::move(summary));
         }
         return true;
     }
     bool review(bbn::chart::Engine &e, bool save) {
         if (!result || !result->hasValidatedRoute())
             return false;
+        if (guiding && !save)
+            return false;
+        if (!save)
+            segment = 0;
         if (save) {
-            auto status = e.routing().saveRoute("viewer", result->candidates[selected]);
+            auto status = guiding ? e.routing().saveSession("viewer", result->candidates[selected], segment)
+                                  : e.routing().saveRoute("viewer", result->candidates[selected]);
             draw(e, status ? "Saved plan as viewer" : status.error().message);
         } else {
             selected = (selected + 1) % result->candidates.size();

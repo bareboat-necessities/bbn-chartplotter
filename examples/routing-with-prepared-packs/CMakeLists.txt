@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.25)
+project(routing-with-prepared-packs LANGUAGES CXX)
+if(NOT TARGET BBN::ChartEngine)
+    find_package(BBNChartEngine CONFIG REQUIRED)
+endif()
+add_executable(routing-with-prepared-packs main.cpp)
+target_link_libraries(routing-with-prepared-packs PRIVATE BBN::ChartEngine)

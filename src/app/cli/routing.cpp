@@ -1,4 +1,5 @@
 #include <bbn/chart/chartplotter.hpp>
+#include <bbn/chart/radius.hpp>
 #include <nlohmann/json.hpp>
 #include <charconv>
 #include <fstream>
@@ -15,6 +16,14 @@ double number(std::string_view s) {
         throw std::invalid_argument("Invalid routing number");
     return d;
 }
+UtcTime utc(std::string_view s) {
+    long long seconds{};
+    auto end = s.data() + s.size();
+    auto parsed = std::from_chars(s.data(), end, seconds);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || seconds < 0 || seconds > 7258118400LL)
+        throw std::invalid_argument("Expected UTC Unix seconds through 2200");
+    return UtcTime{std::chrono::seconds(seconds)};
+}
 GeoPosition position(std::string_view arg) {
     auto sep = arg.find(',');
     if (sep == arg.npos)
@@ -28,14 +37,60 @@ int routeCommand(int argc, char **argv) {
     RoutingRequest request;
     std::optional<GeoBounds> prepare;
     auto &p = request.vessel;
-    bool from = false, to = false;
+    bool from = false, to = false, offline = false;
+    PassageConditions conditions;
+    std::optional<UtcTime> until;
     std::string input, report, output, profile, saveProfile;
-    for (int i = 1; i < argc; ++i) {
+    std::string_view action = argv[1];
+    bool bulk = action == "--prepare-routing-cached" ||
+                (action == "--prepare-routing" && (argc == 2 || std::string_view(argv[2]).starts_with("--"))),
+         status = action == "--routing-status" || action == "--verify-routing";
+    for (int i = bulk || status ? 2 : 1; i < argc; ++i) {
         std::string_view arg = argv[i];
+        if (arg == "--accept-noaa-enc") {
+            request.acceptNoaaAgreement = true;
+            continue;
+        }
+        if (arg == "--offline") {
+            offline = true;
+            options.network.offline = true;
+            continue;
+        }
         if (++i == argc)
             throw std::invalid_argument("Missing routing option value");
         std::string value = argv[i];
-        if (arg == "--prepare-routing") {
+        if (arg == "--prepare-routing-radius") {
+            auto sep = value.rfind(',');
+            if (sep == value.npos)
+                throw std::invalid_argument("Expected longitude,latitude,radiusNM");
+            auto center = position(value.substr(0, sep));
+            auto b =
+                ::chart::app::radiusSelectionFor(center.longitude, center.latitude, number(value.substr(sep + 1)), arg)
+                    .bounds;
+            prepare = GeoBounds{b.west, b.south, b.east, b.north};
+        } else if (arg == "--departure-utc")
+            request.departure = utc(value);
+        else if (arg == "--conditions-until-utc")
+            until = utc(value);
+        else if (arg == "--sounding-datum")
+            conditions.soundingDatum = value;
+        else if (arg == "--clearance-datum")
+            conditions.clearanceDatum = value;
+        else if (arg == "--minimum-water-level") {
+            conditions.minimumWaterLevelMeters = number(value);
+            request.accountForTides = true;
+        } else if (arg == "--maximum-crossing-level") {
+            conditions.maximumLevelAtCrossingsMeters = number(value);
+            request.accountForTides = true;
+        } else if (arg == "--current-east") {
+            conditions.eastCurrentMetersPerSecond = number(value);
+            request.accountForCurrents = true;
+        } else if (arg == "--current-north") {
+            conditions.northCurrentMetersPerSecond = number(value);
+            request.accountForCurrents = true;
+        } else if (arg == "--cruising-speed")
+            p.cruisingSpeedKnots = number(value);
+        else if (arg == "--prepare-routing") {
             auto first = value.find(',');
             auto sep = first == value.npos ? value.npos : value.find(',', first + 1);
             if (sep == value.npos)
@@ -64,13 +119,32 @@ int routeCommand(int argc, char **argv) {
                 request.mode = RoutingMode::shortestDistance;
             else if (value == "fewestTurns")
                 request.mode = RoutingMode::fewestTurns;
+            else if (value == "preferredChannels")
+                request.mode = RoutingMode::preferredChannels;
+            else if (value == "greatestClearance")
+                request.mode = RoutingMode::greatestClearance;
+            else if (value == "fastestPassage")
+                request.mode = RoutingMode::fastestPassage;
             else if (value != "balanced")
                 throw std::invalid_argument("Unknown routing mode");
         } else if (arg == "--minimum-turning-radius")
             p.minimumTurningRadiusMeters = number(value);
         else if (arg == "--route-report")
             report = value;
-        else if (arg == "--cache-dir")
+        else if (arg == "--packs-dir")
+            options.storage.packDirectory = value;
+        else if (arg == "--routing-data") {
+            if (value == "installedOnly")
+                request.dataPolicy = RoutingDataPolicy::installedOnly;
+            else if (value == "localCacheOnly")
+                request.dataPolicy = RoutingDataPolicy::localCacheOnly;
+            else if (value == "acquireMissing")
+                request.dataPolicy = RoutingDataPolicy::acquireMissing;
+            else if (value == "refreshAndAcquire")
+                request.dataPolicy = RoutingDataPolicy::refreshAndAcquire;
+            else if (value != "allAvailable")
+                throw std::invalid_argument("Unknown offline routing data policy");
+        } else if (arg == "--cache-dir")
             options.storage.cacheDirectory = value;
         else if (arg == "--feature-db")
             options.storage.featureDatabase = value;
@@ -95,6 +169,19 @@ int routeCommand(int argc, char **argv) {
         else
             throw std::invalid_argument("Unknown routing option " + std::string(arg));
     }
+    if (request.dataPolicy == RoutingDataPolicy::acquireMissing ||
+        request.dataPolicy == RoutingDataPolicy::refreshAndAcquire)
+        options.network.offline = offline;
+    if (!input.empty() && (request.dataPolicy == RoutingDataPolicy::acquireMissing ||
+                           request.dataPolicy == RoutingDataPolicy::refreshAndAcquire))
+        throw std::invalid_argument("Prepare charts before GPX validation");
+    if (request.accountForTides || request.accountForCurrents || until) {
+        if (!request.departure || !until || *until <= *request.departure)
+            throw std::invalid_argument("Specify --departure-utc and --conditions-until-utc");
+        conditions.from = *request.departure;
+        conditions.until = *until;
+        request.conditions = conditions;
+    }
     auto made = Engine::create(options);
     if (!made)
         throw std::runtime_error(made.error().message);
@@ -102,8 +189,16 @@ int routeCommand(int argc, char **argv) {
     auto started = engine->start();
     if (!started)
         throw std::runtime_error(started.error().message);
-    if (prepare) {
-        auto op = engine->routing().prepare(*prepare);
+    if (status) {
+        auto info = engine->routing().indexStatus(action == "--verify-routing");
+        if (!info)
+            throw std::runtime_error(info.error().message);
+        std::cout << nlohmann::json{{"bytes", info.value().bytes}, {"outlines", info.value().outlines}}.dump() << '\n'
+                  << std::flush;
+        return std::cout ? 0 : 1;
+    }
+    if (bulk || prepare) {
+        auto op = bulk ? engine->routing().prepareCached() : engine->routing().prepare(*prepare);
         if (!op)
             throw std::runtime_error(op.error().message);
         auto done = op.value().wait();
@@ -112,8 +207,9 @@ int routeCommand(int argc, char **argv) {
         return 0;
     }
     if (!profile.empty()) {
-        if (p.lengthMeters || p.draftMeters || p.airDraftMeters || p.beamMeters || p.minimumTurningRadiusMeters ||
-            p.minimumUnderKeelClearanceMeters || p.minimumOverheadClearanceMeters || p.minimumLateralClearanceMeters)
+        if (p.cruisingSpeedKnots || p.lengthMeters || p.draftMeters || p.airDraftMeters || p.beamMeters ||
+            p.minimumTurningRadiusMeters || p.minimumUnderKeelClearanceMeters || p.minimumOverheadClearanceMeters ||
+            p.minimumLateralClearanceMeters)
             throw std::invalid_argument("Use either profile or explicit vessel settings");
         auto loaded = engine->routing().profile(profile);
         if (!loaded)
@@ -140,18 +236,42 @@ int routeCommand(int argc, char **argv) {
         auto points = readRouteGpx(content);
         if (!points)
             throw std::invalid_argument(points.error().message);
-        return engine->routing().validate(std::move(points).value(), p);
+        return engine->routing().validatePassage(std::move(points).value(), request);
     };
     auto result = run().waitForResult();
     if (!result)
         throw std::runtime_error(result.error().message);
     auto &r = *result.value();
     nlohmann::json json = {{"validated", r.hasValidatedRoute()}, {"status", int(r.status)}};
-    for (auto &issue : r.issues)
-        json["issues"].push_back(issue.reason);
+    json["statistics"] = {{"graphVertices", r.statistics.graphVertices},
+                          {"visibilityTests", r.statistics.visibilityTests},
+                          {"searchRegions", r.statistics.regions},
+                          {"validationPasses", r.statistics.validationPasses},
+                          {"calculationMilliseconds", r.statistics.elapsed.count()}};
+    for (auto g : r.gaps)
+        json["gapsLonLat"].push_back({g.longitude, g.latitude});
+    for (auto &issue : r.issues) {
+        nlohmann::json diagnostic = {{"reason", issue.reason}, {"status", int(issue.status)}};
+        if (issue.feature) {
+            diagnostic["source"] = issue.feature->source;
+            diagnostic["member"] = issue.feature->member;
+            diagnostic["feature"] = issue.feature->sourceId;
+            diagnostic["class"] = issue.feature->type;
+            diagnostic["fingerprint"] = issue.feature->fingerprint;
+        }
+        json["issues"].push_back(std::move(diagnostic));
+    }
     for (auto &s : r.sources)
-        json["sources"].push_back(
-            {{"cell", s.cell}, {"fingerprint", s.fingerprint}, {"edition", s.edition}, {"update", s.update}});
+        json["sources"].push_back({{"cell", s.cell},
+                                   {"fingerprint", s.fingerprint},
+                                   {"edition", s.edition},
+                                   {"update", s.update},
+                                   {"producer", s.producer},
+                                   {"source", s.source},
+                                   {"member", s.member},
+                                   {"datum", s.datum},
+                                   {"units", s.units},
+                                   {"scale", s.scale}});
     if (r.hasValidatedRoute()) {
         auto &route = r.preferred();
         if (!output.empty()) {
@@ -162,6 +282,41 @@ int routeCommand(int argc, char **argv) {
         }
         for (auto &candidate : r.candidates) {
             nlohmann::json item = {{"distanceNM", candidate.distanceNauticalMiles}};
+            if (candidate.duration)
+                item["durationSeconds"] = candidate.duration->count();
+            if (candidate.estimatedArrival)
+                item["arrivalUtc"] =
+                    std::chrono::duration_cast<std::chrono::seconds>(candidate.estimatedArrival->time_since_epoch())
+                        .count();
+            for (auto &span : candidate.crossings)
+                item["crossings"].push_back({{"feature", span.feature.sourceId},
+                                             {"heightMeters", span.availableHeightMeters},
+                                             {"reference", span.clearanceDatum}});
+            item["radiusMeters"] = candidate.corridorRadiusMeters;
+            item["minimumUKCMeters"] = candidate.minimumUnderKeelClearanceMeters.value();
+            for (auto &leg : candidate.legs) {
+                nlohmann::json section = {{"distanceNM", leg.distanceNauticalMiles},
+                                          {"bearingTrue", leg.bearingTrue},
+                                          {"depthMeters", leg.minimumAvailableDepthMeters.value()},
+                                          {"minimumUKCMeters", leg.minimumUnderKeelClearanceMeters.value()}};
+                if (leg.minimumChartedDepthMeters)
+                    section["chartedDepthMeters"] = *leg.minimumChartedDepthMeters;
+                if (leg.minimumPassageWidthMeters)
+                    section["passageWidthMeters"] = *leg.minimumPassageWidthMeters;
+                if (leg.speedOverGroundKnots)
+                    section["speedOverGroundKnots"] = *leg.speedOverGroundKnots;
+                if (leg.estimatedArrival)
+                    section["arrivalUtc"] =
+                        std::chrono::duration_cast<std::chrono::seconds>(leg.estimatedArrival->time_since_epoch())
+                            .count();
+                for (auto &source : leg.sources)
+                    section["sourceFingerprints"].push_back(source.fingerprint);
+                if (leg.minimumOverheadClearanceMeters)
+                    section["minimumOverheadMeters"] = *leg.minimumOverheadClearanceMeters;
+                for (auto &source : leg.sources)
+                    section["cells"].push_back(source.cell);
+                item["legs"].push_back(std::move(section));
+            }
             for (auto point : candidate.waypoints)
                 item["lonLat"].push_back({point.longitude, point.latitude});
             json["candidates"].push_back(std::move(item));

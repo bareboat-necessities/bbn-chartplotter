@@ -9,15 +9,55 @@ struct RoutingProfile {
     std::optional<double> cruisingSpeedKnots;
     double horizontalPositionUncertaintyMeters{}, chartPositionUncertaintyMeters{}, depthUncertaintyMeters{},
         heightUncertaintyMeters{}, squatAllowanceMeters{}, motionAllowanceMeters{};
+    bool allowOpeningBridges{}, allowLocks{};
 };
 
-enum class RoutingMode { balanced, shortestDistance, fewestTurns };
+enum class RoutingMode {
+    balanced,
+    shortestDistance,
+    fewestTurns,
+    fastestPassage,
+    greatestClearance,
+    preferredChannels
+};
+// Confirmed by the operator for the entire interval, including arrival uncertainty.
+// A lock confirmation must cover both gates and the full usable chamber.
+struct PassageAccess {
+    FeatureId feature;
+    double availableWidthMeters{};
+    std::optional<double> chamberLengthMeters, minimumSillDepthMeters;
+    std::chrono::seconds transitAllowance{};
+};
+// Certified circular applicability and signed chart-reference offsets from MLLW.
+struct TideReference {
+    std::string id, provider;
+    GeoPosition position;
+    double radiusMeters{}, uncertaintyMeters{}, soundingOffsetMeters{};
+    std::optional<double> clearanceOffsetMeters;
+};
+// Caller-certified bounds applicable throughout the planning region and UTC interval.
+// Water levels already include prediction uncertainty, relative to the named references.
+struct PassageConditions {
+    UtcTime from{}, until{};
+    std::string soundingDatum, clearanceDatum;
+    std::optional<double> minimumWaterLevelMeters, maximumLevelAtCrossingsMeters;
+    std::optional<double> eastCurrentMetersPerSecond, northCurrentMetersPerSecond;
+    std::vector<PassageAccess> confirmedOpen;
+    std::optional<TideReference> station;
+};
+enum class RoutingAlgorithm { astar, dijkstra };
 struct RoutingRequest {
     GeoPosition start, destination;
     std::vector<GeoPosition> via;
     RoutingProfile vessel;
     RoutingMode mode{RoutingMode::balanced};
+    RoutingDataPolicy dataPolicy{RoutingDataPolicy::allAvailable};
+    bool acceptNoaaAgreement{};
     unsigned alternatives{1};
+    RoutingAlgorithm algorithm{RoutingAlgorithm::astar};
+    std::optional<UtcTime> departure;
+    bool accountForTides{}, accountForCurrents{};
+    std::optional<PassageConditions> conditions;
 };
 enum class RouteStatus {
     validatedCandidate,
@@ -39,17 +79,52 @@ struct RouteIssue {
     std::string reason;
     std::optional<FeatureId> feature;
 };
+enum class RouteId : std::uint64_t {};
 struct RouteLeg {
     GeoPosition start, end;
     double distanceNauticalMiles{}, bearingTrue{};
+    std::optional<double> minimumChartedDepthMeters, minimumAvailableDepthMeters, minimumUnderKeelClearanceMeters,
+        minimumOverheadClearanceMeters, minimumPassageWidthMeters;
+    std::vector<Source> sources;
+    Coverage coverage{Coverage::unknown};
+    std::optional<double> speedOverGroundKnots;
+    std::optional<UtcTime> estimatedArrival;
+};
+struct OverheadPassage {
+    FeatureId feature;
+    double availableHeightMeters;
+    std::optional<double> widthMeters;
+    std::string clearanceDatum;
+    bool openingRequired{};
+};
+struct DepartureWindow {
+    UtcTime earliest, latest;
 };
 struct RouteCandidate {
+    RouteId id{};
+    std::shared_ptr<const detail::EvidenceRevision> revision;
+    RoutingProfile vessel;
+    std::vector<GeoPosition> via;
+    RoutingDataPolicy dataPolicy{RoutingDataPolicy::allAvailable};
+    std::optional<DepartureWindow> departureWindow;
     std::vector<GeoPosition> waypoints;
     std::vector<RouteLeg> legs;
     double distanceNauticalMiles{}, corridorRadiusMeters{};
     std::optional<double> minimumWaterDepthMeters, minimumUnderKeelClearanceMeters;
+    std::optional<std::chrono::seconds> duration;
+    std::optional<UtcTime> estimatedArrival;
+    std::optional<PassageConditions> assumptions;
+    std::vector<OverheadPassage> crossings;
+    std::vector<PassageAccess> locks;
+    std::optional<double> minimumOverheadClearanceMeters;
+    std::vector<Source> sources;
+};
+struct RoutingStatistics {
+    std::size_t graphVertices{}, visibilityTests{}, regions{}, validationPasses{};
+    std::chrono::milliseconds elapsed{};
 };
 struct RoutingResult {
+    RoutingStatistics statistics;
     RouteStatus status{RouteStatus::failed};
     std::vector<RouteCandidate> candidates;
     std::vector<RouteIssue> issues;
@@ -84,24 +159,87 @@ private:
     RoutingTask(Result<Operation> op, std::shared_ptr<RoutingResult> data)
         : operation(std::move(op)), output(std::move(data)) {}
 };
+struct RoutingIndexStatus {
+    std::uintmax_t bytes{};
+    std::int64_t outlines{};
+};
+struct RoutingEstimate {
+    double directNauticalMiles, corridorRadiusMeters;
+    std::optional<std::chrono::seconds> stillWaterDuration;
+};
+struct RouteSurvey {
+    Coverage coverage{Coverage::unknown};
+    bool continuousChartedDepth{};
+    std::vector<Source> sources;
+    std::vector<GeoPosition> gaps;
+    std::vector<RouteIssue> issues;
+};
+class RouteEditor {
+public:
+    using Points = std::vector<GeoPosition>;
+    const Points &points() const { return current; }
+    Result<void> replace(Points);
+    Result<void> insert(std::size_t, GeoPosition);
+    Result<void> erase(std::size_t);
+    Result<void> reverse();
+    Result<Points> split(std::size_t);
+    Result<void> join(std::span<const GeoPosition>);
+    bool undo();
+    bool redo();
+
+private:
+    Points current;
+    std::vector<Points> past, future;
+};
+struct SavedPassage {
+    std::vector<GeoPosition> points;
+    std::vector<Source> sources;
+    std::optional<double> minimumDepthMeters, minimumUnderKeelClearanceMeters, minimumOverheadClearanceMeters;
+    std::optional<std::size_t> activeLeg;
+};
 class Routing {
 public:
+    Result<RoutingEstimate> estimate(const RoutingRequest &) const;
+    Result<QueryTask<RouteSurvey>> coverage(RoutingRequest) const;
+    Result<QueryTask<RouteSurvey>> requiredData(RoutingRequest) const;
+    RoutingTask reachableArea(GeoPosition, RoutingProfile, double rangeNauticalMiles = 1,
+                              unsigned directions = 16) const;
+    Result<void> saveWaypoint(std::string_view, GeoPosition) const;
+    Result<GeoPosition> waypoint(std::string_view) const;
+    Result<std::vector<std::string>> profiles() const;
+    RoutingTask alternatives(RoutingRequest) const;
+    RoutingTask recalculate(const RouteCandidate &, GeoPosition currentPosition) const;
+    RoutingTask findDepartureWindows(RoutingRequest, std::vector<PassageConditions> intervals = {}) const;
+    Result<RouteLeg> inspectSegment(RouteId, std::size_t segment) const;
+    Result<std::vector<RouteIssue>> explainFailure(OperationId) const;
     Result<Operation> prepare(GeoBounds) const;
-    Result<RouteGuidance> guidance(const RouteCandidate&, std::size_t activeLeg) const;
-    Result<void> saveProfile(std::string_view, const RoutingProfile&) const;
+    Result<Operation> prepareCached() const;
+    Result<RoutingIndexStatus> indexStatus(bool verify = false) const;
+    bool needsRevalidation(const RouteCandidate &) const;
+    Result<RouteGuidance> guidance(const RouteCandidate &, std::size_t activeLeg) const;
+    Result<void> saveProfile(std::string_view, const RoutingProfile &) const;
     Result<RoutingProfile> profile(std::string_view) const;
-    Result<void> saveRoute(std::string_view, const RouteCandidate&) const;
+    Result<void> savePlan(std::string_view, const RoutingResult &) const;
+    Result<std::vector<SavedPassage>> loadPlan(std::string_view) const;
+    Result<void> saveSession(std::string_view, const RouteCandidate &, std::size_t activeLeg) const;
+    Result<void> saveRoute(std::string_view, const RouteCandidate &) const;
     Result<std::vector<GeoPosition>> loadRoute(std::string_view) const;
     RoutingTask calculate(RoutingRequest) const;
     RoutingTask calculate(GeoPosition, GeoPosition, RoutingProfile) const;
     RoutingTask calculate(GeoPosition, GeoPosition) const;
     RoutingTask calculateTo(GeoPosition) const;
     RoutingTask calculateVia(GeoPosition, std::vector<GeoPosition>, GeoPosition) const;
+    RoutingTask validatePassage(std::vector<GeoPosition>, RoutingRequest) const;
     RoutingTask validate(std::vector<GeoPosition>, RoutingProfile) const;
 
 private:
     friend class Engine;
-    explicit Routing(Engine &owner) : engine(owner) {}
+    explicit Routing(Engine &);
+    Result<QueryTask<RouteSurvey>> survey(RoutingRequest, bool evaluate) const;
+    static Result<void> resolveTide(const Queries &, RoutingRequest &, std::stop_token);
+    struct History;
+    std::shared_ptr<History> history;
+    RoutingTask track(Result<Operation>, std::shared_ptr<RoutingResult>) const;
     Engine &engine;
 };
 } // namespace bbn::chart

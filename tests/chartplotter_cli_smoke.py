@@ -126,6 +126,29 @@ def run_suite(args, work):
         if features.read_bytes()[:16] != b"SQLite format 3\x00":
             raise AssertionError(f"No SQLite chart feature database at {features}")
 
+        fixture = work / "routing"
+        run("create routing fixture", assets / "navigation-query-tests", "--routing-fixture", fixture)
+        db = ["--cache-dir", fixture, "--offline"]
+        cli("prepare routing bbox", "--prepare-routing", "-.01,-.01,.01,.01", *db)
+        cli("prepare routing radius", "--prepare-routing-radius", "0,0,1", *db)
+        cli("prepare all routes", "--prepare-routing-cached", *db)
+        for flag in ("--routing-status", "--verify-routing"):
+            cli(flag, flag, *db, expect='"outlines":1')
+        route = work / "passage.gpx"
+        report = work / "passage.json"
+        cli("route between two points", "--route-from", "-.01,0", "--route-to", ".01,0",
+            "--vessel-length", "10", "--vessel-beam", "3", "--vessel-draft", "2", "--vessel-air-draft", "14",
+            "--minimum-ukc", ".5", "--minimum-overhead-clearance", "1", "--minimum-lateral-clearance", "1",
+            "--minimum-turning-radius", "0", "--cruising-speed", "6", "--save-vessel-profile", "test",
+            "--route-alternatives", "2", "--route-export", route, "--route-report", report, *db)
+        cli("recheck GPX", "--validate-route", route, "--vessel-profile", "test", *db, expect='"validated": true')
+        cli("timed route via waypoint", "--route-from", "-.01,0", "--route-to", ".01,0", "--route-via", "0,.005",
+            "--vessel-profile", "test", "--routing-mode", "fastestPassage", "--routing-data", "localCacheOnly",
+            "--departure-utc", "1750000000", "--conditions-until-utc", "1750003600",
+            "--current-east", ".1", "--current-north", "0", "--minimum-water-level", ".2",
+            "--sounding-datum", "MLLW", "--maximum-crossing-level", ".4", "--clearance-datum", "MHW",
+            *db, expect='"arrivalUtc"')
+
         # Even an empty cache must reject an incompatible bound index unchanged.
         retired = work / "retired"
         retired.mkdir()
@@ -483,6 +506,11 @@ def run_suite(args, work):
     parser_options.add("--packs-dir")
     pack_help = help_text.split("Prepared packs", 1)[1].split("Examples", 1)[0]
     help_options.update(re.findall(r"--[a-z0-9-]+", pack_help))
+    if not args.without_feature_database:
+        routing = (src / "app" / "cli" / "routing.cpp").read_text()
+        parser_options.update(re.findall(r'\b(?:arg|action)\s*==\s*"(--[a-z0-9-]+)"', routing))
+        routing_help = help_text.split("Passage planning", 1)[1].split("Prepared packs", 1)[0]
+        help_options.update(re.findall(r"--[a-z0-9-]+", routing_help))
     missing_cases = parser_options - exercised
     missing_help = (parser_options - {"--"}) - help_options
     stale_help = help_options - parser_options

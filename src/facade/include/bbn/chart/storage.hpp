@@ -88,6 +88,8 @@ struct Scene;
 } // namespace detail
 class Storage {
     friend class Engine;
+    friend class Routing;
+    Result<void> prepareForRouting(EngineOptions, std::stop_token);
     Engine& engine;
     detail::Scene& scene;
     Storage(Engine& owner, detail::Scene& session) : engine(owner), scene(session) {}

@@ -24,9 +24,9 @@ The routing command must come first. Supply one GPX route with 2–2048 points. 
 
 ## Interpretation
 
-The validator uses the mounted chart packs and local feature store, including shards. It checks the geodesic corridor against the original indexed vector features. It intersects depth areas with their own cell coverage after removing exclusions. It retains adverse observations across overlaps. Modeled data, CM93 and individual soundings cannot establish continuous depth. The minimum reported UKC subtracts draft, squat and motion from the lower charted bound. Required clearance and depth uncertainty are additional acceptance thresholds. For each observation the validator takes the maximum of the configured vertical allowance and the resolved chart accuracy, including applicable survey areas. It rejects ambiguous accuracy and horizontal uncertainty outside the configured corridor allowance. A local datum (code 24) is scoped to its source generation and metadata origin. Equal codes from unrelated local references cannot establish continuous clearance.
+The validator uses the mounted chart packs and local feature store, including shards. It checks the geodesic corridor against the original indexed vector features. It intersects depth areas with their own cell coverage after removing exclusions. It retains adverse observations across overlaps. For the same producer and cell, a higher numeric edition or a later numeric update in that edition takes precedence for positive coverage. A superseded depth area cannot fill a gap in the replacement. Unknown edition order provides no basis for discarding a hazard. Modeled data, CM93 and individual soundings cannot establish continuous depth. The minimum reported UKC subtracts draft, squat and motion from the lowest applicable depth, including limiting soundings, contours and confirmed sill depths. Only qualifying depth areas can establish continuous depth. Required clearance and depth uncertainty are additional acceptance thresholds. For each observation the validator takes the maximum of the configured vertical allowance and the resolved chart accuracy, including applicable survey areas. It rejects ambiguous accuracy and horizontal uncertainty outside the configured corridor allowance. A local datum (code 24) is scoped to its source generation and metadata origin. Equal codes from unrelated local references cannot establish continuous clearance.
 
-The footprint encloses all headings about the vessel centre using the half diagonal plus allowances, turning radius and geometric tolerance. Turn tangent distances must fit adjacent legs. This conservative bound can reject narrow passages. A restriction, bridge without independently verified span, or unconfirmed gate blocks acceptance. Water levels, currents and operational windows are outside this static assessment. Only charted conditions and supported feature classes are checked. Survey metadata and regional restrictions may be incomplete. Revalidate after updates and before use. A candidate is for planning only and cannot guarantee safe passage.
+The footprint encloses all headings about the vessel centre using the half diagonal plus allowances, turning radius and geometric tolerance. Turn tangent distances must fit adjacent legs. This conservative bound can reject narrow passages. A restriction, bridge without independently verified span, or unconfirmed gate blocks acceptance. Static validation excludes water levels, currents and operational windows. Only charted conditions and supported feature classes are checked. Survey metadata and regional restrictions may be incomplete. Revalidate after updates and before use. A candidate is for planning only and cannot guarantee safe passage.
 
 ## Generate a passage
 
@@ -40,12 +40,196 @@ CLI coordinates are longitude,latitude. Repeat `--route-via` in travel order. GP
 
 A direct passage is checked first. For detours the planner expands the search corridor from 250 m to 90 km, projects features around each leg midpoint and constructs a visibility graph inside buffered water. A* minimizes projected distance in balanced and shortestDistance modes. The fewestTurns mode adds a 100 m cost per leg. Repeated searches penalize previously used edges to seek alternatives. Every returned candidate passes a separate query and validation. The search is bounded to 32 via points, 1–5 requested candidates, 2048 graph vertices and 250000 visibility checks per segment per expansion. These limits, projection errors, waypoint placement and conservative obstacle buffers may hide feasible routes. Search exhaustion does not establish unreachability.
 
+For a single balanced or shortest-distance detour longer than 10 NM, the engine first tries a two-level search. It splits the geodesic into up to 64 sections and solves local visibility graphs between a centre and two lateral portals at each boundary. Only the cheapest prefix per portal advances. The engine widens this search to 1, 5 and 20 km, then falls back to the full-leg search. Coverage exclusions are subtracted per chart before merging qualifying water. This bounded search can miss a better passage. The independent validator checks the combined corridor and all turns again.
+
 ## Storage, viewer and guidance
 
 Add `--save-vessel-profile default` to a route command with explicit vessel settings to save a viewer profile. Subsequent CLI requests can use `--vessel-profile default` in place of dimensions and margins. Saving under an existing name replaces the item. Profiles and route points live in navigation.sqlite under the user data directory, separate from the disposable chart cache. SDK hosts can override `options.storage.navigationDatabase`. The SDK returns saved points for fresh validation, never a stored clearance decision.
 
-In the viewer, Ctrl+click marks departure, then destination. Use Ctrl+Shift+click for intermediate points. Ctrl+Enter uses the chart centre and Shift adds a via point. Ctrl+Tab cycles alternatives. Ctrl+S saves the selected plan as `viewer`. Ctrl+Esc cancels or clears the plan. No plan is automatically activated. The viewer needs prepared SQLite chart features and the named default vessel. Keyboard shortcuts require a keyboard.
+In the viewer, Ctrl+click marks departure, then destination. Use Ctrl+Shift+click for intermediate points. Ctrl+Alt+Enter uses the chart centre and Shift adds a via point. Ctrl+Alt+Tab cycles alternatives. Ctrl+Alt+S saves the selected plan as `viewer`. Ctrl+Alt+L loads and validates it with the selected profile. Ctrl+Alt+Esc cancels or clears the plan. No plan is automatically activated. The viewer needs prepared SQLite chart features and a saved vessel profile. On a touch display open Route planning in the menu. Pan the chart to position each stop at the centre, then choose Start or end or Add via. The Main menu tile returns to normal controls.
 
 Call `routing().guidance(candidate, activeLeg)` with a zero-based leg index to read guidance from a fresh fix. Cross-track (positive to starboard) and along-track distances use a spherical approximation. Time to the waypoint assumes constant positive velocity made good. The caller controls leg changes.
 
 Detour searches reuse simplified geographic outlines in the cache's routing.sqlite. Geometry is keyed by source fingerprint, WKB hash and generator table version, independent of vessel. Read failure falls back to source geometry. To warm this cache for a small region, use `chartplotter --prepare-routing west,south,east,north --cache-dir ./cache` with decimal degrees. Rebuilds leave obsolete outline entries until the disposable file is removed. The outline cache does not replace a feature database or store a complete regional graph.
+
+## Time and water levels
+
+Set `RoutingRequest::departure` to UTC and `vessel.cruisingSpeedKnots` to through-water speed. Candidates expose elapsed time and leg arrivals. To enable water levels or currents, set `accountForTides` or `accountForCurrents` and provide `PassageConditions`. The caller must establish that the bounds apply throughout the search region for the entire UTC interval. Include prediction uncertainty in those bounds. The minimum water level adds to depth. The maximum level at a crossing subtracts from available overhead clearance. Each reference must independently match the corresponding chart reference. A constant east/north current vector in m/s affects forward speed after correcting for cross current.
+
+The implementation rejects expired or incompatible data. Timing assumes constant vessel speed and uses initial course on each leg. GPX stores geometry only. To revalidate that geometry under new conditions use `validatePassage(points, request)` or pass the same departure, speed and environmental arguments to `--validate-route`. The supplied points replace the itinerary in the request. Prepare any downloads first.
+
+### Offline predictions and river stages
+
+For an offline tide prediction set `conditions.station` to a `TideReference` instead of supplying water bounds. Identify an applicable station by provider (NOAA or XTide), ID and coordinates from the station catalogue. Supply a confirmed geographic radius up to 50 km, positive uncertainty covering prediction, interpolation and spatial variation, and the signed offsets from MLLW to the two named chart references. Each transformed water level is the station value plus its offset. Omit the clearance offset if unavailable. The planner checks the corridor against the confirmed radius, requires a matching continuous local series with no gaps over ten minutes and includes bracketing samples in its extrema. It subtracts uncertainty for depths and adds it for overhead structures. A nearby station alone cannot establish applicability. Unresolved local datums and unconfirmed transformations block use. River gauges can supply interval bounds directly in the applicable chart references.
+
+### Opening spans and locks
+
+The default profile excludes opening spans and locks. To plan a confirmed operation enable `allowOpeningBridges` or `allowLocks`, set `accountForTides`, and supply `PassageConditions::confirmedOpen` with an exact FeatureId from the chart, including its revision. Confirm usable dimensions and operating status for the whole interval, with an allowance for arrival uncertainty. An individual straight opening span needs charted open height and width, usable span geometry and a matching crossing water level. A lock confirmation requires chamber length, usable width, minimum available sill depth throughout the cycle, confirmed gates and a positive transit allowance. The allowance is charged on each intersecting leg. Charted barriers, separate gates, unresolved restrictions, operational notes and missing depth coverage still block acceptance. Inspect `candidate.locks` and `crossings[].openingRequired`.
+
+Use separate intervals in `findDepartureWindows` for different scheduled openings. The search can defer departure to the next eligible interval. It does not assume permission to wait underway, parse free-text timetables or infer station applicability.
+
+## Reproduce the synthetic run
+
+Build the navigation-query-tests executable and use a new directory for each fixture. No downloads or real vessel coordinates are involved.
+
+```sh
+build/navigation-query-tests --routing-fixture ./fixture
+build/chartplotter --prepare-routing -.01,-.01,.01,.01 --cache-dir ./fixture
+build/chartplotter --route-from -.01,0 --route-to .01,0 --cache-dir ./fixture \
+  --vessel-length 10 --vessel-beam 3 --vessel-draft 2 --vessel-air-draft 14 \
+  --minimum-ukc .5 --route-alternatives 2 --route-export passage.gpx --route-report report.json
+```
+
+A local Debian amd64 run using GCC 14 without optimization took 0.18 s for preparation, 0.19 s for two 1.230 NM passages and 0.16 s for GPX revalidation. Timings include CLI startup. Peak routing process RSS was 43,808 KiB. The feature, outline and navigation databases were 94,208, 8,192 and 49,152 bytes respectively, excluding SQLite sidecars. These tiny synthetic inputs do not establish regional or Raspberry Pi performance.
+
+The SDK examples build individually using `cmake -S examples/automatic-routing -B example -DCMAKE_PREFIX_PATH=/path/to/sdk`. Run `cmake --build example` then `example/automatic-routing ./fixture -.01 0 .01 0`. Each takes a cache path followed by start longitude, start latitude, destination longitude and destination latitude. For routing-with-sqlite use the feature file path instead, and for routing-with-prepared-packs use the pack registry directory. For bridge-aware-routing append air draft in metres. For tide-aware-routing append the sounding datum and minimum level throughout the next hour. Example dimensions are illustrative.
+
+The capture utility in tests/routing_capture builds against the installed SDL SDK and GDAL. Pass the fixture directory and an output PNG path. The BBN renderer draws the synthetic land feature from SQLite and the computed routes with an additional 35 m lateral margin.
+
+![Two automatically generated detours around the synthetic island](images/routing-island.png)
+
+## Data selection and preparation
+
+RoutingDataPolicy defaults to allAvailable. It prepares configured local inputs offline through the existing chart processor. Use localCacheOnly to skip imports and use existing feature stores and mounted packs. Use installedOnly to skip the local store. The optional acquireMissing and refreshAndAcquire SDK policies use configured providers for bounded leg areas, honoring offline and packs-only settings. Automatic or NOAA acquisition requires explicit `request.acceptNoaaAgreement` after reviewing `storage().noaaAgreement()`. The acquisition probe checks the static corridor for missing coverage or depth evidence. It cannot discover every missing chart needed for a later detour or acquire forecasts. The CLI defaults to offline operation.
+
+```sh
+chartplotter --prepare-routing-cached --cache-dir ./fixture
+chartplotter --routing-status --cache-dir ./fixture
+chartplotter --verify-routing --cache-dir ./fixture
+```
+
+Without a bounding box, `--prepare-routing` runs the same bulk operation as `--prepare-routing-cached`. Bulk preparation scans indexed candidates, batches geometry and reuses unchanged outlines. Search can also read optional routing.sqlite components of mounted vector packs. Unsupported index tables do not authorize clearance. Verification checks local SQLite integrity and individual outline checksums.
+
+An isolated straight two-vertex SpanFixed feature can qualify if its fixed height is resolved, the encoded horizontal clearance covers the whole span, the full vessel corridor stays off the ends and no operating conditions or associations are pending. The validator accepts an overhead cable only with a resolved safe clearance. Unconfirmed openings and aggregate bridge features remain blocked. Inspect the candidate's crossings for feature identities and clearance references.
+
+## Inspection and time windows
+
+Call `inspectSegment(candidate.id, index)` for the zero-based leg report or `explainFailure(task.handle().value().id())` after completion. The engine remembers the last 64 operations by weak reference. Retain the task or result while inspecting it. Recalculation from a new position supports static routes without intermediate stops. Submit a new request with remaining stops and updated conditions for other routes.
+
+For `findDepartureWindows(request, intervals)` supply up to 24 independent UTC intervals for already indexed charts. Each must bound conditions for the entire trip. The planner tests each interval separately and reports the earliest eligible departure and latest departure that would fit the trip within it. A window cannot span two forecasts. Inspect the assumptions returned with each candidate.
+
+## Rhine check
+
+With an ELWIS Inland ENC cache, run the following probe in longitude,latitude order. Both points were selected from intersections of latitude lines with the charted fairway. The vessel is hypothetical.
+
+```sh
+chartplotter --route-from 7.59382932764072,50.307 --route-to 7.59118766586484,50.312 \
+  --vessel-length 10 --vessel-beam 3 --vessel-draft 1 --vessel-air-draft 3 \
+  --cache-dir ./live-elwis --offline --route-report rhine.json
+```
+
+Cell 1W7RH580 edition 11 update 0 returned insufficient evidence at departure for DEPARE 1F306A6B70FF0088. The SDK reported DRVAL1 of 2.10 m against inland datum 34 and marked the observation uncertain. No route was accepted. A fairway alone cannot establish water depth. This run used a Debian amd64 development build. The command took 0.60 seconds with peak RSS 47,220 KiB. Bulk preparation of the three cached cells took 0.40 seconds and produced 269 reusable outlines in 909,312 bytes. Two malformed rings could not be simplified. The cache passed the SQLite and checksum checks. Source geometry remains mandatory for validation.
+
+## Planning tools and local evidence
+
+* `estimate(request)` computes the geodesic distance through all mandatory points and the still-water duration when speed is supplied. This estimate excludes detours.
+* `coverage(request)` and `requiredData(request)` return cancellable facade query tasks. Wait on the task's operation and read its result. They examine indexed evidence on the direct itinerary, including the vessel corridor. The second also lists missing requirements and exclusion issues. Neither authorizes a route.
+* `reachableArea(position, vessel, rangeNM, directions)` returns independently checked radial passages for 4–64 bearings, up to 50 NM. The default is 16 bearings out to 1 NM. Each blocked ray is refined up to ten times. Only the union of returned corridors was checked. Do not fill the space between rays or infer that no other passage exists.
+* `RouteEditor` maintains a working list of coordinates with insert, erase, reverse, split, join, undo and redo. A split retains the common point on both sides. The last 64 edits are undoable. Validate the resulting points before using them. `saveWaypoint` and `waypoint` store and retrieve individual positions by name in navigation.sqlite.
+
+Select `RoutingAlgorithm::dijkstra` to run a reference search without the A* heuristic. The additional routing modes are `fastestPassage` (requires cruising speed, considers a constant current), `preferredChannels` (penalizes distance outside fairway polygons) and `greatestClearance` (penalizes proximity to buffered search boundaries including the search window). These are local graph preferences. All variants retain the independent corridor check. Directional passages with unconfirmed traffic flow are excluded.
+
+Use `--prepare-routing-radius longitude,latitude,radiusNM` for a bounding region around a point. Optional CLI time and current arguments use UTC Unix seconds, speed in knots, water levels in metres, and current components in m/s. The following example uses artificial bounds for the fixture.
+
+```sh
+chartplotter --route-from -.01,0 --route-to .01,0 --cache-dir ./fixture \
+  --vessel-length 10 --vessel-beam 3 --vessel-draft 2 --vessel-air-draft 14 \
+  --cruising-speed 6 --routing-mode fastestPassage --departure-utc 1750000000 \
+  --conditions-until-utc 1750003600 --minimum-water-level .2 --sounding-datum MLLW \
+  --current-east .1 --current-north 0 --route-report timed.json
+```
+
+For overhead crossings also supply `--maximum-crossing-level` and `--clearance-datum`. CLI acquisition requires explicit `--routing-data acquireMissing` or `--routing-data refreshAndAcquire`. The offline flag always wins. Review the NOAA agreement before choosing `--accept-noaa-enc` for providers that require it.
+
+## Additional viewer shortcuts
+
+Hold Ctrl+Alt with each key. O starts at ownship with a fresh fix. P cycles saved profiles and M cycles planning modes for the next calculation. I inspects a leg and the left and right arrows change the inspected leg. G toggles guidance for that leg. Guidance refreshes the deviation once per second. Exit guidance before selecting another plan. The translucent overlay approximates the corridor for display. Calculations use the metric corridor in the engine.
+
+E copies the selected plan into the editor. Backspace removes the last point. Shift+click appends a point. R reverses, Z undoes and Y redoes. V validates the edited points using the selected profile. Reviewing or editing does not send steering commands.
+
+## Revision checks and saved history
+
+Call `needsRevalidation(candidate)` on the same engine before reusing a result. This checks mounted pack activation, the local feature store's connection and revision, and expiry of the applicable interval. A revision change anywhere in the local store can invalidate a plan. Guidance rejects stale candidates. This assumes read-only pack files stay immutable within their registered revision. Live navigation still requires checking the latest conditions, including departure time, forecasts and ownship uncertainty.
+
+`savePlan(name,result)` writes the candidates, GPX geometry, leg details, clearance minima and source identities in one SQLite transaction. `saveSession(name,candidate,leg)` stores the selected passage with its active leg. `loadPlan(name)` returns the points, historical minima, sources and any recorded leg. Restoring this history does not activate guidance. Revalidate with the current vessel, charts and applicable environmental assumptions. The viewer saves a session when guidance is on.
+
+## Synthetic benchmarks and gallery
+
+Run `bash tests/routing_benchmark.sh build results` on Linux with GNU time. Use a new output directory. Each command starts a separate process. JSON in that directory includes the engine's elapsed milliseconds and counters. The island search used 61 vertices, 487 visibility checks and five validations including endpoint checks. The equatorial tests each used one depth polygon in a 77,824-byte feature store. They measure direct validation without detour search. Results below are single local Debian amd64 runs with GCC 14, -O0 and no simulated hardware.
+
+| Case | Engine ms | Process s | Peak process KiB |
+|---|---:|---:|---:|
+| Island, two alternatives | 51 | 0.19 | 43,808 |
+| Independent GPX check | 27 | 0.16 | 43,560 |
+| Open water 5 NM | 17 | 0.10 | 43,380 |
+| Open water 20 NM | 16 | 0.13 | 43,456 |
+| Open water 100 NM | 53 | 0.15 | 43,704 |
+| Open water 300 NM | 47 | 0.13 | 43,812 |
+
+The following runs require an island detour. Each synthetic store has four 77,824-byte shards and an 86,016-byte root database. Each exported GPX passed a second validation in a fresh process. These small feature sets exercise geographic extent and partitioning. Dense coastal ENCs can have very different costs.
+
+| Nominal trip | Engine ms | Process s | Peak process KiB | Vertices | Search regions | Visibility checks |
+|---|---:|---:|---:|---:|---:|---:|
+| 5 NM | 63 | 0.13 | 44,228 | 100 | 2 | 736 |
+| 20 NM | 103 | 0.18 | 44,556 | 132 | 3 | 1,116 |
+| 100 NM | 384 | 0.52 | 44,080 | 428 | 11 | 3,709 |
+| 300 NM | 578 | 0.69 | 44,748 | 1,168 | 31 | 10,190 |
+| 80° N | 51 | 0.13 | 44,692 | 58 | 1 | 393 |
+| Antimeridian | 48 | 0.14 | 44,564 | 61 | 1 | 446 |
+
+These BBN offscreen captures use the installed SDL adapter, synthetic chart features read from SQLite and candidate geometry computed by the SDK. The test renders a frame while the calculation runs. The tilted example uses a rotated chart without terrain data. The tide example assumes a supplied lower water level for the whole passage.
+
+| Scenario | SDK rendering |
+|---|---|
+| Viewer leg inspection | [viewer](images/routing-viewer.png) |
+| Synthetic 3D terrain with island detours | [relief](images/routing-relief.png) |
+| Two drafts crossing a shoal | [shoal](images/routing-shoal.png) |
+| Air draft and fixed span | [bridge](images/routing-bridge.png) |
+| Chart datum and higher water | [tide](images/routing-tide.png) |
+| Uncovered destination | [gap](images/routing-gap.png) |
+| Fairway preference | [channel](images/routing-channel.png) |
+| Crossings around a wreck | [wreck](images/routing-wreck.png) |
+| Tilted island routes and corridors | [tilt](images/routing-tilt.png) |
+
+```sh
+cmake -S tests/routing_capture -B capture -DCMAKE_PREFIX_PATH=/path/to/sdk
+cmake --build capture
+for scenario in island shoal bridge tide gap channel wreck tilt relief; do
+    build/navigation-query-tests --routing-fixture "./test-$scenario" "$scenario"
+    capture/routing-capture "./test-$scenario" "$scenario.png" "$scenario"
+done
+capture/routing-capture ./test-island viewer.png viewer
+```
+
+The viewer case exercises the application's RoutePlanner on the offscreen surface. It selects the two endpoints, inspects the second leg, saves an alternative, reverses it, validates the reversal and reloads the saved geometry. It uses viewer-test.sqlite inside the fixture directory and replaces the fixture's default profile and viewer route. This test does not synthesize touch or pointer events.
+
+## Additional source checks
+
+A USACE Inland ENC download near St. Louis prepared U37MO000 edition 27 update 1 and U37UM155 edition 102 update 1. The chart reader reported incomplete national attributes. A local offline check used two vertices on U37UM155's RECTRC.
+
+```sh
+chartplotter --route-from -90.183826,38.615241 --route-to -90.18201,38.620146 \
+  --vessel-length 10 --vessel-beam 3 --vessel-draft 1 --vessel-air-draft 3 \
+  --cache-dir ./live-usace --offline --route-report mississippi.json
+```
+
+The engine rejected departure on DEPARE 02296070AC2F0001 because the query marked DRVAL1 of 2.74 m against inland datum 31 uncertain. These are raw chart attributes, not verified available depths. Local Debian amd64 preparation took 2.70 s with 89,732 KiB peak RSS. The verified outline file was 12,095,488 bytes for 1,629 outlines. The negative passage check took 4.65 s and 58,896 KiB. Neither this nor the Rhine run establishes real-world clearance.
+
+The [IHO S-164 test data](https://github.com/iho-ohi/S-101-Test-Datasets/tree/main/S-164/TestDataSets) were indexed separately with the released Trixie 1178 build of Chartplotter because the system GDAL 3.10 lacks its S-101 driver. The routing build then read those SQLite shards offline. On 10100AA_SAFCO edition 1 update 0 a short artificial passage from (-104.93, 39.611) to (-104.92, 39.611) returned unresolved DepthArea 270 at departure. The SDK query showed a 50 m lower bound but no resolved sounding reference. With the same longitudes and latitude 39.91, 10100AA_NAVHZ edition 1 update 0 returned UnsurveyedArea 335. These are conformance test coordinates, not real geographic passages. No IHO data are included here.
+
+### Local S-57 topology check
+
+The [GDAL 1B5X02NE test cell](https://github.com/OSGeo/gdal/blob/master/autotest/ogr/data/s57/1B5X02NE.000) has SHA-256 `ec45b93ffaf90d62f24ee698b867f549f9e566371a6236b783a96d343971a3dc` for the version tested. With the portrayal catalogue already installed, prepare that local file, disconnect and use only the resulting cache.
+
+```sh
+chartplotter --prepare-only --cache-dir ./sample --offline ./1B5X02NE.000
+chartplotter --route-from 60.9812,-32.494 --route-to 60.9827,-32.4964 \
+  --cache-dir ./sample --offline --vessel-beam 3 --vessel-length 10 \
+  --vessel-draft 1 --vessel-air-draft 5 --minimum-ukc .5 --route-export sample.gpx
+chartplotter --validate-route sample.gpx --cache-dir ./sample --offline \
+  --vessel-beam 3 --vessel-length 10 --vessel-draft 1 --vessel-air-draft 5 --minimum-ukc .5
+```
+
+Both commands returned a 0.163 NM candidate. Edition 1 update 0 has a lower bound of 2 m in DEPARE FFFF7F4F0F8002D3, referenced to datum 23. The test vessel had 1 m under the keel. This is a software test cell from 1998 and has no navigational use.
+
+S-57 stores the intermediate vertices of an edge separately from its two connected nodes. The query resolves the endpoints in the same chart generation, including straight edges with no intermediate vertices. Missing nodes or ambiguous quality prevent validation. At most 1,024 distinct S-57 boundary edges per feature can be resolved in one query, subject to the available memory budget.

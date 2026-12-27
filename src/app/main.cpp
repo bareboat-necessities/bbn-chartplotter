@@ -22,7 +22,11 @@ int main(int argc, char** argv) {
         api::initializeRuntime();
 #ifdef BBN_CHART_QUERIES
         if (argc > 1 && (std::string_view(argv[1]) == "--validate-route" || std::string_view(argv[1]) == "--route-from" ||
-                         std::string_view(argv[1]) == "--prepare-routing"))
+                         std::string_view(argv[1]) == "--prepare-routing" ||
+                         std::string_view(argv[1]) == "--prepare-routing-radius" ||
+                         std::string_view(argv[1]) == "--prepare-routing-cached" ||
+                         std::string_view(argv[1]) == "--routing-status" ||
+                         std::string_view(argv[1]) == "--verify-routing"))
             return routeCommand(argc, argv);
 #endif
 #ifdef _WIN32

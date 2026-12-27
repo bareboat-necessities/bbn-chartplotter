@@ -198,6 +198,28 @@ Result<Prediction> forecast(const EngineOptions& o, GeoPosition p, UtcTime when,
     });
 }
 } // namespace
+// Revisions are comparable only on the connection that observed them.
+// Installed pack revisions are immutable and replaced via registry activation.
+struct detail::EvidenceRevision {
+    std::weak_ptr<native::pack_roots_detail::Registry> registry;
+    std::size_t generation{};
+    Path local;
+    std::weak_ptr<native::FeatureStore> connection;
+    std::optional<native::FeatureStore::Revision> revision;
+};
+bool Queries::current(const std::shared_ptr<const detail::EvidenceRevision>& token) const try {
+    if (!token || token->registry.lock()!=scene.mounts) return false;
+    native::PackScope scope(scene.mounts);
+    if (token->generation!=native::packGeneration()) return false;
+    if (token->local.empty()) return true;
+    if (token->local!=database(scene.options.snapshot()) ||
+        std::filesystem::exists(token->local)!=token->revision.has_value()) return false;
+    if (!token->revision) return true;
+    auto connection=token->connection.lock();
+    return connection && connection->revision()==*token->revision;
+} catch (const std::exception&) {
+    return false;
+}
 struct detail::QueryState {
     std::mutex mutex;
     std::shared_ptr<native::FeatureStore> store;
@@ -345,7 +367,7 @@ using Kind = native::NavigationQueryKind;
 using Subset = native::NavigationSubset;
 Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const GeoPosition> pts, double radius,
                             std::stop_token stop, Subset subset = Subset::full, bool onlyDepth = false,
-                            bool routing = false) {
+                            bool routing = false, RoutingDataPolicy policy = RoutingDataPolicy::allAvailable) {
     if (!(radius >= 0 && radius <= 100000) || pts.empty() || pts.size() > 100000)
         return invalid();
     return guard<Observations>([&]() -> Result<Observations> {
@@ -362,16 +384,17 @@ Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const Geo
         std::vector<std::shared_ptr<native::FeatureStore>> stores;
         auto settings = scene.options.snapshot();
         auto local = database(settings);
-        if (!routing || std::filesystem::exists(local))
+        bool hasLocal = !routing || (policy != RoutingDataPolicy::installedOnly && std::filesystem::exists(local));
+        if (hasLocal)
             stores.push_back(scene.queryState->open(local));
         if (routing) {
-            if (!settings.storage.featureDatabase.empty() && !std::filesystem::is_regular_file(local))
+            if (policy != RoutingDataPolicy::installedOnly && !settings.storage.featureDatabase.empty() && !std::filesystem::is_regular_file(local))
                 return unavailable("Configured feature database is missing");
             for (const auto &root : native::chartPackRoots()) {
                 auto file = root / "features.sqlite";
                 if (!std::filesystem::is_regular_file(file))
                     return unavailable("Installed chart pack is missing features.sqlite: " + root.string());
-                if (file != local)
+                if (file != local || policy == RoutingDataPolicy::installedOnly)
                     stores.push_back(
                         std::make_shared<native::FeatureStore>(file, native::FeatureStore::Mode::readOnly));
             }
@@ -381,6 +404,17 @@ Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const Geo
             revisions.push_back(store->revision());
         Observations out;
         out.complete = true;
+        if (routing) {
+            auto token=std::make_shared<detail::EvidenceRevision>();
+            token->registry=scene.mounts;
+            token->generation=generation;
+            if (policy!=RoutingDataPolicy::installedOnly) token->local=local;
+            if (hasLocal) {
+                token->connection=stores.front();
+                token->revision=revisions.front();
+            }
+            out.revision=std::move(token);
+        }
         std::size_t bytes{};
         request.limit = 1000;
         for (auto &db : stores) {
@@ -434,6 +468,8 @@ Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const Geo
             for (std::size_t i = 0; i < stores.size(); ++i)
                 if (stores[i]->revision() != revisions[i])
                     out.complete = false;
+            if (!hasLocal && policy!=RoutingDataPolicy::installedOnly && std::filesystem::exists(local))
+                out.complete=false;
             if (native::packGeneration() != generation)
                 out.complete = false;
         }
@@ -471,8 +507,8 @@ Result<Observations> Queries::routingEvidence(GeoBounds b, std::stop_token t) co
     GeoPosition pts[]{{b.south,b.west},{b.south,b.east},{b.north,b.east},{b.north,b.west}};
     return survey(scene,Kind::polygon,pts,0,t,Subset::full,false,true);
 }
-Result<Observations> Queries::routingEvidence(std::span<const GeoPosition> p, double r, std::stop_token t) const {
-    return survey(scene, Kind::corridor, p, r, t, Subset::full, false, true);
+Result<Observations> Queries::routingEvidence(std::span<const GeoPosition> p, double r, std::stop_token t, RoutingDataPolicy policy) const {
+    return survey(scene, Kind::corridor, p, r, t, Subset::full, false, true, policy);
 }
 Result<Observations> Queries::featuresAlongRoute(std::span<const GeoPosition> p, double r, std::stop_token t) const {
     return survey(scene, r ? Kind::corridor : Kind::polyline, p, r, t);
@@ -495,6 +531,58 @@ Result<Station> Queries::nearestCurrentStation(GeoPosition p) const {
     native::PackScope packScope(scene.mounts);
     return nearest(scene.options.snapshot(), p, Product::current);
 }
+Result<void> Routing::resolveTide(const Queries& queries, RoutingRequest& r, std::stop_token stop) {
+    if (!r.conditions || !r.conditions->station)
+        return {};
+    auto& c = *r.conditions;
+    auto& site = *c.station;
+    if (!r.accountForTides || c.minimumWaterLevelMeters || c.maximumLevelAtCrossingsMeters ||
+        !(site.radiusMeters > 0 && site.radiusMeters <= 50000) ||
+        !(std::abs(site.position.latitude) <= 90 && std::abs(site.position.longitude) <= 180) ||
+        !(site.uncertaintyMeters > 0 && std::isfinite(site.uncertaintyMeters)) ||
+        !std::isfinite(site.soundingOffsetMeters) || c.soundingDatum.empty() ||
+        (site.clearanceOffsetMeters && (!std::isfinite(*site.clearanceOffsetMeters) || c.clearanceDatum.empty())) ||
+        c.until <= c.from || site.id.empty() || (site.provider != "NOAA" && site.provider != "XTide"))
+        return invalid();
+    native::PackScope scope(queries.scene.mounts);
+    auto options = queries.scene.options.snapshot();
+    auto selection = request(options, site.position, Product::tide);
+    selection.offline = true;
+    selection.provider = site.provider == "XTide" ? hydro::Provider::xtide : hydro::Provider::noaa;
+    auto report = hydro::prepare(cache(options), selection, stop);
+    if (stop.stop_requested())
+        return cancelled();
+    for (const auto& series : report.stations) {
+        if (series.station.id != site.id || series.station.provider != selection.provider ||
+            series.station.distance > 1 || series.station.subordinate ||
+            (series.kind != hydro::Kind::harmonic && series.kind != hydro::Kind::prediction))
+            continue;
+        // Include both bracketing samples. A gap must never be crossed by interpolation.
+        const auto& samples = series.samples;
+        if (samples.empty() || samples.front().utc > c.from || samples.back().utc < c.until)
+            continue;
+        auto first = std::ranges::upper_bound(samples, c.from, {}, &hydro::Sample::utc);
+        if (first == samples.begin())
+            continue;
+        --first;
+        double low = first->value, high = low;
+        for (auto i = first; i != samples.end(); ++i) {
+            if (!std::isfinite(i->value) || (i != first && (i->utc <= (i-1)->utc ||
+                i->utc - (i-1)->utc > std::chrono::minutes(10))))
+                return unavailable("Incomplete tide station series");
+            low = std::min(low, double(i->value));
+            high = std::max(high, double(i->value));
+            if (i->utc >= c.until) {
+                c.minimumWaterLevelMeters = low + site.soundingOffsetMeters - site.uncertaintyMeters;
+                if (site.clearanceOffsetMeters)
+                    c.maximumLevelAtCrossingsMeters = high + *site.clearanceOffsetMeters + site.uncertaintyMeters;
+                return {};
+            }
+        }
+    }
+    return unavailable("No matching offline MLLW station with continuous predictions for this interval");
+}
+
 Result<Prediction> Queries::tideAt(GeoPosition p, UtcTime when, std::stop_token t) const {
     native::PackScope packScope(scene.mounts);
     return forecast(scene.options.snapshot(), p, when, Product::tide, t);

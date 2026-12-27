@@ -12,7 +12,27 @@ Usage
   chartplotter [options] [INPUT.000 | INPUT.zip | DIRECTORY]...
   chartplotter HEADLESS-COMMAND [options]
 
-Prepared packs
+)"
+#ifdef BBN_CHART_QUERIES
+R"(Passage planning with indexed charts
+  --route-from LON,LAT --route-to LON,LAT [--route-via LON,LAT]
+  --validate-route ROUTE.gpx       Use a vessel profile or supply dimensions in metres.
+  --vessel-profile NAME | --vessel-length M --vessel-beam M --vessel-draft M --vessel-air-draft M
+  --minimum-ukc M --minimum-overhead-clearance M --minimum-lateral-clearance M
+  --route-export FILE.gpx --route-report FILE.json --route-alternatives N
+  --minimum-turning-radius M --cruising-speed KN --save-vessel-profile NAME
+  --routing-mode MODE --routing-data POLICY
+  --departure-utc SECONDS --conditions-until-utc SECONDS
+  --current-east M/S --current-north M/S
+  --minimum-water-level M --sounding-datum REFERENCE
+  --maximum-crossing-level M --clearance-datum REFERENCE
+  --prepare-routing W,S,E,N | --prepare-routing-radius LON,LAT,NM | --prepare-routing-cached
+  --routing-status | --verify-routing
+                                    Put the routing command first. See docs/routing.md.
+
+)"
+#endif
+R"(Prepared packs
   --packs-dir DIR                  Use this registry for commands and viewing.
   --list-packs | --list-pack-regions | --pack-info ID
   --list-installed-packs | --pack-status

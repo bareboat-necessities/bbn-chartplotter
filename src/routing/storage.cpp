@@ -1,5 +1,7 @@
 #include "internal.hpp"
 #include "charts/charts.hpp"
+#include "charts/feature_store.hpp"
+#include "charts/pack_roots.hpp"
 #include "sqlite/sqlite.hpp"
 #include "util/xxhash64.hpp"
 #include <ogr_geometry.h>
@@ -41,6 +43,22 @@ sqlite::Connection navigation(const StorageOptions &options) {
       CREATE TABLE IF NOT EXISTS profiles_v1(name TEXT PRIMARY KEY,length REAL,beam REAL,draft REAL,air REAL,
         ukc REAL,overhead REAL,lateral REAL,turn REAL,speed REAL,position_error REAL,chart_error REAL,
         depth_error REAL,height_error REAL,squat REAL,motion REAL);
+      CREATE TABLE IF NOT EXISTS access_v1(name TEXT PRIMARY KEY,openings INTEGER,locks INTEGER);
+      CREATE TABLE IF NOT EXISTS waypoints_v1(name TEXT PRIMARY KEY,latitude REAL NOT NULL,longitude REAL NOT NULL);
+      CREATE TABLE IF NOT EXISTS passages_v1(
+        name TEXT NOT NULL,alternative INTEGER NOT NULL,gpx TEXT NOT NULL,
+        depth REAL,ukc REAL,overhead REAL,active_leg INTEGER,
+        PRIMARY KEY(name,alternative)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS passage_sources_v1(
+        name TEXT NOT NULL,alternative INTEGER NOT NULL,ordinal INTEGER NOT NULL,
+        source TEXT,member TEXT,fingerprint TEXT,cell TEXT,edition TEXT,update_no TEXT,
+        producer TEXT,datum TEXT,units TEXT,scale INTEGER,crs TEXT,
+        PRIMARY KEY(name,alternative,ordinal)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS passage_legs_v1(
+        name TEXT NOT NULL,alternative INTEGER NOT NULL,ordinal INTEGER NOT NULL,
+        distance_nm REAL,bearing REAL,speed_knots REAL,arrival_utc INTEGER,
+        charted REAL,available REAL,ukc REAL,overhead REAL,width REAL,
+        PRIMARY KEY(name,alternative,ordinal)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS routes_v1(name TEXT PRIMARY KEY,gpx TEXT NOT NULL);
     )");
     return db;
@@ -54,6 +72,7 @@ Result<void> Routing::saveProfile(std::string_view name, const RoutingProfile &p
         (p.cruisingSpeedKnots && !(*p.cruisingSpeedKnots > 0 && std::isfinite(*p.cruisingSpeedKnots))))
         return Error{ErrorCode::invalidArgument, "Invalid profile"};
     auto db = navigation(engine.options().snapshot().storage);
+    sqlite::execute(db.get(), "BEGIN IMMEDIATE");
     sqlite::Statement s(db.get(), "INSERT OR REPLACE INTO profiles_v1 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
     s.bind(1, name);
     int i = 2;
@@ -69,6 +88,12 @@ Result<void> Routing::saveProfile(std::string_view name, const RoutingProfile &p
                      p.heightUncertaintyMeters, p.squatAllowanceMeters, p.motionAllowanceMeters})
         s.bind(i++, x);
     s.run();
+    sqlite::Statement access(db.get(), "INSERT OR REPLACE INTO access_v1 VALUES(?,?,?)");
+    access.bind(1, name);
+    access.bind(2, int(p.allowOpeningBridges));
+    access.bind(3, int(p.allowLocks));
+    access.run();
+    sqlite::execute(db.get(), "COMMIT");
     return {};
 } catch (const std::exception &e) {
     return storageError(e);
@@ -76,12 +101,15 @@ Result<void> Routing::saveProfile(std::string_view name, const RoutingProfile &p
 
 Result<RoutingProfile> Routing::profile(std::string_view name) const try {
     auto db = navigation(engine.options().snapshot().storage);
-    sqlite::Statement s(db.get(), "SELECT * FROM profiles_v1 WHERE name=?");
+    sqlite::Statement s(
+        db.get(), "SELECT p.*,a.openings,a.locks FROM profiles_v1 p LEFT JOIN access_v1 a USING(name) WHERE p.name=?");
     s.bind(1, name);
     if (!s.row())
         return Error{ErrorCode::unavailable, "No such vessel profile"};
     RoutingProfile p{s.real(1), s.real(2),  s.real(3),  s.real(4),  s.real(5),  s.real(6),  s.real(7), s.real(8),
                      {},        s.real(10), s.real(11), s.real(12), s.real(13), s.real(14), s.real(15)};
+    p.allowOpeningBridges = s.real(16) == 1;
+    p.allowLocks = s.real(17) == 1;
     if (!s.null(9))
         p.cruisingSpeedKnots = s.real(9);
     if (!routing::valid(p))
@@ -91,18 +119,186 @@ Result<RoutingProfile> Routing::profile(std::string_view name) const try {
     return storageError(e);
 }
 
-Result<void> Routing::saveRoute(std::string_view name, const RouteCandidate &route) const try {
-    if (!named(name) || route.waypoints.size() < 2 || route.waypoints.size() > 2048)
-        return Error{ErrorCode::invalidArgument, "Invalid route"};
-    auto xml = writeRouteGpx(route);
-    if (!readRouteGpx(xml))
-        return Error{ErrorCode::invalidArgument, "Invalid route coordinates"};
+Result<std::vector<std::string>> Routing::profiles() const try {
     auto db = navigation(engine.options().snapshot().storage);
-    sqlite::Statement s(db.get(), "INSERT OR REPLACE INTO routes_v1 VALUES(?,?)");
+    sqlite::Statement s(db.get(), "SELECT name FROM profiles_v1 ORDER BY name");
+    std::vector<std::string> list;
+    while (s.row())
+        list.push_back(s.text(0));
+    return list;
+} catch (const std::exception &e) {
+    return storageError(e);
+}
+Result<void> Routing::saveWaypoint(std::string_view name, GeoPosition point) const try {
+    if (!named(name) || !(std::abs(point.latitude) <= 90 && std::abs(point.longitude) <= 180))
+        return Error{ErrorCode::invalidArgument, "Invalid waypoint"};
+    auto db = navigation(engine.options().snapshot().storage);
+    sqlite::Statement s(db.get(), "INSERT OR REPLACE INTO waypoints_v1 VALUES(?,?,?)");
     s.bind(1, name);
-    s.bind(2, xml);
+    s.bind(2, point.latitude);
+    s.bind(3, point.longitude);
     s.run();
     return {};
+} catch (const std::exception &e) {
+    return storageError(e);
+}
+Result<GeoPosition> Routing::waypoint(std::string_view name) const try {
+    auto db = navigation(engine.options().snapshot().storage);
+    sqlite::Statement s(db.get(), "SELECT latitude,longitude FROM waypoints_v1 WHERE name=?");
+    s.bind(1, name);
+    if (!s.row())
+        return Error{ErrorCode::unavailable, "Unknown waypoint"};
+    GeoPosition p{s.real(0), s.real(1)};
+    if (!(std::abs(p.latitude) <= 90 && std::abs(p.longitude) <= 180))
+        return Error{ErrorCode::corruptData, "Invalid stored waypoint"};
+    return p;
+} catch (const std::exception &e) {
+    return storageError(e);
+}
+
+namespace {
+void bindValue(sqlite::Statement &stmt, int i, std::optional<double> value) {
+    if (value)
+        stmt.bind(i, *value);
+    else
+        stmt.bindNull(i);
+}
+Result<void> storePlan(const StorageOptions &storage, std::string_view name, std::span<const RouteCandidate> routes,
+                       std::optional<size_t> active = {}) try {
+    if (!named(name) || routes.empty() || routes.size() > 64)
+        return Error{ErrorCode::invalidArgument, "Invalid plan"};
+    auto db = navigation(storage);
+    sqlite::execute(db.get(), "BEGIN IMMEDIATE");
+    for (auto sql : {"DELETE FROM passages_v1 WHERE name=?", "DELETE FROM passage_sources_v1 WHERE name=?",
+                     "DELETE FROM passage_legs_v1 WHERE name=?"}) {
+        sqlite::Statement erase(db.get(), sql);
+        erase.bind(1, name);
+        erase.run();
+    }
+    sqlite::Statement saved(db.get(), "INSERT INTO passages_v1 VALUES(?,?,?,?,?,?,?)");
+    sqlite::Statement source(db.get(), "INSERT INTO passage_sources_v1 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+    sqlite::Statement leg(db.get(), "INSERT INTO passage_legs_v1 VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
+    for (size_t i = 0; i < routes.size(); ++i) {
+        auto &route = routes[i];
+        if (route.waypoints.size() < 2 || route.waypoints.size() > 2048 ||
+            (!route.legs.empty() && route.legs.size() + 1 != route.waypoints.size()) ||
+            (active && *active >= route.legs.size()))
+            return Error{ErrorCode::invalidArgument, "Invalid itinerary or leg"};
+        auto xml = writeRouteGpx(route);
+        if (!readRouteGpx(xml))
+            return Error{ErrorCode::invalidArgument, "Invalid route coordinates"};
+        if (!i) {
+            sqlite::Statement first(db.get(), "INSERT OR REPLACE INTO routes_v1 VALUES(?,?)");
+            first.bind(1, name);
+            first.bind(2, xml);
+            first.run();
+        }
+        saved.bind(1, name);
+        saved.bind(2, i);
+        saved.bind(3, xml);
+        bindValue(saved, 4, route.minimumWaterDepthMeters);
+        bindValue(saved, 5, route.minimumUnderKeelClearanceMeters);
+        bindValue(saved, 6, route.minimumOverheadClearanceMeters);
+        if (active)
+            saved.bind(7, *active);
+        else
+            saved.bindNull(7);
+        saved.run();
+        size_t n = 0;
+        for (const auto &s : route.sources) {
+            source.bind(1, name);
+            source.bind(2, i);
+            source.bind(3, n++);
+            source.bind(4, s.source);
+            source.bind(5, s.member);
+            source.bind(6, s.fingerprint);
+            source.bind(7, s.cell);
+            source.bind(8, s.edition);
+            source.bind(9, s.update);
+            source.bind(10, s.producer);
+            source.bind(11, s.datum);
+            source.bind(12, s.units);
+            source.bind(13, s.scale);
+            source.bind(14, s.crs);
+            source.run();
+        }
+        n = 0;
+        for (const auto &l : route.legs) {
+            leg.bind(1, name);
+            leg.bind(2, i);
+            leg.bind(3, n++);
+            leg.bind(4, l.distanceNauticalMiles);
+            leg.bind(5, l.bearingTrue);
+            bindValue(leg, 6, l.speedOverGroundKnots);
+            if (l.estimatedArrival)
+                leg.bind(
+                    7,
+                    std::chrono::duration_cast<std::chrono::seconds>(l.estimatedArrival->time_since_epoch()).count());
+            else
+                leg.bindNull(7);
+            bindValue(leg, 8, l.minimumChartedDepthMeters);
+            bindValue(leg, 9, l.minimumAvailableDepthMeters);
+            bindValue(leg, 10, l.minimumUnderKeelClearanceMeters);
+            bindValue(leg, 11, l.minimumOverheadClearanceMeters);
+            bindValue(leg, 12, l.minimumPassageWidthMeters);
+            leg.run();
+        }
+    }
+    sqlite::execute(db.get(), "COMMIT");
+    return {};
+} catch (const std::exception &e) {
+    return storageError(e);
+}
+} // namespace
+Result<void> Routing::savePlan(std::string_view name, const RoutingResult &result) const {
+    return storePlan(engine.options().snapshot().storage, name, result.candidates);
+}
+Result<void> Routing::saveRoute(std::string_view name, const RouteCandidate &route) const {
+    return storePlan(engine.options().snapshot().storage, name, {&route, 1});
+}
+Result<void> Routing::saveSession(std::string_view name, const RouteCandidate &route, size_t active) const {
+    if (needsRevalidation(route))
+        return Error{ErrorCode::invalidState, "Revalidate before saving guidance"};
+    return storePlan(engine.options().snapshot().storage, name, {&route, 1}, active);
+}
+Result<std::vector<SavedPassage>> Routing::loadPlan(std::string_view name) const try {
+    auto db = navigation(engine.options().snapshot().storage);
+    sqlite::Statement plans(
+        db.get(),
+        "SELECT alternative,gpx,depth,ukc,overhead,active_leg FROM passages_v1 WHERE name=? ORDER BY alternative");
+    plans.bind(1, name);
+    sqlite::Statement sources(db.get(),
+                              "SELECT source,member,fingerprint,cell,edition,update_no,producer,crs,datum,units,scale "
+                              "FROM passage_sources_v1 WHERE name=? AND alternative=? ORDER BY ordinal");
+    std::vector<SavedPassage> result;
+    while (plans.row()) {
+        auto points = readRouteGpx(plans.textView(1));
+        if (!points || result.size() >= 64)
+            return Error{ErrorCode::corruptData, "Invalid saved plan"};
+        auto &s = result.emplace_back();
+        s.points = std::move(points).value();
+        if (!plans.null(2))
+            s.minimumDepthMeters = plans.real(2);
+        if (!plans.null(3))
+            s.minimumUnderKeelClearanceMeters = plans.real(3);
+        if (!plans.null(4))
+            s.minimumOverheadClearanceMeters = plans.real(4);
+        if (!plans.null(5)) {
+            s.activeLeg = static_cast<size_t>(plans.integer(5));
+            if (*s.activeLeg >= s.points.size() - 1)
+                return Error{ErrorCode::corruptData, "Invalid stored leg"};
+        }
+        sources.bind(1, name);
+        sources.bind(2, plans.integer(0));
+        while (sources.row())
+            s.sources.push_back({sources.text(0), sources.text(1), sources.text(2), sources.text(3), sources.text(4),
+                                 sources.text(5), sources.text(6), sources.text(7), sources.text(8), sources.text(9),
+                                 static_cast<unsigned>(sources.integer(10))});
+        sources.reset();
+    }
+    if (result.empty())
+        return Error{ErrorCode::unavailable, "Unknown plan"};
+    return result;
 } catch (const std::exception &e) {
     return storageError(e);
 }
@@ -118,7 +314,15 @@ Result<std::vector<GeoPosition>> Routing::loadRoute(std::string_view name) const
     return storageError(e);
 }
 
+bool Routing::needsRevalidation(const RouteCandidate &route) const {
+    const auto now = std::chrono::system_clock::now();
+    return !engine.queries().current(route.revision) ||
+           (route.assumptions && (now < route.assumptions->from || now >= route.assumptions->until));
+}
+
 Result<RouteGuidance> Routing::guidance(const RouteCandidate &route, std::size_t activeLeg) const {
+    if (needsRevalidation(route))
+        return Error{ErrorCode::invalidState, "Chart or environmental evidence changed. Revalidate the route."};
     auto nav = engine.navigation().snapshot();
     const auto &state = nav.state;
     if (!state.position || nav.stale || state.fix == FixQuality::lost || state.fix == FixQuality::absent)
@@ -180,6 +384,95 @@ Result<Operation> Routing::prepare(GeoBounds bounds) const {
     });
 }
 
+namespace {
+std::int64_t checksum(sqlite::Bytes bytes) {
+    ::chart::Xxh64 hash;
+    hash.add(bytes.data(), bytes.size());
+    return static_cast<std::int64_t>(hash.value());
+}
+
+fs::path cacheRoot(const StorageOptions &settings) {
+    return settings.cacheDirectory.empty() ? ::chart::defaultCacheDirectory() : settings.cacheDirectory;
+}
+} // namespace
+
+Result<Operation> Routing::prepareCached() const {
+    return engine.submit(
+        [settings = engine.options().snapshot().storage](std::stop_token stop, const auto &progress) -> Result<void> {
+            using namespace ::chart;
+            auto path =
+                settings.featureDatabase.empty() ? cacheRoot(settings) / "features.sqlite" : settings.featureDatabase;
+            FeatureStore store(path, FeatureStore::Mode::readOnly);
+            auto before = store.revision();
+            Observations batch;
+            std::size_t bytes = 0, pages = 0;
+            auto flush = [&] {
+                auto outcome = routing::prepareGeometry(batch, settings, stop);
+                if (!outcome)
+                    throw std::runtime_error(outcome.error().message);
+                batch.features.clear();
+                bytes = 0;
+            };
+            auto visit = [&](const IndexedFeature &f) {
+                if (stop.stop_requested())
+                    return false;
+                if (f.geometry.size() < 512 || f.summary.fingerprint.empty())
+                    return true;
+                if (bytes + f.geometry.size() > (4U << 20))
+                    flush();
+                auto &feature = batch.features.emplace_back();
+                feature.id.fingerprint = f.summary.fingerprint;
+                feature.geometryWkb.assign(f.geometry.begin(), f.geometry.end());
+                bytes += f.geometry.size();
+                return true;
+            };
+            std::optional<SpatialQueryCursor> cursor;
+            do {
+                auto scan = store.visitSpatialCandidates(
+                    {-180, -90, 180, 90}, {}, cursor, 250000, [](const auto &) {}, visit, stop);
+                if (scan.cancelled || stop.stop_requested())
+                    return Error{ErrorCode::cancelled, "Preparation cancelled"};
+                if (scan.catalogueChanged || scan.cursorScopeMismatch || (scan.candidateLimit && !scan.next))
+                    return Error{ErrorCode::unavailable, "Feature catalogue changed or scan truncated"};
+                cursor = std::move(scan.next);
+                progress(1. - 1. / (2 + pages++));
+            } while (cursor);
+            flush();
+            if (before != store.revision())
+                return Error{ErrorCode::unavailable, "Feature catalogue changed"};
+            return {};
+        });
+}
+
+Result<RoutingIndexStatus> Routing::indexStatus(bool verify) const try {
+    auto path = cacheRoot(engine.options().snapshot().storage) / "routing.sqlite";
+    if (!fs::exists(path))
+        return Error{ErrorCode::unavailable, "No routing index"};
+    auto name = path.u8string();
+    auto db = sqlite::open(reinterpret_cast<const char *>(name.c_str()), SQLITE_OPEN_READONLY);
+    sqlite::execute(db.get(), "PRAGMA trusted_schema=OFF");
+    RoutingIndexStatus status{fs::file_size(path), 0};
+    if (verify) {
+        sqlite::Statement check(db.get(), "PRAGMA quick_check");
+        if (!check.row() || check.textView(0) != "ok")
+            return Error{ErrorCode::corruptData, "Invalid routing database"};
+        sqlite::Statement rows(db.get(), "SELECT checksum,wkb FROM outlines_v1");
+        while (rows.row()) {
+            if (rows.bytes(1).empty() || checksum(rows.bytes(1)) != rows.integer(0))
+                return Error{ErrorCode::corruptData, "Invalid routing outline"};
+            ++status.outlines;
+        }
+    } else {
+        sqlite::Statement count(db.get(), "SELECT count(*) FROM outlines_v1");
+        if (!count.row())
+            return Error{ErrorCode::corruptData, "Invalid routing database"};
+        status.outlines = count.integer(0);
+    }
+    return status;
+} catch (const std::exception &e) {
+    return storageError(e);
+}
+
 namespace routing {
 // Only reduce geometry for graph construction. The validator always reads original features.
 Result<void> prepareGeometry(Observations &data, const StorageOptions &settings, std::stop_token stop) {
@@ -191,11 +484,25 @@ Result<void> prepareGeometry(Observations &data, const StorageOptions &settings,
         sqlite::Statement read(db.get(), "SELECT wkb,checksum FROM outlines_v1 WHERE key=?");
         sqlite::Statement write(db.get(), "INSERT OR REPLACE INTO outlines_v1 VALUES(?,?,?)");
         sqlite::execute(db.get(), "BEGIN");
-        auto checksum = [](sqlite::Bytes bytes) {
-            ::chart::Xxh64 hash;
-            hash.add(bytes.data(), bytes.size());
-            return static_cast<std::int64_t>(hash.value());
-        };
+        std::vector<sqlite::Connection> packs;
+        std::vector<std::unique_ptr<sqlite::Statement>> prepared;
+        ::chart::PackScope scope(std::make_shared<::chart::pack_roots_detail::Registry>());
+        ::chart::setPackRoot(settings.packDirectory.empty() ? base / "packs" : settings.packDirectory);
+        for (auto &root : ::chart::chartPackRoots()) {
+            auto path = root / "routing.sqlite";
+            if (!fs::exists(path))
+                continue;
+            try {
+                auto file = path.u8string();
+                auto pack = sqlite::open(reinterpret_cast<const char *>(file.c_str()), SQLITE_OPEN_READONLY);
+                sqlite::execute(pack.get(), "PRAGMA trusted_schema=OFF");
+                packs.push_back(std::move(pack));
+                prepared.push_back(std::make_unique<sqlite::Statement>(
+                    packs.back().get(), "SELECT wkb,checksum FROM outlines_v1 WHERE key=?"));
+            } catch (const sqlite::Error &) {
+                // Optional pack index may use a newer generator.
+            }
+        }
         size_t written = 0;
         for (auto &f : data.features) {
             if (stop.stop_requested())
@@ -206,6 +513,26 @@ Result<void> prepareGeometry(Observations &data, const StorageOptions &settings,
             ::chart::Xxh64 hash;
             hash.add(bytes.data(), bytes.size());
             auto key = std::format("{}:{:016x}", f.id.fingerprint, hash.value());
+            bool hit = false;
+            for (auto &stmt : prepared) {
+                if (!stmt)
+                    continue;
+                try {
+                    stmt->bind(1, key);
+                    if (stmt->row() && !stmt->bytes(0).empty() && stmt->bytes(0).size() < bytes.size() &&
+                        checksum(stmt->bytes(0)) == stmt->integer(1)) {
+                        bytes = stmt->blob(0);
+                        hit = true;
+                    }
+                    stmt->reset();
+                } catch (const sqlite::Error &) {
+                    stmt.reset();
+                }
+                if (hit)
+                    break;
+            }
+            if (hit)
+                continue;
             read.bind(1, key);
             if (read.row() && !read.bytes(0).empty() && read.bytes(0).size() < bytes.size() &&
                 checksum(read.bytes(0)) == read.integer(1)) {

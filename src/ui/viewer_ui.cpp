@@ -436,6 +436,35 @@ std::vector<TouchControls::Tile> ViewerUi::touchMenu(const UiFrame& frame) const
         {SDLK_s, KMOD_LCTRL, tr("Status bar"), state(statusBar_.enabled())},
         {SDLK_F11, 0, tr("Full screen"), tr(frame.touch.fullscreen ? "On" : "Off")},
     };
+#ifdef BBN_CHART_QUERIES
+    constexpr Uint16 route = KMOD_LCTRL | KMOD_LALT;
+    if (routingMenu) {
+        return {
+            {.key = SDLK_q, .modifiers = route, .title = "Main menu", .stay = true},
+            {SDLK_p, route, "Next vessel"},
+            {SDLK_m, route, "Next mode"},
+            {SDLK_o, route, "Start at vessel"},
+            {SDLK_RETURN, route, "Start or end", "Chart center"},
+            {SDLK_RETURN, route | KMOD_LSHIFT, "Add via", "Chart center"},
+            {SDLK_TAB, route, "Next route"},
+            {SDLK_LEFT, route, "Previous leg"},
+            {SDLK_i, route, "Inspect leg"},
+            {SDLK_RIGHT, route, "Next leg"},
+            {SDLK_e, route, "Edit route"},
+            {SDLK_BACKSPACE, route, "Remove last"},
+            {SDLK_r, route, "Reverse"},
+            {SDLK_z, route, "Undo edit"},
+            {SDLK_y, route, "Redo edit"},
+            {SDLK_v, route, "Validate"},
+            {SDLK_s, route, "Save plan"},
+            {SDLK_l, route, "Load plan"},
+            {SDLK_g, route, "Guidance", "Toggle"},
+            {SDLK_ESCAPE, route, "Clear plan"},
+            {SDLK_SPACE, KMOD_LCTRL, tr("Man overboard")}
+        };
+    }
+    tiles.push_back({.key = SDLK_q, .modifiers = route, .title = "Route planning", .stay = true});
+#endif
     if (vessel.state.position) tiles.push_back({SDLK_SPACE, 0, tr("Follow vessel"), tr(following() ? "On" : "Off")});
     if (const auto original = frame.touch.originalRaster)
         tiles.push_back({SDLK_o, 0, tr("Original sheet"), state(*original)});

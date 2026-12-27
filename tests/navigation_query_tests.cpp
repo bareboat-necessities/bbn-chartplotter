@@ -1,6 +1,7 @@
 #include "navigation/geography.hpp"
-#include "facade/pin.hpp"
 #include "sqlite/sqlite.hpp"
+#include "facade/pin.hpp"
+#include "hydro/hydro.hpp"
 #include <bbn/chart/chartplotter.hpp>
 /*
   Copyright (c) 2026 Mikhail Grushinskiy
@@ -9,6 +10,7 @@
 #include "charts/navigation_queries.hpp"
 
 #include <ogr_geometry.h>
+#include "routing_capture/relief.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -378,6 +380,50 @@ void testRepeatedCorridorAndLocalDatums(FeatureStore& writer, const FeatureStore
             "Several pieces of the same local datum lost their common source reference");
 }
 
+// S-57 has separate records for endpoints and intermediate edge vertices.
+// Test a ring with more edges than the direct-quality association cap.
+void testConnectedEdges(FeatureStore& writer, const FeatureStore& store) {
+    ChartDataset cell;
+    cell.metadata.depthDatum = "23";
+    cell.metadata.depthUnits = "m";
+    const OGRPoint vertices[]{{1, 2}, {1, 3}, {1, 4}, {1, 5}, {2, 5}, {3, 5},
+                              {4, 5}, {4, 4}, {4, 3}, {4, 2}, {3, 2}, {2, 2}};
+    auto water = feature("linked-depth", "DepthArea", "DEPARE", rectangle(1, 2, 4, 5));
+    water.sourceAttributes = {{"DRVAL1", 2.0}, {"DRVAL2", 5.0}};
+    for (std::size_t i = 0; i < std::size(vertices); ++i) {
+        const auto id = std::to_string(i + 1);
+        auto node = feature("ConnectedNode:" + id, "ConnectedNode", "ConnectedNode", vertices[i]);
+        node.kind = RecordKind::spatial;
+        cell.features.push_back(std::move(node));
+        ChartFeature edge;
+        edge.sourceId = "Edge:" + id;
+        edge.sourceType = "Edge";
+        edge.type = "Edge";
+        edge.kind = RecordKind::spatial;
+        edge.sourceAttributes = {{"RCNM", std::int64_t{130}}, {"NAME_RCNM_0", std::int64_t{120}},
+            {"NAME_RCNM_1", std::int64_t{120}}, {"TOPI_0", std::int64_t{1}}, {"TOPI_1", std::int64_t{2}},
+            {"NAME_RCID_0", std::int64_t(i + 1)}, {"NAME_RCID_1", std::int64_t((i + 1) % std::size(vertices) + 1)}};
+        if (!i) edge.sourceAttributes.push_back({"QUASOU", std::int64_t{4}});
+        water.links.push_back({RecordKind::spatial, "Edge", edge.sourceId, {}, "1"});
+        cell.features.push_back(std::move(edge));
+    }
+    cell.features.push_back(std::move(water));
+    writer.replace("edge-query", "test-edge.000", "edge-ok", cell);
+    NavigationQuery query;
+    query.points = {{1.1, 2.5}};
+    const auto uncertain = [&] {
+        auto result = queryNavigation(store, query);
+        return match(result, "linked-depth").chartedValues.at(0).uncertain;
+    };
+    require(!uncertain(), "Straight boundary edges invalidated interior area depth");
+    query.points = {{1, 2.5}};
+    require(uncertain(), "Failed to inherit quality on a straight edge");
+    query.points = {{1.1, 2.5}};
+    cell.features.erase(cell.features.begin());
+    writer.replace("edge-query", "test-edge.000", "edge-missing", cell);
+    require(uncertain(), "Missing connected node left apparently certain depth");
+}
+
 void testLinkedQuality(FeatureStore& writer, const FeatureStore& store) {
     ChartDataset cell;
     cell.metadata.depthDatum = "12";
@@ -670,6 +716,110 @@ void testDisplayDepth() {
 }
 
 // Routing uses the public SDK against the same feature database schema.
+void testRoutingPacks(const std::filesystem::path& path) {
+    namespace api = bbn::chart;
+    auto packs=path/"packs";
+    std::filesystem::create_directories(packs);
+    {
+        auto file=(packs/"registry.sqlite").u8string();
+        auto registry=sqlite::open(reinterpret_cast<const char*>(file.c_str()),SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE);
+        sqlite::execute(registry.get(),R"(
+            CREATE TABLE active(id TEXT PRIMARY KEY,revision TEXT,manifest TEXT);
+            CREATE TABLE footprints(n INTEGER PRIMARY KEY,id TEXT);
+            CREATE VIRTUAL TABLE extent USING rtree(n,w,e,s,north);
+            INSERT INTO active VALUES('west','v1','{"version":2}'),('east','v1','{"version":2}');
+        )");
+    }
+    for (bool left:{true,false}) {
+        auto name=left?"west":"east";
+        auto root=packs/name/"v1";
+        std::filesystem::create_directories(root);
+        FeatureStore writer(root/"features.sqlite");
+        auto cell=coarseCell();
+        cell.metadata.cell=name;
+        cell.features.clear();
+        auto box=rectangle(left?-.03:-.001,-.02,left?.001:.03,.02);
+        cell.features.push_back(coverage("coverage",box));
+        auto water=feature("water","DepthArea","DEPARE",box);
+        water.sourceAttributes={{"DRVAL1",3.0},{"DRVAL2",10.0}};
+        cell.features.push_back(water);
+        writer.replace(name,"test.000",name,cell);
+    }
+    api::EngineOptions options;
+    options.network.offline=true;
+    options.storage.cacheDirectory=path;
+    api::RoutingRequest request;
+    request.start={0,-.01};
+    request.destination={0,.01};
+    request.vessel={.lengthMeters=10,.beamMeters=3,.draftMeters=2,.airDraftMeters=14};
+    request.dataPolicy=api::RoutingDataPolicy::installedOnly;
+    auto engine=api::Engine::create(options).value();
+    engine->start().value();
+    auto route=engine->routing().calculate(request).waitForResult().value();
+    require(route->hasValidatedRoute() && route->sources.size()==2,"Cross-pack validation failed");
+    auto cell=coarseCell();
+    cell.features.clear();
+    cell.features.push_back(feature("land","LandArea","LNDARE",rectangle(-.02,-.02,.02,.02)));
+    FeatureStore local(path/"features.sqlite");
+    local.replace("local","extra.000","one",cell);
+    require(engine->routing().calculate(request).waitForResult().value()->hasValidatedRoute(),"Installed-only read local cache");
+    request.dataPolicy=api::RoutingDataPolicy::acquireMissing;
+    require(!engine->routing().calculate(request).waitForResult().value()->hasValidatedRoute(),"Local land ignored");
+    auto newer=coarseCell();
+    newer.metadata.cell="east";
+    newer.metadata.update="10";
+    newer.features={coverage("replacement",rectangle(-.001,-.02,.03,.02))};
+    local.replace("local","extra.000","update",newer);
+    auto replaced=engine->routing().validate({request.start,request.destination},request.vessel).waitForResult().value();
+    require(replaced->status==api::RouteStatus::insufficientEvidence,"Old depth filled a newer chart gap");
+    engine->shutdown();
+}
+
+void testRoutingShards(const std::filesystem::path& directory) {
+    namespace api=bbn::chart;
+    auto path=directory/"features.sqlite";
+    {
+        FeatureStore writer(path,FeatureStore::Mode::readWrite,{.shards=4});
+        auto cell=coarseCell();
+        auto box=rectangle(-.03,-.03,.03,.03);
+        auto water=feature("water","DepthArea","DEPARE",box);
+        water.sourceAttributes={{"DRVAL1",3.},{"DRVAL2",10.}};
+        cell.features={coverage("chart",box),water};
+        for(int i=0;i<1010;++i)
+            cell.features.push_back(feature("mark"+std::to_string(i),"BuoyLateral","BOYLAT",OGRPoint(0,0)));
+        writer.replace("local","test.000","paged",cell);
+    }
+    api::EngineOptions options;
+    options.network.offline=true;
+    options.storage.cacheDirectory=directory;
+    auto calculate=[&](bool missing){
+        auto e=api::Engine::create(options).value();
+        e->start().value();
+        api::RoutingProfile p{.lengthMeters=10,.beamMeters=3,.draftMeters=2,.airDraftMeters=14};
+        auto r=e->routing().calculate({0,-.01},{0,.01},p).waitForResult().value();
+        if(missing) require(!r->hasValidatedRoute() && !r->issues.empty(),"Ignored missing feature shard");
+        else {
+            require(r->hasValidatedRoute(),"Paged four-shard routing failed");
+            require(bool(e->routing().indexStatus(true)),"No automatic direct-route preparation");
+        }
+        e->shutdown();
+    };
+    calculate(false);
+    {
+        auto name=(directory/"routing.sqlite").u8string();
+        auto db=sqlite::open(reinterpret_cast<const char*>(name.c_str()),SQLITE_OPEN_READWRITE);
+        sqlite::execute(db.get(),"INSERT INTO outlines_v1 VALUES('invalid',X'00',0)");
+    }
+    {
+        auto e=api::Engine::create(options).value();
+        e->start().value();
+        require(!e->routing().indexStatus(true),"Failed to detect corrupt outline");
+        e->shutdown();
+    }
+    std::filesystem::rename(directory/"features.sqlite.part-2.sqlite",directory/"unmounted");
+    calculate(true);
+}
+
 void testRoutingStoreIntegrity(const std::filesystem::path& directory) {
     namespace api=bbn::chart;
     auto root=directory/"packs"/"noaa-fixture"/"v1";
@@ -749,6 +899,20 @@ void testRouting(const std::filesystem::path& path) {
     engine->routing().prepare({-.01,-.01,.01,.01}).value().wait().value();
     require(std::filesystem::exists(options.storage.cacheDirectory/"routing.sqlite"),"Missing routing cache");
     auto direct = validate(validatedCandidate);
+    require(!engine->routing().needsRevalidation(direct->preferred()),"Unchanged evidence marked stale");
+    engine->routing().saveSession("active",direct->preferred(),0).value();
+    auto history=engine->routing().loadPlan("active").value();
+    require(history.size()==1 && history.front().activeLeg==0 && history.front().points==points &&
+        history.front().sources.front().fingerprint=="one" && history.front().minimumUnderKeelClearanceMeters==1,
+        "Lost saved passage evidence");
+    auto inspected=engine->routing().inspectSegment(direct->preferred().id,0).value();
+    require(inspected.minimumChartedDepthMeters==3 && inspected.sources.size()==1,"Missing segment evidence");
+    require(engine->routing().recalculate(direct->preferred(),{0,-.005}).waitForResult().value()->hasValidatedRoute(),
+            "Local recalculation failed");
+    auto incomplete=engine->routing().calculate({0,-.04},points.back(),profile);
+    auto rejection=incomplete.waitForResult().value();
+    require(!rejection->hasValidatedRoute() && !engine->routing().explainFailure(incomplete.handle().value().id()).value().empty(),
+            "Missing endpoint failure");
     engine->routing().saveProfile("test",profile).value();
     require(engine->routing().profile("test").value().draftMeters==2,"Profile round trip failed");
     engine->routing().saveRoute("passage",direct->preferred()).value();
@@ -759,9 +923,226 @@ void testRouting(const std::filesystem::path& path) {
     require(direct->preferred().minimumUnderKeelClearanceMeters == 1, "Wrong minimum UKC");
     require(api::readRouteGpx(api::writeRouteGpx(direct->preferred())).value() == points, "GPX round trip");
     require(!api::readRouteGpx("<gpx><rte/></gpx>"), "Empty GPX accepted");
+    api::RoutingRequest probe;
+    probe.start=points.front();
+    probe.destination=points.back();
+    probe.vessel=profile;
+    probe.vessel.cruisingSpeedKnots=6;
+    auto estimate=engine->routing().estimate(probe).value();
+    require(estimate.directNauticalMiles>1.2 && estimate.stillWaterDuration->count()>720,"Wrong route estimate");
+    auto coverageTask=engine->routing().coverage(probe).value();
+    coverageTask.operation.wait().value();
+    auto survey=coverageTask.result().value();
+    require(survey->coverage==api::Coverage::covered && survey->continuousChartedDepth,"Missing corridor coverage");
+    probe.destination={0,.04};
+    auto required=engine->routing().requiredData(probe).value();
+    required.operation.wait().value();
+    auto needs=required.result().value();
+    require(!needs->continuousChartedDepth && !needs->issues.empty(),"Ignored missing depth coverage");
+    auto reach=engine->routing().reachableArea(points.front(),profile,.1,4).waitForResult().value();
+    require(reach->candidates.size()==4 && reach->hasValidatedRoute(),"Missing radial passages");
+    engine->routing().saveWaypoint("berth",points.front()).value();
+    require(engine->routing().waypoint("berth").value()==points.front(),"Waypoint changed");
+    require(engine->routing().profiles().value()==std::vector<std::string>{"test"},"Profile list");
+    api::RouteEditor editor;
+    editor.replace(points).value();
+    editor.insert(1,{0.,0.}).value();
+    auto tail=editor.split(1).value();
+    require(tail.size()==2 && editor.points().size()==2,"Split lost endpoint");
+    editor.join(tail).value();
+    editor.reverse().value();
+    require(editor.points().front()==points.back() && editor.undo() && editor.redo() && editor.undo(),"Edit history");
+    editor.erase(1).value();
+    require(editor.points()==points && !editor.redo() && !editor.insert(3,{0.,0.}),"Invalid edit allowed");
+    engine->processEvents();
+    OGRLineString deck;
+    deck.addPoint(0,-.0002);
+    deck.addPoint(0,.0002);
+    auto span=feature("span","SpanFixed","SpanFixed_Line",deck);
+    span.sourceAttributes={{"verticalClearanceFixed.verticalClearanceValue",16.0},
+                           {"horizontalClearanceFixed.horizontalClearanceValue",45.0}};
+    cell.features.push_back(span);
+    writer.replace("local","test.000","span",cell);
+    require(engine->routing().needsRevalidation(direct->preferred()),"Chart replacement missed");
+    auto fixed=validate(validatedCandidate);
+    require(fixed->preferred().minimumOverheadClearanceMeters==2,"Wrong span height");
+    auto crossing=probe;
+    crossing.destination=points.back();
+    crossing.accountForTides=true;
+    crossing.departure=api::UtcTime{};
+    auto &levels=crossing.conditions.emplace();
+    levels.until=*crossing.departure+std::chrono::hours(1);
+    levels.soundingDatum="MLLW";
+    levels.minimumWaterLevelMeters=.1;
+    levels.clearanceDatum="MHW";
+    levels.maximumLevelAtCrossingsMeters=.5;
+    auto under=engine->routing().calculate(crossing).waitForResult().value();
+    require(under->hasValidatedRoute() && under->preferred().minimumOverheadClearanceMeters==1.5,
+            "Tide did not reduce overhead clearance");
+    levels.maximumLevelAtCrossingsMeters.reset();
+    auto bypass=engine->routing().calculate(crossing).waitForResult().value();
+    require(bypass->hasValidatedRoute() && bypass->preferred().crossings.empty() &&
+            bypass->preferred().waypoints.size()>2,"Missing local bridge data blocked verified detour");
+    auto future=crossing;
+    future.departure=std::chrono::system_clock::now()+std::chrono::hours(24);
+    future.conditions->from=*future.departure;
+    future.conditions->until=*future.departure+std::chrono::hours(1);
+    future.conditions->maximumLevelAtCrossingsMeters=.5;
+    auto plan=engine->routing().calculate(future).waitForResult().value();
+    require(plan->hasValidatedRoute() && engine->routing().needsRevalidation(plan->preferred()) &&
+            !engine->routing().saveSession("early",plan->preferred(),0),"Premature environmental session");
+    levels.maximumLevelAtCrossingsMeters=3.;
+    auto around=engine->routing().calculate(crossing).waitForResult().value();
+    require(around->hasValidatedRoute() && around->preferred().waypoints.size()>2 &&
+            around->preferred().crossings.empty(),"High tide should require a detour");
+    cell.features.push_back(feature("pier","PylonBridgeSupport","PYLONS",OGRPoint(0,0)));
+    writer.replace("local","test.000","pier",cell);
+    validate(prohibitedPassage);
+    cell.features.pop_back();
+    writer.replace("local","test.000","spanagain",cell);
+    profile.airDraftMeters=17;
+    validate(insufficientHeight);
+    profile.airDraftMeters=14;
+    cell.features.back().sourceAttributes={{"verticalClearanceFixed.verticalClearanceValue",16.0},
+                                          {"horizontalClearanceFixed.horizontalClearanceValue",2.}};
+    writer.replace("local","test.000","narrow",cell);
+    validate(insufficientWidth);
+    cell.features.back()=feature("opening","SpanOpening","SpanOpening",deck);
+    cell.features.back().sourceAttributes={{"VERCOP",25.}};
+    writer.replace("local","test.000","opening",cell);
+    validate(insufficientEvidence);
+    auto accessRequest=crossing;
+    accessRequest.vessel.allowOpeningBridges=true;
+    accessRequest.vessel.allowLocks=true;
+    engine->routing().saveProfile("inland",accessRequest.vessel).value();
+    auto inland=engine->routing().profile("inland").value();
+    require(inland.allowOpeningBridges && inland.allowLocks,"Lost operating preferences");
+    auto &schedule=*accessRequest.conditions;
+    schedule.maximumLevelAtCrossingsMeters=.25;
+    auto recheck=[&]{
+        auto result=engine->routing().validatePassage(points,accessRequest).waitForResult().value();
+        engine->processEvents();
+        return result;
+    };
+    auto &permit=schedule.confirmedOpen.emplace_back();
+    permit.feature=*validate(insufficientEvidence)->issues.front().feature;
+    permit.availableWidthMeters=45.;
+    require(!recheck()->hasValidatedRoute(),"Missing charted span width accepted");
+    cell.features.back().sourceAttributes.push_back({"HORCLR",45.});
+    writer.replace("local","test.000","operating",cell);
+    require(!recheck()->hasValidatedRoute(),"Old span confirmation accepted");
+    permit.feature=*validate(insufficientEvidence)->issues.front().feature;
+    auto open=recheck();
+    require(open->hasValidatedRoute() && open->preferred().crossings[0].openingRequired &&
+        open->preferred().minimumOverheadClearanceMeters==10.75,"Confirmed open clearance");
+    auto active=engine->routing().findDepartureWindows(accessRequest).waitForResult().value();
+    require(active->hasValidatedRoute() && active->preferred().crossings.size()==1,"Missing open span window");
+    cell.features.back()=feature("lock","LockBasin","LOKBSN",rectangle(-.0003,-.0002,.0003,.0002));
+    writer.replace("local","test.000","lock",cell);
+    permit.feature=*validate(conditional)->issues.front().feature;
+    permit.minimumSillDepthMeters=2.75;
+    permit.chamberLengthMeters=65.;
+    permit.transitAllowance=std::chrono::minutes(10);
+    auto lock=recheck();
+    require(lock->hasValidatedRoute() && lock->preferred().locks.size()==1 &&
+        *lock->preferred().duration==*open->preferred().duration+permit.transitAllowance &&
+        lock->preferred().minimumUnderKeelClearanceMeters==.75,"Lock transit or sill clearance");
+    permit.transitAllowance=std::chrono::hours(1);
+    require(recheck()->status==missingEnvironmentalData,"Used expired lock confirmation");
+    permit.minimumSillDepthMeters=1.9;
+    require(recheck()->status==insufficientDepth,"Shallow lock accepted");
+    cell.features.back()=feature("cable","CableOverhead","CBLOHD",deck);
+    cell.features.back().sourceAttributes={{"VERCSA",12.}};
+    writer.replace("local","test.000","cable",cell);
+    validate(insufficientHeight);
+    cell.features.pop_back();
+    writer.replace("local","test.000","plain",cell);
+    api::RoutingRequest timed;
+    timed.start=points.front();
+    timed.destination=points.back();
+    timed.vessel=profile;
+    timed.vessel.draftMeters=2.75;
+    timed.vessel.cruisingSpeedKnots=5;
+    timed.departure=api::UtcTime{};
+    timed.accountForTides=true;
+    auto calculate=[&]{
+        auto result=engine->routing().calculate(timed).waitForResult().value();
+        engine->processEvents();
+        return result;
+    };
+    require(calculate()->status==missingEnvironmentalData,"Missing water levels accepted");
+    api::PassageConditions conditions;
+    conditions.until=api::UtcTime{}+std::chrono::hours(1);
+    conditions.soundingDatum="MLLW";
+    conditions.minimumWaterLevelMeters=.5;
+    timed.conditions=conditions;
+    auto low=conditions;
+    low.minimumWaterLevelMeters=-.5;
+    auto windows=engine->routing().findDepartureWindows(timed,{low,conditions}).waitForResult().value();
+    require(windows->candidates.size()==1 && windows->preferred().departureWindow->earliest==timed.departure &&
+        windows->preferred().departureWindow->latest==conditions.until-*windows->preferred().duration,"Incorrect passage window");
+    auto high=calculate();
+    require(high->hasValidatedRoute() && high->preferred().minimumUnderKeelClearanceMeters==.75 &&
+            high->preferred().estimatedArrival.has_value(),"Tidal lower bound failed");
+    {
+        using namespace std::chrono;
+        auto now=floor<seconds>(system_clock::now());
+        hydro::Station station{"local-fixture","Synthetic station",{0,0},hydro::Product::tide};
+        hydro::Series series{station,hydro::Kind::prediction,{}};
+        for(int i=-1;i<=8;++i) series.samples.push_back({now+minutes(6*i),i==4?.75f:1.f});
+        hydro::ingest(options.storage.cacheDirectory,hydro::Product::tide,{station});
+        hydro::save(options.storage.cacheDirectory,series);
+        auto stationRequest=timed;
+        stationRequest.departure=now;
+        auto &c=*stationRequest.conditions;
+        c.minimumWaterLevelMeters.reset();
+        c.from=now;
+        c.until=now+minutes(40);
+        c.station=api::TideReference{"local-fixture","NOAA",{0,0},4000,.25,0.,{}};
+        auto plan=[&]{
+            auto value=engine->routing().calculate(stationRequest).waitForResult().value();
+            engine->processEvents();
+            return value;
+        };
+        auto bounded=plan();
+        require(bounded->hasValidatedRoute() && bounded->preferred().minimumUnderKeelClearanceMeters==.75,
+                "Offline tide sample minimum or uncertainty was lost");
+        c.station->radiusMeters=500;
+        require(!plan()->hasValidatedRoute(),"Station applied outside confirmed area");
+        c.station->radiusMeters=4000;
+        c.station->id="unavailable";
+        require(plan()->status==missingEnvironmentalData,"Substituted unconfirmed nearby station");
+        c.station->id=station.id;
+        series.samples.erase(series.samples.begin()+5);
+        hydro::save(options.storage.cacheDirectory,series);
+        require(plan()->status==missingEnvironmentalData,"Interpolated across tide prediction gap");
+    }
+    timed.accountForCurrents=true;
+    timed.conditions->eastCurrentMetersPerSecond=.5;
+    timed.conditions->northCurrentMetersPerSecond=0;
+    auto fair=calculate();
+    require(fair->hasValidatedRoute() && fair->preferred().duration<high->preferred().duration,"Fair current ignored");
+    timed.conditions->soundingDatum="MHW";
+    require(calculate()->status==missingEnvironmentalData,"Incompatible tide reference accepted");
+    timed.conditions->soundingDatum="MLLW";
+    timed.conditions->until=api::UtcTime{}+std::chrono::seconds(1);
+    require(calculate()->status==missingEnvironmentalData,"Expired water levels accepted");
     profile.draftMeters = 2.6;
     validate(insufficientDepth);
     profile.draftMeters = 2;
+    {
+        auto region=cell;
+        auto ocean=rectangle(-.3,-.2,.3,.2);
+        auto depth=feature("water","DepthArea","DEPARE",ocean);
+        depth.sourceAttributes=water.sourceAttributes;
+        region.features={coverage("coverage",ocean),depth,
+            feature("outcrop","LandArea","LNDARE",rectangle(-.002,-.002,.002,.002))};
+        writer.replace("local","test.000","regional",region);
+        auto longTrip=engine->routing().calculate({0,-.14},{0,.14},profile).waitForResult().value();
+        require(longTrip->hasValidatedRoute() && longTrip->statistics.regions==2 &&
+                longTrip->preferred().waypoints.size()>2,"Off-axis regional portal not used");
+        engine->processEvents();
+    }
     auto island = feature("island","LandArea","LNDARE",rectangle(-.001,-.002,.001,.002));
     cell.features.push_back(island);
     writer.replace("local","test.000","two",cell);
@@ -785,6 +1166,15 @@ void testRouting(const std::filesystem::path& path) {
         require(engine->routing().validate(route.waypoints,profile).waitForResult().value()->hasValidatedRoute(),
                 "Detour failed revalidation");
     }
+    engine->routing().savePlan("alternative",*generated).value();
+    auto alternatives=engine->routing().loadPlan("alternative").value();
+    require(alternatives.size()==2 && alternatives.back().points.size()>2,"Lost saved alternative");
+    auto reference=request;
+    reference.algorithm=api::RoutingAlgorithm::dijkstra;
+    reference.alternatives=1;
+    auto shortest=engine->routing().calculate(reference).waitForResult().value();
+    require(shortest->hasValidatedRoute() && std::abs(shortest->preferred().distanceNauticalMiles-
+        generated->preferred().distanceNauticalMiles)<1e-8,"A* differs from Dijkstra");
     require(generated->candidates.size()==2, "Opposite island passages missing");
     auto& first=generated->candidates.front();
     auto& second=generated->candidates.back();
@@ -853,6 +1243,43 @@ void testRouting(const std::filesystem::path& path) {
     cell.features.back() = feature("rock","UnderwaterAwashRock","UWTROC",OGRPoint(.000123,.00002));
     writer.replace("local","test.000","three",cell);
     validate(prohibitedPassage);
+    cell.features.back() = feature("wreck","Wreck","WRECKS",OGRPoint(.000111,0));
+    writer.replace("local","test.000","wreck",cell);
+    validate(prohibitedPassage);
+    cell.features.back() = feature("sounding","Sounding","SOUNDG",OGRPoint(0,0,1));
+    writer.replace("local","test.000","shallow-observation",cell);
+    validate(insufficientDepth);
+    cell.features.back() = feature("sounding","Sounding","SOUNDG",OGRPoint(0,0,2.75));
+    writer.replace("local","test.000","limiting-observation",cell);
+    auto limiting=validate(validatedCandidate);
+    require(limiting->preferred().minimumUnderKeelClearanceMeters==.75 &&
+        limiting->preferred().legs.front().minimumChartedDepthMeters==2.75,"Limiting point omitted from report");
+    cell.features.back() = feature("unsurveyed","UnsurveyedArea","UNSARE",box);
+    writer.replace("local","test.000","no-survey",cell);
+    validate(insufficientEvidence);
+    cell.features.back() = feature("limit","RestrictedArea","RESARE",box);
+    cell.features.back().sourceAttributes={{"RESTRN",std::vector<std::int64_t>{7}}};
+    writer.replace("local","test.000","closed",cell);
+    validate(prohibitedPassage);
+    cell.features.back() = feature("lane","Fairway","FAIRWY",box);
+    cell.features.back().sourceAttributes={{"TRAFIC",std::int64_t{3}}};
+    writer.replace("local","test.000","one-way",cell);
+    validate(conditional);
+    cell.features.back() = feature("rock","UnderwaterAwashRock","UWTROC",OGRPoint(.000123,.000095));
+    writer.replace("local","test.000","abeam",cell);
+    validate(validatedCandidate);
+    profile.beamMeters=22;
+    validate(prohibitedPassage);
+    profile.beamMeters=3;
+    profile.minimumTurningRadiusMeters=50;
+    auto turn=engine->routing().validate({{0,0},{0,.0001},{.001,.0001}},profile).waitForResult().value();
+    require(turn->status==insufficientWidth,"Turn with inadequate tangent allowed");
+    profile.minimumTurningRadiusMeters=0;
+    auto task=engine->routing().reachableArea(points.front(),profile,2,64);
+    task.cancel();
+    auto stopped=task.waitForResult();
+    require(!stopped && stopped.error().code==api::ErrorCode::cancelled,"Cancelled reachability returned a result");
+    engine->processEvents();
     cell.features.pop_back();
     cell.features.pop_back();
     cell.features.push_back(feature("deep","Sounding","SOUNDG",OGRPoint(0,0,12)));
@@ -867,6 +1294,8 @@ void testRouting(const std::filesystem::path& path) {
     cell.features.push_back(gap);
     writer.replace("local","test.000","gap",cell);
     validate(incompleteCoverage);
+    auto aroundGap=engine->routing().calculate(points.front(),points.back(),profile).waitForResult().value();
+    require(aroundGap->hasValidatedRoute() && aroundGap->preferred().waypoints.size()>2,"No detour around excluded coverage");
     cell.features.pop_back();
     // The accuracy is inherited from a spatial survey, not encoded on DEPARE.
     auto accuracy = feature("accuracy","QualityOfBathymetricData","M_QUAL",rectangle(-.003,-.002,.003,.002));
@@ -896,6 +1325,7 @@ void run(const std::filesystem::path& path) {
     testRouteMetadata(*writer, *store);
     testRepeatedCorridorAndLocalDatums(*writer, *store, path);
     testLinkedQuality(*writer, *store);
+    testConnectedEdges(*writer, *store);
     testMetricSourceEdges(*writer, *store);
     testInlandReferences(*writer, *store);
     testCursorScope(*store);
@@ -1089,11 +1519,63 @@ void run(const std::filesystem::path& path) {
 
 } // namespace
 
-int main() {
+int main(int argc,char** argv) {
+    if ((argc==3 || argc==4) && std::string_view(argv[1])=="--routing-fixture") {
+        const std::string_view scenario=argc==4?argv[3]:"island";
+        const std::filesystem::path path=argv[2];
+        if (!std::filesystem::create_directory(path)) return 2;
+        if(scenario=="relief") writeTestRelief(path);
+        const bool regional=scenario=="coastal" || scenario=="north" || scenario=="dateline" || scenario=="relief";
+        FeatureStore writer(path/"features.sqlite",FeatureStore::Mode::readWrite,{.shards=regional?4U:1U});
+        auto cell=coarseCell();
+        cell.features.clear();
+        auto box=scenario=="ocean"?rectangle(-3.,-.2,3.,.2):rectangle(-.1,-.1,.1,.1);
+        if(scenario=="north") box=rectangle(-1.,79.9,1.,80.1);
+        if(scenario=="dateline") box=rectangle(179.85,-.1,-179.85,.1);
+        if(scenario=="coastal") box=rectangle(-3.2,-1.,3.2,1.);
+        if(scenario=="relief") box=rectangle(-.4,-.3,.4,.3);
+        cell.features.push_back(coverage("coverage",box));
+        auto water=feature("water","DepthArea","DEPARE",box);
+        water.sourceAttributes={{"DRVAL1",3.0},{"DRVAL2",10.0}};
+        cell.features.push_back(water);
+        if(regional){
+            auto island=rectangle(-.003,-.003,.003,.003);
+            if(scenario=="north") island=rectangle(-.01,79.998,.01,80.002);
+            if(scenario=="dateline") island=rectangle(179.999,-.002,-179.999,.002);
+            if(scenario=="relief") island=rectangle(-.01,-.02,.01,.02);
+            cell.features.push_back(feature("island","LandArea","LNDARE",island));
+        } else if (scenario=="island" || scenario=="tilt" || scenario=="channel") {
+            auto island=rectangle(-.001,-.002,.001,.002);
+            island.segmentize(.00001);
+            cell.features.push_back(feature("island","LandArea","LNDARE",island));
+            if(scenario=="channel")
+                cell.features.push_back(feature("channel","Fairway","FAIRWY",rectangle(-.008,.0021,.008,.0036)));
+        } else if (scenario=="shoal" || scenario=="tide") {
+            auto shoal=feature("shoal","DepthArea","DEPARE",rectangle(-.002,-.002,.002,.002));
+            shoal.sourceAttributes={{"DRVAL1",scenario=="tide"?2.:1.5},{"DRVAL2",5.}};
+            cell.features.push_back(shoal);
+        } else if(scenario=="wreck"){
+            cell.features.push_back(feature("wreck","Wreck","WRECKS",OGRPoint(0,0)));
+        } else if(scenario=="bridge"){
+            OGRLineString span;
+            span.addPoint(0,-.0015);
+            span.addPoint(0,.0015);
+            auto bridge=feature("span","SpanFixed","SpanFixed",span);
+            bridge.sourceAttributes={{"verticalClearanceFixed.verticalClearanceValue",16.},
+                                     {"horizontalClearanceFixed.horizontalClearanceValue",335.}};
+            cell.features.push_back(bridge);
+        } else if(scenario=="gap"){
+            cell.features.push_back(coverage("missing",rectangle(.004,-.02,.02,.02),2));
+        } else if(scenario!="ocean")return 2;
+        writer.replace("local","test.000","fixture-v2-"+std::string(scenario),cell);
+        return 0;
+    }
     auto directory = (std::filesystem::temp_directory_path() / "navigation-queries-XXXXXX").string();
     if (!mkdtemp(directory.data())) return 1;
     int code = 0;
     try {
+        testRoutingShards(std::filesystem::path(directory)/"shards");
+        testRoutingPacks(std::filesystem::path(directory)/"cross");
         testRoutingStoreIntegrity(std::filesystem::path(directory)/"pack-integrity");
         testRouting(std::filesystem::path(directory) / "routing-test.sqlite");
         testGeographicSummary(std::filesystem::path(directory) / "channel.sqlite");

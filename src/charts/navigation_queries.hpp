@@ -106,6 +106,10 @@ struct NavigationQueryResult {
 
 // Indexed WGS84 analysis independent of viewport, portrayal and relief.
 // Results retain their source observations, datums and quality attributes.
+[[nodiscard]] std::vector<std::size_t> corridorLegs(const NavigationQuery&,std::span<const std::uint8_t>,
+                                                     std::stop_token);
+[[nodiscard]] bool clearsSpanEnds(const NavigationQuery&, std::span<const std::uint8_t> wkb,
+                                   double width, std::stop_token);
 // Require the union of qualifying WKB polygons to cover every metric section.
 struct CorridorEvidence {
     std::vector<std::span<const std::uint8_t>> coverage, exclusions, depths;

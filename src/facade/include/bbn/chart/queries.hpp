@@ -10,8 +10,10 @@ namespace detail {
 struct Scene;
 struct Pin;
 struct QueryState;
+struct EvidenceRevision;
 } // namespace detail
 class Engine;
+enum class RoutingDataPolicy { installedOnly, localCacheOnly, allAvailable, acquireMissing, refreshAndAcquire };
 enum class Coverage { covered, partial, uncovered, unknown };
 enum class DepthKind {
     sounding,
@@ -84,6 +86,7 @@ struct Observations {
     std::vector<GeoPosition> gaps;
     Coverage coverage{Coverage::unknown};
     bool complete{};
+    std::shared_ptr<const detail::EvidenceRevision> revision;
 };
 struct Land {
     GeoPosition position;
@@ -166,7 +169,8 @@ public:
     Result<Land> nearestLand(GeoPosition, std::stop_token = {}) const;
     Result<Observations> featuresWithin(GeoBounds, std::stop_token = {}) const;
     Result<Observations> routingEvidence(GeoBounds, std::stop_token = {}) const;
-    Result<Observations> routingEvidence(std::span<const GeoPosition>, double radiusMeters, std::stop_token = {}) const;
+    Result<Observations> routingEvidence(std::span<const GeoPosition>, double radiusMeters, std::stop_token = {},
+                                         RoutingDataPolicy = RoutingDataPolicy::allAvailable) const;
     Result<Observations> featuresAlongRoute(std::span<const GeoPosition>, double corridorMeters = 0,
                                             std::stop_token = {}) const;
     Result<Observations> depthEvidenceAlongRoute(std::span<const GeoPosition>, double corridorMeters = 0,
@@ -197,6 +201,8 @@ public:
 private:
     friend struct detail::Scene;
     friend class Navigation;
+    friend class Routing;
+    bool current(const std::shared_ptr<const detail::EvidenceRevision>&) const;
     explicit Queries(detail::Scene&);
     detail::Scene& scene;
     Result<Operation> submit(Work);
