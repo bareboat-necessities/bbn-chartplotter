@@ -1126,7 +1126,14 @@ void testRouting(const std::filesystem::path& path) {
         trip.mode=api::RoutingMode::fewestTurns;
         trip.dataPolicy=api::RoutingDataPolicy::localCacheOnly;
         auto viaPlan=routing.calculate(trip).waitForResult().value();
-        auto again=routing.recalculate(viaPlan->preferred(),{.001,0},1,api::UtcTime{}).waitForResult().value();
+        auto checked=routing.revalidate(viaPlan->preferred(),api::UtcTime{}).waitForResult().value();
+        require(checked->preferred().via==trip.via,"Revalidation dropped mandatory stops");
+        auto remaining=routing.validateRemaining(checked->preferred(),1,{.001,0},api::UtcTime{}).waitForResult().value();
+        require(remaining->preferred().via==std::vector{trip.via.back()},"Lost remaining stop");
+        auto tidal=profile;
+        tidal.requireTides=true;
+        require(!routing.reachableArea(points.front(),tidal).waitForResult(),"Reachability bypassed tide requirement");
+        auto again=routing.recalculate(checked->preferred(),{.001,0},1,api::UtcTime{}).waitForResult().value();
         require(again->preferred().via==std::vector{trip.via.back()} &&
                 again->preferred().intent.mode==trip.mode && again->preferred().dataPolicy==trip.dataPolicy,
                 "Lost recalculation intent");
@@ -1458,6 +1465,9 @@ void testRouting(const std::filesystem::path& path) {
     api::NavigationState fix;
     fix.position=points.front();
     fix.fix=api::FixQuality::standard;
+    fix.timestamp=std::chrono::system_clock::now()-std::chrono::hours(1);
+    engine->navigation().update(fix).value();
+    require(!engine->routing().calculateTo(points.back()).waitForResult(),"Accepted stale position");
     fix.timestamp=std::chrono::system_clock::now();
     fix.courseOverGroundTrue=90;
     fix.speedOverGroundKnots=5;

@@ -74,7 +74,10 @@ bool RouteEditor::redo() {
     future.pop_back();
     return true;
 }
-Result<RoutingEstimate> Routing::estimate(const RoutingRequest &r) const {
+Result<RoutingEstimate> Routing::estimate(const RoutingRequest &input) const {
+    auto r = input;
+    if (auto resolved = resolveProfile(r); !resolved)
+        return resolved.error();
     if (!routing::valid(r.vessel) || r.via.size() > 32 || !validPoint(r.start) || !validPoint(r.destination) ||
         !std::ranges::all_of(r.via, validPoint))
         return Error{ErrorCode::invalidArgument, "Invalid itinerary or vessel"};
@@ -100,6 +103,8 @@ Result<RoutingEstimate> Routing::estimate(const RoutingRequest &r) const {
 }
 
 RoutingTask Routing::reachableArea(GeoPosition start, RoutingProfile profile, double range, unsigned directions) const {
+    if (profile.requireTides || profile.requireCurrents)
+        return {Error{ErrorCode::unavailable, "Reachability requires a passage request with environmental inputs"}, {}};
     if (!routing::valid(profile) || !validPoint(start) || !(range > 0 && range <= 50) || directions < 4 ||
         directions > 64)
         return {Error{ErrorCode::invalidArgument, "Expected a valid origin, vessel, 0-50 NM and 4-64 bearings"}, {}};

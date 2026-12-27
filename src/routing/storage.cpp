@@ -487,9 +487,15 @@ RoutingTask Routing::validateRemaining(const RouteCandidate &route, size_t activ
         return {Error{ErrorCode::invalidState, "Confirm new profile before validating"}, {}};
     std::vector<GeoPosition> points(route.waypoints.begin() + active, route.waypoints.end());
     points.front() = pos;
-    if (points.size() > 2 && pos == points[1])
+    if (points.size() > 2 && pos == points[1]) {
         points.erase(points.begin());
+        ++active;
+    }
     auto request = route.intent;
+    request.via = route.via;
+    for (size_t i = 1; i <= active && !request.via.empty(); ++i)
+        if (route.waypoints[i] == request.via.front())
+            request.via.erase(request.via.begin());
     request.vessel = route.vessel;
     request.departure = utc;
     // Verification never initiates a network acquisition.

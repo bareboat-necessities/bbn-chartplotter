@@ -104,7 +104,7 @@ An isolated straight two-vertex SpanFixed feature can qualify if its fixed heigh
 
 ## Inspection and time windows
 
-Call `inspectSegment(candidate.id, index)` for the zero-based leg report or `explainFailure(task.handle().value().id())` after completion. The engine remembers the last 64 operations by weak reference. Retain the task or result while inspecting it. Recalculation from a new position supports static routes without intermediate stops. Submit a new request with remaining stops and updated conditions for other routes.
+Call `inspectSegment(candidate.id, index)` for the zero-based leg report or `explainFailure(task.handle().value().id())` after completion. The engine remembers the last 64 operations by weak reference. Retain the task or result while inspecting it. Recalculation retains mandatory stops and routing preferences. Supply the active leg and updated conditions after a delay. See [passage validity](routing/route-validation.md).
 
 For `findDepartureWindows(request, intervals)` supply up to 24 independent UTC intervals for already indexed charts. Each must bound conditions for the entire trip. The planner tests each interval separately and reports the earliest eligible departure and latest departure that would fit the trip within it. A window cannot span two forecasts. Inspect the assumptions returned with each candidate.
 

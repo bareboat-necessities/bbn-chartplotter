@@ -68,7 +68,17 @@ RoutingTask Routing::validatePassage(std::vector<GeoPosition> points, RoutingReq
         return {Error{ErrorCode::invalidArgument, "Prepare charts before validation"}, {}};
     if (auto resolved = resolveProfile(request); !resolved)
         return {resolved.error(), {}};
-    request.via.clear();
+    if (points.size() < 2 || request.via.size() > 32)
+        return {Error{ErrorCode::invalidArgument, "Invalid passage or via count"}, {}};
+    auto next = points.begin() + 1;
+    for (auto stop : request.via) {
+        next = std::find(next, points.end() - 1, stop);
+        if (next == points.end() - 1)
+            return {Error{ErrorCode::invalidArgument, "Mandatory stop missing from passage"}, {}};
+        ++next;
+    }
+    request.start = points.front();
+    request.destination = points.back();
     auto data = std::make_shared<RoutingResult>();
     auto op = engine.submit([data, &q = engine.queries(), points = std::move(points),
                              request = std::move(request)](std::stop_token stop, const auto &) mutable -> Result<void> {
@@ -457,6 +467,9 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
         result.issues.push_back({status, std::move(message), {}});
         return std::move(result);
     };
+    if ((p.requireTides && (!request || !request->accountForTides)) ||
+        (p.requireCurrents && (!request || !request->accountForCurrents)))
+        return fail(missingEnvironmentalData, "Vessel requires environmental inputs");
     if (!valid(p))
         return fail(insufficientEvidence, "Supply vessel dimensions and nonnegative margins");
     if (points.size() < 2 || points.size() > 2048)
@@ -748,6 +761,8 @@ namespace bbn::chart {
 Result<QueryTask<RouteSurvey>> Routing::coverage(RoutingRequest r) const { return survey(std::move(r), false); }
 Result<QueryTask<RouteSurvey>> Routing::requiredData(RoutingRequest r) const { return survey(std::move(r), true); }
 Result<QueryTask<RouteSurvey>> Routing::survey(RoutingRequest r, bool evaluate) const {
+    if (auto resolved = resolveProfile(r); !resolved)
+        return resolved.error();
     if (auto checked = estimate(r); !checked)
         return checked.error();
     return engine.queries().async<RouteSurvey>(
