@@ -64,6 +64,14 @@ int main() {
     require(request.configuration.network.offline && !request.configuration.network.packsOnly);
     require(chart::ui::language() == "es" && directory(request.configuration) == root / "other" &&
             request.configuration.display.soundingUnits == api::Units::fathoms);
+    p.data["startup"] = {{"longitude", 12.}, {"latitude", 55.}};
+    api::JobRequest home;
+    p.apply(home, {});
+    require(home.configuration.charts.view.has_value());
+    api::JobRequest selected;
+    selected.configuration.charts.remoteCells = {"NL5TEST"};
+    p.apply(selected, {});
+    require(!selected.configuration.charts.view);
     auto tmp = file;
     tmp += ".tmp";
     std::ofstream(tmp) << "{";
