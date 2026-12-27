@@ -146,7 +146,8 @@ def run_suite(args, work):
             "--minimum-ukc", ".5", "--minimum-overhead-clearance", "1", "--minimum-lateral-clearance", "1",
             "--minimum-turning-radius", "0", "--cruising-speed", "6", "--save-vessel-profile", "test",
             "--route-alternatives", "2", "--route-export", route, "--route-report", report, *db)
-        cli("recheck GPX", "--validate-route", route, "--vessel-profile", "test", *db, expect='"validated": true')
+        cli("activate the saved vessel and recheck GPX", "--validate-route", route, "--vessel-profile", "test",
+            "--activate-vessel-profile", *db, expect='"validated": true')
         cli("timed route via waypoint", "--route-from", "-.01,0", "--route-to", ".01,0", "--route-via", "0,.005",
             "--vessel-profile", "test", "--routing-mode", "fastestPassage", "--routing-data", "localCacheOnly",
             "--departure-utc", "1750000000", "--conditions-until-utc", "1750003600",

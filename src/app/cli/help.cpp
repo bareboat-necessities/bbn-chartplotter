@@ -21,6 +21,7 @@ R"(Passage planning with indexed charts
   --minimum-ukc M --minimum-overhead-clearance M --minimum-lateral-clearance M
   --route-export FILE.gpx --route-report FILE.json --route-alternatives N
   --minimum-turning-radius M --cruising-speed KN --save-vessel-profile NAME
+  --activate-vessel-profile       Make the named or newly saved profile active for routing.
   --routing-mode MODE --routing-data POLICY
   --departure-utc SECONDS --conditions-until-utc SECONDS
   --current-east M/S --current-north M/S
