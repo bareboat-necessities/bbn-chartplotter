@@ -150,7 +150,8 @@ void Profile::apply(api::JobRequest &job, Overrides flags) const {
                                   : depth == "fathoms" ? api::Units::fathoms
                                                        : api::Units::metres;
     }
-    if (!c.charts.view && !c.charts.area && c.charts.localInputs.empty() && c.charts.noaaCells.empty()) {
+    if (!c.charts.view && !c.charts.area && c.charts.localInputs.empty() && c.charts.noaaCells.empty() &&
+        c.charts.remoteCells.empty()) {
         auto &loc = data.at("startup");
         auto x = number(loc, "longitude", true), y = number(loc, "latitude", true);
         if (x && y && std::abs(*x) <= 180 && std::abs(*y) <= 85)
