@@ -37,6 +37,7 @@ int routeCommand(int argc, char **argv) {
     RoutingRequest request;
     std::optional<GeoBounds> prepare;
     auto &p = request.vessel;
+    bool explicitVessel = false, explicitMode = false, activate = false;
     bool from = false, to = false, offline = false;
     PassageConditions conditions;
     std::optional<UtcTime> until;
@@ -47,6 +48,12 @@ int routeCommand(int argc, char **argv) {
          status = action == "--routing-status" || action == "--verify-routing";
     for (int i = bulk || status ? 2 : 1; i < argc; ++i) {
         std::string_view arg = argv[i];
+        if (arg == "--activate-vessel-profile") {
+            activate = true;
+            continue;
+        }
+        explicitVessel |= arg.starts_with("--minimum-") && arg != "--minimum-water-level";
+        explicitMode |= arg == "--routing-mode";
         if (arg == "--accept-noaa-enc") {
             request.acceptNoaaAgreement = true;
             continue;
@@ -206,20 +213,28 @@ int routeCommand(int argc, char **argv) {
             throw std::runtime_error(done.error().message);
         return 0;
     }
-    if (!profile.empty()) {
-        if (p.cruisingSpeedKnots || p.lengthMeters || p.draftMeters || p.airDraftMeters || p.beamMeters ||
-            p.minimumTurningRadiusMeters || p.minimumUnderKeelClearanceMeters || p.minimumOverheadClearanceMeters ||
-            p.minimumLateralClearanceMeters)
-            throw std::invalid_argument("Use either profile or explicit vessel settings");
-        auto loaded = engine->routing().profile(profile);
+    explicitVessel |= p != RoutingProfile{};
+    if (!profile.empty() && explicitVessel)
+        throw std::invalid_argument("Use either profile or explicit vessel settings");
+    if (!explicitVessel) {
+        auto loaded = profile.empty() ? engine->routing().effectiveProfile() : engine->routing().profile(profile);
         if (!loaded)
             throw std::runtime_error(loaded.error().message);
         p = loaded.value();
+        if (!explicitMode)
+            request.mode = p.preferredMode;
     }
     if (!saveProfile.empty()) {
+        p.preferredMode = request.mode;
         auto saved = engine->routing().saveProfile(saveProfile, p);
         if (!saved)
             throw std::runtime_error(saved.error().message);
+    }
+    if (activate) {
+        auto selected = engine->routing().setActiveProfile(saveProfile.empty() ? profile : saveProfile);
+        if (!selected)
+            throw std::runtime_error(selected.error().message);
+        p = engine->routing().effectiveProfile().value();
     }
     auto run = [&] {
         if (from && to && input.empty())
@@ -243,6 +258,11 @@ int routeCommand(int argc, char **argv) {
         throw std::runtime_error(result.error().message);
     auto &r = *result.value();
     nlohmann::json json = {{"validated", r.hasValidatedRoute()}, {"status", int(r.status)}};
+    json["profile"] = {{"name", p.name}, {"revision", p.revision},
+                       {"minimumUKC", p.minimumUnderKeelClearanceMeters},
+                       {"minimumOverhead", p.minimumOverheadClearanceMeters},
+                       {"minimumLateral", p.minimumLateralClearanceMeters},
+                       {"turningRadius", p.minimumTurningRadiusMeters}};
     json["statistics"] = {{"graphVertices", r.statistics.graphVertices},
                           {"visibilityTests", r.statistics.visibilityTests},
                           {"searchRegions", r.statistics.regions},
@@ -252,6 +272,15 @@ int routeCommand(int argc, char **argv) {
         json["gapsLonLat"].push_back({g.longitude, g.latitude});
     for (auto &issue : r.issues) {
         nlohmann::json diagnostic = {{"reason", issue.reason}, {"status", int(issue.status)}};
+        if (issue.leg)
+            diagnostic["leg"] = *issue.leg;
+        if (issue.position)
+            diagnostic["lonLat"] = {issue.position->longitude, issue.position->latitude};
+        if (issue.chart) {
+            diagnostic["cell"] = issue.chart->cell;
+            diagnostic["edition"] = issue.chart->edition;
+            diagnostic["update"] = issue.chart->update;
+        }
         if (issue.feature) {
             diagnostic["source"] = issue.feature->source;
             diagnostic["member"] = issue.feature->member;

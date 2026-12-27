@@ -2,13 +2,10 @@
 using namespace example;
 int main(int argc, char **argv) try {
     Plan p(argc, argv);
-    auto &v = p.request.vessel;
-    Vessel vessel;
-    vessel.lengthMeters = v.lengthMeters;
-    vessel.beamMeters = v.beamMeters;
-    vessel.draftMeters = v.draftMeters;
-    vessel.airDraftMeters = v.airDraftMeters;
-    p.engine->navigation().setVessel(vessel).value();
+    // Use a previously confirmed vessel or the explicit example profile.
+    auto active = p.engine->routing().activeProfile();
+    if (!active && active.error().code == ErrorCode::unavailable)
+        return show(p.engine->routing().calculate(p.request));
     return show(p.engine->routing().calculate(p.request.start, p.request.destination));
 } catch (const std::exception &e) {
     std::cerr << e.what() << '\n';

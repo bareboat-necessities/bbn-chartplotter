@@ -49,6 +49,11 @@ sqlite::Connection navigation(const StorageOptions &options) {
         ukc REAL,overhead REAL,lateral REAL,turn REAL,speed REAL,position_error REAL,chart_error REAL,
         depth_error REAL,height_error REAL,squat REAL,motion REAL);
       CREATE TABLE IF NOT EXISTS access_v1(name TEXT PRIMARY KEY,openings INTEGER,locks INTEGER);
+      CREATE TABLE IF NOT EXISTS profile_settings(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, revision INTEGER NOT NULL DEFAULT 1,
+        active INTEGER NOT NULL DEFAULT 0, mode INTEGER NOT NULL DEFAULT 0,
+        tides INTEGER NOT NULL DEFAULT 0, currents INTEGER NOT NULL DEFAULT 0);
+      CREATE UNIQUE INDEX IF NOT EXISTS one_active ON profile_settings(active) WHERE active=1;
       CREATE TABLE IF NOT EXISTS waypoints_v1(name TEXT PRIMARY KEY,latitude REAL NOT NULL,longitude REAL NOT NULL);
       CREATE TABLE IF NOT EXISTS passages_v1(
         name TEXT NOT NULL,alternative INTEGER NOT NULL,gpx TEXT NOT NULL,
@@ -66,14 +71,28 @@ sqlite::Connection navigation(const StorageOptions &options) {
         PRIMARY KEY(name,alternative,ordinal)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS routes_v1(name TEXT PRIMARY KEY,gpx TEXT NOT NULL);
     )");
+    // Backfill pre-selection installations without choosing a vessel for the operator.
+    sqlite::Statement legacy(db.get(), "SELECT 1 FROM profiles_v1 LEFT JOIN profile_settings USING(name) "
+                                       "WHERE id IS NULL LIMIT 1");
+    if (legacy.row())
+        sqlite::execute(db.get(), "INSERT OR IGNORE INTO profile_settings(name) SELECT name FROM profiles_v1");
     return db;
 }
 bool named(std::string_view name) { return !name.empty() && name.size() <= 256 && name.find('\0') == name.npos; }
 Error storageError(const std::exception &e) { return {ErrorCode::storage, e.what()}; }
 } // namespace
 
-Result<void> Routing::saveProfile(std::string_view name, const RoutingProfile &p) const try {
-    if (!named(name) || !routing::valid(p) ||
+Result<void> Routing::saveProfile(std::string_view name, const RoutingProfile &p) const {
+    return storeProfile(name, p, false);
+}
+Result<void> Routing::setActiveProfile(const RoutingProfile &p) const {
+    if (p.name.empty())
+        return Error{ErrorCode::invalidArgument, "Name the profile before activation"};
+    return storeProfile(p.name, p, true);
+}
+Result<void> Routing::storeProfile(std::string_view name, const RoutingProfile &p, bool activate) const try {
+    if (!named(name) || !routing::valid(p) || p.preferredMode < RoutingMode::balanced ||
+        p.preferredMode > RoutingMode::preferredChannels ||
         (p.cruisingSpeedKnots && !(*p.cruisingSpeedKnots > 0 && std::isfinite(*p.cruisingSpeedKnots))))
         return Error{ErrorCode::invalidArgument, "Invalid profile"};
     auto db = navigation(engine.options().snapshot().storage);
@@ -98,17 +117,68 @@ Result<void> Routing::saveProfile(std::string_view name, const RoutingProfile &p
     access.bind(2, int(p.allowOpeningBridges));
     access.bind(3, int(p.allowLocks));
     access.run();
+    if (activate)
+        sqlite::execute(db.get(), "UPDATE profile_settings SET active=0 WHERE active=1");
+    sqlite::Statement settings(db.get(), R"(
+        INSERT INTO profile_settings(name,mode,tides,currents,active) VALUES(?,?,?,?,?)
+        ON CONFLICT(name) DO UPDATE SET revision=revision+1,mode=excluded.mode,
+        tides=excluded.tides,currents=excluded.currents,active=max(active,excluded.active))");
+    settings.bind(1, name);
+    settings.bind(2, int(p.preferredMode));
+    settings.bind(3, int(p.requireTides));
+    settings.bind(4, int(p.requireCurrents));
+    settings.bind(5, int(activate));
+    settings.run();
     sqlite::execute(db.get(), "COMMIT");
     return {};
 } catch (const std::exception &e) {
     return storageError(e);
 }
 
-Result<RoutingProfile> Routing::profile(std::string_view name) const try {
+Result<void> Routing::setActiveProfile(std::string_view name) const try {
+    if (!profile(name))
+        return Error{ErrorCode::unavailable, "No usable vessel profile"};
     auto db = navigation(engine.options().snapshot().storage);
-    sqlite::Statement s(
-        db.get(), "SELECT p.*,a.openings,a.locks FROM profiles_v1 p LEFT JOIN access_v1 a USING(name) WHERE p.name=?");
-    s.bind(1, name);
+    sqlite::execute(db.get(), "BEGIN IMMEDIATE; UPDATE profile_settings SET active=0 WHERE active=1");
+    sqlite::Statement select(db.get(), "UPDATE profile_settings SET active=1 WHERE name=?");
+    select.bind(1, name);
+    select.run();
+    if (!sqlite3_changes(db.get()))
+        return Error{ErrorCode::unavailable, "Profile removed"};
+    sqlite::execute(db.get(), "COMMIT");
+    return {};
+} catch (const std::exception &e) {
+    return storageError(e);
+}
+Result<void> Routing::clearActiveProfile() const try {
+    auto db = navigation(engine.options().snapshot().storage);
+    sqlite::execute(db.get(), "UPDATE profile_settings SET active=0 WHERE active=1");
+    return {};
+} catch (const std::exception &e) {
+    return storageError(e);
+}
+Result<void> Routing::deleteProfile(std::string_view name) const try {
+    auto db = navigation(engine.options().snapshot().storage);
+    sqlite::execute(db.get(), "BEGIN IMMEDIATE");
+    for (auto table : {"profile_settings", "access_v1", "profiles_v1"}) {
+        sqlite::Statement remove(db.get(), std::format("DELETE FROM {} WHERE name=?", table));
+        remove.bind(1, name);
+        remove.run();
+    }
+    sqlite::execute(db.get(), "COMMIT");
+    return {};
+} catch (const std::exception &e) {
+    return storageError(e);
+}
+
+static Result<RoutingProfile> loadProfile(const StorageOptions &options, std::optional<std::string_view> name) try {
+    auto db = navigation(options);
+    sqlite::Statement s(db.get(), std::string(
+        "SELECT p.*,a.openings,a.locks,m.id,m.revision,m.mode,m.tides,m.currents FROM profiles_v1 p "
+        "LEFT JOIN access_v1 a USING(name) JOIN profile_settings m USING(name) WHERE ") +
+        (name ? "p.name=?" : "m.active=1"));
+    if (name)
+        s.bind(1, *name);
     if (!s.row())
         return Error{ErrorCode::unavailable, "No such vessel profile"};
     RoutingProfile p{s.real(1), s.real(2),  s.real(3),  s.real(4),  s.real(5),  s.real(6),  s.real(7), s.real(8),
@@ -117,11 +187,27 @@ Result<RoutingProfile> Routing::profile(std::string_view name) const try {
     p.allowLocks = s.real(17) == 1;
     if (!s.null(9))
         p.cruisingSpeedKnots = s.real(9);
+    p.origin = name ? ProfileOrigin::saved : ProfileOrigin::active;
+    p.name = s.textView(0);
+    p.profileId = s.integer(18);
+    p.revision = s.integer(19);
+    if (s.integer(20) < 0 || s.integer(20) > int(RoutingMode::preferredChannels))
+        return Error{ErrorCode::corruptData, "Invalid routing preference"};
+    p.preferredMode = RoutingMode(s.integer(20));
+    p.requireTides = s.integer(21);
+    p.requireCurrents = s.integer(22);
     if (!routing::valid(p))
         return Error{ErrorCode::corruptData, "Invalid saved dimensions"};
     return p;
 } catch (const std::exception &e) {
     return storageError(e);
+}
+
+Result<RoutingProfile> Routing::profile(std::string_view name) const {
+    return loadProfile(engine.options().snapshot().storage, name);
+}
+Result<RoutingProfile> Routing::activeProfile() const {
+    return loadProfile(engine.options().snapshot().storage, {});
 }
 
 Result<std::vector<std::string>> Routing::profiles() const try {
@@ -262,7 +348,7 @@ Result<void> Routing::saveRoute(std::string_view name, const RouteCandidate &rou
     return storePlan(engine.options().snapshot().storage, name, {&route, 1});
 }
 Result<void> Routing::saveSession(std::string_view name, const RouteCandidate &route, size_t active) const {
-    if (needsRevalidation(route))
+    if (route.assumptions ? !guidance(route, active) : needsRevalidation(route))
         return Error{ErrorCode::invalidState, "Revalidate before saving guidance"};
     return storePlan(engine.options().snapshot().storage, name, {&route, 1}, active);
 }
@@ -319,21 +405,121 @@ Result<std::vector<GeoPosition>> Routing::loadRoute(std::string_view name) const
     return storageError(e);
 }
 
+RouteValidity Routing::evidenceValidity(const RouteCandidate &route) const {
+    using enum RouteValidity;
+    if (!engine.queries().current(route.revision))
+        return chartChanged;
+    const auto &p = route.vessel;
+    if (p.origin == ProfileOrigin::active || p.origin == ProfileOrigin::saved) {
+        auto now = p.origin == ProfileOrigin::active ? effectiveProfile() : profile(p.name);
+        if (!now || now.value().profileId != p.profileId || now.value().revision != p.revision ||
+            (p.origin == ProfileOrigin::active && now.value().horizontalPositionUncertaintyMeters >
+                                                      p.horizontalPositionUncertaintyMeters))
+            return profileChanged;
+    }
+    return current;
+}
+
+RouteValidity Routing::validityAt(const RouteCandidate &route, UtcTime utc) const {
+    using enum RouteValidity;
+    if (auto status = evidenceValidity(route); status != current)
+        return status;
+    if (route.assumptions && utc >= route.assumptions->until)
+        return environmentalDataExpired;
+    if (route.assumptions && (!route.departureWindow || !route.duration))
+        return revalidationRequired;
+    if (route.departureWindow) {
+        if (utc < route.departureWindow->earliest)
+            return beforeDepartureWindow;
+        if (utc > route.departureWindow->latest)
+            return departureWindowExpired;
+    }
+    return current;
+}
+
 bool Routing::needsRevalidation(const RouteCandidate &route) const {
-    const auto now = std::chrono::system_clock::now();
-    return !engine.queries().current(route.revision) ||
-           (route.assumptions && (now < route.assumptions->from || now >= route.assumptions->until));
+    return validity(route) != RouteValidity::current;
+}
+
+RouteValidity Routing::remainingValidityAt(const RouteCandidate &route, size_t active, GeoPosition pos,
+                                          UtcTime utc) const {
+    using enum RouteValidity;
+    if (auto status = evidenceValidity(route); status != current)
+        return status;
+    if (!(std::abs(pos.latitude) <= 90 && std::abs(pos.longitude) <= 180))
+        return positionUnavailable;
+    if (active >= route.legs.size())
+        return revalidationRequired;
+    if (!route.assumptions)
+        return current;
+    if (utc < route.assumptions->from)
+        return beforeDepartureWindow;
+    if (utc >= route.assumptions->until)
+        return environmentalDataExpired;
+    double seconds = 0;
+    for (size_t i = active; i < route.legs.size(); ++i) {
+        auto &leg = route.legs[i];
+        double distance = leg.distanceNauticalMiles * 1852;
+        if (i == active) {
+            auto geo = [](GeoPosition p) { return GeoPoint{p.longitude, p.latitude}; };
+            auto from = ::chart::geodesicInverse(geo(leg.start), geo(pos));
+            auto delta = (from.initialBearingDegrees - leg.bearingTrue) * std::numbers::pi / 180;
+            if (std::abs(from.distanceMetres * std::sin(delta)) > route.vessel.horizontalPositionUncertaintyMeters + .25 ||
+                from.distanceMetres * std::cos(delta) < -.25 || from.distanceMetres > distance + .25)
+                return revalidationRequired;
+            distance = ::chart::geodesicInverse(geo(pos), geo(leg.end)).distanceMetres;
+        }
+        if (!(leg.speedOverGroundKnots.value_or(0) > 0))
+            return revalidationRequired;
+        seconds += distance * 3600 / (1852 * *leg.speedOverGroundKnots) + leg.transitAllowance.count();
+    }
+    if (!(seconds >= 0 && seconds <= 732 * 86400.))
+        return revalidationRequired;
+    auto remaining = std::chrono::seconds(static_cast<long long>(std::ceil(seconds)));
+    return utc > UtcTime::max() - remaining || utc + remaining > route.assumptions->until
+               ? insufficientRemainingTime : current;
+}
+
+RoutingTask Routing::validateRemaining(const RouteCandidate &route, size_t active, GeoPosition pos, UtcTime utc) const {
+    if (active >= route.legs.size() || route.waypoints.size() != route.legs.size() + 1)
+        return {Error{ErrorCode::invalidArgument, "Invalid remaining itinerary"}, {}};
+    if (evidenceValidity(route) == RouteValidity::profileChanged)
+        return {Error{ErrorCode::invalidState, "Confirm new profile before validating"}, {}};
+    std::vector<GeoPosition> points(route.waypoints.begin() + active, route.waypoints.end());
+    points.front() = pos;
+    if (points.size() > 2 && pos == points[1]) {
+        points.erase(points.begin());
+        ++active;
+    }
+    auto request = route.intent;
+    request.via = route.via;
+    for (size_t i = 1; i <= active && !request.via.empty(); ++i)
+        if (route.waypoints[i] == request.via.front())
+            request.via.erase(request.via.begin());
+    request.vessel = route.vessel;
+    request.departure = utc;
+    // Verification never initiates a network acquisition.
+    if (request.dataPolicy == RoutingDataPolicy::acquireMissing ||
+        request.dataPolicy == RoutingDataPolicy::refreshAndAcquire)
+        request.dataPolicy = RoutingDataPolicy::allAvailable;
+    return validatePassage(std::move(points), std::move(request));
+}
+
+RoutingTask Routing::revalidate(const RouteCandidate &route, UtcTime utc) const {
+    if (route.waypoints.empty())
+        return {Error{ErrorCode::invalidArgument, "Empty itinerary"}, {}};
+    return validateRemaining(route, 0, route.waypoints.front(), utc);
 }
 
 Result<RouteGuidance> Routing::guidance(const RouteCandidate &route, std::size_t activeLeg) const {
-    if (needsRevalidation(route))
-        return Error{ErrorCode::invalidState, "Chart or environmental evidence changed. Revalidate the route."};
     auto nav = engine.navigation().snapshot();
     const auto &state = nav.state;
     if (!state.position || nav.stale || state.fix == FixQuality::lost || state.fix == FixQuality::absent)
         return Error{ErrorCode::unavailable, "Fresh position required"};
     if (activeLeg >= route.legs.size() || !(route.distanceNauticalMiles > 0))
         return Error{ErrorCode::invalidArgument, "Invalid route leg"};
+    if (remainingValidityAt(route, activeLeg, *state.position, std::chrono::system_clock::now()) != RouteValidity::current)
+        return Error{ErrorCode::invalidState, "Revalidate remaining passage"};
     auto &leg = route.legs[activeLeg];
     auto geo = [](GeoPosition p) { return GeoPoint{p.longitude, p.latitude}; };
     auto to = ::chart::geodesicInverse(geo(*state.position), geo(leg.end));

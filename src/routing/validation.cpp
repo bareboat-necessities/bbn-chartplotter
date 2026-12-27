@@ -66,7 +66,19 @@ RoutingTask Routing::validatePassage(std::vector<GeoPosition> points, RoutingReq
     if (request.dataPolicy == RoutingDataPolicy::acquireMissing ||
         request.dataPolicy == RoutingDataPolicy::refreshAndAcquire)
         return {Error{ErrorCode::invalidArgument, "Prepare charts before validation"}, {}};
-    request.via.clear();
+    if (auto resolved = resolveProfile(request); !resolved)
+        return {resolved.error(), {}};
+    if (points.size() < 2 || request.via.size() > 32)
+        return {Error{ErrorCode::invalidArgument, "Invalid passage or via count"}, {}};
+    auto next = points.begin() + 1;
+    for (auto stop : request.via) {
+        next = std::find(next, points.end() - 1, stop);
+        if (next == points.end() - 1)
+            return {Error{ErrorCode::invalidArgument, "Mandatory stop missing from passage"}, {}};
+        ++next;
+    }
+    request.start = points.front();
+    request.destination = points.back();
     auto data = std::make_shared<RoutingResult>();
     auto op = engine.submit([data, &q = engine.queries(), points = std::move(points),
                              request = std::move(request)](std::stop_token stop, const auto &) mutable -> Result<void> {
@@ -455,6 +467,9 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
         result.issues.push_back({status, std::move(message), {}});
         return std::move(result);
     };
+    if ((p.requireTides && (!request || !request->accountForTides)) ||
+        (p.requireCurrents && (!request || !request->accountForCurrents)))
+        return fail(missingEnvironmentalData, "Vessel requires environmental inputs");
     if (!valid(p))
         return fail(insufficientEvidence, "Supply vessel dimensions and nonnegative margins");
     if (points.size() < 2 || points.size() > 2048)
@@ -472,6 +487,12 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
     route.id = RouteId(nextId.fetch_add(1, std::memory_order_relaxed));
     route.vessel = p;
     if (request) {
+        route.intent = *request;
+        // Tide bounds are derived output. Re-resolve the station for every replay.
+        if (route.intent.conditions && route.intent.conditions->station) {
+            route.intent.conditions->minimumWaterLevelMeters.reset();
+            route.intent.conditions->maximumLevelAtCrossingsMeters.reset();
+        }
         route.via = request->via;
         route.dataPolicy = request->dataPolicy;
     }
@@ -586,6 +607,11 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
     std::optional<LocalDatumOrigin> localOrigin;
     for (auto &f : data.features) {
         if (auto problem = exclusion(f, p, water)) {
+            problem->chart = f.chart;
+            if (endpoint)
+                problem->position = points.front();
+            else if (auto affected = legs(f); !affected.empty())
+                problem->leg = affected.front();
             result.issues.push_back(std::move(*problem));
             continue;
         }
@@ -704,6 +730,7 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
     for (size_t i = 0; i < delays.size(); ++i) {
         if (delays[i] > std::chrono::hours(24 * 366) - totalDelay)
             return fail(searchLimitReached, "Passage delay limit exceeded");
+        route.legs[i].transitAllowance = delays[i];
         totalDelay += delays[i];
         if (!totalDelay.count())
             continue;
@@ -734,6 +761,8 @@ namespace bbn::chart {
 Result<QueryTask<RouteSurvey>> Routing::coverage(RoutingRequest r) const { return survey(std::move(r), false); }
 Result<QueryTask<RouteSurvey>> Routing::requiredData(RoutingRequest r) const { return survey(std::move(r), true); }
 Result<QueryTask<RouteSurvey>> Routing::survey(RoutingRequest r, bool evaluate) const {
+    if (auto resolved = resolveProfile(r); !resolved)
+        return resolved.error();
     if (auto checked = estimate(r); !checked)
         return checked.error();
     return engine.queries().async<RouteSurvey>(

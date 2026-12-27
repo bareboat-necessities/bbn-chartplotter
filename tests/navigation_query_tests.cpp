@@ -1084,6 +1084,60 @@ void testRouting(const std::filesystem::path& path) {
             "Missing endpoint failure");
     engine->routing().saveProfile("test",profile).value();
     require(engine->routing().profile("test").value().draftMeters==2,"Profile round trip failed");
+    {
+        auto &routing = engine->routing();
+        auto yacht = profile;
+        yacht.name = "yacht";
+        yacht.minimumLateralClearanceMeters = 1;
+        yacht.preferredMode = api::RoutingMode::shortestDistance;
+        routing.setActiveProfile(yacht).value();
+        auto saved = routing.activeProfile().value();
+        auto other = api::Engine::create(options).value();
+        other->start().value();
+        require(other->routing().activeProfile().value()==saved, "Active vessel not restored");
+        other->shutdown();
+        auto plan = routing.calculate(points.front(),points.back()).waitForResult().value();
+        require(plan->hasValidatedRoute() && plan->preferred().vessel == saved &&
+                plan->preferred().intent.mode == yacht.preferredMode, "Active profile not applied");
+        auto explicitZero = profile;
+        explicitZero.minimumUnderKeelClearanceMeters = 0;
+        auto explicitPlan = routing.calculate(points.front(),points.back(),explicitZero).waitForResult().value();
+        require(explicitPlan->preferred().vessel == explicitZero, "Explicit zero overridden");
+        auto imported = routing.validatePassage(api::readRouteGpx(api::writeRouteGpx(plan->preferred())).value(),{})
+                            .waitForResult().value();
+        require(imported->preferred().vessel == saved, "GPX verification lost profile");
+        yacht.minimumUnderKeelClearanceMeters = 1.5;
+        routing.saveProfile("yacht",yacht).value();
+        auto edited = routing.activeProfile().value();
+        require(edited.profileId==saved.profileId && edited.revision>saved.revision &&
+                routing.validity(plan->preferred())==api::RouteValidity::profileChanged,"Stale profile accepted");
+        require(!routing.calculate(points.front(),points.back()).waitForResult().value()->hasValidatedRoute(),
+                "Edited UKC ignored");
+        routing.deleteProfile("yacht").value();
+        require(!routing.activeProfile(), "Deleted profile active");
+        routing.setActiveProfile("test").value();
+        routing.clearActiveProfile().value();
+        require(!routing.activeProfile(), "Active selection not cleared");
+        api::RoutingRequest trip;
+        trip.start=points.front();
+        trip.destination=points.back();
+        trip.via={{.001,-.003},{.001,.003}};
+        trip.vessel=profile;
+        trip.mode=api::RoutingMode::fewestTurns;
+        trip.dataPolicy=api::RoutingDataPolicy::localCacheOnly;
+        auto viaPlan=routing.calculate(trip).waitForResult().value();
+        auto checked=routing.revalidate(viaPlan->preferred(),api::UtcTime{}).waitForResult().value();
+        require(checked->preferred().via==trip.via,"Revalidation dropped mandatory stops");
+        auto remaining=routing.validateRemaining(checked->preferred(),1,{.001,0},api::UtcTime{}).waitForResult().value();
+        require(remaining->preferred().via==std::vector{trip.via.back()},"Lost remaining stop");
+        auto tidal=profile;
+        tidal.requireTides=true;
+        require(!routing.reachableArea(points.front(),tidal).waitForResult(),"Reachability bypassed tide requirement");
+        auto again=routing.recalculate(checked->preferred(),{.001,0},1,api::UtcTime{}).waitForResult().value();
+        require(again->preferred().via==std::vector{trip.via.back()} &&
+                again->preferred().intent.mode==trip.mode && again->preferred().dataPolicy==trip.dataPolicy,
+                "Lost recalculation intent");
+    }
     engine->routing().saveRoute("passage",direct->preferred()).value();
     require(engine->routing().loadRoute("passage").value()==points,"Stored route changed coordinates");
     auto precise=direct->preferred();
@@ -1250,6 +1304,25 @@ void testRouting(const std::filesystem::path& path) {
     auto windows=engine->routing().findDepartureWindows(timed,{low,conditions}).waitForResult().value();
     require(windows->candidates.size()==1 && windows->preferred().departureWindow->earliest==timed.departure &&
         windows->preferred().departureWindow->latest==conditions.until-*windows->preferred().duration,"Incorrect passage window");
+    {
+        using enum api::RouteValidity;
+        using namespace std::chrono;
+        auto &routing=engine->routing();
+        auto &r=windows->preferred();
+        auto last=r.departureWindow->latest;
+        auto late=last+seconds(1);
+        require(routing.validityAt(r,conditions.from-seconds(1))==beforeDepartureWindow &&
+                routing.canStart(r,last) && routing.validityAt(r,late)==departureWindowExpired &&
+                routing.validityAt(r,conditions.until)==environmentalDataExpired,"Invalid departure decision");
+        require(routing.remainingValidityAt(r,0,{0,0},late)==current &&
+                routing.remainingValidityAt(r,0,points.front(),late)==insufficientRemainingTime,
+                "Underway validity used full departure window or ignored delay");
+        require(routing.validateRemaining(r,0,{0,0},late).waitForResult().value()->hasValidatedRoute() &&
+                !routing.revalidate(r,late).waitForResult().value()->hasValidatedRoute(),
+                "Remaining route validation failed");
+        require(!routing.recalculate(r,points.front(),0,conditions.from,low).waitForResult().value()->hasValidatedRoute(),
+                "Recalculation ignored updated level");
+    }
     auto high=calculate();
     require(high->hasValidatedRoute() && high->preferred().minimumUnderKeelClearanceMeters==.75 &&
             high->preferred().estimatedArrival.has_value(),"Tidal lower bound failed");
@@ -1378,6 +1451,12 @@ void testRouting(const std::filesystem::path& path) {
     vessel.draftMeters=1;
     vessel.airDraftMeters=14;
     engine->navigation().setVessel(vessel).value();
+    auto configured=engine->routing().effectiveProfile().value();
+    require(configured.draftMeters==1 && configured.origin==api::ProfileOrigin::navigation &&
+            !engine->routing().calculate(points.front(),points.back()).waitForResult(),
+            "Unconfigured navigation margins silently accepted");
+    configured.name="shallow";
+    engine->routing().setActiveProfile(configured).value();
     auto shallow=engine->routing().calculate(points.front(),points.back()).waitForResult().value();
     require(shallow->hasValidatedRoute() && shallow->preferred().waypoints==points, "Configured vessel ignored");
     auto via=engine->routing().calculateVia(points.front(),{{.001,0}},points.back()).waitForResult().value();
@@ -1386,6 +1465,9 @@ void testRouting(const std::filesystem::path& path) {
     api::NavigationState fix;
     fix.position=points.front();
     fix.fix=api::FixQuality::standard;
+    fix.timestamp=std::chrono::system_clock::now()-std::chrono::hours(1);
+    engine->navigation().update(fix).value();
+    require(!engine->routing().calculateTo(points.back()).waitForResult(),"Accepted stale position");
     fix.timestamp=std::chrono::system_clock::now();
     fix.courseOverGroundTrue=90;
     fix.speedOverGroundKnots=5;

@@ -36,7 +36,7 @@ chartplotter --route-from -0.01,0 --route-to 0.01,0 --cache-dir ./cache \
   --minimum-ukc 0.5 --route-alternatives 2 --route-report route.json --route-export route.gpx
 ```
 
-CLI coordinates are longitude,latitude. Repeat `--route-via` in travel order. GPX exports the preferred passage. The SDK offers `calculate(start,destination,vessel)`, `calculate(start,destination)`, `calculateTo(destination)` and `calculateVia(start,via,destination)`. The last three use navigation dimensions. Supply an explicit RoutingProfile for nonzero margins. A current valid fix is required for calculateTo.
+CLI coordinates are longitude,latitude. Repeat `--route-via` in travel order. GPX exports the preferred passage. The SDK offers `calculate(start,destination,vessel)`, `calculate(start,destination)`, `calculateTo(destination)` and `calculateVia(start,via,destination)`. The last three require [confirmed vessel settings](routing/vessel-profiles.md). See [passage validity and recalculation](routing/route-validation.md). A current valid fix is required for calculateTo.
 
 A direct passage is checked first. For a reported wreck, obstruction or isolated rock, the planner first tries a 50 m corridor if the footprint fits. For general detours the planner expands the search corridor from 250 m to 90 km, projects features around each leg midpoint and constructs a visibility graph inside buffered water. A* minimizes projected distance in balanced and shortestDistance modes. The fewestTurns mode adds a 100 m cost per leg. Repeated searches penalize previously used edges to seek alternatives. Every returned candidate passes a separate query and validation. The search is bounded to 32 via points, 1–5 requested candidates, 2048 graph vertices and 250000 visibility checks per segment per expansion. These limits, projection errors, waypoint placement and conservative obstacle buffers may hide feasible routes. Search exhaustion does not establish unreachability.
 
@@ -104,7 +104,7 @@ An isolated straight two-vertex SpanFixed feature can qualify if its fixed heigh
 
 ## Inspection and time windows
 
-Call `inspectSegment(candidate.id, index)` for the zero-based leg report or `explainFailure(task.handle().value().id())` after completion. The engine remembers the last 64 operations by weak reference. Retain the task or result while inspecting it. Recalculation from a new position supports static routes without intermediate stops. Submit a new request with remaining stops and updated conditions for other routes.
+Call `inspectSegment(candidate.id, index)` for the zero-based leg report or `explainFailure(task.handle().value().id())` after completion. The engine remembers the last 64 operations by weak reference. Retain the task or result while inspecting it. Recalculation retains mandatory stops and routing preferences. Supply the active leg and updated conditions after a delay. See [passage validity](routing/route-validation.md).
 
 For `findDepartureWindows(request, intervals)` supply up to 24 independent UTC intervals for already indexed charts. Each must bound conditions for the entire trip. The planner tests each interval separately and reports the earliest eligible departure and latest departure that would fit the trip within it. A window cannot span two forecasts. Inspect the assumptions returned with each candidate.
 
