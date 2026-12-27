@@ -722,6 +722,23 @@ void testRouting(const std::filesystem::path& path) {
     validate(insufficientEvidence);
     points.back().longitude=.04;
     validate(incompleteCoverage);
+    points.back().longitude=.01;
+    cell.features.back()=water;
+    // The accuracy is inherited from a spatial survey, not encoded on DEPARE.
+    auto accuracy = feature("accuracy","QualityOfBathymetricData","M_QUAL",rectangle(-.003,-.002,.003,.002));
+    accuracy.sourceAttributes={{"SOUACC",2.0}};
+    cell.features.push_back(accuracy);
+    writer.replace("local","test.000","inherited",cell);
+    validate(insufficientDepth);
+    cell.features.pop_back();
+    cell.metadata.depthDatum="24";
+    cell.metadata.sourceAttributes={{"DSPM_SDAT",std::int64_t{24}}};
+    writer.replace("local","test.000","local-a",cell);
+    validate(validatedCandidate);
+    auto unrelated=cell;
+    unrelated.metadata.cell="SECOND";
+    writer.replace("second","second.000","local-b",unrelated);
+    validate(insufficientEvidence);
     engine->shutdown();
 }
 
