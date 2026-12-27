@@ -735,6 +735,24 @@ void testRouting(const std::filesystem::path& path) {
     auto& first=generated->candidates.front();
     auto& second=generated->candidates.back();
     require(first.waypoints[1].latitude * second.waypoints[1].latitude < 0, "Duplicate island alternatives");
+    // Each chart covers only one side of the island. Both must be credited.
+    for(int sign:{-1,1}) {
+        auto patch=cell;
+        patch.metadata.cell=sign==1?"NORTH":"SOUTH";
+        auto band=rectangle(-.003,.00206*sign-.0004,.003,.00206*sign+.0004);
+        patch.features={coverage("patch",band)};
+        writer.replace("patch",patch.metadata.cell,"v1",patch);
+    }
+    auto turns=request;
+    turns.mode=api::RoutingMode::fewestTurns;
+    auto ranked=engine->routing().calculate(turns).waitForResult().value();
+    auto cost=[](const auto& c){return c.distanceNauticalMiles*1852+c.legs.size()*100;};
+    require(ranked->candidates.size()==2 && cost(ranked->preferred())<=cost(ranked->candidates.back()),
+            "Preferred alternative violates turn objective");
+    for(auto id:{"NORTH","SOUTH"})
+        require(std::ranges::any_of(ranked->sources,[&](auto &s){return s.cell==id;}),"Alternative source missing");
+    writer.removeOlderMembers("patch","v2");
+    engine->processEvents();
     auto shoal=feature("shoal","DepthArea","DEPARE",rectangle(-.002,-.005,.002,.005));
     shoal.sourceAttributes={{"DRVAL1",1.5},{"DRVAL2",8.}};
     cell.features.back()=shoal;
