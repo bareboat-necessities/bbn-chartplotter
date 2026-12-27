@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <thread>
 using namespace bbn::chart;
@@ -39,6 +40,15 @@ int main(int argc, char**) {
     CHECK(nav.setSmoothing(0s));
     CHECK(nav.setFollowMode(FollowMode::boat));
     CHECK(nav.setVessel({10., 3., 1., -1., 1., 15.}));
+    auto vessel = nav.snapshot().vessel;
+    CHECK(!vessel.antennaElevationMeters);
+    vessel.antennaElevationMeters = 3.4;
+    CHECK(nav.setVessel(vessel));
+    CHECK(nav.snapshot().vessel.antennaElevationMeters == 3.4);
+    CHECK(nav.snapshot().state.position == sample.position);
+    vessel.antennaElevationMeters = std::numeric_limits<double>::infinity();
+    CHECK(!nav.setVessel(vessel));
+    CHECK(nav.snapshot().vessel.antennaElevationMeters == 3.4);
     CHECK(nav.setRangeRings({150, 300}));
     CHECK(render.update());
     engine->processEvents();

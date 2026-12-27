@@ -39,6 +39,11 @@ std::string tr(std::string_view key) {
     static const std::map<std::string_view, std::pair<std::string_view, std::string_view>> words{
         {"Welcome to BBN Chartplotter", {"Bienvenido a BBN Chartplotter", "Willkommen bei BBN Chartplotter"}},
         {"My boat", {"Mi barco", "Mein Boot"}},
+        {"Antenna elevation", {"Elevación de la antena", "Antennenhöhe"}},
+        {"Above waterline", {"Sobre la línea de flotación", "Über der Wasserlinie"}},
+        {"Below waterline", {"Bajo la línea de flotación", "Unter der Wasserlinie"}},
+        {"At waterline", {"En la línea de flotación", "Auf der Wasserlinie"}},
+        {"Unknown elevation", {"Elevación desconocida", "Höhe unbekannt"}},
         {"GPS antenna", {"Antena GPS", "GPS-Antenne"}},
         {"Charts and storage", {"Cartas y almacenamiento", "Karten und Speicher"}},
         {"Installing chart data", {"Instalando cartas", "Kartendaten installieren"}},
@@ -443,6 +448,36 @@ struct Wizard : widgets::SetupControls {
         j["vessel"]["antennaForwardMeters"] = a;
         j["vessel"]["antennaStarboardMeters"] = b;
     }
+    std::string elevationLabel(std::optional<double> elevation) const {
+        if (!elevation)
+            return tr("Antenna elevation") + "    —";
+        if (*elevation == 0)
+            return tr("At waterline") + "    " + meters(0.);
+        return tr(*elevation > 0 ? "Above waterline" : "Below waterline") + "    " + meters(std::abs(*elevation));
+    }
+    void editElevation(std::optional<double> elevation) {
+        choose(tr("Antenna elevation"), {"Above waterline", "Below waterline", "At waterline", "Unknown elevation"},
+               [this, elevation](const std::string &choice) {
+                   if (choice == "Unknown elevation" || choice == "At waterline") {
+                       if (choice == "Unknown elevation")
+                           j["vessel"].erase("antennaElevationMeters");
+                       else
+                           j["vessel"]["antennaElevationMeters"] = 0.;
+                       checkpoint();
+                       return;
+                   }
+                   auto initial = elevation ? std::format("{:.3f}", std::abs(*elevation) / factor()) : "";
+                   edit(tr(choice) + " (" + unit() + ")", initial, true,
+                        [this, initial, elevation, above = choice == "Above waterline"](const std::string &input) {
+                            if (input.empty()) {
+                                j["vessel"].erase("antennaElevationMeters");
+                                return;
+                            }
+                            double distance = input == initial && elevation ? std::abs(*elevation) : parse(input) * factor();
+                            j["vessel"]["antennaElevationMeters"] = above ? distance : -distance;
+                        });
+               });
+    }
     void antenna() {
         auto v = profile.vessel();
         row(tr(hull ? "Relative to hull" : "Relative to midship"), [this] {
@@ -483,6 +518,9 @@ struct Wizard : widgets::SetupControls {
                      });
             });
         }
+        row(elevationLabel(v.antennaElevationMeters), [this, height = v.antennaElevationMeters] {
+            editElevation(height);
+        });
         row(tr("Reset to center"), [this] {
             j["vessel"]["antennaForwardMeters"] = 0.;
             j["vessel"]["antennaStarboardMeters"] = 0.;
@@ -872,6 +910,7 @@ struct Wizard : widgets::SetupControls {
         };
         row("GPS   " + side(v.antennaForwardMeters, "Forward", "Aft") + "   " +
             side(v.antennaStarboardMeters, "Starboard", "Port"));
+        row("GPS   ·   " + elevationLabel(v.antennaElevationMeters));
         row(std::string(ui::language()) + "   ·   " + j["network"].value("mode", ""));
         auto &loc = j["startup"];
         row(tr("World overview"), [this] { j["startup"] = {{"world", true}}; }, loc.value("world", false));
