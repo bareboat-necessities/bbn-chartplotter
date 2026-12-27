@@ -13,6 +13,7 @@ from statistics import median
 import subprocess
 import time
 
+from viewer_options import viewer_options
 from benchmark_world_relief import file_sha256, host_details, parse_size
 from render_world_relief import CASES, MORE_CASES, VALIDATION_ERROR, renderer_metrics, wait_with_usage
 
@@ -240,7 +241,7 @@ def trend(samples):
 def run_session(args, case, number, samples, run_start):
     logfile = args.output / f"viewer-{number:02}.log"
     view = f"--view={args.bounds}" if args.bounds else case.view_argument()
-    command = [args.plotter, "--offline", "--cache-dir", args.cache_dir, view,
+    command = [args.plotter, *viewer_options(args.plotter), "--offline", "--cache-dir", args.cache_dir, view,
                "--size", f"{args.size[0]}x{args.size[1]}", "--tilt", "55", "--profile",
                "--msaa", str(args.msaa), "--prefetch-nm", "50", "--prepare-jobs", str(args.workers),
                "--managed-cpu-mib", str(args.cpu_mib), "--gpu-memory-mib", str(args.gpu_mib),

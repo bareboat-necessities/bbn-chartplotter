@@ -132,6 +132,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "6 perces irány"sv, // hu
     },
     {
+        "Above waterline"sv, // en
+        "Sobre la línea de flotación"sv, // es
+        "Au-dessus de la flottaison"sv, // fr
+        "Выше ватерлинии"sv, // ru
+        "Über der Wasserlinie"sv, // de
+        "Acima da linha de água"sv, // pt
+        "Sopra la linea di galleggiamento"sv, // it
+        "Boven de waterlijn"sv, // nl
+        "Over vannlinjen"sv, // nb
+        "Över vattenlinjen"sv, // sv
+        "Vesilinjan yläpuolella"sv, // fi
+        "水線より上"sv, // ja
+        "수면 위"sv, // ko
+        "Powyżej linii wodnej"sv, // pl
+        "Вище ватерлінії"sv, // uk
+        "Su hattının üstünde"sv, // tr
+        "فوق خط الماء"sv, // ar
+        "Πάνω από την ίσαλο"sv, // el
+        "水线以上"sv, // zh
+        "بالای خط آب"sv, // fa
+        "Изнад водене линије"sv, // sr
+        "Nad čarou ponoru"sv, // cs
+        "Deasupra liniei de plutire"sv, // ro
+        "Vízvonal felett"sv, // hu
+    },
+    {
         "Accuracy"sv, // en
         "Precisión"sv, // es
         "Précision"sv, // fr
@@ -262,6 +288,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Kor"sv, // hu
     },
     {
+        "Antenna elevation"sv, // en
+        "Elevación de la antena"sv, // es
+        "Hauteur de l’antenne"sv, // fr
+        "Высота антенны"sv, // ru
+        "Antennenhöhe"sv, // de
+        "Altura da antena"sv, // pt
+        "Altezza dell’antenna"sv, // it
+        "Antennehoogte"sv, // nl
+        "Antennehøyde"sv, // nb
+        "Antennhöjd"sv, // sv
+        "Antennin korkeus"sv, // fi
+        "アンテナの高さ"sv, // ja
+        "안테나 높이"sv, // ko
+        "Wysokość anteny"sv, // pl
+        "Висота антени"sv, // uk
+        "Anten yüksekliği"sv, // tr
+        "ارتفاع الهوائي"sv, // ar
+        "Ύψος κεραίας"sv, // el
+        "天线高度"sv, // zh
+        "ارتفاع آنتن"sv, // fa
+        "Висина антене"sv, // sr
+        "Výška antény"sv, // cs
+        "Înălțimea antenei"sv, // ro
+        "Antenna magassága"sv, // hu
+    },
+    {
         "Apply"sv, // en
         "Aplicar"sv, // es
         "Appliquer"sv, // fr
@@ -312,6 +364,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Konečný"sv, // cs
         "Sosire"sv, // ro
         "Érkezés"sv, // hu
+    },
+    {
+        "At waterline"sv, // en
+        "En la línea de flotación"sv, // es
+        "À la flottaison"sv, // fr
+        "На ватерлинии"sv, // ru
+        "Auf der Wasserlinie"sv, // de
+        "Na linha de água"sv, // pt
+        "Alla linea di galleggiamento"sv, // it
+        "Op de waterlijn"sv, // nl
+        "Ved vannlinjen"sv, // nb
+        "Vid vattenlinjen"sv, // sv
+        "Vesilinjalla"sv, // fi
+        "水線上"sv, // ja
+        "수면과 같은 높이"sv, // ko
+        "Na linii wodnej"sv, // pl
+        "На ватерлінії"sv, // uk
+        "Su hattı seviyesinde"sv, // tr
+        "عند خط الماء"sv, // ar
+        "Στην ίσαλο"sv, // el
+        "与水线齐平"sv, // zh
+        "روی خط آب"sv, // fa
+        "На воденој линији"sv, // sr
+        "Na čáře ponoru"sv, // cs
+        "La linia de plutire"sv, // ro
+        "A vízvonalon"sv, // hu
     },
     {
         "Auto"sv, // en
@@ -494,6 +572,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Voda podkladu"sv, // cs
         "Apă hartă de bază"sv, // ro
         "Alaptérkép vizei"sv, // hu
+    },
+    {
+        "Below waterline"sv, // en
+        "Bajo la línea de flotación"sv, // es
+        "Sous la flottaison"sv, // fr
+        "Ниже ватерлинии"sv, // ru
+        "Unter der Wasserlinie"sv, // de
+        "Abaixo da linha de água"sv, // pt
+        "Sotto la linea di galleggiamento"sv, // it
+        "Onder de waterlijn"sv, // nl
+        "Under vannlinjen"sv, // nb
+        "Under vattenlinjen"sv, // sv
+        "Vesilinjan alapuolella"sv, // fi
+        "水線より下"sv, // ja
+        "수면 아래"sv, // ko
+        "Poniżej linii wodnej"sv, // pl
+        "Нижче ватерлінії"sv, // uk
+        "Su hattının altında"sv, // tr
+        "تحت خط الماء"sv, // ar
+        "Κάτω από την ίσαλο"sv, // el
+        "水线以下"sv, // zh
+        "زیر خط آب"sv, // fa
+        "Испод водене линије"sv, // sr
+        "Pod čarou ponoru"sv, // cs
+        "Sub linia de plutire"sv, // ro
+        "Vízvonal alatt"sv, // hu
     },
     {
         "Boat"sv, // en
@@ -4914,6 +5018,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Zpět"sv, // cs
         "Anulează"sv, // ro
         "Visszavonás"sv, // hu
+    },
+    {
+        "Unknown elevation"sv, // en
+        "Elevación desconocida"sv, // es
+        "Hauteur inconnue"sv, // fr
+        "Высота неизвестна"sv, // ru
+        "Höhe unbekannt"sv, // de
+        "Altura desconhecida"sv, // pt
+        "Altezza sconosciuta"sv, // it
+        "Hoogte onbekend"sv, // nl
+        "Ukjent høyde"sv, // nb
+        "Okänd höjd"sv, // sv
+        "Korkeus tuntematon"sv, // fi
+        "高さ不明"sv, // ja
+        "높이 알 수 없음"sv, // ko
+        "Nieznana wysokość"sv, // pl
+        "Висота невідома"sv, // uk
+        "Yükseklik bilinmiyor"sv, // tr
+        "ارتفاع غير معروف"sv, // ar
+        "Άγνωστο ύψος"sv, // el
+        "高度未知"sv, // zh
+        "ارتفاع نامشخص"sv, // fa
+        "Непозната висина"sv, // sr
+        "Neznámá výška"sv, // cs
+        "Înălțime necunoscută"sv, // ro
+        "Ismeretlen magasság"sv, // hu
     },
     {
         "Updating view coverage"sv, // en

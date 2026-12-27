@@ -59,7 +59,7 @@ open_menu() {
     wait_for_menu
 }
 
-"$plotter" --offline --basemap-only --no-basemap --view=-10,40,10,55 \
+"$plotter" --skip-setup --offline --basemap-only --no-basemap --view=-10,40,10,55 \
     --touch-crosshair --size 800x600 --cache-dir "$work/cache" > "$work/plotter.log" 2>&1 &
 plotter_pid=$!
 window=$(timeout 10s xdotool search --sync --limit 1 --onlyvisible --name '^BBN Chartplotter')
@@ -135,7 +135,7 @@ close_plotter
 # Start with only NOAA ENC selected. A cached chart is not required to edit
 # any of the provider rows, including the separate NOAA imagery switch.
 log="$work/noaa.log"
-"$plotter" --offline --chart-provider noaa --view=-74.03,40.68,-73.99,40.72 \
+"$plotter" --skip-setup --offline --chart-provider noaa --view=-74.03,40.68,-73.99,40.72 \
     --size 800x600 --cache-dir "$work/cache" > "$work/noaa.log" 2>&1 &
 plotter_pid=$!
 window=$(timeout 10s xdotool search --sync --limit 1 --onlyvisible --name '^BBN Chartplotter')
@@ -169,7 +169,7 @@ close_plotter
 log="$work/overboard.log"
 mark="$work/cache/man-overboard"
 start_plotter() {
-    "$plotter" --offline --basemap-only --no-basemap --view=-10,40,10,55 \
+    "$plotter" --skip-setup --offline --basemap-only --no-basemap --view=-10,40,10,55 \
         --size 800x600 --cache-dir "$work/cache" > "$log" 2>&1 &
     plotter_pid=$!
     window=$(timeout 10s xdotool search --sync --limit 1 --onlyvisible --name '^BBN Chartplotter')

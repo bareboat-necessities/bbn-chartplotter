@@ -18,6 +18,7 @@ import zipfile
 
 from PIL import ImageChops
 
+from viewer_options import viewer_options
 from compare_native_portrayal import Area, SIZE, compose, coordinate_list, download, read_png, sha256, snapshot_bounds
 from compare_osm_basemap import OPENCPN_MERCATOR_FACTOR, shape_input, wait_for_window
 from update_elwis_coverage import catalogue as exchange_coverage
@@ -421,8 +422,8 @@ def run_region(args, region, root, catalogue, run):
         replay = Path(__file__).with_name("replay_scale_view.sh")
         run["interaction"] = {}
         for label, binary in (("before", args.baseline), ("after", args.candidate)):
-            command = ["bash", replay, binary, *caches[label], "--profile", "--no-relief", "--size", f"{SIZE[0]}x{SIZE[1]}",
-                       viewport_argument(coordinates)]
+            command = ["bash", replay, binary, *viewer_options(binary), *caches[label], "--profile", "--no-relief",
+                       "--size", f"{SIZE[0]}x{SIZE[1]}", viewport_argument(coordinates)]
             log = logs / f"{label}-interaction.log"
             text, metrics = measured(command, log, timeout=180)
             if "renderer" not in metrics or metrics["renderer"].get("frames", 0) < 8:

@@ -109,7 +109,7 @@ close_plotter() {
 }
 
 : > "$log"
-"$plotter" --portrayal native --area=-71.017,42.329,-70.997,42.339 --size 640x400 \
+"$plotter" --skip-setup --portrayal native --area=-71.017,42.329,-70.997,42.339 --size 640x400 \
     --cache-dir "$cache" "${options[@]}" > "$log" 2>&1 &
 plotter_pid=$!
 wait_for_chart 'Ready with 1 ENC cell(s)'
@@ -162,7 +162,7 @@ cache_fingerprints > "$work/before-restart"
 mv "$cache/noaa/catalog-v1.txt" "$work/catalog-v1.txt"
 log="$work/restart.log"
 : > "$log"
-"$plotter" --portrayal native --offline --size 640x400 --cache-dir "$cache" > "$log" 2>&1 &
+"$plotter" --skip-setup --portrayal native --offline --size 640x400 --cache-dir "$cache" > "$log" 2>&1 &
 plotter_pid=$!
 wait_for_chart 'Ready with 3 ENC cell(s)'
 window=$(timeout 10s xdotool search --sync --limit 1 --onlyvisible --name '^BBN Chartplotter')
@@ -188,7 +188,7 @@ test ! -e "$cache/noaa-raster-v1"
 mv "$cache/last-noaa-view" "$work/last-noaa-view"
 log="$work/cached-start.log"
 : > "$log"
-"$plotter" --portrayal native --offline --size 640x400 --cache-dir "$cache" > "$log" 2>&1 &
+"$plotter" --skip-setup --portrayal native --offline --size 640x400 --cache-dir "$cache" > "$log" 2>&1 &
 plotter_pid=$!
 wait_for 'cached ENC cells at startup' grep -Eq 'Ready with [123] ENC cell\(s\)' "$log"
 window=$(timeout 10s xdotool search --sync --limit 1 --onlyvisible --name '^BBN Chartplotter')

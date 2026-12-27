@@ -20,6 +20,8 @@ import subprocess
 import tempfile
 import time
 
+from viewer_options import viewer_options
+
 
 WIDTH, HEIGHT, TILT = 640, 400, 65
 TILE_PIXELS = 460
@@ -302,7 +304,7 @@ def capture(binary, case, phase, cache, output, frames=12, measure_resources=Fal
 def stress_viewport(binary, case, cache, log_path, frame_dir=None, measure_resources=False, *,
                     budget=None, tours=0, size=(WIDTH, HEIGHT), trace_path=None, prepare_jobs=2):
     cpu, gpu = budget if budget is not None else (96, 64)
-    command = [binary, "--offline", "--basemap-only", "--cache-dir", cache, case.view_argument(),
+    command = [binary, *viewer_options(binary), "--offline", "--basemap-only", "--cache-dir", cache, case.view_argument(),
                "--size", f"{size[0]}x{size[1]}", "--tilt", "55", "--profile", "--prefetch-nm", "50",
                "--prepare-jobs", str(prepare_jobs), "--managed-cpu-mib", str(cpu), "--gpu-memory-mib", str(gpu),
                "--chart-cache-mib", "16", "--gpu-cache-mib", "16"]
