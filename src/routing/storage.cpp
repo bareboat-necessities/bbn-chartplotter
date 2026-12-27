@@ -518,6 +518,10 @@ Result<RouteGuidance> Routing::guidance(const RouteCandidate &route, std::size_t
         return Error{ErrorCode::unavailable, "Fresh position required"};
     if (activeLeg >= route.legs.size() || !(route.distanceNauticalMiles > 0))
         return Error{ErrorCode::invalidArgument, "Invalid route leg"};
+    // A turn intersection can be outside every verified capsule. The
+    // straight-leg tracker cannot safely target that virtual waypoint.
+    if (route.vessel.minimumTurningRadiusMeters > 0 && route.legs.size() > 1)
+        return Error{ErrorCode::unavailable, "Turn tracking unavailable for a filleted route"};
     if (remainingValidityAt(route, activeLeg, *state.position, std::chrono::system_clock::now()) != RouteValidity::current)
         return Error{ErrorCode::invalidState, "Revalidate remaining passage"};
     auto &leg = route.legs[activeLeg];

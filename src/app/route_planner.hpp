@@ -40,8 +40,16 @@ class RoutePlanner {
             for (size_t j = routes.size(); j > 0; --j) {
                 auto i = (selected + j - 1) % routes.size();
                 OverlayPolyline line;
-                for (auto p : routes[i].waypoints)
+                const auto &route = routes[i];
+                const bool fillet = route.vessel.minimumTurningRadiusMeters > 0 && route.sweepAxis.size() > 2;
+                for (auto p : fillet ? route.sweepAxis : route.waypoints)
                     line.points.push_back({p.longitude, p.latitude});
+                if (fillet) {
+                    // Bow and stern extensions describe the sweep only.
+                    auto a = route.waypoints.front(), b = route.waypoints.back();
+                    line.points.front() = {a.longitude, a.latitude};
+                    line.points.back() = {b.longitude, b.latitude};
+                }
                 if (i == selected) {
                     const auto &candidate = routes[i];
                     const auto &axis = candidate.sweepAxis.empty() ? candidate.waypoints : candidate.sweepAxis;

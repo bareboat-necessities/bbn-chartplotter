@@ -43,3 +43,9 @@ Run the capture instructions in [Routing](../routing.md) with the additional
 fixture names `narrow` and `turn`. Use the island fixture for `direct` and
 `viewer`. Shading shows overlapping validation capsules. The straight
 extensions cover the bow and stern.
+
+For multi-leg routes with positive minimum turning radius the viewer draws
+the center track through the fillet when sweep geometry is available. The
+straight-leg guidance API returns unavailable for those plans. A virtual
+corner can lie on an obstruction well outside the validated path. Never
+steer directly to such an intersection.

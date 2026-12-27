@@ -1554,6 +1554,16 @@ void testRouting(const std::filesystem::path& path) {
     writer.replace("local","test.000","arc",cell);
     auto bend=engine->routing().validate({{0,-.001},{0,0},{.001,0}},profile).waitForResult().value();
     require(bend->status==prohibitedPassage,"Mid-turn collision missed");
+    cell.features.back()=feature("corner","UnderwaterAwashRock","UWTROC",OGRPoint(0,0));
+    writer.replace("local","test.000","virtual-corner",cell);
+    auto fillet=engine->routing().validate({{0,-.001},{0,0},{.001,0}},profile).waitForResult().value();
+    require(fillet->hasValidatedRoute(),"Tangent arc should miss virtual corner");
+    fix.position=api::GeoPosition{0,-.001};
+    fix.timestamp=std::chrono::system_clock::now();
+    engine->navigation().update(fix).value();
+    auto tracking=engine->routing().guidance(fillet->preferred(),0);
+    require(!tracking && tracking.error().message.find("Turn tracking")!=std::string::npos,
+            "Straight guidance targeted an unverified virtual waypoint");
     cell.features.back()=obstacle;
     writer.replace("local","test.000","abeam-again",cell);
     auto turn=engine->routing().validate({{0,0},{0,.0001},{.001,.0001}},profile).waitForResult().value();
