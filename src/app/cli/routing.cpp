@@ -171,9 +171,10 @@ int routeCommand(int argc, char **argv) {
         for (auto pt : route.waypoints)
             json["lonLat"].push_back({pt.longitude, pt.latitude});
     }
-    if (report.empty())
-        std::cout << json.dump(2) << '\n';
-    else {
+    if (report.empty()) {
+        if (!(std::cout << json.dump(2) << '\n' << std::flush))
+            throw std::runtime_error("Cannot write route report to stdout");
+    } else {
         std::ofstream out(report);
         out.exceptions(std::ios::badbit | std::ios::failbit);
         out << json.dump(2) << '\n';
