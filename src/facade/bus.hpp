@@ -25,7 +25,7 @@ struct Events::Bus {
 #endif
 #ifdef BBN_CHART_QUERIES
                      ,
-                     FeaturePicked
+                     FeaturePicked, RouteValidityChanged
 #endif
                      >;
     std::mutex mutex;
