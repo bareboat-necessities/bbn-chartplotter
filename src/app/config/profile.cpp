@@ -8,6 +8,8 @@
 #else
 #include <unistd.h>
 #include <fcntl.h>
+#include <sys/file.h>
+#include <cerrno>
 #endif
 namespace chart::app::setup {
 std::string utf8(const fs::path &p) {
@@ -90,45 +92,93 @@ Profile Profile::read(const fs::path &file) {
     auto j = Json::parse(in, nullptr, false);
     if (j.is_discarded() && source == tmp)
         return p;
-    if (!j.is_object() || j.value("schemaVersion", 1) != 1)
+    auto version = j.find("schemaVersion");
+    if (!j.is_object() || (version != j.end() && (!version->is_number_integer() || *version != 1)))
         throw std::runtime_error("Invalid or unsupported BBN profile");
     // Version 1 accepts earlier partial profiles. Preserve unrecognised fields.
     p.data.merge_patch(j);
     for (auto key : {"setup", "appearance", "units", "vessel", "routing", "network", "storage", "startup"})
-        if (!p.data.at(key).is_object())
+        if (!p.data.contains(key) || !p.data.at(key).is_object())
             throw std::runtime_error("Invalid BBN profile section");
-    auto mode = p.data.at("network").at("mode");
+    auto mode = p.data.at("network").value("mode", Json());
     if (mode != "offline" && mode != "packs-only" && mode != "online")
         throw std::runtime_error("Invalid network policy");
     p.vessel();
     return p;
 }
+namespace {
+// Serialize publication across processes. A second writer must never
+// truncate a staging file that the first writer is about to publish.
+struct SaveLock {
+#ifdef _WIN32
+    HANDLE handle;
+    explicit SaveLock(const fs::path &file) {
+        auto lock = file;
+        lock += ".lock";
+        handle = CreateFileW(lock.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW,
+                             FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+        if (handle == INVALID_HANDLE_VALUE)
+            throw std::system_error(GetLastError(), std::system_category(), "Lock profile");
+    }
+    ~SaveLock() { CloseHandle(handle); }
+#else
+    int directory;
+    explicit SaveLock(const fs::path &file) {
+        directory = open(fs::absolute(file).parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (directory < 0)
+            throw std::system_error(errno, std::generic_category(), "Open profile directory");
+        if (flock(directory, LOCK_EX) != 0) {
+            int error = errno;
+            close(directory);
+            throw std::system_error(error, std::generic_category(), "Lock profile directory");
+        }
+    }
+    ~SaveLock() { close(directory); }
+#endif
+    SaveLock(const SaveLock &) = delete;
+    SaveLock &operator=(const SaveLock &) = delete;
+};
+void publish(const fs::path &from, const fs::path &to) {
+#ifdef _WIN32
+    if (!MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        throw std::system_error(GetLastError(), std::system_category(), "Save profile");
+#else
+    fs::rename(from, to);
+#endif
+}
+} // namespace
 void Profile::save(const fs::path &file) const {
-    auto dir = fs::absolute(file).parent_path();
-    fs::create_directories(dir);
-    auto temp = file;
-    temp += ".tmp";
+    fs::create_directories(fs::absolute(file).parent_path());
     auto bytes = data.dump(2) + "\n";
+    SaveLock lock(file);
+    // The .tmp file may be the only valid copy after an interrupted
+    // first save. Replace it only with a completely written profile.
+    auto stage = file;
+    stage += ".writing";
 #ifdef _WIN32
     std::ofstream out;
     out.exceptions(std::ios::failbit | std::ios::badbit);
-    out.open(temp, std::ios::binary);
+    out.open(stage, std::ios::binary);
     out << bytes;
     out.close();
-    if (!MoveFileExW(temp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-        throw std::system_error(GetLastError(), std::system_category(), "Save profile");
 #else
-    int fd = open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    int fd = open(stage.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0)
         throw std::system_error(errno, std::generic_category(), "Create profile");
     bool ok = write(fd, bytes.data(), bytes.size()) == ssize_t(bytes.size()) && fsync(fd) == 0;
     if (close(fd) || !ok)
         throw std::runtime_error("Cannot write profile");
-    fs::rename(temp, file);
-    if (int d = open(dir.c_str(), O_RDONLY | O_DIRECTORY); d >= 0) {
-        fsync(d);
-        close(d);
+#endif
+    if (!fs::exists(file)) {
+        auto recovery = file;
+        recovery += ".tmp";
+        publish(stage, recovery);
+        stage = recovery;
     }
+    publish(stage, file);
+#ifndef _WIN32
+    if (fsync(lock.directory) != 0)
+        throw std::system_error(errno, std::generic_category(), "Profile replaced but directory sync failed");
 #endif
 }
 void Profile::apply(api::JobRequest &job, Overrides flags) const {
