@@ -80,7 +80,7 @@ build/chartplotter --route-from -.01,0 --route-to .01,0 --cache-dir ./fixture \
   --minimum-ukc .5 --route-alternatives 2 --route-export passage.gpx --route-report report.json
 ```
 
-A local Debian amd64 run using GCC 14 without optimization took 0.14 s for preparation, 0.17 s for two 1.230 NM passages and 0.13 s for GPX revalidation. Timings include CLI startup. Peak routing process RSS was 43,556 KiB. The feature, outline and navigation databases were 94,208, 8,192 and 40,960 bytes respectively, excluding SQLite sidecars. These tiny synthetic inputs do not establish regional or Raspberry Pi performance.
+A local Debian amd64 run using GCC 14 without optimization took 0.18 s for preparation, 0.19 s for two 1.230 NM passages and 0.16 s for GPX revalidation. Timings include CLI startup. Peak routing process RSS was 43,808 KiB. The feature, outline and navigation databases were 94,208, 8,192 and 49,152 bytes respectively, excluding SQLite sidecars. These tiny synthetic inputs do not establish regional or Raspberry Pi performance.
 
 The SDK examples build individually using `cmake -S examples/automatic-routing -B example -DCMAKE_PREFIX_PATH=/path/to/sdk`. Run `cmake --build example` then `example/automatic-routing ./fixture -.01 0 .01 0`. Each takes a cache path followed by start longitude, start latitude, destination longitude and destination latitude. For routing-with-sqlite use the feature file path instead, and for routing-with-prepared-packs use the pack registry directory. For bridge-aware-routing append air draft in metres. For tide-aware-routing append the sounding datum and minimum level throughout the next hour. Example dimensions are illustrative.
 
@@ -159,12 +159,12 @@ Run `bash tests/routing_benchmark.sh build results` on Linux with GNU time. Use 
 
 | Case | Engine ms | Process s | Peak process KiB |
 |---|---:|---:|---:|
-| Island, two alternatives | 63 | 0.17 | 43,556 |
-| Independent GPX check | 28 | 0.13 | 43,756 |
-| Open water 5 NM | 9 | 0.08 | 43,124 |
-| Open water 20 NM | 10 | 0.09 | 43,024 |
-| Open water 100 NM | 27 | 0.12 | 43,420 |
-| Open water 300 NM | 56 | 0.16 | 43,464 |
+| Island, two alternatives | 51 | 0.19 | 43,808 |
+| Independent GPX check | 27 | 0.16 | 43,560 |
+| Open water 5 NM | 17 | 0.10 | 43,380 |
+| Open water 20 NM | 16 | 0.13 | 43,456 |
+| Open water 100 NM | 53 | 0.15 | 43,704 |
+| Open water 300 NM | 47 | 0.13 | 43,812 |
 
 These BBN offscreen captures use the installed SDL adapter, synthetic chart features read from SQLite and candidate geometry computed by the SDK. The test renders a frame while the calculation runs. The tilted example uses a rotated chart without terrain data. The tide example assumes a supplied lower water level for the whole passage.
 
