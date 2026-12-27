@@ -1033,6 +1033,19 @@ void testRouting(const std::filesystem::path& path) {
     profile.draftMeters = 2.6;
     validate(insufficientDepth);
     profile.draftMeters = 2;
+    {
+        auto region=cell;
+        auto ocean=rectangle(-.3,-.2,.3,.2);
+        auto depth=feature("water","DepthArea","DEPARE",ocean);
+        depth.sourceAttributes=water.sourceAttributes;
+        region.features={coverage("coverage",ocean),depth,
+            feature("outcrop","LandArea","LNDARE",rectangle(-.002,-.002,.002,.002))};
+        writer.replace("local","test.000","regional",region);
+        auto longTrip=engine->routing().calculate({0,-.14},{0,.14},profile).waitForResult().value();
+        require(longTrip->hasValidatedRoute() && longTrip->statistics.regions==2 &&
+                longTrip->preferred().waypoints.size()>2,"Off-axis regional portal not used");
+        engine->processEvents();
+    }
     auto island = feature("island","LandArea","LNDARE",rectangle(-.001,-.002,.001,.002));
     cell.features.push_back(island);
     writer.replace("local","test.000","two",cell);
@@ -1184,6 +1197,8 @@ void testRouting(const std::filesystem::path& path) {
     cell.features.push_back(gap);
     writer.replace("local","test.000","gap",cell);
     validate(incompleteCoverage);
+    auto aroundGap=engine->routing().calculate(points.front(),points.back(),profile).waitForResult().value();
+    require(aroundGap->hasValidatedRoute() && aroundGap->preferred().waypoints.size()>2,"No detour around excluded coverage");
     cell.features.pop_back();
     // The accuracy is inherited from a spatial survey, not encoded on DEPARE.
     auto accuracy = feature("accuracy","QualityOfBathymetricData","M_QUAL",rectangle(-.003,-.002,.003,.002));

@@ -8,6 +8,8 @@
 #include <numbers>
 #include <queue>
 #include <set>
+#include <array>
+#include <map>
 
 namespace bbn::chart::routing {
 namespace {
@@ -67,6 +69,10 @@ struct Graph {
         if (!window)
             return false;
         OGRGeometryCollection areas, barriers, fairways;
+        struct Cell {
+            OGRGeometryCollection depth, coverage, gaps;
+        };
+        std::map<std::tuple<std::string, std::string, std::string>, Cell> cells;
         for (auto &f : data.features) {
             if (stop.stop_requested())
                 return false;
@@ -74,8 +80,11 @@ struct Graph {
             bool depth = !f.modeled && !f.id.type.starts_with("osea:") && f.chart.producer != "C-MAP (CM93 v2)" &&
                          std::ranges::any_of(f.depths, [](auto &d) { return d.kind == DepthKind::area; });
             bool channel =
-                mode == RoutingMode::preferredChannels && (f.objectClass == "FAIRWY" || f.id.type == "Fairway");
-            if (!blocked && !depth && !channel)
+                mode == RoutingMode::preferredChannels && (f.objectClass == "FAIRWY" || f.id.type == "Fairway" ||
+                                                           f.id.type == "FAIRWY" || f.objectClass == "Fairway");
+            bool coverage = f.id.type == "DataCoverage" || f.objectClass == "M_COVR" || f.id.type == "M_COVR" ||
+                            f.objectClass == "DataCoverage";
+            if (!blocked && !depth && !channel && !coverage)
                 continue;
             OGRGeometry *raw{};
             if (OGRGeometryFactory::createFromWkb(f.geometryWkb.data(), nullptr, &raw, f.geometryWkb.size(),
@@ -92,7 +101,36 @@ struct Graph {
                     return false;
                 continue;
             }
-            if (!local->IsEmpty() && (blocked ? barriers : areas).addGeometry(local.get()) != OGRERR_NONE)
+            if (local->IsEmpty())
+                continue;
+            if (blocked) {
+                if (barriers.addGeometry(local.get()) != OGRERR_NONE)
+                    return false;
+                continue;
+            }
+            auto &cell = cells[{f.id.source, f.id.member, f.id.fingerprint}];
+            auto &shapes = depth ? cell.depth : excludedCoverage(f) ? cell.gaps : cell.coverage;
+            if (shapes.addGeometry(local.get()) != OGRERR_NONE)
+                return false;
+        }
+        for (auto &[id, cell] : cells) {
+            if (stop.stop_requested())
+                return false;
+            if (cell.depth.IsEmpty() || cell.coverage.IsEmpty())
+                continue;
+            Shape mask(cell.coverage.UnaryUnion()), depths(cell.depth.UnaryUnion());
+            if (!mask || !depths)
+                return false;
+            if (!cell.gaps.IsEmpty()) {
+                Shape gaps(cell.gaps.UnaryUnion());
+                if (!gaps)
+                    return false;
+                mask.reset(mask->Difference(gaps.get()));
+                if (!mask)
+                    return false;
+            }
+            Shape supported(depths->Intersection(mask.get()));
+            if (!supported || areas.addGeometry(supported.get()) != OGRERR_NONE)
                 return false;
         }
         if (areas.IsEmpty())
@@ -233,6 +271,90 @@ struct Graph {
     }
 };
 
+// Split long legs into overlapping local charts. A frontier contains up to
+// three portals at each section boundary. Retain the shortest path to each
+// reachable portal while releasing the previous chart and visibility graph.
+Path regionalPath(Queries &q, const StorageOptions &storage, const RoutingRequest &request, double reach,
+                  RoutingStatistics &stats, std::stop_token stop) {
+    const auto start = request.start, destination = request.destination;
+    const GeoPoint a{start.longitude, start.latitude}, b{destination.longitude, destination.latitude};
+    const auto leg = ::chart::geodesicInverse(a, b);
+    const auto count = static_cast<unsigned>(std::ceil(leg.distanceMetres / 18520.));
+    if (count < 2 || count > 64 || radius(request.vessel) * 4 >= reach)
+        return {};
+    struct Prefix {
+        double length;
+        Path path;
+    };
+    std::vector<Prefix> frontier{{0., {start}}};
+    GeoPosition previous = start;
+    for (unsigned i = 1; i <= count; ++i) {
+        if (stop.stop_requested())
+            return {};
+        const auto middle = ::chart::geodesicDirect(a, leg.initialBearingDegrees, leg.distanceMetres * i / count);
+        GeoPosition next = i == count ? destination : GeoPosition{middle.latitude, middle.longitude};
+        Path portals{next};
+        if (i < count) {
+            auto direction = ::chart::geodesicInverse(middle, b).initialBearingDegrees;
+            for (double side : {-90., 90.}) {
+                auto point = ::chart::geodesicDirect(middle, direction + side, reach * .65);
+                portals.push_back({point.latitude, point.longitude});
+            }
+        }
+        ++stats.regions;
+        std::array span{previous, next};
+        auto survey = q.routingEvidence(span, reach, stop, request.dataPolicy);
+        if (!survey || !survey.value().complete)
+            return {};
+        (void)prepareGeometry(survey.value(), storage, stop);
+        Graph graph;
+        if (!graph.build(survey.value(), previous, next, request.vessel,
+                         request.accountForTides ? &*request.conditions : nullptr, reach, request.mode, stop))
+            return {};
+        stats.graphVertices += graph.vertices.points.size();
+        std::vector<Prefix> following;
+        for (auto v : portals) {
+            Prefix best{std::numeric_limits<double>::infinity(), {}};
+            for (auto &partial : frontier) {
+                if (stop.stop_requested())
+                    return {};
+                const auto u = partial.path.back();
+                graph.used.clear();
+                // Cached inter-obstacle edges are invariant. Only edges to
+                // the two moving endpoint slots need to be invalidated.
+                for (size_t j = 0; j < 2; ++j) {
+                    auto point = j ? v : u;
+                    graph.vertices.points[j] = graph.projection.project({point.longitude, point.latitude});
+                    std::ranges::fill(graph.visible[j], -1);
+                    for (auto &row : graph.visible)
+                        row[j] = -1;
+                }
+                auto local = graph.search(u, v, request, stop);
+                if (local.empty() || partial.path.size() + local.size() > 2049)
+                    continue;
+                double cost = partial.length;
+                for (size_t k = 1; k < local.size(); ++k)
+                    cost += ::chart::geodesicInverse({local[k - 1].longitude, local[k - 1].latitude},
+                                                     {local[k].longitude, local[k].latitude})
+                                .distanceMetres;
+                if (cost >= best.length)
+                    continue;
+                best = partial;
+                best.length = cost;
+                best.path.insert(best.path.end(), local.begin() + 1, local.end());
+            }
+            if (!best.path.empty())
+                following.push_back(std::move(best));
+        }
+        stats.visibilityTests += graph.tests;
+        if (following.empty() || stats.visibilityTests > 1000000)
+            return {};
+        previous = next;
+        frontier = std::move(following);
+    }
+    return std::move(frontier.front().path);
+}
+
 RoutingProfile fromNavigation(const NavigationSnapshot &nav) {
     RoutingProfile p;
     p.lengthMeters = nav.vessel.lengthMeters;
@@ -279,6 +401,20 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
     }
     RoutingStatistics stats;
     stats.validationPasses = passes;
+    if (!report.hasValidatedRoute() && request.via.empty() && request.alternatives == 1 &&
+        (request.mode == RoutingMode::balanced || request.mode == RoutingMode::shortestDistance)) {
+        for (double reach : {1000., 5000., 20000.}) {
+            auto path = regionalPath(q, storage, request, reach, stats, stop);
+            if (path.empty() || stop.stop_requested())
+                continue;
+            ++stats.validationPasses;
+            auto result = validate(q, path, profile, stop, &request);
+            if (result.hasValidatedRoute()) {
+                result.statistics = stats;
+                return result;
+            }
+        }
+    }
     constexpr double limits[] = {250, 1000, 5000, 20000, 90000};
     for (auto reach : limits) {
         if (reach <= radius(profile) * 2)

@@ -175,6 +175,7 @@ std::optional<double> spanWidth(const Feature &f, const PassageConditions *water
 }
 } // namespace
 
+bool excludedCoverage(const Feature &f) { return number(f, "CATCOV") == 2 || number(f, "categoryOfCoverage") == 2; }
 std::optional<RouteIssue> exclusion(const Feature &f, const RoutingProfile &p, const PassageConditions *water) {
     auto issue = [&](RouteStatus status, std::string reason) { return RouteIssue{status, std::move(reason), f.id}; };
     if (f.barrier || type(f, {"OFSPLF", "OffshorePlatform",
@@ -473,7 +474,7 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
             continue;
         auto &area = areas[source - result.sources.begin()];
         if (type(f, {"M_COVR", "DataCoverage"})) {
-            if (number(f, "CATCOV") == 2 || number(f, "categoryOfCoverage") == 2)
+            if (excludedCoverage(f))
                 area.exclusions.push_back(f.geometryWkb);
             else
                 area.coverage.push_back(f.geometryWkb);
@@ -595,7 +596,7 @@ Result<QueryTask<RouteSurvey>> Routing::survey(RoutingRequest r, bool evaluate) 
                     continue;
                 auto &area = areas[s - out.sources.begin()];
                 if (routing::type(f, {"M_COVR", "DataCoverage"})) {
-                    if (routing::number(f, "CATCOV") == 2 || routing::number(f, "categoryOfCoverage") == 2)
+                    if (routing::excludedCoverage(f))
                         area.exclusions.push_back(f.geometryWkb);
                     else
                         area.coverage.push_back(f.geometryWkb);
