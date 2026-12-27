@@ -212,7 +212,9 @@ struct PackManager::Panel {
                 if (args) {
                     args->onProgress=[this](const api::PackInstallProgress& event) {
                         static constexpr const char* stages[]={"Queued","Resolving","Checking storage","Downloading",
-                            "Verifying","Extracting","Validating","Registering","Installed","Paused","Cancelled","Failed"};
+                            "Verifying","Extracting","Validating","Registering","Installed","Paused","Cancelled","Failed",
+                            "Ready to install"};
+                        static_assert(std::size(stages)==int(api::PackInstallStage::waitingForInstall)+1);
                         std::lock_guard lock(mutex);
                         progress=event.packId+" · "+stages[int(event.stage)];
                         if(event.overallFraction)progress+=std::format(" {:.0f}%",100 * *event.overallFraction);

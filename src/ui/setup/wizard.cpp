@@ -41,6 +41,7 @@ constexpr const char *stages[] = {"Queued",           "Resolving dependencies",
                                   "Installed",        "Paused",
                                   "Cancelled",        "Failed",
                                   "Ready to install"};
+static_assert(std::size(stages) == int(Stage::waitingForInstall) + 1);
 std::string tr(std::string_view key) {
     static const std::map<std::string_view, std::pair<std::string_view, std::string_view>> words{
         {"Welcome to BBN Chartplotter", {"Bienvenido a BBN Chartplotter", "Willkommen bei BBN Chartplotter"}},
@@ -1125,6 +1126,8 @@ struct Wizard : widgets::SetupControls {
     }
     std::string failureText() const {
         auto reason = lower(jobs.error);
+        if (reason.find("installed revision changed") != std::string::npos)
+            return "Charts changed. Go back and reload the catalogue.";
         if (reason.find("space") != std::string::npos || reason.find("disk full") != std::string::npos)
             return "Storage full. Free space or choose another drive.";
         if (reason.find("cancel") != std::string::npos)

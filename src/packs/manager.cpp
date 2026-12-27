@@ -29,6 +29,7 @@ namespace bbn::chart {
 // Excludes local-only products, settings, consent and storage estimates.
 struct PackCatalogue {
     std::map<std::string,nlohmann::json> products;
+    std::map<std::string,std::string> installed;
 };
 }
 
@@ -841,6 +842,16 @@ void verify(const Json& m,const fs::path& path,std::stop_token stop) {
         require(rasterDigest(m,path,stop)==field(m,"local_raster_sha256"),"Raster contents changed");
     } else verifyTree(path,m,stop,true);
 }
+// A crash between the durable registry commit and cleanup can leave
+// authenticated volumes behind. Repeat cleanup on a current-pack retry.
+void discardVolumes(const fs::path& parent,const Json& m) {
+    if (fs::is_symlink(parent)) return;
+    for (const auto& v:m.at("volumes")) {
+        std::error_code ec;
+        auto path=parent/(field(v,"sha256")+".part");
+        if (fs::is_regular_file(fs::symlink_status(path,ec))) fs::remove(path,ec);
+    }
+}
 void install(Registry& registry,Json m,const fs::path& source,bool offline,std::stop_token stop,std::ostream& out,Progress& meter) {
     auto id=field(m,"id"), rev=field(m,"revision");
     auto acquireRaster = registry.session.acquireRaster;
@@ -857,9 +868,6 @@ void install(Registry& registry,Json m,const fs::path& source,bool offline,std::
             if (item.is_regular_file()) size+=item.file_size();
         }
         m["disk_usage"]=size;
-    };
-    auto removeVolumes=[&] {
-        if (source.empty()) for (auto& v:m.at("volumes")) fs::remove(parent/(field(v,"sha256")+".part"));
     };
     if (fs::exists(dest)) {
         if (raster) recordRaster(dest);
@@ -894,7 +902,7 @@ void install(Registry& registry,Json m,const fs::path& source,bool offline,std::
     check(stop);
     meter.send(Stage::registering);
     registry.change(id,&m);
-    removeVolumes();
+    if (source.empty()) discardVolumes(parent,m);
     out << "Activated " << id << ' ' << rev << '\n';
 }
 fs::path utf8Path(const std::string& name) {
@@ -1145,8 +1153,12 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
                         relief.at("region")==entry.at("region") && relief.at("coverage")==entry.at("coverage") &&
                         relief.at("collection")==entry.at("collection"),"Mismatched regional relief");
             }
-            if (report && (operation=="list" || (operation=="download" && dry && !updates)))
-                report->catalogue=std::make_shared<const api::PackCatalogue>(entries);
+            if (report && (operation=="list" || (operation=="download" && dry && !updates))) {
+                auto snapshot=std::make_shared<api::PackCatalogue>();
+                snapshot->products=entries;
+                for (const auto& [id,m]:active) snapshot->installed.emplace(id,field(m,"revision"));
+                report->catalogue=std::move(snapshot);
+            }
         }
     }
     if (all) for (auto& [id,m]:active) ids.insert(id);
@@ -1289,10 +1301,19 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
             }
             if (old==field(m,"revision")) {
                 require(active.at(id).at("content_sha256")==m.at("content_sha256"),"Revision content conflict");
+                if (!dry && operation=="download") discardVolumes(directory/id,m);
                 Progress meter{request};
                 meter.event.packId=id;
                 meter.send(Stage::installed);
                 continue;
+            }
+            // The registry lock spans this check and activation. Another
+            // installer may have changed the root since the wizard reviewed
+            // it. Convergence to the requested revision above is safe.
+            if (operation=="download" && request && request->action==api::PackAction::install && request->catalogue) {
+                const auto& seen=request->catalogue->installed;
+                require(seen.contains(id)?seen.at(id)==old:old.empty(),
+                        "Installed revision changed for "+id+". Reload the catalogue.");
             }
             if (m.at("type")=="vector" && ensurePortrayal)
                 require(m.value("portrayal_catalogue","")=="33cd0ac8bb883eb4484ab8c7e538f6701247e28ce02abd45326d50412bbbce6c",

@@ -265,6 +265,14 @@ int main() {
             expect(current.packs.at(0).installedRevision == "r1" && !current.downloadBytes &&
                        !current.temporaryBytes && !current.installationBytes, "Current pack counted twice");
 
+            const auto leftover = root / pack / (sha256(good.volumes[0]) + ".part");
+            writeFile(leftover, good.volumes[0]);
+            bbn::packs::manage(session, request, false, {}, {});
+            expect(fs::exists(leftover), "Preview removed a volume");
+            request.preview = false;
+            bbn::packs::manage(session, request, false, {}, {});
+            expect(!fs::exists(leftover) && transferred == left, "Current retry did not reclaim archives");
+
             // A transaction failure must leave the previous revision active.
             const Pack replacement("r2", files);
             served = &replacement;
@@ -284,6 +292,15 @@ int main() {
             expect(transferred == before, "Registration retry repeated transfer");
             expectTree(root, replacement, files);
             served = &good;
+            try {
+                bbn::packs::manage(session, request, false, {}, {});
+                throw std::runtime_error("Stale review replaced the newer installation");
+            } catch (const std::exception& error) {
+                expect(std::string(error.what()).find("Installed revision changed") != std::string::npos,
+                       "Stale review did not detect intervening activation");
+            }
+            expect(run({"--list-installed-packs", "--offline"}).find("r2") != std::string::npos,
+                   "Stale review lost the active revision");
         }
 
         // A broken connection resumes without repeating or skipping bytes.
