@@ -6,7 +6,7 @@ The first interactive launch opens Setup. Use the left and right arrows between 
 2. Enter known dimensions. Leave anything unknown blank. The profile stores dimensions in metres and cruising speed in knots. The routing planner can use the boat without replacing existing named routing profiles. Clearance margins alone do not account for tide, datum or survey uncertainty.
 3. Enter the antenna distances or drag on the hull after entering length and beam. Midship is halfway along the overall length. Positive offsets point forward and to starboard. Choose **Position unknown** to clear the horizontal offsets or **Reset to center** to set them to zero. The GPS fix stays at the antenna.
    - Tap **Antenna elevation** to record the vertical distance from the waterline to the GPS antenna. Select **Above waterline** or **Below waterline** and enter the distance in metres or feet, using the selected boat units.
-   - Select **At waterline** for zero or **Unknown elevation** to leave it unspecified. Horizontal changes preserve elevation. The review screen shows elevation separately from air draft.
+   - Select **At waterline** for zero or **Unknown elevation** to leave it unspecified. Horizontal changes preserve elevation. The profile and navigation API store `antennaElevationMeters` in metres, positive above the waterline and negative below. An absent value means unknown. The review screen shows elevation separately from air draft.
 4. On **Charts and storage**, choose a writable folder on a mounted drive or keep the default packs folder. For larger collections on a Pi, prefer SSD or NVMe. **Browse catalogue** contacts the publisher. Expand a collection and tap individual charts and relief packs. Only the world basemap is required. Use **Check selection** to review disk space and any required agreement.
 5. Tap **Install**. Wait for verification. You can pause and resume a transfer. After an interruption, check the selection again to reuse completed revisions and partial downloads. If an optional pack fails, verify the basemap to continue. If an external drive is missing, reconnect it before checking storage again.
 6. Review installed coverage and optionally select a starting view. Tap **Start Chartplotter**. The world basemap alone does not provide detailed nautical charts. Use current official charts and approved navigation equipment.
@@ -34,8 +34,12 @@ These captures use the Linux Vulkan renderer at 800 × 480. The offsets and stor
 
 ![Boat dimensions and touch controls](images/setup/boat.png)
 
-![Antenna aft of midship and to starboard](images/setup/marker.png)
+![GPS antenna 1.00 m aft, 1.16 m to starboard and 3.25 m above the waterline](images/setup/marker.png)
 
-The GPS screen also includes an **Antenna elevation** field added after this capture.
+![Antenna elevation choices for above, below, at the waterline or unknown](images/setup/waterline.png)
 
 ![USB installation on an offline system](images/setup/storage.png)
+
+![Extracting the prepared world basemap from local media](images/setup/installation.png)
+
+![Review showing a basemap-only setup, unknown draft and 3.25 m GPS elevation](images/setup/review.png)

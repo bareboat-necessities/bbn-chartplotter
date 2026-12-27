@@ -302,8 +302,10 @@ def run_suite(args, work):
     for message in ("cannot get the S-101 symbols: ", "--prepare-catalogue --cache-dir '"):
         if message not in failed_download:
             raise AssertionError(f"Missing {message!r} after a failed S-101 download: {failed_download}")
-    cli("a packs-only CM93 import also downloads the S-101 symbols", "--packs-only", "--cache-dir", work / "cm93 packs only",
-        "--import-cm93", cm93, *cm93_view, "--no-relief", expect="cannot get the S-101 symbols: ")
+    local_view = cli("packs-only CM93 import uses local symbols", "--packs-only", "--cache-dir", work / "cm93 packs only",
+                     "--import-cm93", cm93, *cm93_view, "--no-relief", expect="Ready with")
+    if "cannot get the S-101 symbols" in local_view or "Trying the pinned official IHO" in local_view:
+        raise AssertionError("Packs-only CM93 import attempted a symbol download")
     cli("preparing all CM93 cells needs the S-101 symbols", *cache, *offline, "--import-cm93", cm93, "--prepare-cached",
         status=1, expect="Run chartplotter --prepare-catalogue --cache-dir ")
     cm93_picture = work / "cm93.png"
