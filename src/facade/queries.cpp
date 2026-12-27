@@ -58,6 +58,7 @@ FeatureId id(const native::FeatureSearchResult& s) {
 }
 DepthEvidence depth(const native::ChartedValue& v, std::span<const native::NavigationMetadataRegion> regions = {}) {
     DepthEvidence d{DepthKind(v.kind), v.value, v.upperValue, {}, v.datum, v.units, v.sourceAttribute, v.uncertain, {}, {}, {}};
+    const bool localDatum = d.datum == "24" || d.datum == "31" || d.datum == "34" || d.datum == "35";
     // Resolve inherited quality at a sounding, or conservatively over every
     // part of the corridor intersecting an area, line or structure.
     auto include = [&](const native::SpatialMetadata& metadata) {
@@ -82,7 +83,7 @@ DepthEvidence depth(const native::ChartedValue& v, std::span<const native::Navig
         };
         accuracy(overhead ? clearanceAccuracy : verticalAccuracy, d.verticalAccuracyMeters);
         accuracy(horizontalAccuracy, d.horizontalAccuracyMeters);
-        if (d.datum != "24") return;
+        if (!localDatum) return;
         auto field = metadata.find(overhead ? clearanceDatum : soundingDatum);
         if (!field || !field->value() || field->observations.empty()) {
             d.uncertain = true;
@@ -103,7 +104,7 @@ DepthEvidence depth(const native::ChartedValue& v, std::span<const native::Navig
     };
     if (v.metadata) include(*v.metadata);
     for (const auto& region : regions) include(region.metadata);
-    if (d.datum == "24" && !d.localOrigin) d.uncertain = true;
+    if (localDatum && !d.localOrigin) d.uncertain = true;
     if (v.position)
         d.position = geo(*v.position);
     return d;
@@ -367,7 +368,8 @@ using Kind = native::NavigationQueryKind;
 using Subset = native::NavigationSubset;
 Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const GeoPosition> pts, double radius,
                             std::stop_token stop, Subset subset = Subset::full, bool onlyDepth = false,
-                            bool routing = false, RoutingDataPolicy policy = RoutingDataPolicy::allAvailable) {
+                            bool routing = false, RoutingDataPolicy policy = RoutingDataPolicy::allAvailable,
+                            std::span<const double> segmentRadii = {}) {
     if (!(radius >= 0 && radius <= 100000) || pts.empty() || pts.size() > 100000)
         return invalid();
     return guard<Observations>([&]() -> Result<Observations> {
@@ -376,6 +378,7 @@ Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const Geo
         native::NavigationQuery request;
         request.kind = kind;
         request.radiusMetres = radius;
+        request.segmentRadii.assign(segmentRadii.begin(), segmentRadii.end());
         request.subset = subset;
         for (auto p : pts)
             request.points.push_back(point(p));
@@ -507,8 +510,9 @@ Result<Observations> Queries::routingEvidence(GeoBounds b, std::stop_token t) co
     GeoPosition pts[]{{b.south,b.west},{b.south,b.east},{b.north,b.east},{b.north,b.west}};
     return survey(scene,Kind::polygon,pts,0,t,Subset::full,false,true);
 }
-Result<Observations> Queries::routingEvidence(std::span<const GeoPosition> p, double r, std::stop_token t, RoutingDataPolicy policy) const {
-    return survey(scene, Kind::corridor, p, r, t, Subset::full, false, true, policy);
+Result<Observations> Queries::routingEvidence(std::span<const GeoPosition> p, double r, std::stop_token t, RoutingDataPolicy policy,
+                                               std::span<const double> radii) const {
+    return survey(scene, Kind::corridor, p, r, t, Subset::full, false, true, policy, radii);
 }
 Result<Observations> Queries::featuresAlongRoute(std::span<const GeoPosition> p, double r, std::stop_token t) const {
     return survey(scene, r ? Kind::corridor : Kind::polyline, p, r, t);

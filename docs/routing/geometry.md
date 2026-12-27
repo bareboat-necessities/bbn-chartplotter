@@ -1,0 +1,45 @@
+# Validated maneuver geometry
+
+The waypoints are intersections of navigation legs. For a heading change θ
+the entry and exit lie R tan(|θ| / 2) from that intersection. Each leg must
+accommodate both adjoining tangents. The local fillet uses signed turns around
+a centre one radius off the incoming course.
+
+Straight translation uses a capsule of radius 0.25 + 1.001 × (half beam +
+lateral allowance + chart uncertainty + position uncertainty), in metres.
+The first and last axes extend by half the hull length for stern and bow.
+The reference is the hull centre. Include tracking error in the lateral
+allowance and account for an offset reference in position uncertainty.
+
+On a turn each chord spans at most ten degrees. Its buffer uses half the
+diagonal instead of half the beam, plus R (1 − cos(half chord angle)) to
+cover the arc between endpoints. This bounds every hull orientation during
+the turn and can overestimate the inside sweep. A zero-radius turn retains
+the full rotating hull at the waypoint. Metric predicates intersect original
+chart objects and continuous area coverage along each capsule.
+
+The candidate exposes the capsule endpoints and radii as `sweepAxis` and
+`sweepRadiiMeters`. They are validation geometry, not steering commands.
+GPX retains all waypoint intersections and describes nonzero turn requirements.
+Revalidate imports using the same vessel. Straight-leg timing is an estimate.
+Current-aware requests, turns over 1 km radius or tangent and large vessels
+use the existing all-heading fallback. Search and planning surveys may still
+overestimate the required width.
+
+## Synthetic captures
+
+BBN rendered the following SQLite test fixtures with the offscreen SDL
+adapter and software Vulkan. These are synthetic regression evidence.
+
+| Passage | Capture |
+| --- | --- |
+| Island | [Rejected direct track](screenshots/direct.png) and [two alternatives](screenshots/island.png) |
+| Vessel envelope | [Narrow channel](screenshots/narrow.png) and [25 m turn](screenshots/turn.png) |
+| Profile changes | [Draft](screenshots/shoal.png) and [air draft](screenshots/bridge.png) |
+| Other constraints | [Wreck](screenshots/wreck.png), [fairway](screenshots/channel.png), [coverage](screenshots/gap.png) and [water level](screenshots/tide.png) |
+| Display | [Inspection](screenshots/viewer.png), [tilt](screenshots/tilt.png) and [3D relief](screenshots/relief.png) |
+
+Run the capture instructions in [Routing](../routing.md) with the additional
+fixture names `narrow` and `turn`. Use the island fixture for `direct` and
+`viewer`. Shading shows overlapping validation capsules. The straight
+extensions cover the bow and stern.

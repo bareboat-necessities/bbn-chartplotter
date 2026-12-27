@@ -44,9 +44,11 @@ class RoutePlanner {
                     line.points.push_back({p.longitude, p.latitude});
                 if (i == selected) {
                     const auto &candidate = routes[i];
-                    double radius = candidate.corridorRadiusMeters;
-                    for (auto &leg : candidate.legs) {
-                        GeoPoint a{leg.start.longitude, leg.start.latitude}, b{leg.end.longitude, leg.end.latitude};
+                    const auto &axis = candidate.sweepAxis.empty() ? candidate.waypoints : candidate.sweepAxis;
+                    for (size_t part = 1; part < axis.size(); ++part) {
+                        double radius = candidate.sweepAxis.empty() ? candidate.corridorRadiusMeters
+                                                                   : candidate.sweepRadiiMeters.at(part-1);
+                        GeoPoint a{axis[part-1].longitude, axis[part-1].latitude}, b{axis[part].longitude, axis[part].latitude};
                         auto track = geodesicInverse(a, b);
                         OverlayPolygon strip;
                         auto &ring = strip.rings.emplace_back();

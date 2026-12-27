@@ -121,6 +121,9 @@ struct OverviewReplacement {
 };
 struct RouteCandidate {
     RoutingRequest intent{};
+    // Metric capsules, including longitudinal end extensions and bounded turn chords.
+    std::vector<GeoPosition> sweepAxis{};
+    std::vector<double> sweepRadiiMeters{};
     RouteId id{};
     std::shared_ptr<const detail::EvidenceRevision> revision;
     RoutingProfile vessel;

@@ -229,6 +229,14 @@ bool Generations::superseded(const Source &s) const {
 }
 
 bool excludedCoverage(const Feature &f) { return number(f, "CATCOV") == 2 || number(f, "categoryOfCoverage") == 2; }
+static double straightRadius(const RoutingProfile &p) {
+    return .25 + 1.001 * (.5 * *p.beamMeters + p.minimumLateralClearanceMeters +
+                          p.horizontalPositionUncertaintyMeters + p.chartPositionUncertaintyMeters);
+}
+static bool fixedDeck(const Feature &f) {
+    return type(f, {"BRIDGE"}) && number(f, "CATBRG") == 1 && number(f, "HORCLR") &&
+           !operationalNotes(f, true) && f.chart.units == "m" && !f.chart.fingerprint.empty();
+}
 std::optional<RouteIssue> exclusion(const Feature &f, const RoutingProfile &p, const PassageConditions *water) {
     auto issue = [&](RouteStatus status, std::string reason) { return RouteIssue{status, std::move(reason), f.id}; };
     // The generic query role "prohibitedArea" also covers activities
@@ -282,7 +290,7 @@ std::optional<RouteIssue> exclusion(const Feature &f, const RoutingProfile &p, c
             !std::isfinite(*a->minimumSillDepthMeters) || !std::isfinite(*a->chamberLengthMeters) ||
             a->transitAllowance.count() <= 0 || !f.depths.empty())
             return issue(conditional, "Lock requires confirmed chamber, gates, depth and transit allowance");
-        if (std::min(a->availableWidthMeters, *a->chamberLengthMeters) < 2 * radius(p) ||
+        if (a->availableWidthMeters < 2 * radius(p) || *a->chamberLengthMeters < 2 * radius(p) ||
             number(f, "HORCLR").value_or(a->availableWidthMeters) < 2 * radius(p))
             return issue(insufficientWidth, "Lock chamber too narrow or short");
         if (*a->minimumSillDepthMeters < *p.draftMeters + p.minimumUnderKeelClearanceMeters + p.squatAllowanceMeters +
@@ -304,7 +312,7 @@ std::optional<RouteIssue> exclusion(const Feature &f, const RoutingProfile &p, c
             if (d.kind != DepthKind::verticalClearance)
                 continue;
             if (water && (!water->maximumLevelAtCrossingsMeters || water->clearanceDatum != d.datum ||
-                          !std::isfinite(*water->maximumLevelAtCrossingsMeters) || d.datum == "24"))
+                          !std::isfinite(*water->maximumLevelAtCrossingsMeters) || (d.localOrigin || d.datum == "24")))
                 return issue(missingEnvironmentalData, "Unknown water level relative to crossing datum");
             auto h = metres(d);
             if (!h)
@@ -315,10 +323,16 @@ std::optional<RouteIssue> exclusion(const Feature &f, const RoutingProfile &p, c
                                           number(f, "VERACC").value_or(0.)}))
                 return issue(insufficientHeight, "Insufficient overhead clearance");
         }
-        if (opening && *width >= 2 * radius(p) && f.depths.front().kind == DepthKind::verticalClearance)
+        if (opening && *width >= 2 * straightRadius(p) && f.depths.front().kind == DepthKind::verticalClearance)
             return {};
-        // Never treat a bridge aggregate or an opening span as an individually located fixed span.
-        bool fixed = type(f, {"SpanFixed"}) && width && *width >= 2 * radius(p);
+        // Only the subsequent full-deck geometry and endpoint check can qualify a fixed S-57 line.
+        if (fixedDeck(f) && width && *width >= 2 * straightRadius(p) && f.depths.size() == 1 &&
+            f.depths.front().attribute == "VERCLR" && metres(f.depths.front()) && !f.modeled &&
+            !f.id.type.starts_with("osea:") && f.chart.producer != "C-MAP (CM93 v2)")
+            return {};
+        if (type(f, {"BRIDGE", "Bridge"}))
+            return issue(insufficientEvidence, "Need individually located fixed span with full width and resolved height");
+        bool fixed = type(f, {"SpanFixed"}) && width && *width >= 2 * straightRadius(p);
         bool safeCable = type(f, {"CBLOHD", "CableOverhead"});
         if (!f.modeled && !f.id.type.starts_with("osea:") && f.chart.producer != "C-MAP (CM93 v2)" &&
             f.depths.size() == 1 && !operationalNotes(f)) {
@@ -343,9 +357,12 @@ std::optional<RouteIssue> exclusion(const Feature &f, const RoutingProfile &p, c
                 return issue(insufficientEvidence, "Unresolved sounding datum");
             if (!::chart::chartMetres(*d.value, d.units))
                 return issue(insufficientEvidence, "Unsupported charted depth units");
+            if (d.localOrigin)
+                return issue(insufficientEvidence, "Unresolved local sounding reference " + d.datum +
+                             " in " + f.chart.cell + ". Verify survey quality and local gauge relationship");
             return issue(insufficientEvidence, "Unresolved survey quality or reference for sounding datum " + d.datum);
         }
-        if (water && (d.datum != water->soundingDatum || d.datum == "24"))
+        if (water && (d.datum != water->soundingDatum || (d.localOrigin || d.datum == "24")))
             return issue(missingEnvironmentalData, "Water level reference does not match depth datum");
         if (*depth + (water ? *water->minimumWaterLevelMeters : 0.) <
             *p.draftMeters + p.minimumUnderKeelClearanceMeters + p.squatAllowanceMeters + p.motionAllowanceMeters +
@@ -458,6 +475,68 @@ std::vector<OverviewReplacement> selectDetail(Observations &data, std::span<cons
     return decisions;
 }
 
+// Straight translation sweeps a rectangle. Extend its axis at the route ends,
+// and enclose the rotating rectangle at each tangent in the arc's round caps.
+// During rotation, every corner is within half a diagonal of the centre.
+// A chord additionally needs the arc sagitta. Never sample hazards at poses.
+struct Sweep {
+    std::vector<size_t> owners;
+    bool build(::chart::NavigationQuery &query, RouteCandidate &route) {
+        auto &p = route.vessel;
+        const double r = p.minimumTurningRadiusMeters;
+        const double length = *p.lengthMeters;
+        const double uncertainty = p.minimumLateralClearanceMeters + p.horizontalPositionUncertaintyMeters +
+                                   p.chartPositionUncertaintyMeters;
+        const double side = straightRadius(p);
+        const double turn = .25 + 1.001 * (.5 * std::hypot(length, *p.beamMeters) + uncertainty);
+        auto path = query.points;
+        auto direct = ::chart::geodesicDirect;
+        auto inverse = ::chart::geodesicInverse;
+        const auto start = inverse(path[0], path[1]);
+        query.points = {direct(path[0], start.initialBearingDegrees + 180, length / 2)};
+        query.radiusMetres = side;
+        auto append = [&](GeoPoint pt, double width, size_t leg) {
+            query.points.push_back(pt);
+            query.segmentRadii.push_back(width);
+            owners.push_back(leg);
+        };
+        for (size_t i = 1; i < path.size(); ++i) {
+            auto leg = inverse(path[i-1], path[i]);
+            if (i+1 == path.size()) {
+                append(direct(path[i], leg.finalBearingDegrees, length / 2), side, i-1);
+                break;
+            }
+            auto next = inverse(path[i], path[i+1]);
+            const double angle = std::remainder(next.initialBearingDegrees - leg.finalBearingDegrees, 360.);
+            const double sign = angle < 0 ? -1. : 1.;
+            const double tangent = r * std::tan(std::abs(angle) * std::numbers::pi / 360);
+            // Beyond this local projection bound use the original wide corridor.
+            if (r > 1000 || tangent > 1000 || length > 500)
+                return false;
+            auto entry = direct(path[i], leg.finalBearingDegrees + 180, tangent);
+            auto exit = direct(path[i], next.initialBearingDegrees, tangent);
+            append(entry, side, i-1);
+            if (r == 0 || tangent < .01) {
+                append(exit, turn + tangent, i-1);
+                continue;
+            }
+            auto centre = direct(entry, inverse(entry, path[i]).initialBearingDegrees + sign * 90, r);
+            auto radial = inverse(centre, entry).initialBearingDegrees;
+            int count = std::max(1, int(std::ceil(std::abs(angle) / 10)));
+            double sagitta = r * (1 - std::cos(angle * std::numbers::pi / (360 * count)));
+            for (int k = 1; k <= count; ++k) {
+                auto point = k == count ? exit : direct(centre, radial + angle * k / count, r);
+                append(point, turn + 1.001 * sagitta, 2*k <= count ? i-1 : i);
+            }
+        }
+        for (auto pt : query.points)
+            route.sweepAxis.push_back({pt.latitude, pt.longitude});
+        route.sweepRadiiMeters = query.segmentRadii;
+        route.corridorRadiusMeters = side;
+        return true;
+    }
+};
+
 RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points, const RoutingProfile &p,
                        std::stop_token stop, const RoutingRequest *request, bool endpoint,
                        const StorageOptions *cache) {
@@ -476,7 +555,7 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
         return fail(failed, "Expected 2 to 2048 route points");
     ::chart::NavigationQuery corridor;
     corridor.kind = ::chart::NavigationQueryKind::corridor;
-    corridor.radiusMetres = radius(p);
+    corridor.radiusMetres = endpoint ? straightRadius(p) : radius(p);
     for (auto point : points) {
         if (!(std::abs(point.latitude) <= 90 && std::abs(point.longitude) <= 180))
             return fail(failed, "Invalid position");
@@ -580,14 +659,27 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
         }
         route.legs.push_back(detail);
     }
-    auto survey = queries.routingEvidence(points, corridor.radiusMetres, stop,
-                                          request ? request->dataPolicy : RoutingDataPolicy::allAvailable);
+    Sweep sweep;
+    // Constant-current tracks can require a crab angle. Without heading
+    // bounds retain the all-heading envelope.
+    bool swept = !endpoint && !currents;
+    if (swept) {
+        auto shape = corridor;
+        swept = sweep.build(shape, route);
+        if (swept)
+            corridor = std::move(shape);
+    }
+    auto &axis = swept ? route.sweepAxis : points;
+    auto survey = queries.routingEvidence(axis, corridor.radiusMetres, stop,
+                                          request ? request->dataPolicy : RoutingDataPolicy::allAvailable,
+                                          corridor.segmentRadii);
     if (!survey)
         return fail(survey.error().code == ErrorCode::resourceLimit ? searchLimitReached : failed,
                     survey.error().message);
     auto &data = survey.value();
     const Generations generations(data);
-    route.overviewReplacements = selectDetail(data, points, corridor.radiusMetres, p, water, stop);
+    route.overviewReplacements = selectDetail(data, axis, swept ? *std::ranges::max_element(corridor.segmentRadii)
+                                                                : corridor.radiusMetres, p, water, stop);
     result.sources = std::move(data.coverageSources);
     result.gaps = std::move(data.gaps);
     std::vector<::chart::CorridorEvidence> areas(result.sources.size());
@@ -600,7 +692,13 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
             return std::vector<std::size_t>{};
         if (route.legs.size() == 1)
             return std::vector<std::size_t>{0};
-        return ::chart::corridorLegs(corridor, f.geometryWkb, stop);
+        auto matched = ::chart::corridorLegs(corridor, f.geometryWkb, stop);
+        if (swept) {
+            for (auto &i : matched)
+                i = sweep.owners.at(i);
+            matched.erase(std::unique(matched.begin(), matched.end()), matched.end());
+        }
+        return matched;
     };
     std::vector<std::chrono::seconds> delays(route.legs.size());
     std::string datum;
@@ -642,7 +740,7 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
         }
         if (f.overhead) {
             auto width = spanWidth(f, water);
-            if (type(f, {"SpanFixed", "SpanOpening"}) &&
+            if ((fixedDeck(f) || type(f, {"SpanFixed", "SpanOpening"})) &&
                 (!width || !::chart::clearsSpanEnds(corridor, f.geometryWkb, *width, stop))) {
                 result.issues.push_back({insufficientWidth, "Unconfirmed usable span or pier proximity", f.id});
                 continue;

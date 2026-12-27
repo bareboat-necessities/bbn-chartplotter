@@ -37,7 +37,8 @@ int main(int argc, char **argv) try {
     checked(renderer.attach(sdl::offscreenTarget(1200, 700)));
     checked(e->start());
     checked(renderer.update());
-    const double x = relief ? .1 : .01;
+    bool maneuver = scenario == "turn" || scenario == "narrow";
+    const double x = relief ? .1 : maneuver ? .0009 : .01;
     GeoBounds bounds{-1.3 * x, -.6 * x, 1.3 * x, .6 * x};
     checked(e->actions().fitBounds(bounds));
     RoutingRequest request;
@@ -68,6 +69,16 @@ int main(int argc, char **argv) try {
         label = "Wreck";
         heading = "Wreck avoidance    /    Two alternatives";
         request.vessel.minimumLateralClearanceMeters = 125;
+    }
+    if (maneuver) {
+        request.vessel.minimumTurningRadiusMeters = 25;
+        request.vessel.minimumLateralClearanceMeters = 1;
+        label.clear();
+        heading = "Straight channel    /    25 m minimum turn radius";
+        if (scenario == "turn") {
+            heading = "Tangent turn    /    25 m radius    /    Validated hull envelope";
+            request.via = {{.00036, 0}};
+        }
     }
     auto other = request;
     bool compare = false;
@@ -103,7 +114,7 @@ int main(int argc, char **argv) try {
         heading = "Missing chart coverage    /    Destination rejected";
         label = "";
     }
-    request.alternatives = compare || scenario == "channel" ? 1 : 2;
+    request.alternatives = maneuver || compare || scenario == "channel" ? 1 : 2;
     auto task = e->routing().calculate(request);
     checked(renderer.update());
     checked(renderer.renderFrame());
@@ -128,7 +139,7 @@ int main(int argc, char **argv) try {
     };
     auto data = e->queries().routingEvidence(bounds).value();
     for (auto &f : data.features) {
-        if (f.id.sourceId != "island" && f.id.sourceId != "channel" && f.id.sourceId != "shoal" &&
+        if (!f.id.sourceId.starts_with("bank-") && f.id.sourceId != "island" && f.id.sourceId != "channel" && f.id.sourceId != "shoal" &&
             f.id.sourceId != "span" && f.id.sourceId != "wreck" && f.id.sourceId != "missing")
             continue;
         OGRGeometry *raw{};
@@ -200,17 +211,34 @@ int main(int argc, char **argv) try {
         engine->shutdown();
         return 0;
     }
+    if (scenario == "direct") {
+        auto direct = e->routing().validate({request.start, request.destination}, request.vessel).waitForResult().value();
+        if (direct->status != RouteStatus::prohibitedPassage)
+            throw std::runtime_error("Expected blocked direct passage");
+        candidates.clear();
+        heading = "Direct passage rejected    /    Land intersection";
+        OverlayPolyline blocked;
+        blocked.points = {{-x, 0}, {x, 0}};
+        add(blocked, {0xff2929bfU, 0, 4, 12});
+    }
     for (size_t i = 0; i < candidates.size(); ++i) {
         OverlayPolyline line;
         for (auto p : candidates[i].waypoints)
             line.points.push_back({p.longitude, p.latitude});
         auto color = i ? 0xff996920U : 0xff9925a4U;
-        for (auto &leg : candidates[i].legs) {
-            GeoPoint a{leg.start.longitude, leg.start.latitude}, b{leg.end.longitude, leg.end.latitude};
+        auto &route = candidates[i];
+        const auto &axis = route.sweepAxis.empty() ? route.waypoints : route.sweepAxis;
+        if (scenario == "turn") {
+            line.points.clear();
+            for (auto p : axis)
+                line.points.push_back({p.longitude, p.latitude});
+        }
+        for (size_t j = 1; j < axis.size(); ++j) {
+            GeoPoint a{axis[j-1].longitude, axis[j-1].latitude}, b{axis[j].longitude, axis[j].latitude};
             auto track = ::chart::geodesicInverse(a, b);
             OverlayPolygon shape;
             auto &ring = shape.rings.emplace_back();
-            double radius = candidates[i].corridorRadiusMeters;
+            double radius = route.sweepAxis.empty() ? route.corridorRadiusMeters : route.sweepRadiiMeters[j-1];
             for (int k = 0; k <= 12; ++k)
                 ring.push_back(::chart::geodesicDirect(a, track.initialBearingDegrees + 90 + 15 * k, radius));
             for (int k = 0; k <= 12; ++k)
@@ -218,8 +246,8 @@ int main(int argc, char **argv) try {
             add(shape, {color & 0x77ffffffU, color & 0x33ffffffU, 1, 10});
         }
         add(line, {color, 0, 4, 12});
-        for (auto p : line.points)
-            add(OverlaySymbol{p, 0, OverlayGlyph::diamond}, {color, 0xffffffffU, 2, 12});
+        for (auto p : route.waypoints)
+            add(OverlaySymbol{{p.longitude,p.latitude}, 0, OverlayGlyph::diamond}, {color, 0xffffffffU, 2, 12});
     }
     add(OverlayAnnotation{{36, 50}, "BBN    /    Test chart    /    " + heading, true, 1120},
         {0xff281909U, 0xffffffffU, 1, 21});

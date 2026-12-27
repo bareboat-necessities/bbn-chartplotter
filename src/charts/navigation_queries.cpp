@@ -123,6 +123,7 @@ std::uint64_t navigationScope(const NavigationQuery& query) {
     for (const auto& hole : query.holes) addPoints(hole);
     if (query.kind == NavigationQueryKind::nearest || query.kind == NavigationQueryKind::corridor) {
         addScalar(query.radiusMetres);
+        for (double radius : query.segmentRadii) addScalar(radius);
     }
     add(query.shallowDepthMetres.has_value());
     if (query.shallowDepthMetres) addScalar(*query.shallowDepthMetres);
@@ -497,6 +498,10 @@ std::vector<QueryPart> queryParts(const Geos& geos, const NavigationQuery& query
     } else if (query.kind != NavigationQueryKind::corridor) {
         parts.push_back(geographicPart(geos, query));
     } else {
+        if (!query.segmentRadii.empty() &&
+            (query.segmentRadii.size() + 1 != query.points.size() ||
+             !std::ranges::all_of(query.segmentRadii, [](double r) { return r > 0 && r <= 100000; })))
+            throw std::invalid_argument("Invalid swept path radii");
         double previousLongitude = query.points.front().longitude;
         for (std::size_t i = 1; i < query.points.size() && !stop.stop_requested(); ++i) {
             const auto from = query.points[i - 1];
@@ -515,7 +520,8 @@ std::vector<QueryPart> queryParts(const Geos& geos, const NavigationQuery& query
                 auto centre = midpoint;
                 centre.longitude = alignedLongitude(midpoint.longitude, previousLongitude);
                 previousLongitude = centre.longitude;
-                addMetricPart(geos, parts, centre, first, last, length / 2, query.radiusMetres, false);
+                addMetricPart(geos, parts, centre, first, last, length / 2,
+                              query.segmentRadii.empty() ? query.radiusMetres : query.segmentRadii[i-1], false);
                 first = last;
             }
         }
@@ -1377,6 +1383,7 @@ std::vector<std::size_t> corridorLegs(const NavigationQuery& query, std::span<co
     for (std::size_t i=1; i<query.points.size() && !stop.stop_requested(); ++i) {
         ResourceReservation working;
         leg.points = {query.points[i-1],query.points[i]};
+        if (!query.segmentRadii.empty()) leg.radiusMetres = query.segmentRadii.at(i-1);
         for (const auto& part : queryParts(geos,leg,working,stop)) {
             const auto copies = projectedCopies(geos,part,*shape,nullptr,stop);
             if (copies.incomplete) throw std::runtime_error("Incomplete leg evidence projection");

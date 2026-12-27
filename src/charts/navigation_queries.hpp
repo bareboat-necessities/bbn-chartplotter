@@ -31,6 +31,8 @@ struct NavigationQuery {
     std::vector<std::vector<GeoPoint>> holes;
     // Corridor distance on each side of the route, or maximum nearest-search distance.
     double radiusMetres{};
+    // Optional per-segment overrides for an independently validated swept path.
+    std::vector<double> segmentRadii{};
     // Optional threshold applied independently to each charted depth area in
     // metres. The reported depth and threshold comparison retain that datum.
     std::optional<double> shallowDepthMetres;
