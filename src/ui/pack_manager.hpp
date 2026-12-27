@@ -24,6 +24,7 @@ public:
     ~PackManager();
     bool open() const;
     void show();
+    void showViewport();
     // Leaves out hints for a mouse.
     void setTouch(bool touch);
     bool handle(const SDL_Event& event, Point size);

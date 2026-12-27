@@ -1,0 +1,37 @@
+# Set up BBN Chartplotter
+
+The first interactive launch opens Setup. Use the left and right arrows between **Back** and **Next** to see more controls on small screens. Use Tab and Enter or tap a field to edit it. **Clear** removes an entry.
+
+1. Choose a language and units. Maritime metric uses metres, nautical miles and knots. Choose **Configure later** to go straight to storage.
+2. Enter known dimensions. Leave anything unknown blank. The profile stores dimensions in metres and cruising speed in knots. The routing planner can use the boat without replacing existing named routing profiles. Clearance margins alone do not account for tide, datum or survey uncertainty.
+3. Enter the antenna distances or drag on the hull after entering length and beam. Midship is halfway along the overall length. Positive offsets point forward and to starboard. Choose **Position unknown** if you have no measurements. **Reset to center** records a known position. The GPS fix stays at the antenna.
+4. On **Charts and storage**, choose a writable folder on a mounted drive or keep the default packs folder. For larger collections on a Pi, prefer SSD or NVMe. **Browse catalogue** contacts the publisher. Expand a collection and tap individual charts and relief packs. Only the world basemap is required. Use **Check selection** to review disk space and any required agreement.
+5. Tap **Install**. Wait for verification. You can pause and resume a transfer. After an interruption, check the selection again to reuse completed revisions and partial downloads. If an optional pack fails, verify the basemap to continue. If an external drive is missing, reconnect it before checking storage again.
+6. Review installed coverage and optionally select a starting view. Tap **Start Chartplotter**. The world basemap alone does not provide detailed nautical charts. Use current official charts and approved navigation equipment.
+
+For USB setup, keep the [manifest, volumes and trusted IHO archive](packs.md) together. Use **USB** to select a manifest or a directory of manifests. On a fresh offline system the shared archive must be available as `Signed101_PC_2.1.0.zip`. Provider-only raster manifests still require online access. An offline installation needs prepared volumes.
+
+## Settings and automation
+
+**F6** or the **Settings** tile returns to setup. Select an individual section or reopen the full wizard. Use **Ctrl+K** for the pack manager. In packs-only mode a coverage prompt can open it filtered to the viewport. Fully offline mode blocks catalogue requests and remote installs. Online mode permits the usual viewer downloads.
+
+The standalone viewer saves a version 1 JSON profile in `$XDG_CONFIG_HOME/bbn-chartplotter/config.json` (by default `~/.config/bbn-chartplotter/config.json`) or `%APPDATA%\bbn-chartplotter\config.json` on Windows. It stores settings and unfinished selections. Installed revisions remain in the pack registry. The profile is replaced atomically. Unknown schema versions are rejected.
+
+- `--setup` opens the full wizard. `--skip-setup` bypasses onboarding and repair.
+- `--config FILE` selects a separate viewer profile.
+- `--offline`, `--packs-only` and `--online` override the saved network setting for this run. Language, sounding units and pack directory options also take precedence.
+- Pack commands, preparation jobs, snapshots, fixed frame runs and embedded hosts do not start setup. Supply paths and network flags directly for those commands.
+
+## Embedding
+
+Use `Storage::packs` and assign `PackRequest::onProgress` to receive per-pack installation events on the worker. Copy the event into a thread-safe queue before updating a UI. Downloads and extraction overlap. The fraction describes one pack. Consult the operation for pause and terminal state and the task result for errors. Preview with `preview = true` to obtain space estimates and the NOAA agreement requirement. Set `ensurePortrayal` for installation with shared symbols or for an offline verification of the basemap and symbols.
+
+## Small-screen examples
+
+These captures use the Linux Vulkan renderer at 800 × 480. The offsets and storage figures show one test session.
+
+![Boat dimensions and touch controls](images/setup/boat.png)
+
+![Antenna aft of midship and to starboard](images/setup/marker.png)
+
+![USB installation on an offline system](images/setup/storage.png)

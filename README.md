@@ -1,6 +1,6 @@
 # BBN Chartplotter
 
-Explore electronic navigational charts (ENCs), BSB/KAP raster charts and 3D relief on a Debian 13 PC or a 64-bit Raspberry Pi 4 or 5. The Vulkan viewer downloads charts as you pan and zoom. You can also prepare a whole area for offline use.
+Explore electronic navigational charts (ENCs), BSB/KAP raster charts and 3D relief on a Debian 13 PC or a 64-bit Raspberry Pi 4 or 5. The Vulkan viewer uses installed data by default after setup. Online mode downloads charts as you pan and zoom. You can also prepare a whole area for offline use.
 
 **Use an approved system for navigation.** Terrain shading and community maps cannot establish water depth.
 
@@ -21,7 +21,7 @@ sudo apt install ./bbn-chartplotter_*_$(dpkg --print-architecture).deb
 chartplotter
 ```
 
-The first launch opens the latest installed [chart pack](docs/packs.md), or New York Lower Bay without packs. Later launches restore the last saved NOAA view. Drag to pan, pinch or scroll to zoom, and tap a chart object to inspect it. To try the controls without downloading charts, run `chartplotter --overlay-demo`.
+On first launch, follow the [Setup Wizard](docs/setup.md) to install the world basemap and choose detailed charts. Reopen setup with **F6** or **Settings** on the touch menu. Drag to pan, pinch or scroll to zoom, and tap a chart object to inspect it. To try the controls without downloading charts, run `chartplotter --overlay-demo`.
 
 On a Raspberry Pi, run `vulkaninfo --summary` to check for the [Broadcom V3DV driver](https://docs.mesa3d.org/drivers/v3d.html). [Build from source](docs/development.md#build-on-debian-13-trixie)
 

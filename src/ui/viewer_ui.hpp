@@ -41,7 +41,7 @@ public:
              bbn::chart::Storage* storage = nullptr);
 
     // The viewer supplies the active chart stack and consumes the resulting quilt.
-    bool routingMenu{};
+    bool routingMenu{}, suggestPacks{};
     [[nodiscard]] ChartPiano& piano() { return piano_; }
     [[nodiscard]] const MeasureTool& measure() const { return measure_; }
     [[nodiscard]] const ManOverboard& manOverboard() const { return mob_; }
@@ -172,6 +172,9 @@ private:
     TouchCrosshair crosshair_;
     LayerMenu layerMenu_;
     PackManager packs_;
+    widgets::OverlayBlock hint_{1ULL << 45};
+    std::optional<Bounds> hintArea_;
+    bool dismissed_{};
     ChartPiano piano_;
     MeasureTool measure_;
     ManOverboard mob_;

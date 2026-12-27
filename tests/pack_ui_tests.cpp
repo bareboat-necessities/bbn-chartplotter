@@ -153,7 +153,7 @@ void exercise() {
     auto await = [&](const char* text) {
         while (!buttons.contains(text)) pump();
     };
-    const auto done = "Done. Reopen the viewer to refresh chart coverage.";
+    const auto done = "Done. Pack inventory refreshed.";
     auto tap = [&](std::string s) {
         if (!buttons.contains(s)) throw std::runtime_error("Missing control " + s);
         auto p = buttons.at(s);
