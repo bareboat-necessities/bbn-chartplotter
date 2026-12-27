@@ -411,6 +411,7 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
             return fail(insufficientEvidence, "Incomplete leg depth report");
         leg.coverage = Coverage::covered;
     }
+    route.revision=data.revision;
     route.sources = result.sources;
     if (route.assumptions && route.duration)
         route.departureWindow = DepartureWindow{route.assumptions->from, route.assumptions->until - *route.duration};

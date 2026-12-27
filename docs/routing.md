@@ -44,7 +44,7 @@ A direct passage is checked first. For detours the planner expands the search co
 
 Add `--save-vessel-profile default` to a route command with explicit vessel settings to save a viewer profile. Subsequent CLI requests can use `--vessel-profile default` in place of dimensions and margins. Saving under an existing name replaces the item. Profiles and route points live in navigation.sqlite under the user data directory, separate from the disposable chart cache. SDK hosts can override `options.storage.navigationDatabase`. The SDK returns saved points for fresh validation, never a stored clearance decision.
 
-In the viewer, Ctrl+click marks departure, then destination. Use Ctrl+Shift+click for intermediate points. Ctrl+Enter uses the chart centre and Shift adds a via point. Ctrl+Tab cycles alternatives. Ctrl+S saves the selected plan as `viewer`. Ctrl+Esc cancels or clears the plan. No plan is automatically activated. The viewer needs prepared SQLite chart features and a saved vessel profile. Keyboard shortcuts require a keyboard.
+In the viewer, Ctrl+click marks departure, then destination. Use Ctrl+Shift+click for intermediate points. Ctrl+Alt+Enter uses the chart centre and Shift adds a via point. Ctrl+Alt+Tab cycles alternatives. Ctrl+Alt+S saves the selected plan as `viewer`. Ctrl+Alt+L loads and validates it with the selected profile. Ctrl+Alt+Esc cancels or clears the plan. No plan is automatically activated. The viewer needs prepared SQLite chart features and a saved vessel profile. On a touch display open Route planning in the menu. Pan the chart to position each stop at the centre, then choose Start or end or Add via. The Main menu tile returns to normal controls.
 
 Call `routing().guidance(candidate, activeLeg)` with a zero-based leg index to read guidance from a fresh fix. Cross-track (positive to starboard) and along-track distances use a spherical approximation. Time to the waypoint assumes constant positive velocity made good. The caller controls leg changes.
 
@@ -68,7 +68,7 @@ build/chartplotter --route-from -.01,0 --route-to .01,0 --cache-dir ./fixture \
   --minimum-ukc .5 --route-alternatives 2 --route-export passage.gpx --route-report report.json
 ```
 
-A local Debian amd64 run using GCC 14 without optimization took 0.11 s for preparation, 0.14 s for two 1.230 NM passages and 0.12 s for GPX revalidation. Timings include CLI startup. Peak routing process RSS was 43,324 KiB. The feature, outline and navigation databases were 94,208, 8,192 and 20,480 bytes respectively, excluding SQLite sidecars. These tiny synthetic inputs do not establish regional or Raspberry Pi performance.
+A local Debian amd64 run using GCC 14 without optimization took 0.14 s for preparation, 0.17 s for two 1.230 NM passages and 0.13 s for GPX revalidation. Timings include CLI startup. Peak routing process RSS was 43,556 KiB. The feature, outline and navigation databases were 94,208, 8,192 and 40,960 bytes respectively, excluding SQLite sidecars. These tiny synthetic inputs do not establish regional or Raspberry Pi performance.
 
 The SDK examples build individually using `cmake -S examples/automatic-routing -B example -DCMAKE_PREFIX_PATH=/path/to/sdk`. Run `cmake --build example` then `example/automatic-routing ./fixture -.01 0 .01 0`. Each takes a cache path followed by start longitude, start latitude, destination longitude and destination latitude. For routing-with-sqlite use the feature file path instead, and for routing-with-prepared-packs use the pack registry directory. For bridge-aware-routing append air draft in metres. For tide-aware-routing append the sounding datum and minimum level throughout the next hour. Example dimensions are illustrative.
 
@@ -131,6 +131,46 @@ For overhead crossings also supply `--maximum-crossing-level` and `--clearance-d
 
 ## Additional viewer shortcuts
 
-Hold Ctrl with each key. O starts at ownship with a fresh fix. P cycles saved profiles and M cycles planning modes for the next calculation. I inspects a leg and the left and right arrows change the inspected leg. G toggles guidance for that leg. I refreshes deviation from the current fix. Exit guidance before selecting another plan. The translucent overlay approximates the corridor for display. Calculations use the metric corridor in the engine.
+Hold Ctrl+Alt with each key. O starts at ownship with a fresh fix. P cycles saved profiles and M cycles planning modes for the next calculation. I inspects a leg and the left and right arrows change the inspected leg. G toggles guidance for that leg. Guidance refreshes the deviation once per second. Exit guidance before selecting another plan. The translucent overlay approximates the corridor for display. Calculations use the metric corridor in the engine.
 
 E copies the selected plan into the editor. Backspace removes the last point. Shift+click appends a point. R reverses, Z undoes and Y redoes. V validates the edited points using the selected profile. Reviewing or editing does not send steering commands.
+
+## Revision checks and saved history
+
+Call `needsRevalidation(candidate)` on the same engine before reusing a result. This checks mounted pack activation, the local feature store's connection and revision, and expiry of the applicable interval. A revision change anywhere in the local store can invalidate a plan. Guidance rejects stale candidates. This assumes read-only pack files stay immutable within their registered revision. Live navigation still requires checking the latest conditions, including departure time, forecasts and ownship uncertainty.
+
+`savePlan(name,result)` writes the candidates, GPX geometry, leg details, clearance minima and source identities in one SQLite transaction. `saveSession(name,candidate,leg)` stores the selected passage with its active leg. `loadPlan(name)` returns the points, historical minima, sources and any recorded leg. Restoring this history does not activate guidance. Revalidate with the current vessel, charts and applicable environmental assumptions. The viewer saves a session when guidance is on.
+
+## Synthetic benchmarks and gallery
+
+Run `bash tests/routing_benchmark.sh build results` on Linux with GNU time. Use a new output directory. Each command starts a separate process. JSON in that directory includes the engine's elapsed milliseconds and counters. The island search used 61 vertices, 487 visibility checks and five validations including endpoint checks. The equatorial tests each used one depth polygon in a 77,824-byte feature store. They measure direct validation without detour search. Results below are single local Debian amd64 runs with GCC 14, -O0 and no simulated hardware.
+
+| Case | Engine ms | Process s | Peak process KiB |
+|---|---:|---:|---:|
+| Island, two alternatives | 63 | 0.17 | 43,556 |
+| Independent GPX check | 28 | 0.13 | 43,756 |
+| Open water 5 NM | 9 | 0.08 | 43,124 |
+| Open water 20 NM | 10 | 0.09 | 43,024 |
+| Open water 100 NM | 27 | 0.12 | 43,420 |
+| Open water 300 NM | 56 | 0.16 | 43,464 |
+
+These BBN offscreen captures use the installed SDL adapter, synthetic chart features read from SQLite and candidate geometry computed by the SDK. The test renders a frame while the calculation runs. The tilted example uses a rotated chart without terrain data. The tide example assumes a supplied lower water level for the whole passage.
+
+| Scenario | SDK rendering |
+|---|---|
+| Two drafts crossing a shoal | [shoal](images/routing-shoal.png) |
+| Air draft and fixed span | [bridge](images/routing-bridge.png) |
+| Chart datum and higher water | [tide](images/routing-tide.png) |
+| Uncovered destination | [gap](images/routing-gap.png) |
+| Fairway preference | [channel](images/routing-channel.png) |
+| Crossings around a wreck | [wreck](images/routing-wreck.png) |
+| Tilted island routes and corridors | [tilt](images/routing-tilt.png) |
+
+```sh
+cmake -S tests/routing_capture -B capture -DCMAKE_PREFIX_PATH=/path/to/sdk
+cmake --build capture
+for scenario in island shoal bridge tide gap channel wreck tilt; do
+    build/navigation-query-tests --routing-fixture "./test-$scenario" "$scenario"
+    capture/routing-capture "./test-$scenario" "$scenario.png" "$scenario"
+done
+```

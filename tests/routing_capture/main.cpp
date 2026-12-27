@@ -3,6 +3,7 @@
 #include <bbn/chart/chartplotter.hpp>
 #include <ogr_geometry.h>
 #include <iostream>
+#include <bbn/chart/coordinates.hpp>
 
 using namespace bbn::chart;
 template <class T> void checked(Result<T> result) {
@@ -10,7 +11,8 @@ template <class T> void checked(Result<T> result) {
         throw std::runtime_error(result.error().message);
 }
 int main(int argc, char **argv) try {
-    if (argc != 3)
+    std::string_view scenario = argc == 4 ? argv[3] : "island";
+    if (argc != 3 && argc != 4)
         throw std::invalid_argument("Expected fixture cache directory and output PNG");
     SDL_SetMainReady();
     if (SDL_Init(SDL_INIT_VIDEO))
@@ -37,10 +39,70 @@ int main(int argc, char **argv) try {
                       .airDraftMeters = 14,
                       .minimumUnderKeelClearanceMeters = .5,
                       .minimumLateralClearanceMeters = 35};
-    request.alternatives = 2;
-    auto result = e->routing().calculate(request).waitForResult().value();
-    if (!result->hasValidatedRoute() || result->candidates.size() != 2)
-        throw std::runtime_error("No route");
+    std::string heading = "Synthetic island passage    /    Two alternatives";
+    std::string label = "Island";
+    if (scenario == "tilt") {
+        e->actions().setRotation(18);
+        e->actions().setTilt(48);
+        heading = "Tilted chart    /    Two island passages";
+    }
+    if (scenario == "wreck") {
+        label = "Wreck";
+        heading = "Wreck avoidance    /    Two alternatives";
+        request.vessel.minimumLateralClearanceMeters = 125;
+    }
+    auto other = request;
+    bool compare = false;
+    if (scenario == "shoal") {
+        compare = true;
+        label = "1.5 to 5 m";
+        heading = "Shoal    /    Magenta draft 2 m    /    Blue draft 1 m";
+        other.vessel.draftMeters = 1;
+    }
+    if (scenario == "bridge") {
+        compare = true;
+        label = "16 m span";
+        heading = "Fixed span    /    Magenta air draft 17 m    /    Blue 14 m";
+        request.vessel.airDraftMeters = 17;
+    }
+    if (scenario == "channel") {
+        request.mode = RoutingMode::preferredChannels;
+        heading = "Fairway preference    /    Channel shaded in green";
+    }
+    if (scenario == "tide") {
+        compare = true;
+        label = "2 to 5 m";
+        heading = "Shoal    /    Magenta chart datum    /    Blue assumes +0.6 m";
+        other.accountForTides = true;
+        other.departure = UtcTime{};
+        other.vessel.cruisingSpeedKnots = 6;
+        auto &water = other.conditions.emplace();
+        water.until = *other.departure + std::chrono::hours(1);
+        water.soundingDatum = "MLLW";
+        water.minimumWaterLevelMeters = .6;
+    }
+    if (scenario == "gap") {
+        heading = "Missing chart coverage    /    Destination rejected";
+        label = "";
+    }
+    request.alternatives = compare || scenario == "channel" ? 1 : 2;
+    auto task = e->routing().calculate(request);
+    checked(renderer.update());
+    checked(renderer.renderFrame());
+    auto result = task.waitForResult().value();
+    auto candidates = result->candidates;
+    if (scenario == "gap") {
+        if (result->hasValidatedRoute() || result->status != RouteStatus::incompleteCoverage)
+            throw std::runtime_error("Expected missing coverage");
+    } else if (!result->hasValidatedRoute())
+        throw std::runtime_error("No verified route");
+    if (compare) {
+        auto second = e->routing().calculate(other).waitForResult().value();
+        if (!second->hasValidatedRoute() || second->preferred().waypoints.size() != 2 ||
+            candidates.front().waypoints.size() <= 2)
+            throw std::runtime_error("Expected a direct passage and a detour");
+        candidates.push_back(second->preferred());
+    }
     OverlayBatch batch;
     auto add = [&](OverlayGeometry geometry, OverlayStyle style) {
         auto id = batch.upsert.size() + 1;
@@ -48,13 +110,26 @@ int main(int argc, char **argv) try {
     };
     auto data = e->queries().routingEvidence(bounds).value();
     for (auto &f : data.features) {
-        if (f.id.type != "LNDARE")
+        if (f.id.sourceId != "island" && f.id.sourceId != "channel" && f.id.sourceId != "shoal" &&
+            f.id.sourceId != "span" && f.id.sourceId != "wreck" && f.id.sourceId != "missing")
             continue;
         OGRGeometry *raw{};
         if (OGRGeometryFactory::createFromWkb(f.geometryWkb.data(), nullptr, &raw, f.geometryWkb.size(),
                                               wkbVariantIso) != OGRERR_NONE)
             return 2;
         std::unique_ptr<OGRGeometry> shape(raw);
+        if (f.id.sourceId == "span") {
+            OverlayPolyline deck;
+            auto *line = raw->toLineString();
+            for (int i = 0; i < line->getNumPoints(); ++i)
+                deck.points.push_back({line->getX(i), line->getY(i)});
+            add(deck, {0xff454042U, 0, 9, 10});
+            continue;
+        }
+        if (f.id.sourceId == "wreck") {
+            add(OverlayCircle{{raw->toPoint()->getX(), raw->toPoint()->getY()}, 19}, {0xff151515U, 0xff245adaU, 2, 9});
+            continue;
+        }
         OverlayPolygon polygon;
         auto &ring = polygon.rings.emplace_back();
         if (wkbFlatten(raw->getGeometryType()) != wkbPolygon || raw->IsEmpty())
@@ -62,24 +137,39 @@ int main(int argc, char **argv) try {
         auto outline = raw->toPolygon()->getExteriorRing();
         for (int i = 0; i < outline->getNumPoints(); ++i)
             ring.push_back({outline->getX(i), outline->getY(i)});
-        add(polygon, {0xff635c42U, 0xffb6def0U, 2, 10});
+        auto fill = f.id.sourceId == "channel" ? 0xffbee9b4U : f.id.sourceId == "missing" ? 0xffbfbedaU : 0xffb6def0U;
+        add(polygon, {0xff635c42U, fill, 2, 10});
     }
-    for (size_t i = 0; i < result->candidates.size(); ++i) {
+    for (size_t i = 0; i < candidates.size(); ++i) {
         OverlayPolyline line;
-        for (auto p : result->candidates[i].waypoints)
+        for (auto p : candidates[i].waypoints)
             line.points.push_back({p.longitude, p.latitude});
         auto color = i ? 0xff996920U : 0xff9925a4U;
+        for (auto &leg : candidates[i].legs) {
+            GeoPoint a{leg.start.longitude, leg.start.latitude}, b{leg.end.longitude, leg.end.latitude};
+            auto track = ::chart::geodesicInverse(a, b);
+            OverlayPolygon shape;
+            auto &ring = shape.rings.emplace_back();
+            double radius = candidates[i].corridorRadiusMeters;
+            for (int k = 0; k <= 12; ++k)
+                ring.push_back(::chart::geodesicDirect(a, track.initialBearingDegrees + 90 + 15 * k, radius));
+            for (int k = 0; k <= 12; ++k)
+                ring.push_back(::chart::geodesicDirect(b, track.finalBearingDegrees - 90 + 15 * k, radius));
+            add(shape, {color & 0x77ffffffU, color & 0x33ffffffU, 1, 10});
+        }
         add(line, {color, 0, 4, 12});
         for (auto p : line.points)
             add(OverlaySymbol{p, 0, OverlayGlyph::diamond}, {color, 0xffffffffU, 2, 12});
     }
-    add(OverlayAnnotation{{36, 50},
-                          "BBN    /    Synthetic island passage     •     2 alternatives     •     35 m lateral margin",
-                          true,
-                          1120},
+    add(OverlayAnnotation{{36, 50}, "BBN    /    Test chart    /    " + heading, true, 1120},
         {0xff281909U, 0xffffffffU, 1, 21});
-    for (auto [x, label] : {std::pair{-.01, "Departure"}, std::pair{.01, "Destination"}, std::pair{0., "Island"}})
-        add(OverlayText{{x, 0}, label, {0, -25}}, {0xff281909U, 0xffffffffU, 1, 15});
+    for (auto [x, label] : {std::pair{-.01, "Departure"}, std::pair{.01, "Destination"}, std::pair{0., label.c_str()}})
+        if (*label)
+            add(OverlayText{{x, 0}, label, {0, -35}}, {0xff281909U, 0xffffffffU, 1, 15});
+    if (scenario == "gap") {
+        for (auto p : {request.start, request.destination})
+            add(OverlaySymbol{{p.longitude, p.latitude}, 0, OverlayGlyph::diamond}, {0xff422753U, 0xfff5faffU, 3, 16});
+    }
     if (!e->overlays().apply(std::move(batch)).value().rejected.empty())
         return 3;
     checked(renderer.update());

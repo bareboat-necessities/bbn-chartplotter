@@ -41,6 +41,7 @@ public:
              bbn::chart::Storage* storage = nullptr);
 
     // The viewer supplies the active chart stack and consumes the resulting quilt.
+    bool routingMenu{};
     [[nodiscard]] ChartPiano& piano() { return piano_; }
     [[nodiscard]] const MeasureTool& measure() const { return measure_; }
     [[nodiscard]] const ManOverboard& manOverboard() const { return mob_; }

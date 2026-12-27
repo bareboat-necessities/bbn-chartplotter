@@ -759,6 +759,12 @@ void testRouting(const std::filesystem::path& path) {
     engine->routing().prepare({-.01,-.01,.01,.01}).value().wait().value();
     require(std::filesystem::exists(options.storage.cacheDirectory/"routing.sqlite"),"Missing routing cache");
     auto direct = validate(validatedCandidate);
+    require(!engine->routing().needsRevalidation(direct->preferred()),"Unchanged evidence marked stale");
+    engine->routing().saveSession("active",direct->preferred(),0).value();
+    auto history=engine->routing().loadPlan("active").value();
+    require(history.size()==1 && history.front().activeLeg==0 && history.front().points==points &&
+        history.front().sources.front().fingerprint=="one" && history.front().minimumUnderKeelClearanceMeters==1,
+        "Lost saved passage evidence");
     auto inspected=engine->routing().inspectSegment(direct->preferred().id,0).value();
     require(inspected.minimumChartedDepthMeters==3 && inspected.sources.size()==1,"Missing segment evidence");
     require(engine->routing().recalculate(direct->preferred(),{0,-.005}).waitForResult().value()->hasValidatedRoute(),
@@ -814,6 +820,7 @@ void testRouting(const std::filesystem::path& path) {
                            {"horizontalClearanceFixed.horizontalClearanceValue",45.0}};
     cell.features.push_back(span);
     writer.replace("local","test.000","span",cell);
+    require(engine->routing().needsRevalidation(direct->preferred()),"Chart replacement missed");
     auto fixed=validate(validatedCandidate);
     require(fixed->preferred().minimumOverheadClearanceMeters==2,"Wrong span height");
     auto crossing=probe;
@@ -918,6 +925,9 @@ void testRouting(const std::filesystem::path& path) {
         require(engine->routing().validate(route.waypoints,profile).waitForResult().value()->hasValidatedRoute(),
                 "Detour failed revalidation");
     }
+    engine->routing().savePlan("alternative",*generated).value();
+    auto alternatives=engine->routing().loadPlan("alternative").value();
+    require(alternatives.size()==2 && alternatives.back().points.size()>2,"Lost saved alternative");
     auto reference=request;
     reference.algorithm=api::RoutingAlgorithm::dijkstra;
     reference.alternatives=1;
@@ -1207,21 +1217,42 @@ void run(const std::filesystem::path& path) {
 } // namespace
 
 int main(int argc,char** argv) {
-    if (argc==3 && std::string_view(argv[1])=="--routing-fixture") {
+    if ((argc==3 || argc==4) && std::string_view(argv[1])=="--routing-fixture") {
+        const std::string_view scenario=argc==4?argv[3]:"island";
         const std::filesystem::path path=argv[2];
         if (!std::filesystem::create_directory(path)) return 2;
         FeatureStore writer(path/"features.sqlite");
         auto cell=coarseCell();
         cell.features.clear();
-        auto box=rectangle(-.1,-.1,.1,.1);
+        auto box=scenario=="ocean"?rectangle(-3.,-.2,3.,.2):rectangle(-.1,-.1,.1,.1);
         cell.features.push_back(coverage("coverage",box));
         auto water=feature("water","DepthArea","DEPARE",box);
         water.sourceAttributes={{"DRVAL1",3.0},{"DRVAL2",10.0}};
         cell.features.push_back(water);
-        auto island=rectangle(-.001,-.002,.001,.002);
-        island.segmentize(.00001);
-        cell.features.push_back(feature("island","LandArea","LNDARE",island));
-        writer.replace("local","test.000","fixture-v1",cell);
+        if (scenario=="island" || scenario=="tilt" || scenario=="channel") {
+            auto island=rectangle(-.001,-.002,.001,.002);
+            island.segmentize(.00001);
+            cell.features.push_back(feature("island","LandArea","LNDARE",island));
+            if(scenario=="channel")
+                cell.features.push_back(feature("channel","Fairway","FAIRWY",rectangle(-.008,.0021,.008,.0036)));
+        } else if (scenario=="shoal" || scenario=="tide") {
+            auto shoal=feature("shoal","DepthArea","DEPARE",rectangle(-.002,-.002,.002,.002));
+            shoal.sourceAttributes={{"DRVAL1",scenario=="tide"?2.:1.5},{"DRVAL2",5.}};
+            cell.features.push_back(shoal);
+        } else if(scenario=="wreck"){
+            cell.features.push_back(feature("wreck","Wreck","WRECKS",OGRPoint(0,0)));
+        } else if(scenario=="bridge"){
+            OGRLineString span;
+            span.addPoint(0,-.0015);
+            span.addPoint(0,.0015);
+            auto bridge=feature("span","SpanFixed","SpanFixed",span);
+            bridge.sourceAttributes={{"verticalClearanceFixed.verticalClearanceValue",16.},
+                                     {"horizontalClearanceFixed.horizontalClearanceValue",335.}};
+            cell.features.push_back(bridge);
+        } else if(scenario=="gap"){
+            cell.features.push_back(coverage("missing",rectangle(.004,-.02,.02,.02),2));
+        } else if(scenario!="ocean")return 2;
+        writer.replace("local","test.000","fixture-v2-"+std::string(scenario),cell);
         return 0;
     }
     auto directory = (std::filesystem::temp_directory_path() / "navigation-queries-XXXXXX").string();

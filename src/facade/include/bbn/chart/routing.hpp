@@ -83,6 +83,7 @@ struct DepartureWindow {
 };
 struct RouteCandidate {
     RouteId id{};
+    std::shared_ptr<const detail::EvidenceRevision> revision;
     RoutingProfile vessel;
     std::vector<GeoPosition> via;
     RoutingDataPolicy dataPolicy{RoutingDataPolicy::allAvailable};
@@ -170,6 +171,12 @@ private:
     Points current;
     std::vector<Points> past, future;
 };
+struct SavedPassage {
+    std::vector<GeoPosition> points;
+    std::vector<Source> sources;
+    std::optional<double> minimumDepthMeters, minimumUnderKeelClearanceMeters, minimumOverheadClearanceMeters;
+    std::optional<std::size_t> activeLeg;
+};
 class Routing {
 public:
     Result<RoutingEstimate> estimate(const RoutingRequest &) const;
@@ -188,9 +195,13 @@ public:
     Result<Operation> prepare(GeoBounds) const;
     Result<Operation> prepareCached() const;
     Result<RoutingIndexStatus> indexStatus(bool verify = false) const;
+    bool needsRevalidation(const RouteCandidate &) const;
     Result<RouteGuidance> guidance(const RouteCandidate &, std::size_t activeLeg) const;
     Result<void> saveProfile(std::string_view, const RoutingProfile &) const;
     Result<RoutingProfile> profile(std::string_view) const;
+    Result<void> savePlan(std::string_view, const RoutingResult &) const;
+    Result<std::vector<SavedPassage>> loadPlan(std::string_view) const;
+    Result<void> saveSession(std::string_view, const RouteCandidate &, std::size_t activeLeg) const;
     Result<void> saveRoute(std::string_view, const RouteCandidate &) const;
     Result<std::vector<GeoPosition>> loadRoute(std::string_view) const;
     RoutingTask calculate(RoutingRequest) const;

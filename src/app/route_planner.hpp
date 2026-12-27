@@ -13,6 +13,7 @@ class RoutePlanner {
     std::size_t segment{};
     bbn::chart::RoutingMode mode{bbn::chart::RoutingMode::balanced};
     bool guiding{};
+    std::chrono::steady_clock::time_point refresh{};
     static constexpr std::array<std::string_view, 6> modes{"Balanced", "Distance",  "Fewest turns",
                                                            "Fastest",  "Clearance", "Fairways"};
     std::optional<bbn::chart::RoutingTask> task;
@@ -88,6 +89,19 @@ class RoutePlanner {
     }
 
 public:
+    bool reviewing() const { return result && result->hasValidatedRoute(); }
+    void restore(bbn::chart::Engine &e) {
+        if (pending() || guiding)
+            return;
+        auto saved = e.routing().loadRoute("viewer");
+        if (!saved) {
+            draw(e, saved.error().message);
+            return;
+        }
+        clear(e);
+        editor.replace(std::move(saved).value()).value();
+        edit(e, 'v');
+    }
     bool pending() const { return task.has_value(); }
     void clear(bbn::chart::Engine &e) {
         if (task)
@@ -115,7 +129,7 @@ public:
             }
             if (!editor.insert(points.size(), p))
                 return;
-            draw(e, "Planning: Ctrl+click destination, Ctrl+Shift+click via, Ctrl+Esc clear");
+            draw(e, "Planning: Ctrl+click destination, Ctrl+Shift+click via, Ctrl+Alt+Esc clear");
             return;
         }
         auto profile = e.routing().profile(profileName);
@@ -188,7 +202,8 @@ public:
             draw(e, "Checking edited plan...");
             return;
         }
-        draw(e, std::format("Editing {} points    Ctrl+Shift+click append    Ctrl+V validate", editor.points().size()));
+        draw(e, std::format("Editing {} points    Ctrl+Shift+click append    Ctrl+Alt+V validate",
+                            editor.points().size()));
     }
     void inspect(bbn::chart::Engine &e, int direction, bool activate) {
         if (!result || !result->hasValidatedRoute())
@@ -219,8 +234,23 @@ public:
         draw(e, text);
     }
     bool finish(bbn::chart::Engine &e) {
-        if (!task)
-            return false;
+        if (!task) {
+            auto now = std::chrono::steady_clock::now();
+            if (!reviewing() || now < refresh)
+                return false;
+            refresh = now + std::chrono::seconds(1);
+            if (e.routing().needsRevalidation(result->candidates[selected])) {
+                guiding = false;
+                editor.replace(result->candidates[selected].waypoints).value();
+                result.reset();
+                selected = segment = 0;
+                draw(e, "Chart data changed. Validate the route again.");
+                return true;
+            }
+            if (guiding)
+                inspect(e, 0, false);
+            return guiding;
+        }
         if (auto &op = task->handle(); op) {
             using enum bbn::chart::OperationState;
             auto state = op.value().state();
@@ -245,7 +275,8 @@ public:
         if (!save)
             segment = 0;
         if (save) {
-            auto status = e.routing().saveRoute("viewer", result->candidates[selected]);
+            auto status = guiding ? e.routing().saveSession("viewer", result->candidates[selected], segment)
+                                  : e.routing().saveRoute("viewer", result->candidates[selected]);
             draw(e, status ? "Saved plan as viewer" : status.error().message);
         } else {
             selected = (selected + 1) % result->candidates.size();

@@ -10,6 +10,7 @@ namespace detail {
 struct Scene;
 struct Pin;
 struct QueryState;
+struct EvidenceRevision;
 } // namespace detail
 class Engine;
 enum class RoutingDataPolicy { installedOnly, localCacheOnly, allAvailable, acquireMissing, refreshAndAcquire };
@@ -75,6 +76,7 @@ struct Observations {
     std::vector<GeoPosition> gaps;
     Coverage coverage{Coverage::unknown};
     bool complete{};
+    std::shared_ptr<const detail::EvidenceRevision> revision;
 };
 struct Land {
     GeoPosition position;
@@ -189,6 +191,8 @@ public:
 private:
     friend struct detail::Scene;
     friend class Navigation;
+    friend class Routing;
+    bool current(const std::shared_ptr<const detail::EvidenceRevision>&) const;
     explicit Queries(detail::Scene&);
     detail::Scene& scene;
     Result<Operation> submit(Work);

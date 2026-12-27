@@ -45,11 +45,15 @@ struct ViewerState {
 #ifdef BBN_CHART_QUERIES
     RoutePlanner planner{};
     bool planInput(const SDL_Event& event, Point size) {
-        if (ui.menuOpen() || !(SDL_GetModState() & KMOD_CTRL)) return false;
+        const auto mods = event.type == SDL_KEYDOWN ? event.key.keysym.mod : SDL_GetModState();
+        if (ui.menuOpen() || !(mods & KMOD_CTRL)) return false;
+        if (event.type == SDL_KEYDOWN && !(mods & KMOD_ALT)) return false;
         auto& engine=interaction.engine();
         if (event.type==SDL_KEYDOWN && !event.key.repeat) {
             auto key=event.key.keysym.sym;
-            if (key==SDLK_ESCAPE) planner.clear(engine);
+            if (key==SDLK_q) ui.routingMenu=!ui.routingMenu;
+            else if (key==SDLK_l) planner.restore(engine);
+            else if (key==SDLK_ESCAPE) planner.clear(engine);
             else if (key==SDLK_TAB || key==SDLK_s) return planner.review(engine,key==SDLK_s);
             else if (key==SDLK_o) planner.ownship(engine);
             else if (key==SDLK_p || key==SDLK_m) planner.choose(engine,key==SDLK_p);
@@ -60,7 +64,7 @@ struct ViewerState {
                 planner.edit(engine,static_cast<char>(key));
             else if (key==SDLK_RETURN) {
                 auto p=toGeographic(interaction.view().center);
-                planner.mark(engine,{p.latitude,p.longitude},SDL_GetModState()&KMOD_SHIFT);
+                planner.mark(engine,{p.latitude,p.longitude},mods&KMOD_SHIFT);
             } else return false;
         } else if (event.type==SDL_MOUSEBUTTONDOWN && event.button.button==SDL_BUTTON_LEFT && size.x>0 && size.y>0) {
             const auto view=chart::presentationView(interaction.view(),layers.display);
@@ -340,6 +344,7 @@ struct ViewerState {
                 wait = ui.orientation.moving ? 16 : 40;
 #ifdef BBN_CHART_QUERIES
             if (planner.pending()) wait=std::min(50,wait.value_or(50));
+            else if (planner.reviewing()) wait=std::min(1000,wait.value_or(1000));
 #endif
             if (clock)
                 wait = std::min(wait.value_or(4000), int(clock->count()));

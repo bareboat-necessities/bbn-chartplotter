@@ -151,6 +151,28 @@ Result<Prediction> forecast(const EngineOptions& o, GeoPosition p, UtcTime when,
     });
 }
 } // namespace
+// Revisions are comparable only on the connection that observed them.
+// Installed pack revisions are immutable and replaced via registry activation.
+struct detail::EvidenceRevision {
+    std::weak_ptr<native::pack_roots_detail::Registry> registry;
+    std::size_t generation{};
+    Path local;
+    std::weak_ptr<native::FeatureStore> connection;
+    std::optional<native::FeatureStore::Revision> revision;
+};
+bool Queries::current(const std::shared_ptr<const detail::EvidenceRevision>& token) const try {
+    if (!token || token->registry.lock()!=scene.mounts) return false;
+    native::PackScope scope(scene.mounts);
+    if (token->generation!=native::packGeneration()) return false;
+    if (token->local.empty()) return true;
+    if (token->local!=database(scene.options.snapshot()) ||
+        std::filesystem::exists(token->local)!=token->revision.has_value()) return false;
+    if (!token->revision) return true;
+    auto connection=token->connection.lock();
+    return connection && connection->revision()==*token->revision;
+} catch (const std::exception&) {
+    return false;
+}
 struct detail::QueryState {
     std::mutex mutex;
     std::shared_ptr<native::FeatureStore> store;
@@ -314,7 +336,8 @@ Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const Geo
         std::vector<std::shared_ptr<native::FeatureStore>> stores;
         auto settings = scene.options.snapshot();
         auto local = database(settings);
-        if (!routing || (policy != RoutingDataPolicy::installedOnly && std::filesystem::exists(local)))
+        bool hasLocal = !routing || (policy != RoutingDataPolicy::installedOnly && std::filesystem::exists(local));
+        if (hasLocal)
             stores.push_back(scene.queryState->open(local));
         if (routing) {
             for (const auto &root : native::chartPackRoots()) {
@@ -329,6 +352,17 @@ Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const Geo
             revisions.push_back(store->revision());
         Observations out;
         out.complete = true;
+        if (routing) {
+            auto token=std::make_shared<detail::EvidenceRevision>();
+            token->registry=scene.mounts;
+            token->generation=generation;
+            if (policy!=RoutingDataPolicy::installedOnly) token->local=local;
+            if (hasLocal) {
+                token->connection=stores.front();
+                token->revision=revisions.front();
+            }
+            out.revision=std::move(token);
+        }
         std::size_t bytes{};
         request.limit = 1000;
         for (auto &db : stores) {
@@ -376,6 +410,8 @@ Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const Geo
             for (std::size_t i = 0; i < stores.size(); ++i)
                 if (stores[i]->revision() != revisions[i])
                     out.complete = false;
+            if (!hasLocal && policy!=RoutingDataPolicy::installedOnly && std::filesystem::exists(local))
+                out.complete=false;
             if (native::packGeneration() != generation)
                 out.complete = false;
         }
