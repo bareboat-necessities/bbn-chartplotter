@@ -166,11 +166,23 @@ Run `bash tests/routing_benchmark.sh build results` on Linux with GNU time. Use 
 | Open water 100 NM | 53 | 0.15 | 43,704 |
 | Open water 300 NM | 47 | 0.13 | 43,812 |
 
+The following runs require an island detour. Each synthetic store has four 77,824-byte shards and an 86,016-byte root database. Each exported GPX passed a second validation in a fresh process. These small feature sets exercise geographic extent and partitioning. Dense coastal ENCs can have very different costs.
+
+| Nominal trip | Engine ms | Process s | Peak process KiB | Vertices | Search regions | Visibility checks |
+|---|---:|---:|---:|---:|---:|---:|
+| 5 NM | 63 | 0.13 | 44,228 | 100 | 2 | 736 |
+| 20 NM | 103 | 0.18 | 44,556 | 132 | 3 | 1,116 |
+| 100 NM | 384 | 0.52 | 44,080 | 428 | 11 | 3,709 |
+| 300 NM | 578 | 0.69 | 44,748 | 1,168 | 31 | 10,190 |
+| 80° N | 51 | 0.13 | 44,692 | 58 | 1 | 393 |
+| Antimeridian | 48 | 0.14 | 44,564 | 61 | 1 | 446 |
+
 These BBN offscreen captures use the installed SDL adapter, synthetic chart features read from SQLite and candidate geometry computed by the SDK. The test renders a frame while the calculation runs. The tilted example uses a rotated chart without terrain data. The tide example assumes a supplied lower water level for the whole passage.
 
 | Scenario | SDK rendering |
 |---|---|
 | Viewer leg inspection | [viewer](images/routing-viewer.png) |
+| Synthetic 3D terrain with island detours | [relief](images/routing-relief.png) |
 | Two drafts crossing a shoal | [shoal](images/routing-shoal.png) |
 | Air draft and fixed span | [bridge](images/routing-bridge.png) |
 | Chart datum and higher water | [tide](images/routing-tide.png) |
@@ -182,7 +194,7 @@ These BBN offscreen captures use the installed SDL adapter, synthetic chart feat
 ```sh
 cmake -S tests/routing_capture -B capture -DCMAKE_PREFIX_PATH=/path/to/sdk
 cmake --build capture
-for scenario in island shoal bridge tide gap channel wreck tilt; do
+for scenario in island shoal bridge tide gap channel wreck tilt relief; do
     build/navigation-query-tests --routing-fixture "./test-$scenario" "$scenario"
     capture/routing-capture "./test-$scenario" "$scenario.png" "$scenario"
 done

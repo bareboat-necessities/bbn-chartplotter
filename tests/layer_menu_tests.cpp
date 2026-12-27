@@ -829,7 +829,9 @@ void testLayersOnPhoneInLandscape() {
            "Fingers changed other layers than they touched");
 }
 
-#ifdef BBN_HAS_FEATURE_DATABASE
+#if defined(BBN_CHART_QUERIES) && defined(BBN_HAS_FEATURE_DATABASE)
+constexpr int menuTiles = 21;
+#elif defined(BBN_HAS_FEATURE_DATABASE) || defined(BBN_CHART_QUERIES)
 constexpr int menuTiles = 20;
 #else
 constexpr int menuTiles = 19;
@@ -866,21 +868,52 @@ void testViewerUiByTouch() {
         }
         throw std::runtime_error("Phone controls did not settle");
     };
-    // What the viewer does with each event.
+    // The viewer intercepts routing shortcuts before handing other keys to ViewerUi.
+#ifdef BBN_CHART_QUERIES
+    SDL_Keycode routeKey=SDLK_UNKNOWN;
+#endif
     const auto tap = [&](Point at) {
         for (const auto type : {SDL_FINGERDOWN, SDL_FINGERUP}) {
             ui.handle(finger(type, at, frame.logical), frame.logical, interaction);
-            while (const auto typed = ui.takeInput()) ui.handle(*typed, frame.logical, interaction);
+            while (const auto typed = ui.takeInput()) {
+#ifdef BBN_CHART_QUERIES
+                const auto key=typed->key.keysym;
+                if ((key.mod & KMOD_CTRL) && (key.mod & KMOD_ALT)) {
+                    routeKey=key.sym;
+                    if (routeKey==SDLK_q) ui.routingMenu=!ui.routingMenu;
+                    continue;
+                }
+#endif
+                ui.handle(*typed, frame.logical, interaction);
+            }
         }
         present();
     };
     present();
     const Point menu{326, 720 - ui.statusHeight() - 32};
-    // Two columns of 60 pixel rows end above the status bar.
+    // The phone grid compresses its rows to keep the 48 px header and
+    // both margins on screen as additional tools become available.
     const auto tile = [&](int index, int count) {
-        const auto top = 720 - ui.statusHeight() - 8 - 60. * ((count + 1) / 2);
-        return Point{index % 2 ? 270. : 90., top + 60 * (index / 2) + 30};
+        const auto bottom = frame.logical.y - ui.statusHeight();
+        const auto rows = (count+1)/2;
+        const auto stride = std::min(60.,(bottom-48.-16.)/rows);
+        const auto top = bottom-8-stride*rows;
+        return Point{index % 2 ? 270. : 90., top + stride*(index/2+.5)};
     };
+#ifdef BBN_CHART_QUERIES
+    tap(menu);
+    tap(tile(menuTiles-3,menuTiles));
+    expect(ui.routingMenu,"Route planning could not be opened by finger");
+    tap(tile(4,21));
+    expect(routeKey==SDLK_RETURN,"Start or end did not select the chart centre");
+    tap(menu);
+    tap(tile(0,21));
+    expect(!ui.routingMenu,"Could not return to the main menu");
+    tap(tile(0,menuTiles));
+    expect(ui.menuOpen(),"Layers unavailable after route planning");
+    ui.handle(key(SDLK_ESCAPE),frame.logical,interaction);
+    present();
+#endif
     tap(menu);
     tap(tile(0, menuTiles));
     expect(ui.menuOpen(), "Layers could not be opened by finger");

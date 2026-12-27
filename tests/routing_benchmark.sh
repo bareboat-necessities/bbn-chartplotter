@@ -27,5 +27,24 @@ for pair in 5:0.041591999654 20:0.166367998616 100:0.83183999308 300:2.495519979
     timed "$d" --route-from "-$x,0" --route-to "$x,0" "${profile[@]}" --cache-dir "$output/ocean" \
         --route-report "$output/$d.json"
 done
+# Four shards, each route obstructed at its midpoint.
+for scenario in coastal north dateline; do
+    "$build/navigation-query-tests" --routing-fixture "$output/$scenario" "$scenario"
+done
+for pair in 5:0.041591999654 20:0.166367998616 100:0.83183999308 300:2.49551997924 north:0.075 dateline:179.95; do
+    d=${pair%:*}
+    x=${pair#*:}
+    scenario=coastal
+    lat=0
+    case $d in
+        north) scenario=north; lat=80 ;;
+        dateline) scenario=dateline ;;
+    esac
+    destination="$output/detour-$d"
+    timed "detour-$d" --route-from "-$x,$lat" --route-to "$x,$lat" "${profile[@]}" --cache-dir "$output/$scenario" \
+        --route-report "$destination.json" --route-export "$destination.gpx"
+    timed "verify-$d" --validate-route "$destination.gpx" "${profile[@]}" --cache-dir "$output/$scenario" \
+        --route-report "$destination-check.json"
+done
 cat "$output/process.tsv"
 wc -c "$output"/*/*.sqlite

@@ -10,6 +10,7 @@
 #include "charts/navigation_queries.hpp"
 
 #include <ogr_geometry.h>
+#include "routing_capture/relief.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -1478,15 +1479,27 @@ int main(int argc,char** argv) {
         const std::string_view scenario=argc==4?argv[3]:"island";
         const std::filesystem::path path=argv[2];
         if (!std::filesystem::create_directory(path)) return 2;
-        FeatureStore writer(path/"features.sqlite");
+        if(scenario=="relief") writeTestRelief(path);
+        const bool regional=scenario=="coastal" || scenario=="north" || scenario=="dateline" || scenario=="relief";
+        FeatureStore writer(path/"features.sqlite",FeatureStore::Mode::readWrite,{.shards=regional?4U:1U});
         auto cell=coarseCell();
         cell.features.clear();
         auto box=scenario=="ocean"?rectangle(-3.,-.2,3.,.2):rectangle(-.1,-.1,.1,.1);
+        if(scenario=="north") box=rectangle(-1.,79.9,1.,80.1);
+        if(scenario=="dateline") box=rectangle(179.85,-.1,-179.85,.1);
+        if(scenario=="coastal") box=rectangle(-3.2,-1.,3.2,1.);
+        if(scenario=="relief") box=rectangle(-.4,-.3,.4,.3);
         cell.features.push_back(coverage("coverage",box));
         auto water=feature("water","DepthArea","DEPARE",box);
         water.sourceAttributes={{"DRVAL1",3.0},{"DRVAL2",10.0}};
         cell.features.push_back(water);
-        if (scenario=="island" || scenario=="tilt" || scenario=="channel") {
+        if(regional){
+            auto island=rectangle(-.003,-.003,.003,.003);
+            if(scenario=="north") island=rectangle(-.01,79.998,.01,80.002);
+            if(scenario=="dateline") island=rectangle(179.999,-.002,-179.999,.002);
+            if(scenario=="relief") island=rectangle(-.01,-.02,.01,.02);
+            cell.features.push_back(feature("island","LandArea","LNDARE",island));
+        } else if (scenario=="island" || scenario=="tilt" || scenario=="channel") {
             auto island=rectangle(-.001,-.002,.001,.002);
             island.segmentize(.00001);
             cell.features.push_back(feature("island","LandArea","LNDARE",island));

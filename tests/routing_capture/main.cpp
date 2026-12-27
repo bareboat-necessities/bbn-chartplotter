@@ -26,16 +26,23 @@ int main(int argc, char **argv) try {
     options.network.offline = true;
     options.storage.cacheDirectory = argv[1];
     options.storage.navigationDatabase = options.storage.cacheDirectory / "viewer-test.sqlite";
+    bool relief = scenario == "relief";
+    if (relief) {
+        options.terrain.mode = TerrainMode::nautical3d;
+        options.terrain.autoDownload = false;
+        options.terrain.tiltThreshold = 15;
+    }
     auto e = Engine::create(options).value();
     auto &renderer = e->rendering();
     checked(renderer.attach(sdl::offscreenTarget(1200, 700)));
     checked(e->start());
     checked(renderer.update());
-    GeoBounds bounds{-.013, -.006, .013, .006};
+    const double x = relief ? .1 : .01;
+    GeoBounds bounds{-1.3 * x, -.6 * x, 1.3 * x, .6 * x};
     checked(e->actions().fitBounds(bounds));
     RoutingRequest request;
-    request.start = {0, -.01};
-    request.destination = {0, .01};
+    request.start = {0, -x};
+    request.destination = {0, x};
     request.vessel = {.lengthMeters = 10,
                       .beamMeters = 3,
                       .draftMeters = 2,
@@ -44,6 +51,14 @@ int main(int argc, char **argv) try {
                       .minimumLateralClearanceMeters = 35};
     std::string heading = "Synthetic island passage    /    Two alternatives";
     std::string label = "Island";
+    if (relief) {
+        request.vessel.minimumLateralClearanceMeters = 350.;
+        e->actions().setRotation(18);
+        e->actions().setTilt(53);
+        checked(e->layers().show(Layer::terrain));
+        heading = "Synthetic 3D terrain    /    Two island passages";
+        label.clear();
+    }
     if (scenario == "tilt") {
         e->actions().setRotation(18);
         e->actions().setTilt(48);
@@ -141,7 +156,7 @@ int main(int argc, char **argv) try {
         for (int i = 0; i < outline->getNumPoints(); ++i)
             ring.push_back({outline->getX(i), outline->getY(i)});
         auto fill = f.id.sourceId == "channel" ? 0xffbee9b4U : f.id.sourceId == "missing" ? 0xffbfbedaU : 0xffb6def0U;
-        add(polygon, {0xff635c42U, fill, 2, 10});
+        add(polygon, {0xff635c42U, relief ? 0U : fill, 2, 10});
     }
     if (scenario == "viewer") {
         if (!e->overlays().apply(std::move(batch)).value().rejected.empty())
@@ -208,9 +223,9 @@ int main(int argc, char **argv) try {
     }
     add(OverlayAnnotation{{36, 50}, "BBN    /    Test chart    /    " + heading, true, 1120},
         {0xff281909U, 0xffffffffU, 1, 21});
-    for (auto [x, label] : {std::pair{-.01, "Departure"}, std::pair{.01, "Destination"}, std::pair{0., label.c_str()}})
+    for (auto [lon, label] : {std::pair{-x, "Departure"}, std::pair{x, "Destination"}, std::pair{0., label.c_str()}})
         if (*label)
-            add(OverlayText{{x, 0}, label, {0, -35}}, {0xff281909U, 0xffffffffU, 1, 15});
+            add(OverlayText{{lon, 0}, label, {0, -35}}, {0xff281909U, 0xffffffffU, 1, 15});
     if (scenario == "gap") {
         for (auto p : {request.start, request.destination})
             add(OverlaySymbol{{p.longitude, p.latitude}, 0, OverlayGlyph::diamond}, {0xff422753U, 0xfff5faffU, 3, 16});
@@ -219,6 +234,19 @@ int main(int argc, char **argv) try {
         return 3;
     checked(renderer.update());
     checked(renderer.renderFrame());
+    if (relief) {
+        for (unsigned i = 0; i < 100; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(80));
+            e->processEvents();
+            checked(renderer.update());
+            if (i % 5 == 0 || renderer.needsFrame())
+                checked(renderer.renderFrame());
+            if (i > 38 && e->layers().status(Layer::terrain).effective)
+                break;
+        }
+        if (!e->layers().status(Layer::terrain).effective)
+            throw std::runtime_error("Terrain layer unavailable");
+    }
     checked(renderer.snapshot(argv[2]));
     e->shutdown();
 } catch (const std::exception &e) {
