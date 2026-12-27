@@ -362,3 +362,4 @@ This program is distributed in the hope that it will be useful, but WITHOUT ANY 
 The Debian package installs the full license at `/usr/share/doc/bbn-chartplotter/COPYING`. Third-party software and data retain their own licenses and notices.
 
 [Offline passage planning and route validation](docs/routing.md)
+[Configure a routing vessel](docs/routing/vessel-profiles.md)

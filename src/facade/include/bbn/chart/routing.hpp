@@ -2,16 +2,6 @@
 #include "queries.hpp"
 
 namespace bbn::chart {
-struct RoutingProfile {
-    std::optional<double> lengthMeters, beamMeters, draftMeters, airDraftMeters;
-    double minimumUnderKeelClearanceMeters{}, minimumOverheadClearanceMeters{}, minimumLateralClearanceMeters{};
-    double minimumTurningRadiusMeters{};
-    std::optional<double> cruisingSpeedKnots;
-    double horizontalPositionUncertaintyMeters{}, chartPositionUncertaintyMeters{}, depthUncertaintyMeters{},
-        heightUncertaintyMeters{}, squatAllowanceMeters{}, motionAllowanceMeters{};
-    bool allowOpeningBridges{}, allowLocks{};
-};
-
 enum class RoutingMode {
     balanced,
     shortestDistance,
@@ -20,6 +10,23 @@ enum class RoutingMode {
     greatestClearance,
     preferredChannels
 };
+enum class ProfileOrigin { explicitInput, saved, active, navigation };
+struct RoutingProfile {
+    std::optional<double> lengthMeters, beamMeters, draftMeters, airDraftMeters;
+    double minimumUnderKeelClearanceMeters{}, minimumOverheadClearanceMeters{}, minimumLateralClearanceMeters{};
+    double minimumTurningRadiusMeters{};
+    std::optional<double> cruisingSpeedKnots;
+    double horizontalPositionUncertaintyMeters{}, chartPositionUncertaintyMeters{}, depthUncertaintyMeters{},
+        heightUncertaintyMeters{}, squatAllowanceMeters{}, motionAllowanceMeters{};
+    bool allowOpeningBridges{}, allowLocks{};
+    RoutingMode preferredMode{RoutingMode::balanced};
+    bool requireTides{}, requireCurrents{};
+    ProfileOrigin origin{ProfileOrigin::explicitInput};
+    std::string name{};
+    std::int64_t profileId{}, revision{};
+    bool operator==(const RoutingProfile &) const = default;
+};
+
 // Confirmed by the operator for the entire interval, including arrival uncertainty.
 // A lock confirmation must cover both gates and the full usable chamber.
 struct PassageAccess {
@@ -74,10 +81,17 @@ enum class RouteStatus {
     cancelled,
     failed
 };
+enum class RouteValidity {
+    current, beforeDepartureWindow, departureWindowExpired, environmentalDataExpired,
+    chartChanged, profileChanged, insufficientRemainingTime, positionUnavailable, revalidationRequired
+};
 struct RouteIssue {
     RouteStatus status;
     std::string reason;
     std::optional<FeatureId> feature;
+    std::optional<std::size_t> leg{};
+    std::optional<GeoPosition> position{};
+    std::optional<Source> chart{};
 };
 enum class RouteId : std::uint64_t {};
 struct RouteLeg {
@@ -89,6 +103,7 @@ struct RouteLeg {
     Coverage coverage{Coverage::unknown};
     std::optional<double> speedOverGroundKnots;
     std::optional<UtcTime> estimatedArrival;
+    std::chrono::seconds transitAllowance{};
 };
 struct OverheadPassage {
     FeatureId feature;
@@ -105,6 +120,7 @@ struct OverviewReplacement {
     std::vector<FeatureId> features;
 };
 struct RouteCandidate {
+    RoutingRequest intent{};
     RouteId id{};
     std::shared_ptr<const detail::EvidenceRevision> revision;
     RoutingProfile vessel;
@@ -221,6 +237,20 @@ public:
     Result<Operation> prepare(GeoBounds) const;
     Result<Operation> prepareCached() const;
     Result<RoutingIndexStatus> indexStatus(bool verify = false) const;
+    Result<void> setActiveProfile(std::string_view) const;
+    Result<void> setActiveProfile(const RoutingProfile &) const;
+    Result<void> clearActiveProfile() const;
+    Result<void> deleteProfile(std::string_view) const;
+    Result<RoutingProfile> activeProfile() const;
+    Result<RoutingProfile> effectiveProfile() const;
+    RouteValidity validityAt(const RouteCandidate &, UtcTime) const;
+    RouteValidity validity(const RouteCandidate &r) const { return validityAt(r, std::chrono::system_clock::now()); }
+    bool canStart(const RouteCandidate &r, UtcTime t) const { return validityAt(r, t) == RouteValidity::current; }
+    RouteValidity remainingValidityAt(const RouteCandidate &, std::size_t, GeoPosition, UtcTime) const;
+    RoutingTask validateRemaining(const RouteCandidate &, std::size_t, GeoPosition, UtcTime) const;
+    RoutingTask revalidate(const RouteCandidate &, UtcTime) const;
+    RoutingTask recalculate(const RouteCandidate &, GeoPosition, std::size_t activeLeg, UtcTime,
+                            std::optional<PassageConditions> refreshed = {}) const;
     bool needsRevalidation(const RouteCandidate &) const;
     Result<RouteGuidance> guidance(const RouteCandidate &, std::size_t activeLeg) const;
     Result<void> saveProfile(std::string_view, const RoutingProfile &) const;
@@ -243,6 +273,9 @@ private:
     explicit Routing(Engine &);
     Result<QueryTask<RouteSurvey>> survey(RoutingRequest, bool evaluate) const;
     static Result<void> resolveTide(const Queries &, RoutingRequest &, std::stop_token);
+    Result<void> resolveProfile(RoutingRequest &) const;
+    RouteValidity evidenceValidity(const RouteCandidate &) const;
+    Result<void> storeProfile(std::string_view, const RoutingProfile &, bool activate) const;
     struct History;
     std::shared_ptr<History> history;
     RoutingTask track(Result<Operation>, std::shared_ptr<RoutingResult>) const;

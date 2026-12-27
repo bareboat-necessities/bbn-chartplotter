@@ -10,6 +10,13 @@ class RoutePlanner {
     using Position = bbn::chart::GeoPosition;
     bbn::chart::RouteEditor editor;
     std::string profileName = "default";
+    static auto selectedProfile(bbn::chart::Engine &e) {
+        auto active = e.routing().effectiveProfile();
+        if ((active && active.value().origin == bbn::chart::ProfileOrigin::navigation) ||
+            (!active && active.error().code == bbn::chart::ErrorCode::unavailable))
+            return e.routing().profile("default");
+        return active;
+    }
     std::size_t segment{};
     bbn::chart::RoutingMode mode{bbn::chart::RoutingMode::balanced};
     bool guiding{};
@@ -132,7 +139,7 @@ public:
             draw(e, "Planning: Ctrl+click destination, Ctrl+Shift+click via, Ctrl+Alt+Esc clear");
             return;
         }
-        auto profile = e.routing().profile(profileName);
+        auto profile = selectedProfile(e);
         if (!profile) {
             draw(e, "Configure vessel with --save-vessel-profile default");
             return;
@@ -157,8 +164,14 @@ public:
                 return;
             }
             auto &names = available.value();
+            if (auto current = selectedProfile(e))
+                profileName = current.value().name;
             auto it = std::ranges::find(names, profileName);
             profileName = it == names.end() || ++it == names.end() ? names.front() : *it;
+            if (!e.routing().setActiveProfile(profileName)) {
+                draw(e, "Could not select vessel profile");
+                return;
+            }
         } else
             mode = static_cast<bbn::chart::RoutingMode>((static_cast<unsigned>(mode) + 1) % modes.size());
         draw(e, std::format("Next plan   {}   {}", profileName, modes[static_cast<unsigned>(mode)]));
@@ -193,7 +206,7 @@ public:
         if (action == 'd' && !editor.points().empty())
             editor.erase(editor.points().size() - 1).value();
         if (action == 'v') {
-            auto profile = e.routing().profile(profileName);
+            auto profile = selectedProfile(e);
             if (!profile || editor.points().size() < 2) {
                 draw(e, "Need a vessel profile and two points");
                 return;
@@ -247,12 +260,12 @@ public:
             if (!reviewing() || now < refresh)
                 return false;
             refresh = now + std::chrono::seconds(1);
-            if (e.routing().needsRevalidation(result->candidates[selected])) {
+            if (!guiding && e.routing().needsRevalidation(result->candidates[selected])) {
                 guiding = false;
                 editor.replace(result->candidates[selected].waypoints).value();
                 result.reset();
                 selected = segment = 0;
-                draw(e, "Chart data changed. Validate the route again.");
+                draw(e, "Route assessment expired. Validate again.");
                 return true;
             }
             if (!guiding)

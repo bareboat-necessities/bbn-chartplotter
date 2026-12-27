@@ -15,7 +15,7 @@ concurrency:
 jobs:
   compare:
     runs-on: ubuntu-latest
-    container: public.ecr.aws/docker/library/debian:trixie
+    container: ${{ github.run_attempt == '1' && 'docker.io/library/debian:trixie' || 'public.ecr.aws/docker/library/debian:trixie' }}
     timeout-minutes: 45
     outputs:
       inland_ready: ${{ steps.inland.outcome == 'success' }}

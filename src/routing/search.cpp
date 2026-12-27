@@ -524,7 +524,40 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
 } // namespace bbn::chart::routing
 
 namespace bbn::chart {
+Result<RoutingProfile> Routing::effectiveProfile() const {
+    auto saved = activeProfile();
+    auto nav = routing::fromNavigation(engine.navigation().snapshot());
+    if (!saved) {
+        if (saved.error().code != ErrorCode::unavailable)
+            return saved.error();
+        nav.origin = ProfileOrigin::navigation;
+        if (!routing::valid(nav))
+            return Error{ErrorCode::unavailable, "Configure a routing profile with complete vessel dimensions"};
+        return nav;
+    }
+    auto &p = saved.value();
+    p.horizontalPositionUncertaintyMeters = std::max(p.horizontalPositionUncertaintyMeters,
+                                                      nav.horizontalPositionUncertaintyMeters);
+    return saved;
+}
+
+Result<void> Routing::resolveProfile(RoutingRequest &request) const {
+    if (request.vessel == RoutingProfile{}) {
+        auto p = effectiveProfile();
+        if (!p)
+            return p.error();
+        request.vessel = p.value();
+    }
+    if (request.vessel.origin == ProfileOrigin::navigation)
+        return Error{ErrorCode::invalidState, "Confirm clearance allowances with an explicit or active profile"};
+    request.accountForTides |= request.vessel.requireTides;
+    request.accountForCurrents |= request.vessel.requireCurrents;
+    return {};
+}
+
 RoutingTask Routing::calculate(RoutingRequest request) const {
+    if (auto resolved = resolveProfile(request); !resolved)
+        return {resolved.error(), {}};
     auto data = std::make_shared<RoutingResult>();
     auto op = engine.submit([data, &q = engine.queries(), &storage = engine.storage(),
                              settings = engine.options().snapshot(), request = std::move(request)](
@@ -612,20 +645,39 @@ RoutingTask Routing::alternatives(RoutingRequest request) const {
 }
 
 RoutingTask Routing::recalculate(const RouteCandidate &route, GeoPosition current) const {
-    if (route.waypoints.empty() || route.assumptions || !route.via.empty())
-        return {Error{ErrorCode::invalidArgument,
-                      "Supply remaining via points and current conditions in a new routing request"},
-                {}};
-    RoutingRequest request;
+    return recalculate(route, current, 0, std::chrono::system_clock::now());
+}
+
+RoutingTask Routing::recalculate(const RouteCandidate &route, GeoPosition current, size_t activeLeg,
+                                 UtcTime departure, std::optional<PassageConditions> refreshed) const {
+    if (activeLeg >= route.legs.size() || route.waypoints.size() != route.legs.size() + 1)
+        return {Error{ErrorCode::invalidArgument, "Invalid active leg"}, {}};
+    auto request = route.intent;
+    if (route.vessel.origin == ProfileOrigin::active) {
+        auto effective = effectiveProfile();
+        if (!effective || effective.value() != route.vessel)
+            return {Error{ErrorCode::invalidState, "Confirm changed vessel profile before recalculation"}, {}};
+    }
     request.start = current;
     request.destination = route.waypoints.back();
     request.vessel = route.vessel;
-    request.dataPolicy =
-        route.dataPolicy == RoutingDataPolicy::installedOnly ? route.dataPolicy : RoutingDataPolicy::allAvailable;
+    request.dataPolicy = route.dataPolicy;
+    request.via = route.via;
+    // Only a caller-confirmed leg index establishes progress on a looping itinerary.
+    for (size_t i = 1; i <= activeLeg && !request.via.empty(); ++i)
+        if (route.waypoints[i] == request.via.front())
+            request.via.erase(request.via.begin());
+    if (!request.via.empty() && current == request.via.front())
+        request.via.erase(request.via.begin());
+    request.departure = departure;
+    if (refreshed)
+        request.conditions = std::move(refreshed);
     return calculate(std::move(request));
 }
 
 RoutingTask Routing::findDepartureWindows(RoutingRequest request, std::vector<PassageConditions> intervals) const {
+    if (auto resolved = resolveProfile(request); !resolved)
+        return {resolved.error(), {}};
     if (intervals.empty() && request.conditions)
         intervals.push_back(*request.conditions);
     if (intervals.empty() || intervals.size() > 24 || (!request.accountForTides && !request.accountForCurrents) ||
@@ -681,23 +733,26 @@ RoutingTask Routing::calculate(GeoPosition a, GeoPosition b, RoutingProfile p) c
     request.start = a;
     request.destination = b;
     request.vessel = p;
+    request.mode = p.preferredMode;
     return calculate(std::move(request));
 }
 RoutingTask Routing::calculate(GeoPosition a, GeoPosition b) const {
-    return calculate(a, b, routing::fromNavigation(engine.navigation().snapshot()));
+    return calculateVia(a, {}, b);
 }
 RoutingTask Routing::calculateTo(GeoPosition b) const {
     auto nav = engine.navigation().snapshot();
     if (!nav.state.position || nav.stale || nav.state.fix == FixQuality::lost || nav.state.fix == FixQuality::absent)
         return {Error{ErrorCode::unavailable, "Current ownship fix required"}, {}};
-    return calculate(*nav.state.position, b, routing::fromNavigation(nav));
+    return calculate(*nav.state.position, b);
 }
 RoutingTask Routing::calculateVia(GeoPosition a, std::vector<GeoPosition> via, GeoPosition b) const {
     RoutingRequest request;
     request.start = a;
     request.destination = b;
     request.via = std::move(via);
-    request.vessel = routing::fromNavigation(engine.navigation().snapshot());
+    if (auto resolved = resolveProfile(request); !resolved)
+        return {resolved.error(), {}};
+    request.mode = request.vessel.preferredMode;
     return calculate(std::move(request));
 }
 } // namespace bbn::chart

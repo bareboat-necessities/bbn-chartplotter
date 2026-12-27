@@ -66,6 +66,8 @@ RoutingTask Routing::validatePassage(std::vector<GeoPosition> points, RoutingReq
     if (request.dataPolicy == RoutingDataPolicy::acquireMissing ||
         request.dataPolicy == RoutingDataPolicy::refreshAndAcquire)
         return {Error{ErrorCode::invalidArgument, "Prepare charts before validation"}, {}};
+    if (auto resolved = resolveProfile(request); !resolved)
+        return {resolved.error(), {}};
     request.via.clear();
     auto data = std::make_shared<RoutingResult>();
     auto op = engine.submit([data, &q = engine.queries(), points = std::move(points),
@@ -472,6 +474,12 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
     route.id = RouteId(nextId.fetch_add(1, std::memory_order_relaxed));
     route.vessel = p;
     if (request) {
+        route.intent = *request;
+        // Tide bounds are derived output. Re-resolve the station for every replay.
+        if (route.intent.conditions && route.intent.conditions->station) {
+            route.intent.conditions->minimumWaterLevelMeters.reset();
+            route.intent.conditions->maximumLevelAtCrossingsMeters.reset();
+        }
         route.via = request->via;
         route.dataPolicy = request->dataPolicy;
     }
@@ -586,6 +594,11 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
     std::optional<LocalDatumOrigin> localOrigin;
     for (auto &f : data.features) {
         if (auto problem = exclusion(f, p, water)) {
+            problem->chart = f.chart;
+            if (endpoint)
+                problem->position = points.front();
+            else if (auto affected = legs(f); !affected.empty())
+                problem->leg = affected.front();
             result.issues.push_back(std::move(*problem));
             continue;
         }
@@ -704,6 +717,7 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
     for (size_t i = 0; i < delays.size(); ++i) {
         if (delays[i] > std::chrono::hours(24 * 366) - totalDelay)
             return fail(searchLimitReached, "Passage delay limit exceeded");
+        route.legs[i].transitAllowance = delays[i];
         totalDelay += delays[i];
         if (!totalDelay.count())
             continue;
