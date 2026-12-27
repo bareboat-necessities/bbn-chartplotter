@@ -10,8 +10,16 @@ class RoutePlanner {
     using Position = bbn::chart::GeoPosition;
     bbn::chart::RouteEditor editor;
     std::string profileName = "default";
-    static auto selectedProfile(bbn::chart::Engine &e) {
+    std::optional<bbn::chart::RoutingProfile> boat;
+    bbn::chart::Result<bbn::chart::RoutingProfile> selectedProfile(bbn::chart::Engine &e) const {
         auto active = e.routing().effectiveProfile();
+        // A named active profile takes precedence. Keep the fix uncertainty
+        // from the navigation facade when falling back to the setup vessel.
+        if (boat && active && active.value().origin == bbn::chart::ProfileOrigin::navigation) {
+            auto vessel = *boat;
+            vessel.horizontalPositionUncertaintyMeters = active.value().horizontalPositionUncertaintyMeters;
+            return vessel;
+        }
         if ((active && active.value().origin == bbn::chart::ProfileOrigin::navigation) ||
             (!active && active.error().code == bbn::chart::ErrorCode::unavailable))
             return e.routing().profile("default");
@@ -96,6 +104,10 @@ class RoutePlanner {
     }
 
 public:
+    void useBoat(bbn::chart::RoutingProfile profile) {
+        profile.name = "My boat";
+        boat = std::move(profile);
+    }
     bool reviewing() const { return result && result->hasValidatedRoute(); }
     void restore(bbn::chart::Engine &e) {
         if (pending() || guiding)
@@ -164,11 +176,16 @@ public:
                 return;
             }
             auto &names = available.value();
-            if (auto current = selectedProfile(e))
-                profileName = current.value().name;
-            auto it = std::ranges::find(names, profileName);
-            profileName = it == names.end() || ++it == names.end() ? names.front() : *it;
-            if (!e.routing().setActiveProfile(profileName)) {
+            auto current = selectedProfile(e);
+            auto next = names.begin();
+            if (current && current.value().origin != bbn::chart::ProfileOrigin::explicitInput) {
+                auto it = std::ranges::find(names, current.value().name);
+                if (it != names.end())
+                    next = ++it;
+            }
+            const bool chooseBoat = boat && next == names.end();
+            profileName = chooseBoat ? boat->name : next == names.end() ? names.front() : *next;
+            if (!(chooseBoat ? e.routing().clearActiveProfile() : e.routing().setActiveProfile(profileName))) {
                 draw(e, "Could not select vessel profile");
                 return;
             }

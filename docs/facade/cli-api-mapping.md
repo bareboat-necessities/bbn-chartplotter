@@ -12,6 +12,7 @@ Configuration rows name EngineOptions members in the same order as the flags. Th
 | `--shallow-contour` `--safety-contour` `--deep-contour` `--safety-depth` | portrayal.shallowContour, safetyContour, deepContour, safetyDepth |
 | `--shallow-pattern` `--contour-labels` `--symbols` `--boundaries` `--data-quality` `--shallow-water-dangers` | portrayal.shallowPattern, contourLabels, simplifiedSymbols, plainBoundaries, dataQuality, shallowWaterDangers |
 | `--language` | Application translation and portrayal.language |
+| `--setup` `--skip-setup` `--config` `--online` | Standalone viewer profile and startup policy. The engine does not launch setup. |
 | `--offline` `--packs-only` `--refresh` `--download-jobs` `--prefetch-nm` `--cell-max-age` `--catalogue-max-age` | network.offline, packsOnly, refresh, downloadJobs, prefetchNm, cellAgeHours, catalogueAgeHours |
 | `--cache-dir` `--packs-dir` `--feature-db` `--catalogue` `--disk-cache-mib` | storage.cacheDirectory, packDirectory, featureDatabase, catalogue, diskCacheMiB |
 | `--feature-writers` `--prepare-jobs` `--prepare-memory-mib` `--managed-cpu-mib` `--gpu-memory-mib` `--gpu-cache-mib` `--chart-cache-mib` | resources.featureWriters, preparationJobs, preparationMiB, managedCpuMiB, gpuMemoryMiB, gpuCacheMiB, chartCacheMiB |

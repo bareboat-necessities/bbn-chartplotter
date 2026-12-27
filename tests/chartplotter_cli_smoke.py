@@ -83,6 +83,11 @@ def run_suite(args, work):
     if cli("short help", "-h", expect="\nUsage\n") != help_text:
         raise AssertionError("The help aliases returned different text")
 
+    cli("setup flags conflict", "--setup", "--skip-setup", status=1, expect="Choose --setup")
+    cli("online conflict", "--online", "--offline", status=1, expect="Conflicting network")
+    cli("missing profile", "--config", status=1, expect="--config requires")
+    cli("headless ignores wizard", "--setup", "--config", work / "profile.json", "--list-chart-providers")
+    assert not (work / "profile.json").exists()
     cache = ["--cache-dir", work / "cache"]
     empty = ["--cache-dir", work / "empty-cache"]
     packs = ["--packs-dir", work / "packs", "--offline"]
@@ -503,7 +508,7 @@ def run_suite(args, work):
     src = args.main.parents[2]
     manager = (src / "packs" / "manager.cpp").read_text()
     parser_options.update(re.findall(r'\barg\s*==\s*"(--[a-z0-9-]+)"', manager))
-    parser_options.add("--packs-dir")
+    parser_options.update({"--packs-dir", "--setup", "--skip-setup", "--config", "--online"})
     pack_help = help_text.split("Prepared packs", 1)[1].split("Examples", 1)[0]
     help_options.update(re.findall(r"--[a-z0-9-]+", pack_help))
     if not args.without_feature_database:

@@ -44,7 +44,7 @@ flags = set(re.findall(r'\bargument == "(-{1,2}[^"]+)"',
                        (src / 'app/cli/options.cpp').read_text(encoding='utf-8')))
 flags.update(re.findall(r'\barg\s*==\s*"(--[a-z0-9-]+)"',
                         (src / 'packs/manager.cpp').read_text(encoding='utf-8')))
-flags.add('--packs-dir')
+flags.update({'--packs-dir', '--setup', '--skip-setup', '--config', '--online'})
 mapping = (src.parent / 'docs/facade/cli-api-mapping.md').read_text(encoding='utf-8')
 documented = set(re.findall(r'`(-{1,2}[a-z0-9-]*)`', mapping))
 if flags != documented:
