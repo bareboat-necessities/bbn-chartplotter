@@ -315,6 +315,7 @@ struct WindowSurface final : detail::Surface {
     native::Renderer renderer;
     std::shared_ptr<native::ResourceManager> budget;
     std::unique_ptr<native::app::ChartRuntime> reference;
+    bool overlayOnly{};
     WindowSurface(Scene& s, SDL_Window* w, OwnedWindow handle, vulkan::Composition hooks,
                   const native::RendererOptions* viewer)
         : owned(std::move(handle)), window(w), session(viewer ? nullptr : std::make_unique<Session>(s)),
@@ -350,7 +351,8 @@ struct WindowSurface final : detail::Surface {
     void update(Scene& s) override {
         native::PackScope packScope(s.mounts);
         if (!session) {
-            if (!reference)
+            // An overlay target never has charts to update.
+            if (!reference && !overlayOnly)
                 throw std::runtime_error("Session unavailable, detach and reattach target");
             return;
         }
@@ -476,6 +478,7 @@ struct WindowTarget final : detail::Target {
             graphics = native::app::sessionOptions(s.settings).rendering;
         auto surface = std::make_unique<WindowSurface>(s, w, std::move(owned), hooks, graphics ? &*graphics : viewer);
         surface->reference = std::move(reference);
+        surface->overlayOnly = overlayOnly;
         device = &surface->renderer;
         return surface;
     }
