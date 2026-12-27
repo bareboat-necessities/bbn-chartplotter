@@ -369,21 +369,6 @@ Result<RouteGuidance> Routing::guidance(const RouteCandidate &route, std::size_t
     return g;
 }
 
-Result<Operation> Routing::prepare(GeoBounds bounds) const {
-    return engine.submit([bounds, &q = engine.queries(), storage = engine.options().snapshot().storage](
-                             std::stop_token stop, const auto &progress) -> Result<void> {
-        auto survey = q.routingEvidence(bounds, stop);
-        if (!survey)
-            return survey.error();
-        if (!survey.value().complete)
-            return Error{ErrorCode::unavailable, "Incomplete preparation query"};
-        if (survey.value().features.empty())
-            return Error{ErrorCode::noCoverage, "No features in bounds"};
-        progress(.5);
-        return routing::prepareGeometry(survey.value(), storage, stop);
-    });
-}
-
 namespace {
 std::int64_t checksum(sqlite::Bytes bytes) {
     ::chart::Xxh64 hash;
@@ -394,42 +379,63 @@ std::int64_t checksum(sqlite::Bytes bytes) {
 fs::path cacheRoot(const StorageOptions &settings) {
     return settings.cacheDirectory.empty() ? ::chart::defaultCacheDirectory() : settings.cacheDirectory;
 }
-} // namespace
 
-Result<Operation> Routing::prepareCached() const {
-    return engine.submit(
-        [settings = engine.options().snapshot().storage](std::stop_token stop, const auto &progress) -> Result<void> {
-            using namespace ::chart;
-            auto path =
-                settings.featureDatabase.empty() ? cacheRoot(settings) / "features.sqlite" : settings.featureDatabase;
+// The index stores outlines only. Spatial candidates are a superset of
+// these shapes. Resolving survey associations here would tie preparation
+// to the query budget for a whole region, including non-navigable land.
+Result<Operation> prepareOutlines(Engine &engine, std::optional<GeoBounds> region) {
+    return engine.submit([settings = engine.options().snapshot().storage,
+                          region](std::stop_token stop, const auto &progress) -> Result<void> {
+        using namespace ::chart;
+        const auto b = region.value_or(GeoBounds{-180, -90, 180, 90});
+        if (!(std::abs(b.west) <= 180 && std::abs(b.east) <= 180 && b.east != b.west && b.south >= -90 &&
+              b.north <= 90 && b.north > b.south))
+            return Error{ErrorCode::invalidArgument, "Invalid preparation bounds"};
+        const FeatureQueryExtent extent{b.west, b.south, b.east, b.north};
+        const auto local =
+            settings.featureDatabase.empty() ? cacheRoot(settings) / "features.sqlite" : settings.featureDatabase;
+        std::vector<fs::path> paths;
+        if (!region || !settings.featureDatabase.empty() || fs::exists(local))
+            paths.push_back(local);
+        PackScope scope(std::make_shared<pack_roots_detail::Registry>());
+        const auto packs = settings.packDirectory.empty() ? cacheRoot(settings) / "packs" : settings.packDirectory;
+        if (region)
+            setPackRoot(packs);
+        const auto roots = chartPackRoots();
+        for (const auto &root : roots)
+            if (root / "features.sqlite" != local)
+                paths.push_back(root / "features.sqlite");
+        bool found = false;
+        std::size_t pages = 0;
+        Observations batch;
+        std::size_t bytes = 0;
+        auto flush = [&] {
+            auto outcome = routing::prepareGeometry(batch, settings, stop);
+            if (!outcome)
+                throw std::runtime_error(outcome.error().message);
+            batch.features.clear();
+            bytes = 0;
+        };
+        auto visit = [&](const IndexedFeature &f) {
+            if (stop.stop_requested())
+                return false;
+            found = true;
+            if (f.geometry.size() < 512 || f.summary.fingerprint.empty())
+                return true;
+            if (bytes + f.geometry.size() > (4U << 20))
+                flush();
+            auto &feature = batch.features.emplace_back();
+            feature.id.fingerprint = f.summary.fingerprint;
+            feature.geometryWkb.assign(f.geometry.begin(), f.geometry.end());
+            bytes += f.geometry.size();
+            return true;
+        };
+        for (const auto &path : paths) {
             FeatureStore store(path, FeatureStore::Mode::readOnly);
             auto before = store.revision();
-            Observations batch;
-            std::size_t bytes = 0, pages = 0;
-            auto flush = [&] {
-                auto outcome = routing::prepareGeometry(batch, settings, stop);
-                if (!outcome)
-                    throw std::runtime_error(outcome.error().message);
-                batch.features.clear();
-                bytes = 0;
-            };
-            auto visit = [&](const IndexedFeature &f) {
-                if (stop.stop_requested())
-                    return false;
-                if (f.geometry.size() < 512 || f.summary.fingerprint.empty())
-                    return true;
-                if (bytes + f.geometry.size() > (4U << 20))
-                    flush();
-                auto &feature = batch.features.emplace_back();
-                feature.id.fingerprint = f.summary.fingerprint;
-                feature.geometryWkb.assign(f.geometry.begin(), f.geometry.end());
-                bytes += f.geometry.size();
-                return true;
-            };
             std::optional<SpatialQueryCursor> cursor;
             do {
-                auto scan = store.visitSpatialCandidates(
-                    {-180, -90, 180, 90}, {}, cursor, 250000, [](const auto &) {}, visit, stop);
+                auto scan = store.visitSpatialCandidates(extent, {}, cursor, 250000, [](const auto &) {}, visit, stop);
                 if (scan.cancelled || stop.stop_requested())
                     return Error{ErrorCode::cancelled, "Preparation cancelled"};
                 if (scan.catalogueChanged || scan.cursorScopeMismatch || (scan.candidateLimit && !scan.next))
@@ -437,12 +443,25 @@ Result<Operation> Routing::prepareCached() const {
                 cursor = std::move(scan.next);
                 progress(1. - 1. / (2 + pages++));
             } while (cursor);
-            flush();
             if (before != store.revision())
                 return Error{ErrorCode::unavailable, "Feature catalogue changed"};
-            return {};
-        });
+        }
+        if (region) {
+            setPackRoot(packs);
+            if (roots != chartPackRoots())
+                return Error{ErrorCode::unavailable, "Chart pack selection changed"};
+            if (!found)
+                return Error{ErrorCode::noCoverage, "No spatial candidates in bounds"};
+        }
+        flush();
+        return {};
+    });
 }
+} // namespace
+
+Result<Operation> Routing::prepare(GeoBounds bounds) const { return prepareOutlines(engine, bounds); }
+
+Result<Operation> Routing::prepareCached() const { return prepareOutlines(engine, std::nullopt); }
 
 Result<RoutingIndexStatus> Routing::indexStatus(bool verify) const try {
     auto path = cacheRoot(engine.options().snapshot().storage) / "routing.sqlite";
