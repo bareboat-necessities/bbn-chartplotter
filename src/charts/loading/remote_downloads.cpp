@@ -157,7 +157,10 @@ RemoteDownloads::RemoteDownloads(const ChartSources& sources, const std::vector<
     }
     workers_.reserve(count);
     for (std::size_t i = 0; i < count; ++i) {
-        workers_.emplace_back([this](std::stop_token stop) { download(stop); });
+        workers_.emplace_back([this, mounts = currentPacks()](std::stop_token stop) {
+            PackScope scope(mounts);
+            download(stop);
+        });
     }
 }
 
