@@ -1,5 +1,6 @@
 #include "planner.hpp"
 #include <charconv>
+#include <fstream>
 namespace chart::app {
 using ui::isolate;
 using ui::tr;
@@ -118,7 +119,7 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
             add("Start guidance", "monitoring-route", [this] { start(); }, true);
         else
             add("Add", "waypoint-add-iec", [this] { adding = !adding; }, adding);
-        add("Undo", "undo-iec", [this] { edit(*engine, 'z'); });
+        add("Undo", "undo-iec", [this] { edit(*engine, Edit::undo); });
         add("Check", "check-google", [this] { check(false); });
         link("More", "chart-layers", Page::tools);
         break;
@@ -137,8 +138,8 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
         link("Marks", "pin-selected-google", Page::marks);
         add("Add at center", "center-iec", [this] { append({position({frame.size.x / 2, frame.size.y / 2})}); });
         add("Ownship", "sensor-gps-full", [this] { ownship(*engine); });
-        add("Reverse", "route", [this] { edit(*engine, 'r'); });
-        add("Redo", "undo-iec", [this] { edit(*engine, 'y'); });
+        add("Reverse", "route", [this] { edit(*engine, Edit::reverse); });
+        add("Redo", "undo-iec", [this] { edit(*engine, Edit::redo); });
         link("Vessel", "settings-iec", Page::profiles);
         link("Mode", "route-planning", Page::modes);
         link("GPX", "route-import-iec", Page::files);
@@ -453,7 +454,6 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
                 modes[i], "route-planning",
                 [this, i] {
                     mode = api::RoutingMode(i);
-                    modeSelected = true;
                     changed();
                 },
                 i == size_t(mode));

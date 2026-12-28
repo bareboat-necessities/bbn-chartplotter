@@ -96,7 +96,7 @@ int main() try {
         }
         require(ruler.takeRoute() && !ruler.open(), "Make route lost");
         planner.convert(*engine, ruler.points());
-        planner.edit(*engine, 'd');
+        planner.edit(*engine, app::RoutePlanner::Edit::removeLast);
         require(planner.draft().points.size() + 1 == ruler.points().size(), "Edited ruler in place");
     }
     engine->shutdown();

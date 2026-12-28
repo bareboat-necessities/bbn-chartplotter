@@ -182,7 +182,8 @@ int main(int argc, char **argv) try {
                 throw std::runtime_error(message);
         };
         engine->routing().saveProfile("default", request.vessel).value();
-        ::chart::app::RoutePlanner planner;
+        using ::chart::app::RoutePlanner;
+        RoutePlanner planner;
         auto finish = [&] {
             auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
             while (planner.pending() && std::chrono::steady_clock::now() < until) {
@@ -195,7 +196,7 @@ int main(int argc, char **argv) try {
         planner.mark(*engine, request.start, false);
         planner.mark(*engine, request.destination, false);
         finish();
-        planner.edit(*engine, 'e'); // Accept the checked proposal before editing its generated turns.
+        planner.edit(*engine, RoutePlanner::Edit::useRoute);
         require(planner.draft().points.size() > 2, "Viewer did not accept the detour");
         planner.inspect(*engine, 1, false);
         checked(renderer.update());
@@ -204,8 +205,8 @@ int main(int argc, char **argv) try {
         require(planner.review(*engine, false) && planner.review(*engine, true), "Viewer review failed");
         auto saved = engine->routing().loadRoute("viewer").value();
         require(saved.size() > 2 && saved.front() == request.start, "Viewer saved wrong plan");
-        planner.edit(*engine, 'r');
-        planner.edit(*engine, 'v');
+        planner.edit(*engine, RoutePlanner::Edit::reverse);
+        planner.edit(*engine, RoutePlanner::Edit::validate);
         finish();
         require(planner.review(*engine, true) &&
                     engine->routing().loadRoute("viewer").value().front() == request.destination,

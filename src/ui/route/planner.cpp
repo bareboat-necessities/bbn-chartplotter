@@ -1,8 +1,59 @@
 #include "planner.hpp"
+#include <fstream>
+#include <iostream>
 
 namespace chart::app {
 using ui::tr;
 using namespace std::chrono;
+
+api::Result<api::RoutingProfile> RoutePlanner::selectedProfile(api::Engine &e) const {
+    auto active = e.routing().effectiveProfile();
+    // A named active profile takes precedence. Keep the fix uncertainty
+    // from the navigation facade when falling back to the setup vessel.
+    if (boat && active && active.value().origin == api::ProfileOrigin::navigation) {
+        auto vessel = *boat;
+        vessel.horizontalPositionUncertaintyMeters = active.value().horizontalPositionUncertaintyMeters;
+        return vessel;
+    }
+    if ((active && active.value().origin == api::ProfileOrigin::navigation) ||
+        (!active && active.error().code == api::ErrorCode::unavailable))
+        return e.routing().profile("default");
+    return active;
+}
+
+// Snapshot sessions only. Never infer eligibility from an exported
+// file or load a persisted result as current evidence.
+void RoutePlanner::preview(api::Engine &engine, const std::filesystem::path &file) {
+    std::ifstream input(file, std::ios::binary | std::ios::ate);
+    auto size = input.tellg();
+    if (size < 0 || size > (8 << 20))
+        throw std::runtime_error("Cannot open preview GPX");
+    std::string xml(static_cast<size_t>(size), char{});
+    if (!input.seekg(0).read(xml.data(), size))
+        throw std::runtime_error("Truncated preview GPX");
+    auto points = api::readRouteGpx(xml);
+    if (!points)
+        throw std::runtime_error(points.error().message);
+    auto profile = selectedProfile(engine);
+    if (!profile)
+        throw std::runtime_error("Select a routing profile before taking a route snapshot");
+    editor.replace(std::move(points).value()).value();
+    api::RoutingRequest request;
+    request.vessel = profile.value();
+    request.dataPolicy = api::RoutingDataPolicy::localCacheOnly;
+    auto outcome = engine.routing().validatePassage(editor.points(), request).waitForResult();
+    if (!outcome)
+        throw std::runtime_error(outcome.error().message);
+    result = outcome.value();
+    if (result->hasValidatedRoute()) {
+        if (engine.routing().needsRevalidation(result->preferred()))
+            throw std::runtime_error("Route changed during snapshot validation");
+        draw(engine, {}, true);
+    } else {
+        auto reason = result->issues.empty() ? "Check route evidence" : result->issues.front().reason;
+        draw(engine, "UNVERIFIED GPX    " + reason, true);
+    }
+}
 
 void RoutePlanner::draw(bbn::chart::Engine &engine, std::string message, bool preview) {
     using namespace bbn::chart;
@@ -332,26 +383,35 @@ void RoutePlanner::choose(api::Engine &e, bool vessel) {
         changed();
     go(vessel ? Page::profiles : Page::modes);
 }
-void RoutePlanner::edit(api::Engine &e, char action) {
+void RoutePlanner::edit(api::Engine &e, Edit command) {
     if (!visible)
         show(e);
-    if (action == 'v') {
+    switch (command) {
+    case Edit::validate:
         check(false);
         return;
-    }
-    if (action == 'z')
-        editor.undo();
-    if (action == 'y')
-        editor.redo();
-    if (action == 'r')
-        editor.reverse().value();
-    if (action == 'd' && !editor.points().empty())
-        editor.erase(editor.points().size() - 1).value();
-    if (action == 'e' && proposal && reviewingResult()) {
-        applyProposal();
+    case Edit::useRoute:
+        if (proposal && reviewingResult())
+            applyProposal();
+        else
+            go(Page::edit);
+        return;
+    case Edit::undo:
+        if (editor.undo())
+            changed();
+        return;
+    case Edit::redo:
+        if (editor.redo())
+            changed();
+        return;
+    case Edit::reverse:
+        changed(editor.reverse());
+        return;
+    case Edit::removeLast:
+        if (!editor.points().empty())
+            changed(editor.erase(editor.points().size() - 1));
         return;
     }
-    changed();
 }
 void RoutePlanner::check(bool automatic, unsigned options, std::optional<size_t> leg) {
     const auto &points = editor.points();
@@ -375,7 +435,7 @@ void RoutePlanner::check(bool automatic, unsigned options, std::optional<size_t>
     request.start = points[leg.value_or(0)];
     request.destination = leg ? points[*leg + 1] : points.back();
     request.vessel = *profile;
-    request.mode = modeSelected ? mode : api::RoutingMode::balanced;
+    request.mode = mode;
     request.alternatives = options;
     request.departure = system_clock::now();
     request.accountForCurrents = profile->requireCurrents;

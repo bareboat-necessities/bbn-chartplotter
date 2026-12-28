@@ -6,88 +6,41 @@
 #include <bbn/chart/language.hpp>
 #include <bbn/chart/presentation.hpp>
 #include <format>
-#include <fstream>
 #include <functional>
-#include <iostream>
 
 namespace chart::app {
 namespace api = bbn::chart;
 class RoutePlanner {
-    using Position = bbn::chart::GeoPosition;
-    bbn::chart::RouteEditor editor;
+    using Position = api::GeoPosition;
+    api::RouteEditor editor;
     double total{};
     Geodesic last{};
     void measure();
     std::string profileName = "default";
-    std::optional<bbn::chart::RoutingProfile> boat;
-    bbn::chart::Result<bbn::chart::RoutingProfile> selectedProfile(bbn::chart::Engine &e) const {
-        auto active = e.routing().effectiveProfile();
-        // A named active profile takes precedence. Keep the fix uncertainty
-        // from the navigation facade when falling back to the setup vessel.
-        if (boat && active && active.value().origin == bbn::chart::ProfileOrigin::navigation) {
-            auto vessel = *boat;
-            vessel.horizontalPositionUncertaintyMeters = active.value().horizontalPositionUncertaintyMeters;
-            return vessel;
-        }
-        if ((active && active.value().origin == bbn::chart::ProfileOrigin::navigation) ||
-            (!active && active.error().code == bbn::chart::ErrorCode::unavailable))
-            return e.routing().profile("default");
-        return active;
-    }
+    std::optional<api::RoutingProfile> boat;
+    api::Result<api::RoutingProfile> selectedProfile(api::Engine &) const;
     std::size_t segment{};
-    bbn::chart::RoutingMode mode{bbn::chart::RoutingMode::balanced};
-    bool guiding{}, modeSelected{};
+    api::RoutingMode mode{api::RoutingMode::balanced};
+    bool guiding{};
 
     std::chrono::steady_clock::time_point refresh{};
     static constexpr std::array<std::string_view, 9> modes{"Balanced",       "Distance",    "Fewest turns",
                                                            "Fastest",        "Clearance",   "Fairways",
                                                            "Avoid openings", "Avoid locks", "Least delay"};
-    std::optional<bbn::chart::RoutingTask> task;
+    std::optional<api::RoutingTask> task;
     std::optional<api::Operation> expiry;
-    std::shared_ptr<const bbn::chart::RoutingResult> result;
+    std::shared_ptr<const api::RoutingResult> result;
     std::size_t selected{}, count{};
-    static constexpr bbn::chart::OverlayId base = 1ULL << 46;
+    static constexpr api::OverlayId base = 1ULL << 46;
 
     void draw(api::Engine &, std::string, bool preview = false);
 
   public:
-    void useBoat(bbn::chart::RoutingProfile profile) {
+    void useBoat(api::RoutingProfile profile) {
         profile.name = "My boat";
         boat = std::move(profile);
     }
-    // Snapshot sessions only. Never infer eligibility from an exported
-    // file or load a persisted result as current evidence.
-    void preview(bbn::chart::Engine &engine, const std::filesystem::path &file) {
-        std::ifstream input(file, std::ios::binary | std::ios::ate);
-        auto size = input.tellg();
-        if (size < 0 || size > (8 << 20))
-            throw std::runtime_error("Cannot open preview GPX");
-        std::string xml(static_cast<size_t>(size), char{});
-        if (!input.seekg(0).read(xml.data(), size))
-            throw std::runtime_error("Truncated preview GPX");
-        auto points = bbn::chart::readRouteGpx(xml);
-        if (!points)
-            throw std::runtime_error(points.error().message);
-        auto profile = selectedProfile(engine);
-        if (!profile)
-            throw std::runtime_error("Select a routing profile before taking a route snapshot");
-        editor.replace(std::move(points).value()).value();
-        bbn::chart::RoutingRequest request;
-        request.vessel = profile.value();
-        request.dataPolicy = bbn::chart::RoutingDataPolicy::localCacheOnly;
-        auto outcome = engine.routing().validatePassage(editor.points(), request).waitForResult();
-        if (!outcome)
-            throw std::runtime_error(outcome.error().message);
-        result = outcome.value();
-        if (result->hasValidatedRoute()) {
-            if (engine.routing().needsRevalidation(result->preferred()))
-                throw std::runtime_error("Route changed during snapshot validation");
-            draw(engine, {}, true);
-        } else {
-            auto reason = result->issues.empty() ? "Check route evidence" : result->issues.front().reason;
-            draw(engine, "UNVERIFIED GPX    " + reason, true);
-        }
-    }
+    void preview(api::Engine &, const std::filesystem::path &);
     const api::RouteDraft &draft() const { return editor.draft(); }
     bool pending() const { return task.has_value(); }
     bool reviewing() const { return reviewingResult() || guiding; }
@@ -100,7 +53,8 @@ class RoutePlanner {
     void ownship(api::Engine &);
     void choose(api::Engine &, bool);
     void mark(api::Engine &, Position, bool);
-    void edit(api::Engine &, char);
+    enum class Edit { undo, redo, reverse, removeLast, validate, useRoute };
+    void edit(api::Engine &, Edit);
     bool review(api::Engine &, bool);
     void inspect(api::Engine &, int, bool);
     void show(api::Engine &);

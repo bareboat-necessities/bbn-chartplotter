@@ -6,6 +6,7 @@ namespace chart::app {
 using ui::tr;
 using widgets::contains;
 namespace {
+constexpr double hitRadius = route::gripSize / 2;
 Bounds square(Point p, double r) {
     return {p.x - r, p.y - r, p.x + r, p.y + r};
 }
@@ -25,7 +26,7 @@ void RoutePlanner::at(Point p) {
     if (adding && page == Page::edit) {
         nearby.clear();
         for (auto &mark : marks)
-            if (separation(p, screen(mark.position)) <= 24)
+            if (separation(p, screen(mark.position)) <= hitRadius)
                 nearby.push_back(mark);
         if (!nearby.empty()) {
             insertion = position(p);
@@ -37,14 +38,14 @@ void RoutePlanner::at(Point p) {
     auto &path = editor.points();
     overlap.clear();
     for (size_t i = 0; i < path.size(); ++i)
-        if (separation(screen(path[i]), p) <= 24)
+        if (separation(screen(path[i]), p) <= hitRadius)
             overlap.push_back(i);
     if (!overlap.empty()) {
         point = overlap.front();
         go(overlap.size() > 1 ? Page::overlap : Page::point);
         return;
     }
-    double best = 24;
+    double best = hitRadius;
     for (size_t i = 1; i < path.size(); ++i) {
         auto a = screen(path[i - 1]), b = screen(path[i]);
         double x = b.x - a.x, y = b.y - a.y;
@@ -59,7 +60,7 @@ void RoutePlanner::at(Point p) {
             insertion = position(nearest);
         }
     }
-    go(best < 24 ? Page::leg : Page::edit);
+    go(best < hitRadius ? Page::leg : Page::edit);
 }
 void RoutePlanner::cancel() {
     tap.cancel();
@@ -330,15 +331,15 @@ void RoutePlanner::layout(api::Presentation &renderer, const MeasureTool::Frame 
             }
         }
         auto dir = route::direction(at, {}, [&](Point center, bool clear) {
-            auto box = square(center, 24);
+            auto box = square(center, hitRadius);
             return box.west >= 0 && box.south >= 0 && box.east <= frame.size.x && box.north < panel.south &&
                    (!clear || std::ranges::none_of(frame.obstacles, [&](Bounds b) { return b.intersects(box); }));
         });
         auto center = route::gripCenter(at, dir);
-        grip = square(center, 24);
+        grip = square(center, hitRadius);
         paint.add(OverlayScreenPath{{at, center}, false}, {base, 0, 3}, 101);
         paint.box(square(at, 7), {base, accent, 2}, 102, 7);
-        paint.box(grip, {base, accent, 2}, 103, 24);
+        paint.box(grip, {base, accent, 2}, 103, hitRadius);
         paint.text(center, page == Page::leg ? "+" : MeasureTool::pointName(point), 40, 16, base, 104);
     }
     if (!renderer.applyUiBatch(controls.replace(std::move(paint))).rejected.empty()) {
