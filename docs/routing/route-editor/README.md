@@ -1,5 +1,7 @@
 # Touch route editor and live navigation
 
+[Native implementation and actual captures](implementation.md)
+
 [Implementation prompt](PROMPT.md) · [Technical plan, source references and acceptance tests](plan.md)
 
 These are design mockups using a fictional island, simulated fixes and synthetic chart data. They show the intended behavior at **800×480** and **360×640**. Use native BBN controls, chart portrayal and palette colors in the implementation.
