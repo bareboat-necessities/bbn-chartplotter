@@ -27,8 +27,9 @@
 #include <thread>
 
 namespace bbn::chart {
-// Excludes local-only products, settings, consent and storage estimates.
+// Only the reviewed products and revisions. Consent and storage are always rechecked.
 struct PackCatalogue {
+    bool media{};
     std::map<std::string,nlohmann::json> products;
     std::map<std::string,std::string> installed;
 };
@@ -908,7 +909,8 @@ void install(Registry& registry,Json m,const fs::path& source,bool offline,std::
             check(stop);
             // All writers have closed. Flush the staged files while the
             // read-only database and layout checks can still use cached pages.
-            // Both must succeed before publishing the directory.
+            // Both must succeed before publishing the directory. Cancellation
+            // also waits for the in-flight flush before removing the staging tree.
             std::future<void> saving;
             if (!raster) {
                 if (meter.event.bytesToExtract >= (8ULL<<20))
@@ -1054,13 +1056,14 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
         require(operation.empty() || operation==op,"Conflicting pack commands");
         operation=op;
     };
-    auto local=[&](fs::path path) {
+    auto local=[&](fs::path path,const std::string& expected={}) {
         auto filename=path.filename().string();
         auto pos=filename.find(".bbnpak");
         if (pos!=filename.npos) path=path.parent_path()/(filename.substr(0,pos)+".manifest.json");
         auto m=read(path);
         validate(m);
         auto id=field(m,"id");
+        require(expected.empty() || expected==id,"Incorrect companion pack for "+expected);
         require(entries.emplace(id,m).second,"Multiple revisions supplied for "+id);
         sources[id]=fs::absolute(path).parent_path();
         mediaRoots.insert(sources.at(id));
@@ -1128,15 +1131,16 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
         }
         dry=r.preview;
         acceptedNoaa=r.acceptNoaaAgreement;
-        terrain=r.matchingTerrain;
+        const bool media=r.action==A::installMedia;
+        terrain=!media && r.matchingTerrain;
         all=r.allInstalled;
         require(!all || r.action==A::verify || r.action==A::update, "Invalid all-installed selection");
         require(r.action!=A::info || r.ids.size()==1,"Expected one pack ID");
         require(r.action==A::install || (r.collections.empty() && r.bounds.empty() && r.radii.empty() &&
-                r.regions.empty() && !r.shapes && !r.tidesCurrents && !terrain), "Unexpected pack selection");
+                r.regions.empty() && !r.tidesCurrents && (media || (!r.shapes && !terrain))), "Unexpected pack selection");
         require(r.action==A::installMedia ? (!r.media.empty() && r.ids.empty()) : r.media.empty(), "Invalid media selection");
         ids.insert(r.ids.begin(),r.ids.end());
-        if (r.shapes) ids.insert("world-shapes");
+        if (!media && r.shapes) ids.insert("world-shapes");
         if (r.tidesCurrents) ids.insert("tides-currents");
         regions.insert(r.regions.begin(),r.regions.end());
         constexpr std::array names{"noaa","europe","japan","australia"};
@@ -1144,9 +1148,34 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
         for (auto b:r.bounds) areas.push_back(makeSelection({b.west,b.south,b.east,b.north},false));
         for (auto c:r.radii) areas.push_back(makeSelection({c.center.longitude,c.center.latitude,c.nauticalMiles,0},true));
         for (const auto& path:r.media) {
-            if (fs::is_directory(path)) localDirectory(path);
-            else local(path);
+            if (fs::is_directory(path)) {
+                localDirectory(path);
+                continue;
+            }
+            local(path);
+            if (r.media.size()!=1) continue;
+            // Resolve siblings once on the storage worker. A matching filename
+            // alone cannot identify a chart on removable media.
+            auto companion=[&](const std::string& id) {
+                if (entries.contains(id)) return;
+                const auto sibling=path.parent_path()/(id+".manifest.json");
+                if (fs::exists(sibling)) local(sibling,id);
+            };
+            if (r.shapes) companion("world-shapes");
+            if (r.matchingTerrain) {
+                for (const auto& id:std::set<std::string>(ids)) {
+                    const auto& m=entries.at(id);
+                    if (!m.contains("terrain")) continue;
+                    const auto relief=field(m,"terrain");
+                    // validate() already restricts vector links to their paired ID.
+                    require(m.at("type")=="vector" || (id=="world-shapes" && relief=="world-3d"),
+                            "Invalid relief link");
+                    companion(relief);
+                }
+            }
         }
+        if (media && r.catalogue)
+            require(r.catalogue->media && r.catalogue->products==entries,"Chart files changed after review");
     }
     // The --with options alone complete the packs that are already installed.
     const bool extras=operation.empty() && (terrain || !ids.empty());
@@ -1159,10 +1188,12 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
     if (report) report->availableBytes=fs::space(directory).available;
     auto active=registry.installed();
     if (operation=="prune") {if (!dry) registry.prune(); return 0;}
-    if (operation=="verify" || operation=="remove" || operation=="installed") entries=active;
+    const bool installedOnly=operation=="verify" || operation=="remove" || operation=="installed";
+    if (installedOnly) entries=active;
     else if (operation!="local") {
         require(!offline,"Remote catalogue unavailable in offline mode");
         if (request && request->action==api::PackAction::install && request->catalogue) {
+            require(!request->catalogue->media,"Expected a published catalogue");
             entries=request->catalogue->products;
             report->catalogue=request->catalogue;
         } else {
@@ -1176,21 +1207,25 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
                 validate(m);
                 require(entries.emplace(field(m,"id"),m).second,"Duplicate catalog ID");
             }
-            for (const auto& [id,entry]:entries) {
-                if (entry.at("type")!="vector" || !entry.contains("terrain")) continue;
-                auto child=entries.find(field(entry,"terrain"));
-                if (child==entries.end()) continue; // A region may precede its optional terrain release.
-                const auto& relief=child->second;
-                require(relief.at("type")=="terrain" && field(relief,"charts")==id &&
-                        relief.at("region")==entry.at("region") && relief.at("coverage")==entry.at("coverage") &&
-                        relief.at("collection")==entry.at("collection"),"Mismatched regional relief");
-            }
-            if (report && (operation=="list" || (operation=="download" && dry && !updates))) {
-                auto snapshot=std::make_shared<api::PackCatalogue>();
-                snapshot->products=entries;
-                for (const auto& [id,m]:active) snapshot->installed.emplace(id,field(m,"revision"));
-                report->catalogue=std::move(snapshot);
-            }
+        }
+    }
+    if (!installedOnly) {
+        for (const auto& [id,entry]:entries) {
+            if (entry.at("type")!="vector" || !entry.contains("terrain")) continue;
+            auto child=entries.find(field(entry,"terrain"));
+            if (child==entries.end()) continue; // A region may precede its optional terrain release.
+            const auto& relief=child->second;
+            require(relief.at("type")=="terrain" && field(relief,"charts")==id &&
+                    relief.at("region")==entry.at("region") && relief.at("coverage")==entry.at("coverage") &&
+                    relief.at("collection")==entry.at("collection"),"Mismatched regional relief");
+        }
+        if (report && !report->catalogue && (operation=="list" ||
+            (dry && !updates && (operation=="download" || operation=="local")))) {
+            auto snapshot=std::make_shared<api::PackCatalogue>();
+            snapshot->media=operation=="local";
+            snapshot->products=entries;
+            for (const auto& [id,m]:active) snapshot->installed.emplace(id,field(m,"revision"));
+            report->catalogue=std::move(snapshot);
         }
     }
     if (all) for (auto& [id,m]:active) ids.insert(id);
@@ -1342,7 +1377,7 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
             // The registry lock spans this check and activation. Another
             // installer may have changed the root since the wizard reviewed
             // it. Convergence to the requested revision above is safe.
-            if (operation=="download" && request && request->action==api::PackAction::install && request->catalogue) {
+            if (request && request->catalogue && (operation=="local" || request->action==api::PackAction::install)) {
                 const auto& seen=request->catalogue->installed;
                 require(seen.contains(id)?seen.at(id)==old:old.empty(),
                         "Installed revision changed for "+id+". Reload the catalogue.");

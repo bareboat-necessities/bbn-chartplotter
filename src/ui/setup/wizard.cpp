@@ -110,6 +110,8 @@ std::string tr(std::string_view key) {
         {"External drives", {"Unidades externas", "Externe Laufwerke"}},
         {"Up one folder", {"Subir una carpeta", "Eine Ebene höher"}},
         {"Other folders", {"Otras carpetas", "Andere Ordner"}},
+        {"Cannot read this folder", {"No se puede leer esta carpeta", "Ordner nicht lesbar"}},
+        {"Show hidden folders", {"Mostrar carpetas ocultas", "Versteckte Ordner zeigen"}},
         {"No charts in this folder", {"No hay cartas en esta carpeta", "Keine Karten in diesem Ordner"}},
         {"Use this folder", {"Usar esta carpeta", "Diesen Ordner verwenden"}},
         {"Default folder", {"Carpeta predeterminada", "Standardordner"}},
@@ -220,7 +222,6 @@ struct Wizard : PackControls {
     std::set<std::string> selected;
     bool autoRelief{}, inCart{};
     std::string region, detail;
-    using LocalFiles = std::map<std::string, fs::path>;
     std::vector<fs::path> media;
     Report inventory, catalogue;
     std::optional<Report> plan;
@@ -798,22 +799,24 @@ struct Wizard : PackControls {
     bool hasBase() const {
         return std::ranges::any_of(inventory.packs, [](auto &p) { return p.id == "world-shapes" && !p.outdated; });
     }
-    void browse(fs::path dir, bool importing) {
+    void browse(fs::path dir, bool importing, bool showHidden = false) {
         std::error_code ec;
         const bool locations = dir.empty();
         std::vector<fs::path> folders;
-        auto files = std::make_shared<LocalFiles>();
+        std::map<std::string, fs::path> files;
+        bool hidden = false;
         if (!locations) {
             dir = fs::absolute(dir);
-            while (!fs::is_directory(dir, ec) && dir.has_parent_path() && dir != dir.parent_path())
-                dir = dir.parent_path();
             for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
                 auto p = it->path();
-                if (it->is_directory(ec)) {
-                    if (!utf8(p.filename()).starts_with('.'))
+                std::error_code status;
+                if (it->is_directory(status)) {
+                    if (!showHidden && utf8(p.filename()).starts_with('.'))
+                        hidden = true;
+                    else
                         folders.push_back(p);
-                } else if (importing && utf8(p).ends_with(".manifest.json"))
-                    files->emplace(utf8(p.stem().stem()), p);
+                } else if (importing && !status && utf8(p).ends_with(".manifest.json"))
+                    files.emplace(utf8(p.stem().stem()), p);
             }
             std::ranges::sort(folders);
         }
@@ -824,19 +827,12 @@ struct Wizard : PackControls {
         if (dir == "/media")
             title = tr("External drives");
 #endif
-        sheet = [this, dir, importing, locations, folders = std::move(folders), files = std::move(files)] {
-            auto select = [this, importing, dir, files](fs::path p) {
+        sheet = [this, dir, importing, locations, hidden, ec, folders = std::move(folders), files = std::move(files)] {
+            auto select = [this, importing](fs::path p) {
                 closeSheet();
                 if (importing) {
                     media = {p};
-                    if (p == dir) {
-                        preview();
-                        return;
-                    }
-                    auto base = files->find("world-shapes");
-                    if (!hasBase() && base != files->end() && p != base->second)
-                        media.push_back(base->second);
-                    preview(autoRelief ? files : nullptr);
+                    preview();
                 } else {
                     j["storage"]["packDirectory"] = utf8(p);
                     repair = false;
@@ -856,16 +852,22 @@ struct Wizard : PackControls {
                 row(tr("Other folders"), [this, importing] { browse("/", importing); });
 #endif
             } else {
-                if (!importing)
-                    row(tr("Use this folder"), [select, dir] { select(dir); }, true);
-                else if (files->size() > 1)
-                    row(tr("All charts in this folder"), [select, dir] { select(dir); }, true);
-                else if (files->empty() && folders.empty())
-                    row(tr("No charts in this folder"));
-                for (auto &[id, p] : *files)
-                    row(tr(localPackLabel(id)), [select, p] { select(p); });
-                for (auto &p : folders)
-                    row("▸   " + utf8(p.filename()), [this, p, importing] { browse(p, importing); });
+                if (ec) {
+                    row(tr("Cannot read this folder"));
+                } else {
+                    if (!importing)
+                        row(tr("Use this folder"), [select, dir] { select(dir); }, true);
+                    else if (files.size() > 1)
+                        row(tr("All charts in this folder"), [select, dir] { select(dir); }, true);
+                    else if (files.empty() && folders.empty())
+                        row(tr("No charts in this folder"));
+                    for (auto &[id, p] : files)
+                        row(tr(localPackLabel(id)), [select, p] { select(p); });
+                    for (auto &p : folders)
+                        row("▸   " + utf8(p.filename()), [this, p, importing] { browse(p, importing); });
+                    if (hidden)
+                        row(tr("Show hidden folders"), [this, dir, importing] { browse(dir, importing, true); });
+                }
                 if (dir != dir.parent_path())
                     row("↑   " + tr("Up one folder"), [this, dir, importing] { browse(dir.parent_path(), importing); });
             }
@@ -897,6 +899,8 @@ struct Wizard : PackControls {
         if (!media.empty()) {
             r.action = Action::installMedia;
             r.media = media;
+            r.shapes = !hasBase();
+            r.matchingTerrain = autoRelief;
         } else {
             r.action = Action::install;
             if (remote) {
@@ -906,14 +910,14 @@ struct Wizard : PackControls {
                 r.ids.assign(selected.begin(), selected.end());
                 r.matchingTerrain = autoRelief;
             }
-            if (plan)
-                r.catalogue = plan->catalogue;
         }
+        if (plan)
+            r.catalogue = plan->catalogue;
         r.ensurePortrayal = true;
         r.acceptNoaaAgreement = accepted;
         return r;
     }
-    void preview(std::shared_ptr<const LocalFiles> nearby = {}) {
+    void preview() {
         accepted = false;
         plan.reset();
         if (media.empty() && hasBase() && selected.size() == 1 && !autoRelief && !remote && !repair) {
@@ -947,22 +951,7 @@ struct Wizard : PackControls {
         }
         auto r = request();
         r.preview = true;
-        jobs.start(config, r, [this, nearby](auto &result) {
-            // Use publisher links from the preview, never guess a terrain ID.
-            if (nearby) {
-                auto originalCount = media.size();
-                for (auto &pack : result.packs) {
-                    if (pack.terrain.empty())
-                        continue;
-                    auto it = nearby->find(pack.terrain);
-                    if (it != nearby->end() && std::ranges::find(media, it->second) == media.end())
-                        media.push_back(it->second);
-                }
-                if (media.size() > originalCount) {
-                    preview();
-                    return;
-                }
-            }
+        jobs.start(config, r, [this](auto &result) {
             plan = result;
             page = 0;
         });
@@ -1478,6 +1467,8 @@ struct Wizard : PackControls {
     }
     std::string failureText() const {
         auto reason = lower(jobs.error);
+        if (!media.empty() && (reason.starts_with("chart files changed") || reason.starts_with("installed revision changed")))
+            return "Charts changed. Retry to review them again.";
         if (reason.find("installed revision changed") != std::string::npos)
             return "Charts changed. Go back and reload the catalogue.";
         if (reason.find("space") != std::string::npos || reason.find("disk full") != std::string::npos)
@@ -1602,9 +1593,14 @@ struct Wizard : PackControls {
                         row(line);
                 };
             });
-            if (!verifying)
+            bool baseReady = hasBase() || std::ranges::any_of(batch.rows, [](auto &e) {
+                return e.packId == "world-shapes" && e.stage == Stage::installed;
+            });
+            if (!verifying && baseReady)
                 button({left + width * .32 + 6, top, right, top + 44}, "Verify basemap and continue",
                        [this] { verify(); });
+            if (!count)
+                return;
             top += 50;
         }
         if (!count) {

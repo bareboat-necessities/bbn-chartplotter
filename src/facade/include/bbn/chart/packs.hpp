@@ -45,13 +45,16 @@ struct PackRequest {
     std::vector<PackCollection> collections;
     std::vector<GeoBounds> bounds;
     std::vector<Radius> radii;
+    // For one local file, shapes and matchingTerrain include available
+    // companions from its folder. A folder already selects all its packs.
     std::vector<std::filesystem::path> media;
     bool matchingTerrain{}, shapes{}, tidesCurrents{}, preview{}, acceptNoaaAgreement{}, allInstalled{};
     // Invoked serially by storage and transfer workers. Copy events before posting to a UI thread.
     std::function<void(const PackInstallProgress&)> onProgress{};
     bool ensurePortrayal{};
     // Pass the available or preview report's snapshot to install the exact
-    // published revisions reviewed by the user. Other actions ignore it.
+    // revisions reviewed by the user. installMedia rejects changes to the
+    // reviewed files. Actions other than install and installMedia ignore it.
     std::shared_ptr<const PackCatalogue> catalogue{};
 };
 struct PackInfo {
