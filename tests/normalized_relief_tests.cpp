@@ -144,6 +144,13 @@ void testLiveDepths(const fs::path& root) {
                        "Referred to mean water level at Rimouski, Quebec, International Great Lakes Datum (1985).";
     require(chartLowWaterPlane(notes)==176 && !chartLowWaterPlane("(Low Water Datum) 176.0 meters"),
             "Michigan low-water reference not distinguished from unverified heights");
+    constexpr auto igld = " Referred to mean water level at Rimouski, Quebec, International Great Lakes Datum (1985).";
+    const auto plane = [&](std::string value) { return chartLowWaterPlane("(Low Water Datum) " + value + igld); };
+    require(plane("176m/ 577.5ft.")==176 && plane("176 m./ 577.5 ft.")==176 &&
+            plane("243.44ft/74.2m.")==74.2 && plane("601.1 ft.")==601.1*.3048 &&
+            !plane("Lake Superior 183.2 meters/601.1 feet; Lake Michigan 176.0 meters/577.5 feet.") &&
+            !plane("Depths are referred to the sloping surface at 176.3 meters."),
+            "Ambiguous or abbreviated NOAA low-water references misinterpreted");
     ChartDataset pacific;
     pacific.metadata = data.metadata;
     pacific.metadata.cell = "B3WEST";

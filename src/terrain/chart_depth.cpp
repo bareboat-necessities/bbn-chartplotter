@@ -343,7 +343,8 @@ void readDepthWindow(sqlite3* db, const HeightTile& tile, std::span<PackedEstima
     const bool wrap = lo.longitude > hi.longitude;
     const std::string scan = R"(
         SELECT s.cell,s.datum,s.id FROM bounds b CROSS JOIN shapes s ON s.id=b.id
-        WHERE b.w<=? AND b.e>=? AND b.s<=? AND b.n>=? )";
+        CROSS JOIN cells c ON c.id=s.cell
+        WHERE b.w<=? AND b.e>=? AND b.s<=? AND b.n>=? AND c.plane IS NOT NULL )";
     sqlite::Statement keys(db,scan + (wrap ? "UNION " + scan : "") + "ORDER BY 1,2,3");
     keys.bind(1,wrap ? 180.0 : hi.longitude); keys.bind(2,lo.longitude);
     keys.bind(3,hi.latitude); keys.bind(4,lo.latitude);

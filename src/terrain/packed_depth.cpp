@@ -15,23 +15,53 @@
 namespace chart {
 namespace fs = std::filesystem;
 
-std::optional<double> chartLowWaterPlane(std::string_view notes) {
-    // NOAA's Great Lakes exchange sets include the plane in the chart notes.
-    constexpr std::string_view label = "(Low Water Datum) ";
-    std::optional<double> plane;
+namespace {
+void collectPlanes(std::string_view notes, std::set<double>& planes) {
+    constexpr std::string_view label = "(Low Water Datum)";
+    constexpr std::string_view reference = "International Great Lakes Datum (1985)";
     while (true) {
-        auto pos = notes.find(label);
-        if (pos == notes.npos) return plane;
+        const auto pos = notes.find(label);
+        if (pos == notes.npos) return;
         notes.remove_prefix(pos + label.size());
         auto line = notes.substr(0, notes.find_first_of("\r\n"));
-        double z{};
-        const auto [end, ec] = std::from_chars(line.data(), line.data() + line.size(), z);
-        if (ec != std::errc{} || !(z > 0 && z < 200) ||
-            !line.substr(end - line.data()).starts_with(" meters") ||
-            line.find("International Great Lakes Datum (1985)") == line.npos) continue;
-        if (plane && *plane != z) return {};
-        plane = z;
+        const auto end = line.find(reference);
+        if (end == line.npos || line.find("sloping") != line.npos) continue;
+        line = line.substr(0,end);
+        // NOAA uses "176.0 meters", "176 m.", "176m", and sometimes
+        // gives feet first. Prefer the stated metric value in each pair.
+        while (!line.empty()) {
+            auto part = line.substr(0,line.find(';'));
+            line.remove_prefix(std::min(part.size()+1,line.size()));
+            std::optional<double> feet;
+            bool metric{};
+            while (!part.empty()) {
+                const auto p = part.find_first_of("0123456789");
+                if (p == part.npos) break;
+                part.remove_prefix(p);
+                double z{};
+                auto [next, ec] = std::from_chars(part.data(),part.data()+part.size(),z);
+                if (ec != std::errc{} || !(z>0)) break;
+                part.remove_prefix(next-part.data());
+                while (part.starts_with(' ')) part.remove_prefix(1);
+                if (part.starts_with("meters") || part=="m" || part.starts_with("m.") ||
+                    part.starts_with("m/") || part.starts_with("m ")) {
+                    if (z<200) planes.insert(z);
+                    metric = true;
+                } else if (part.starts_with("ft") || part.starts_with("feet")) {
+                    feet = z;
+                }
+            }
+            if (!metric && feet && *feet * .3048 < 200) planes.insert(*feet * .3048);
+        }
     }
+}
+} // namespace
+
+std::optional<double> chartLowWaterPlane(std::string_view notes) {
+    std::set<double> planes;
+    collectPlanes(notes,planes);
+    if (planes.size()!=1) return {};
+    return *planes.begin();
 }
 
 namespace {
@@ -49,7 +79,7 @@ std::optional<double> lakePlane(const fs::path& archive) {
             if (!count) throw std::runtime_error("Truncated chart notes");
             n += count;
         }
-        if (auto z = chartLowWaterPlane(text)) planes.insert(*z);
+        collectPlanes(text,planes);
     });
     if (planes.size() != 1) return {};
     return *planes.begin();
@@ -96,23 +126,28 @@ void exportChartDepths(const fs::path& installed, const fs::path& output) {
             plane = lakePlane(installed / version.source);
             if (plane) ++lakes;
             else ++missing;
-        } else if (community || m.depthDatum == "12" || m.depthDatum == "3" || m.depthDatum == "23") {
+        } else if (community || m.depthDatum=="1" || m.depthDatum=="3" || m.depthDatum=="4" ||
+                   m.depthDatum=="5" || m.depthDatum=="7" || m.depthDatum=="9" || m.depthDatum=="10" ||
+                   m.depthDatum=="12" || m.depthDatum=="14" || m.depthDatum=="15" || m.depthDatum=="23") {
             plane = 0; // Visual coastal approximation only, never a datum conversion.
         }
-        if (m.depthUnits != "m" || m.horizontalCrs != "EPSG:4326") plane.reset();
+        const bool metric = m.depthUnits=="m" && m.horizontalCrs=="EPSG:4326";
+        if (!metric) plane.reset();
         const auto datum = community ? m.depthDatum : "S57:" + m.depthDatum;
-        const auto start = shapes;
         ++cells;
-        sqlite::execute(db.get(),"SAVEPOINT chart");
-        if (plane) records->replaySourceTypes(classes, ChartRecordLinks::optional,
+        // Retain local and sloping river observations even when no absolute
+        // bed height can be computed. The reader only samples resolved cells.
+        if (metric) records->replaySourceTypes(classes, ChartRecordLinks::optional,
             [&](const ChartFeature& f, std::size_t) {
-                if (!plane) return;
                 std::string_view kind = f.sourceType;
                 const auto number = [&](std::string_view key) { return chartNumber(chartAttribute(f,{key})); };
                 if (kind == "M_SDAT") {
                     const auto local = number("VERDAT");
-                    if (!local || std::to_string(int(*local)) != m.depthDatum) plane.reset();
-                    return;
+                    if (local && std::to_string(int(*local)) == m.depthDatum) return;
+                    // Keep the remainder of the cell, excluding only the
+                    // polygon where the sounding datum changes.
+                    if (!f.bounds || f.geometry.empty()) plane.reset();
+                    kind = "UNSARE";
                 }
                 if (!f.bounds || f.geometry.empty()) return;
                 if (community) {
@@ -157,11 +192,6 @@ void exportChartDepths(const fs::path& installed, const fs::path& output) {
                 box.bind(4,f.bounds->minY); box.bind(5,f.bounds->maxY);
                 box.run();
             }, {});
-        if (!plane) {
-            sqlite::execute(db.get(),"ROLLBACK TO chart");
-            shapes = start;
-        }
-        sqlite::execute(db.get(),"RELEASE chart");
         cell.bind(1,cells); cell.bind(2,rows.textView(0)); cell.bind(3,version.fingerprint);
         cell.bind(4,rows.integer(4)); cell.bind(5,datum);
         if (plane) cell.bind(6,*plane); else cell.bindNull(6);
