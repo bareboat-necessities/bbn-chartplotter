@@ -44,7 +44,7 @@ struct WaterPolygon {
 // the chart covers this point but does not support a depth estimate there.
 void sampleChartedWater(chart::Bounds knots, double step, std::span<const WaterPolygon> polygons,
     std::span<const ChartedWaterSample> observations,
-    const std::function<void(std::size_t, std::optional<double>)>& visit, std::stop_token stop);
+    const std::function<void(std::size_t, std::optional<double>)>& visit, std::stop_token stop, bool boundedAreas = false);
 
 inline std::filesystem::path chartedWaterFootprint(std::filesystem::path raster) {
     raster += ".wkb";

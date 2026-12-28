@@ -560,7 +560,7 @@ void orderAreas(Bathymetry& bathymetry) {
 
 void sampleChartedWater(chart::Bounds knots, double step, std::span<const WaterPolygon> polygons,
     std::span<const ChartedWaterSample> observations,
-    const std::function<void(std::size_t, std::optional<double>)>& visit, std::stop_token stop) {
+    const std::function<void(std::size_t, std::optional<double>)>& visit, std::stop_token stop, bool boundedAreas) {
     // Include the entire observation search and visibility path on both
     // sides of an edge, even when a neighbour is not resident.
     constexpr int side = chart::HeightTile::side;
@@ -606,6 +606,11 @@ void sampleChartedWater(chart::Bounds knots, double step, std::span<const WaterP
             if (masks.isWater(i)) {
                 const auto& area = data.depthAreas[static_cast<std::size_t>(masks.water[i] - 1)];
                 depth = samples.depthAt(grid, masks, area, x + pad, y + pad, true);
+                // Only use narrow chart ranges for a visual fallback. Avoid
+                // replacing a measured abyssal grid with a broad depth band.
+                if (!depth && boundedAreas && area.depth.shallow && area.depth.deep &&
+                    *area.depth.deep - *area.depth.shallow <= 10)
+                    depth = (*area.depth.shallow + *area.depth.deep) * .5;
             }
             visit(y * side + x, depth);
         }

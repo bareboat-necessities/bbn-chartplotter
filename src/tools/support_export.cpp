@@ -14,6 +14,7 @@
 #include "sqlite/sqlite.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "terrain/regional_terrain.hpp"
+#include "terrain/packed_depth.hpp"
 #include "terrain/terrain_source.hpp"
 #include "terrain/terrain_store.hpp"
 
@@ -457,6 +458,7 @@ int main(int argc, char** argv) try {
     else if (action == "check-hydro-pilot") checkHydroPilot(argv[1],argv[3]);
     else if (action == "terrain-inputs" || action == "terrain-plan")
         terrainInputs(argv[1],argv[3],action == "terrain-inputs");
+    else if (action == "chart-depths") exportChartDepths(argv[1],argv[3]);
     else if (action == "terrain") terrain(argv[1],argv[3]);
     else if (action == "check-terrain") checkTerrain(argv[1],argv[3]);
     else throw std::invalid_argument("Unknown export type");

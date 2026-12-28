@@ -340,7 +340,7 @@ if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
     target_link_libraries(chart-feature-store PRIVATE chart-scheduler chart-geodesics chart-feature-attributes
         chart-spatial-partition Threads::Threads chart-sqlite deps::chart-data deps::zstd)
     target_link_libraries(chart-data PRIVATE chart-feature-store)
-    target_sources(chart-data PRIVATE src/charts/feature_inspection.cpp src/navigation/contexts.cpp
+    target_sources(chart-data PRIVATE src/terrain/packed_depth.cpp src/charts/feature_inspection.cpp src/navigation/contexts.cpp
         src/navigation/coarse_shore.cpp src/navigation/water.cpp)
     target_compile_definitions(chart-data PRIVATE BBN_HAS_FEATURE_DATABASE)
     target_sources(ChartEngine PRIVATE src/facade/queries.cpp src/routing/validation.cpp src/routing/planning.cpp src/routing/gpx.cpp src/routing/search.cpp src/routing/storage.cpp)

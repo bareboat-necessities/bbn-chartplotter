@@ -5,6 +5,8 @@
 #include "charts/dataset_generation.hpp"
 #include "charts/feature_store.hpp"
 #include "terrain/chart_surface.hpp"
+#include "terrain/packed_depth.hpp"
+#include "sqlite/sqlite.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "charts/inventory_store.hpp"
 #include "terrain/terrain.hpp"
@@ -58,7 +60,7 @@ ChartFeature feature(std::string type, std::string id, const char* wkt, std::vec
 }
 
 void testLiveDepths(const fs::path& root) {
-    const auto database = root / "depths.sqlite";
+    const auto database = root / "features.sqlite";
     const auto inventoryPath = root / "depth-inventory.sqlite";
     InventoryStore inventory(inventoryPath);
     FeatureStore store(database);
@@ -136,6 +138,41 @@ void testLiveDepths(const fs::path& root) {
         require(neighbor->elevations[index(32 + x, y)] == tile->elevations[index(x, y)],
                 "ENC depth changed across a CDLOD halo");
     }
+    // A regional pack must work without loading the vector meshes. Use
+    // the active installed fingerprint and then relocate the depth index.
+    const auto notes = "Plane of Reference of this chart (Low Water Datum) 176.0 meters/577.5 feet. "
+                       "Referred to mean water level at Rimouski, Quebec, International Great Lakes Datum (1985).";
+    require(chartLowWaterPlane(notes)==176 && !chartLowWaterPlane("(Low Water Datum) 176.0 meters"),
+            "Michigan low-water reference not distinguished from unverified heights");
+    {
+        auto db = sqlite::open((root/"chart-inventory.sqlite").string().c_str(),SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE);
+        sqlite::execute(db.get(),"CREATE TABLE head(collection,identity,active);"
+            "CREATE TABLE revision(id,source,member,fingerprint,band);"
+            "INSERT INTO head VALUES('installed','US5DEPTH',1)");
+        sqlite::Statement insert(db.get(),"INSERT INTO revision VALUES(1,'US5DEPTH.000','',?,5)");
+        insert.bind(1,std::string(64,'a'));
+        insert.run();
+    }
+    exportChartDepths(root,root/"depth-index");
+    const auto packed=root/"depths.sqlite";
+    fs::rename(root/"depth-index",packed);
+    const auto replay=applyChartDepths(packed,base);
+    require(replay->elevations[index(0,0)]==-7 && replay->elevations[index(12,0)]==-11 &&
+            replay->elevations[index(6,6)]==-25 && replay->elevations[index(4,1)]==-25,
+            "Packed depth replay lost a sounding, contour or barrier");
+    {
+        auto db=sqlite::open(packed.string().c_str(),SQLITE_OPEN_READWRITE);
+        sqlite::execute(db.get(),"UPDATE cells SET plane=176,datum='S57:25'; UPDATE shapes SET datum='S57:25'");
+    }
+    auto lake=std::make_shared<HeightTile>(*base);
+    lake->elevations.fill(176);
+    lake->classification.fill(TerrainSurface::land);
+    lake->contributions.front().source="Copernicus GLO-30 Public";
+    const auto bed=applyChartDepths(packed,lake);
+    require(bed->elevations[index(0,0)]==169 && bed->classification[index(0,0)]==TerrainSurface::water &&
+            bed->elevations[index(6,6)]==176 && bed->contributions.back().datum=="S57:25",
+            "Inland bathymetry was referenced to ocean zero or crossed unsurveyed water");
+    require(!applyChartDepths(packed,lake,cancelled.get_token()),"Cancelled depth result published");
     data.features.push_back(feature("M_SDAT", "local", box, {{"VERDAT", 3.}}));
     const std::array replaced{makeCell('b')};
     const ChartSurface replacement(replaced, {}, &surface);
