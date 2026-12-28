@@ -403,17 +403,29 @@ void validateOseaPack(const fs::path& path, const ProviderCell& cell, std::stop_
 // The caller holds the exclusive pack lock. A partial container never has
 // the complete pack name. A slice is present iff its digest matches, even
 // after an interrupted write. Both logical detail views share that digest.
-bool cachedOseaSlice(const fs::path& pack, const ProviderCell& cell, std::stop_token stop) {
-    if (!cell.osea) return false;
+static bool cachedRange(const fs::path& pack, const OseaSlice& slice, std::stop_token stop) {
     std::ifstream input(pack.string() + ".ranges", std::ios::binary);
-    if (!input || !input.seekg(cell.osea->offset)) return false;
+    if (!input || !input.seekg(slice.offset)) return false;
     try {
-        verifyBytes(input, cell.osea->length, hexDigest(cell.osea->digest), stop);
+        verifyBytes(input, slice.length, hexDigest(slice.digest), stop);
         return true;
     } catch (const std::runtime_error&) {
         checkStop(stop);
         return false;
     }
+}
+
+bool cachedOseaSlice(const fs::path& pack, const ProviderCell& cell, std::stop_token stop) {
+    return cell.osea && cachedRange(pack, *cell.osea, stop);
+}
+
+bool cachedOseaSource(const fs::path& pack, const OseaSlice& slice, std::stop_token stop) {
+    // extractOseaTile opens the full archive first when present.
+    std::error_code error;
+    if (fs::exists(pack, error))
+        return slice.pack && fs::is_regular_file(pack, error) &&
+               fs::file_size(pack, error) == slice.pack->bytes && !error;
+    return !error && cachedRange(pack, slice, stop);
 }
 
 bool validOseaRange(const HttpFetchResult& response, std::uint64_t first,

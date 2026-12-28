@@ -1235,6 +1235,11 @@ struct Wizard : PackControls {
         }
         double width = b.east - b.west - 12;
         bool narrow = width < 355;
+        if (review && !p.name.empty() && p.name != name) {
+            label({b.west, y - 22, b.east - 2, y}, name, narrow ? 16 : 18, tint, false, true);
+            label({b.west, y, b.east - 2, y + 22}, p.name, 15, muted(), false, true);
+            return;
+        }
         int lines = b.north - b.south >= 58 && narrow ? 3 : 2;
         auto wrapped = widgets::textPage(name, size_t(width / (narrow ? 8 : 9)), lines, 0);
         if (wrapped.pages > 1 && !wrapped.lines.empty())
@@ -1352,8 +1357,9 @@ struct Wizard : PackControls {
         }
         text(x, start + 14, width,
              tr(packRegion(p)) + "   ·   " + tr(packProduct(p)) + (cart.relief(p) ? "   ·   " + tr("3D available") : ""), 15, accent);
-        if (bottom - start >= 90 && !p.provider.empty())
-            text(x, start + 37, width, p.provider, 16);
+        const auto publisher = !p.name.empty() && p.name != chartName(p) ? p.name : p.provider;
+        if (bottom - start >= 90 && !publisher.empty())
+            text(x, start + 37, width, publisher, 16);
         if (bottom - start >= 135 && !p.generatedUtc.empty())
             text(x, start + 64, width, tr("Published") + "  " + p.generatedUtc.substr(0, 10), 14);
         bool locked = p.id == "world-shapes" || cart.automatic.contains(p.id) || !packAvailable(p);
@@ -1401,7 +1407,7 @@ struct Wizard : PackControls {
             if ((viewer && viewer->filter != ViewerPacks::Filter::all && viewer->matches(p)) ||
                 (region == name && search.empty()) || (!search.empty() &&
                  widgets::foldCase(tr(name) + " " + name + " " + packRegionKey(p) + " " + packName(p) + " " +
-                                   p.name + " " + p.id + " " + p.provider).find(search) != std::string::npos))
+                                   p.name + " " + p.region + " " + p.id + " " + p.provider).find(search) != std::string::npos))
                 products.push_back(&p);
         }
         if (!region.empty() || !search.empty() || (viewer && viewer->filter != ViewerPacks::Filter::all)) {

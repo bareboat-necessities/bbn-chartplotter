@@ -412,6 +412,7 @@ ChartInventoryCell ProviderCell::inventoryCell(const fs::path& cache) const {
     ChartInventoryCell result;
     result.provider = provider;
     result.source = sourcePath(cache);
+    result.oseaSlice = osea;
     result.cachedParts = packageSource == PackageSource::brazilBlocks;
     result.cell = cell;
     result.edition = edition;

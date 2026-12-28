@@ -10,6 +10,7 @@
 #include <deque>
 #include <filesystem>
 #include <optional>
+#include <memory>
 #include <span>
 #include <stop_token>
 #include <string>
@@ -19,6 +20,7 @@
 namespace chart {
 
 class ResourceManager;
+struct OseaSlice;
 
 // A discoverable base cell. This record owns no decoded features or meshes.
 // Coverage boxes are candidate hints in WGS84 degrees, with unwrapped east
@@ -40,6 +42,8 @@ struct ChartInventoryCell {
     bool symbolReachOnly{};
     // A split source can be readable without a monolithic package file.
     bool cachedParts{};
+    // Probe only the selected viewport's offline ranges, never a whole catalogue.
+    std::shared_ptr<const OseaSlice> oseaSlice{};
     bool pianoOnly{}; // Finer scales at the center, excluded from automatic coverage.
 
     [[nodiscard]] std::string id() const;

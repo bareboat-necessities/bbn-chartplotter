@@ -275,7 +275,7 @@ CoveragePaths cachedChartCoverage(const fs::path& cache, std::optional<Bounds> f
                 checkStop(stop);
                 if (described.contains(id)) continue;
                 const auto pack = providerPackagePath(cache, cell);
-                if (!regularFile(pack) && !(cell.osea && cachedOseaSlice(pack, cell, stop))) continue;
+                if (cell.osea ? !cachedOseaSource(pack, *cell.osea, stop) : !regularFile(pack)) continue;
                 described.insert(id);
                 for (const auto bounds : cell.coverage) outlines.extent(bounds);
             }

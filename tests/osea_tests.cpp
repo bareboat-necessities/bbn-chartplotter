@@ -1258,9 +1258,21 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             fs::create_directories(independent.parent_path());
             fs::copy_file(path, independent);
             require(tileCount() > 0, "Pack clipped independently cached chart geometry");
+            fs::rename(independent, independent.string() + ".ranges");
+            require(tileCount() > 0, "Pack clipped an independently verified range");
+            setPackRoot({});
+            require(select() == visible, "Offline selection ignored an independently verified range");
+            fs::resize_file(independent.string() + ".ranges", 0);
+            require(select().empty(), "A truncated range supplied offline coverage");
+            setPackRoot(root);
+            require(tileCount() == 0, "A truncated range bypassed the pack boundary");
             setPackRoot({});
 
-            sqlite::execute(db.get(), R"(UPDATE active SET manifest='{"version":2}';)");
+            // A standalone installed generation remains usable across its
+            // entire footprint after raw files have been removed.
+            fs::copy_file(path, independent);
+            require(tileCount() > 0, "Could not prepare independent chart");
+            fs::remove(independent);
 
             // Online, a pack that already holds the advertised depth is shown
             // without another transfer.
@@ -1285,6 +1297,11 @@ void run(const fs::path& cache, const fs::path& portrayal) {
                 version.run();
             }
             require(layered.version() != layered.completeVersion(), "The fixture needs a missing depth file");
+            offline.providerCatalogue = online.providerCatalogue;
+            setPackRoot(root);
+            require(tileCount() > 0, "Newer regional pack hid an independent installed generation");
+            setPackRoot({});
+            sqlite::execute(db.get(), R"(UPDATE active SET manifest='{"version":2}';)");
             setPackRoot(root);
             std::vector<std::string> shown;
             streamCharts(online, [&](Chart chart) { shown.push_back(chart.sourcePackageVersion); });

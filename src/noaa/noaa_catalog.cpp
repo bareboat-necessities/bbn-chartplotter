@@ -5,6 +5,7 @@
 #include "platform/files.hpp"
 #include "noaa/noaa_catalog.hpp"
 #include "downloader/chart_provider.hpp"
+#include "downloader/osea_catalog.hpp"
 #include "charts/chart_plan.hpp"
 #include "cache/source_fingerprint.hpp"
 #include "charts/pack_inventory.hpp"
@@ -672,15 +673,16 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
         // An OSEA label or light can reach the viewport even when the
         // tile's footprint misses the spatial query. Check that exact
         // installed head, preserving the catalogue's display envelope.
-        const bool available = localCell || !offline || hasManifest || cell.cachedParts ||
-            fs::is_regular_file(cell.source) ||
+        const bool independent = localCell || !offline || cell.cachedParts ||
+            (hasManifest && active->packRegions.empty()) ||
+            (cell.oseaSlice ? cachedOseaSource(cell.source, *cell.oseaSlice, stop) : fs::is_regular_file(cell.source));
+        const bool available = independent || hasManifest ||
             (cell.symbolReachOnly && cell.provider == ChartProvider::openseamap && packedChart(id).has_value());
         if (auto* candidate = add(id, band, available, prepared ? prepared->cell : cell, prepared ? prepared->polygons : noPolygons)) {
             candidate->symbolReachOnly = cell.symbolReachOnly;
             candidate->pianoOnly = cell.pianoOnly;
             // An independently installed or downloadable cell retains its own coverage.
-            if (offline && hasManifest && !cell.symbolReachOnly && !active->packRegions.empty() &&
-                !cell.cachedParts && !fs::is_regular_file(cell.source))
+            if (hasManifest && !cell.symbolReachOnly && !independent)
                 candidate->packRegions = active->packRegions;
             if (localCell) candidate->name = cell.cell;
         }

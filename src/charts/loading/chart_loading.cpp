@@ -34,13 +34,11 @@ void prepareLocalCells(WorkerPool& pool, const ChartCompiler& compiler,
     });
 }
 
-// Match visibleCells: a complete standalone archive supplies the whole tile.
-// Do not extend an older packed revision beyond its region on that basis.
-static bool independentOseaArchive(const ChartSources& sources, const ProviderCell* cell) {
-    if (!sources.offline || !cell || !cell->osea) return false;
-    std::error_code error;
-    const auto path = providerPackagePath(sources.cacheDirectory, *cell);
-    return fs::is_regular_file(path, error) && fs::file_size(path, error) == cell->downloadBytes() && !error;
+// A writable archive or verified range supplies the whole tile. Only
+// substitute a regional pack for it when the revision also matches.
+static bool independentOseaSource(const ChartSources& sources, const ProviderCell* cell, std::stop_token stop) {
+    return sources.offline && cell && cell->osea &&
+           cachedOseaSource(providerPackagePath(sources.cacheDirectory, *cell), *cell->osea, stop);
 }
 
 template <class EnsureCompiler, class Deliver>
@@ -152,14 +150,17 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
                     }
                     if (packed) {
                         const auto local = compiler.inventory().active("installed", cell, false);
-                        const bool newer = local && !local->generationManifest.empty() &&
+                        // Offline selection uses the whole installed generation,
+                        // even when the regional pack has a newer edition.
+                        const bool preferLocal = local && !local->generationManifest.empty() &&
+                            ((sources.offline && descriptor && descriptor->osea) ||
                             (descriptor ? (local->providerFingerprint == wanted ||
                                            packed->revision.providerFingerprint != wanted)
                                         : std::pair{updateNumber(local->cell.edition), updateNumber(local->cell.update)} >=
                                           std::pair{updateNumber(packed->revision.cell.edition),
-                                                    updateNumber(packed->revision.cell.update)});
-                        const bool independent = independentOseaArchive(sources, descriptor);
-                        if (!newer && (!independent || packed->revision.providerFingerprint == wanted)) {
+                                                    updateNumber(packed->revision.cell.update)}));
+                        const bool independent = independentOseaSource(sources, descriptor, token);
+                        if (!preferLocal && (!independent || packed->revision.providerFingerprint == wanted)) {
                             auto page = loadPacked(compiler, *packed, token, sources.meshRequest, warmOnly,
                                                    sources.offline && !independent);
                             return PreparationResult{.chart = std::move(page), .warmed = warmOnly,
@@ -329,7 +330,7 @@ std::optional<Chart> ChartLoader::readPreparedPage(const ChartSources& sources, 
         if (!head || head->generationManifest.empty()) {
             if (auto packed = packedChart(id)) {
                 const auto* cell = remoteProviderCell(sources, id);
-                const bool independent = independentOseaArchive(sources, cell);
+                const bool independent = independentOseaSource(sources, cell, stop);
                 if (independent && packed->revision.providerFingerprint != cell->completeVersion() &&
                     packed->revision.providerFingerprint != cell->version()) return {};
                 return loadPacked(compiler, *packed, stop, request, false, sources.offline && !independent);
