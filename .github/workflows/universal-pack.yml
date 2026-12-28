@@ -139,7 +139,7 @@ jobs:
         if: runner.os == 'Windows'
         with:
           repository: microsoft/vcpkg
-          ref: 6dcc7e548f7c71513feeb47aea0f89bff957b06a
+          ref: 0cd8f102740ded67d1f23db399054666f3b95c90
           path: ports
           persist-credentials: false
       - name: Verify identical manifest and consume with native MSVC
