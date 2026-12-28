@@ -5930,6 +5930,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Térképek telepítése"sv, // hu
     },
     {
+        "Insufficient overhead clearance"sv, // en
+        "Altura libre insuficiente"sv, // es
+        "Tirant d’air insuffisant"sv, // fr
+        "Недостаточный высотный габарит"sv, // ru
+        "Zu geringe Durchfahrtshöhe"sv, // de
+        "Altura livre insuficiente"sv, // pt
+        "Altezza libera insufficiente"sv, // it
+        "Onvoldoende doorvaarthoogte"sv, // nl
+        "For lav seilingshøyde"sv, // nb
+        "Otillräcklig segelfri höjd"sv, // sv
+        "Alituskorkeus ei riitä"sv, // fi
+        "桁下高不足"sv, // ja
+        "통과 높이 부족"sv, // ko
+        "Za mały prześwit"sv, // pl
+        "Недостатня висота проходу"sv, // uk
+        "Geçiş yüksekliği yetersiz"sv, // tr
+        "الخلوص الرأسي غير كافٍ"sv, // ar
+        "Ανεπαρκές ελεύθερο ύψος"sv, // el
+        "净空高度不足"sv, // zh
+        "ارتفاع آزاد ناکافی"sv, // fa
+        "Недовољна висина пролаза"sv, // sr
+        "Nedostatečná podjezdná výška"sv, // cs
+        "Înălțime de trecere insuficientă"sv, // ro
+        "Elégtelen szabad magasság"sv, // hu
+    },
+    {
         "Insufficient space"sv, // en
         "Espacio insuficiente"sv, // es
         "Espace insuffisant"sv, // fr
@@ -6162,6 +6188,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Reliéf pevniny"sv, // cs
         "Relief terestru"sv, // ro
         "Szárazföld"sv, // hu
+    },
+    {
+        "Land, obstruction or prohibited passage"sv, // en
+        "Tierra, obstáculo o paso prohibido"sv, // es
+        "Terre, obstacle ou passage interdit"sv, // fr
+        "Суша, препятствие или запрет прохода"sv, // ru
+        "Land, Hindernis oder Durchfahrt verboten"sv, // de
+        "Terra, obstáculo ou passagem proibida"sv, // pt
+        "Terra, ostacolo o passaggio vietato"sv, // it
+        "Land, obstakel of verboden doorvaart"sv, // nl
+        "Land, hindring eller forbudt farvann"sv, // nb
+        "Land, hinder eller förbjuden passage"sv, // sv
+        "Maa, este tai kielletty kulku"sv, // fi
+        "陸地、障害物、または通航禁止"sv, // ja
+        "육지, 장애물 또는 통항 금지"sv, // ko
+        "Ląd, przeszkoda lub zakaz przejścia"sv, // pl
+        "Суша, перешкода або заборона проходу"sv, // uk
+        "Kara, engel veya yasak geçiş"sv, // tr
+        "يابسة أو عائق أو ممر محظور"sv, // ar
+        "Ξηρά, εμπόδιο ή απαγορευμένη διέλευση"sv, // el
+        "陆地、障碍物或禁航区"sv, // zh
+        "خشکی، مانع یا عبور ممنوع"sv, // fa
+        "Копно, препрека или забрањен пролаз"sv, // sr
+        "Pevnina, překážka nebo zakázaný průjezd"sv, // cs
+        "Uscat, obstacol sau trecere interzisă"sv, // ro
+        "Szárazföld, akadály vagy tiltott áthaladás"sv, // hu
     },
     {
         "Language"sv, // en
@@ -6682,6 +6734,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Odliv"sv, // cs
         "Reflux"sv, // ro
         "Apály"sv, // hu
+    },
+    {
+        "Lower depth bound below requirement"sv, // en
+        "Profundidad mínima insuficiente"sv, // es
+        "Profondeur minimale insuffisante"sv, // fr
+        "Недостаточная минимальная глубина"sv, // ru
+        "Mindesttiefe unterschritten"sv, // de
+        "Profundidade mínima insuficiente"sv, // pt
+        "Profondità minima insufficiente"sv, // it
+        "Onvoldoende minimumdiepte"sv, // nl
+        "Utilstrekkelig minstedybde"sv, // nb
+        "Minimidjupet räcker inte"sv, // sv
+        "Vähimmäissyvyys ei riitä"sv, // fi
+        "最低水深不足"sv, // ja
+        "최소 수심 부족"sv, // ko
+        "Za mała głębokość minimalna"sv, // pl
+        "Недостатня мінімальна глибина"sv, // uk
+        "Asgari derinlik yetersiz"sv, // tr
+        "الحد الأدنى للعمق غير كافٍ"sv, // ar
+        "Ανεπαρκές ελάχιστο βάθος"sv, // el
+        "最小水深不足"sv, // zh
+        "حداقل عمق ناکافی"sv, // fa
+        "Недовољна минимална дубина"sv, // sr
+        "Nedostatečná minimální hloubka"sv, // cs
+        "Adâncime minimă insuficientă"sv, // ro
+        "Elégtelen minimális mélység"sv, // hu
     },
     {
         "METERS"sv, // en
@@ -11960,6 +12038,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Obrat"sv, // cs
         "Viraj"sv, // ro
         "Forduló"sv, // hu
+    },
+    {
+        "Turns"sv, // en
+        "Giros"sv, // es
+        "Virages"sv, // fr
+        "Повороты"sv, // ru
+        "Kurswechsel"sv, // de
+        "Curvas"sv, // pt
+        "Virate"sv, // it
+        "Bochten"sv, // nl
+        "Svinger"sv, // nb
+        "Girningar"sv, // sv
+        "Käännökset"sv, // fi
+        "変針"sv, // ja
+        "변침"sv, // ko
+        "Zwroty"sv, // pl
+        "Повороти"sv, // uk
+        "Dönüşler"sv, // tr
+        "انعطافات"sv, // ar
+        "Στροφές"sv, // el
+        "转向"sv, // zh
+        "گردش‌ها"sv, // fa
+        "Скретања"sv, // sr
+        "Obraty"sv, // cs
+        "Viraje"sv, // ro
+        "Fordulók"sv, // hu
     },
     {
         "Type"sv, // en

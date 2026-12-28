@@ -100,7 +100,7 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
         heading += "  ·  " + isolate(MeasureTool::distanceText(total)) + "  ·  " + std::to_string(count);
         if (profile && profile->cruisingSpeedKnots && *profile->cruisingSpeedKnots > 0)
             heading += isolate(std::format("  {:.0f} min", total * 60 / 1852 / *profile->cruisingSpeedKnots));
-        if (adding)
+        if (adding && notice.empty())
             detail = tr("Add") + " · " +
                      (count > 1 ? isolate(MeasureTool::bearingText(last.initialBearingDegrees) + "  " +
                                           MeasureTool::distanceText(last.distanceMetres))
@@ -517,7 +517,7 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
         back();
         if (result && !result->issues.empty()) {
             auto &i = result->issues[issue];
-            detail = i.reason;
+            detail = tr(i.reason);
             if (i.leg)
                 heading += std::format(" · {} ", *i.leg + 1);
             if (i.feature)
@@ -530,8 +530,13 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
                     locate = i.position;
                 else if (!result->gaps.empty())
                     locate = result->gaps.front();
-                else if (i.leg && *i.leg < editor.points().size())
-                    locate = editor.points()[*i.leg];
+                else if (i.leg && *i.leg + 1 < editor.points().size()) {
+                    auto a = editor.points()[*i.leg], b = editor.points()[*i.leg + 1];
+                    auto leg = geodesicInverse({a.longitude, a.latitude}, {b.longitude, b.latitude});
+                    auto mid =
+                        geodesicDirect({a.longitude, a.latitude}, leg.initialBearingDegrees, leg.distanceMetres / 2);
+                    locate = Position{mid.latitude, mid.longitude};
+                }
                 issue = (issue + 1) % result->issues.size();
             });
         }
@@ -542,9 +547,9 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
     case Page::proposal: {
         auto &r = result->candidates.at(selected);
         heading = std::format("{}/{}  ·  {:.2f} NM  ·  {} {}", selected + 1, result->candidates.size(),
-                              r.distanceNauticalMiles, r.legs.size() - 1, tr("Turn"));
+                              r.distanceNauticalMiles, r.legs.size() - 1, tr(r.legs.size() == 2 ? "Turn" : "Turns"));
         if (r.duration)
-            heading += std::format(" · {} min", r.duration->count() / 60);
+            heading += std::format(" · {} min", std::chrono::ceil<std::chrono::minutes>(*r.duration).count());
         detail = profileName + " · " + tr(modes[size_t(r.intent.mode)]);
         if (r.minimumUnderKeelClearanceMeters)
             detail += std::format("  UKC {:.1f} m", *r.minimumUnderKeelClearanceMeters);

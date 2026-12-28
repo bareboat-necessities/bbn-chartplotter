@@ -31,7 +31,7 @@ Colors colors(ChartPalette palette) {
         return with(color(110, 52, 40), color(236, 141, 64), color(104, 66, 56), color(84, 40, 31));
     if (palette == ChartPalette::dusk)
         return with(color(58, 98, 122), color(132, 203, 204), color(104, 118, 128), color(38, 84, 104));
-    return with(color(58, 112, 145), color(162, 227, 195), color(118, 136, 147), color(27, 90, 126));
+    return with(color(58, 112, 145), color(140, 233, 208), color(118, 136, 147), color(27, 90, 126));
 }
 
 } // namespace
@@ -258,7 +258,9 @@ std::optional<OverlayBatch> TouchControls::draw() {
         const auto& area = control.area;
         const bool pressed = press_ && press_->control == i && control.enabled;
         const auto tint = control.enabled ? ink.ink : ink.disabled;
-        paint.box(area, {ink.edge, pressed ? ink.pressed : control.primary ? ink.primary :
+        const bool emergency = control.symbol == "alarm-pob";
+        const auto alert = frame_.palette == ChartPalette::night ? color(100, 22, 12) : color(156, 28, 36);
+        paint.box(area, {ink.edge, pressed ? ink.pressed : emergency ? alert : control.primary ? ink.primary :
                          control.enabled ? ink.control : ink.base, 1}, level + 1, 8);
         auto c = area.center();
         const auto stroke = [&](std::initializer_list<Point> points) {
@@ -288,14 +290,27 @@ std::optional<OverlayBatch> TouchControls::draw() {
             break;
         }
         auto width = area.east - area.west - 10;
+        const auto height = area.north - area.south;
         if (!control.symbol.empty()) {
-            paint.add(OverlayAnnotation{{area.west + 18, c.y}, control.symbol, false, 0,
-                                        OverlayAnnotation::Style::openBridge},
-                      {control.enabled ? ink.accent : ink.disabled, 0, 1, 24}, level + 2);
+            // Stacking leaves the full width for translated labels. On wider
+            // setting tiles the two lines fit alongside the symbol.
+            const bool stacked = height >= 48 && (width < 144 || control.value.empty());
+            const bool value = !control.value.empty();
+            const auto icon = stacked ? Point{c.x, area.south + height * (value ? .21 : .31)}
+                                      : Point{area.west + 18, c.y};
+            paint.add(OverlayAnnotation{icon, control.symbol, false, 0, OverlayAnnotation::Style::openBridge},
+                      {emergency ? tint : control.enabled ? ink.accent : ink.disabled, 0, 1,
+                       stacked && value ? 18. : 22.}, level + 2);
+            if (stacked) {
+                text({c.x, area.south + height * (value ? .54 : .74)}, control.label, width, value ? 12 : 13, tint);
+                if (value)
+                    text({c.x, area.south + height * .81}, control.value, width, 12,
+                         control.enabled ? ink.accent : ink.disabled);
+                continue;
+            }
             width -= 29;
             c.x += 14;
         }
-        const auto height = area.north - area.south;
         if (control.value.empty()) {
             text(c, control.label, width, control.kind == Control::Kind::text ? std::min(22., height * .6) : 14, tint);
         } else {

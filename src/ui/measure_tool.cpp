@@ -69,8 +69,12 @@ std::string MeasureTool::bearingText(double degrees) {
 }
 
 std::string MeasureTool::pointName(std::size_t index) {
-    const auto letter = [](std::size_t value) { return static_cast<char>('A' + value % 26); };
-    return index < 26 ? std::string(1, letter(index)) : std::string{letter(index / 26 - 1), letter(index)};
+    std::string name;
+    for (;;) {
+        name.insert(name.begin(), static_cast<char>('A' + index % 26));
+        if (index < 26) return name;
+        index = index / 26 - 1;
+    }
 }
 
 double MeasureTool::totalMetres() const {

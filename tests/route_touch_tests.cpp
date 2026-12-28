@@ -28,6 +28,8 @@ void require(bool ok, const char *reason) {
 }
 } // namespace
 int main() try {
+    require(MeasureTool::pointName(701) == "ZZ" && MeasureTool::pointName(702) == "AAA",
+            "Waypoint labels repeated in a long route");
     auto engine = api::Engine::create().value();
     engine->start().value();
     for (auto size : {Point{800, 480}, Point{360, 640}}) {
