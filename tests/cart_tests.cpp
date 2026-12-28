@@ -33,6 +33,7 @@ int main() {
     packs[3].collection = "new-region";
     packs[3].name = "Islands and offshore waters";
     packs[3].remainingBytes = 3;
+    check(transferBytes(packs[3]) == 3 && transferBytes(packs[2]) == 20);
     check(packRegion(packs[2]) == "Europe" && packRegion(packs[3]) == "New Region");
     check(packName(packs[3]) == packs[3].name && packName(packs[0]) == "World basemap");
     Ids selected;
@@ -75,6 +76,7 @@ int main() {
     packs[4].installedExpired = packs[4].offerExpired = true;
     check(!Cart(catalogue, selected, true).ids.contains("shared"));
     packs[2].installedRevision = "2";
+    check(transferBytes(packs[2]) == 0);
     packs[2].installedOnly = true;
     packs[5].offerExpired = true;
     selected.insert("removed");

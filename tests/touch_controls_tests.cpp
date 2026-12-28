@@ -4,6 +4,7 @@
 
 #include "render/window_scale.hpp"
 #include "ui_widgets/touch_controls.hpp"
+#include "ui/setup/pack_controls.hpp"
 
 #include <SDL.h>
 
@@ -248,6 +249,42 @@ void keypad() {
     }
 }
 
+void setupPacks() {
+    app::setup::PackControls ui;
+    for (Point size : {Point{360, 640}, Point{800, 480}, Point{360, 360}, Point{640, 360}}) {
+        ui.page = 0;
+        ui.begin(size);
+        ui.top = size.y < 480 ? 16 : ui.split() ? 76 : 54;
+        auto [side, body] = ui.panes(size.y < 510 ? 50 : 128);
+        expect(side.east < body.west || side.north < body.south, "Cart obscures products");
+        ui.packTitle(body, "Europe", "All charts", [] {});
+        int picked = -1;
+        auto draw = [&](Bounds tile, int i) {
+            expect(tile.north <= ui.bottom && tile.north - tile.south >= 44, "Pack outside usable area");
+            ui.controls.push_back({tile, [&, i] { picked = i; }});
+        };
+        ui.tiles(body, 8, 1, 58, 75, draw);
+        if (size.y >= 480)
+            expect(ui.pages == 2, "Expected four charts per page");
+        ui.footer("Back", [] {}, "Review cart", [] {});
+        for (auto &a : ui.controls) {
+            for (auto &b : ui.controls) {
+                if (&a == &b) continue;
+                expect(a.area.east <= b.area.west || b.area.east <= a.area.west ||
+                       a.area.north <= b.area.south || b.area.north <= a.area.south,
+                       "Overlapping pack and navigation controls");
+            }
+        }
+        ui.activate(ui.controls[1].area.center());
+        expect(picked == 0, "Chart not selectable");
+        ui.activate(ui.controls[ui.controls.size() - 2].area.center());
+        expect(ui.page == 1, "Cannot reach next chart page");
+        ui.begin(size);
+        ui.tiles(body, 1, 1, 58, 75, draw);
+        expect(ui.page == 0 && !ui.raisedPager, "A shorter cart retained paging controls");
+    }
+}
+
 void scale() {
     expect(automaticWindowScale({1920, 1080}, 96) == 1 && automaticWindowScale({3840, 2160}, 163) == 1 &&
            automaticWindowScale({1920, 1200}, 224) == 1, "A desktop or tablet was scaled");
@@ -282,6 +319,7 @@ int main(int, char**) {
         menu();
         cancelledTaps();
         keypad();
+        setupPacks();
         scale();
         std::cout << "Touch buttons, menu, keypad and window scale passed\n";
     } catch (const std::exception& error) {

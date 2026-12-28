@@ -16,6 +16,10 @@ inline bool packAvailable(const api::PackInfo &pack) {
     return !pack.installedOnly && !pack.offerExpired;
 }
 
+inline std::uint64_t transferBytes(const api::PackInfo &pack) {
+    return packCurrent(pack) ? 0 : pack.remainingBytes.value_or(pack.compressedBytes);
+}
+
 inline std::string collectionLabel(std::string token) {
     bool first = true;
     for (auto &c : token) {
@@ -111,7 +115,7 @@ class Cart {
             ++pending;
             estimated |= pack->type == "virtual" || !pack->installedBytes ||
                          (!pack->remainingBytes && !pack->compressedBytes);
-            downloadBytes += pack->remainingBytes.value_or(pack->compressedBytes);
+            downloadBytes += transferBytes(*pack);
             installationBytes += pack->installedBytes;
         }
     }
