@@ -1,0 +1,75 @@
+# One-time cleanup. Remove this file once the releases are deleted.
+name: Delete releases before build 1000
+
+on:
+  workflow_dispatch:
+    inputs:
+      delete:
+        description: Permanently delete them (leave off to only list them)
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Delete old Trixie releases and tags
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          DELETE: ${{ inputs.delete }}
+        run: |
+          set -euo pipefail
+          limit=1000
+
+          # Keep only Trixie build tags below the limit. Other tags, such as chart-pdfs, never match.
+          old() {
+            local tag
+            while IFS= read -r tag; do
+              if [[ $tag =~ ^trixie-v[0-9.]+-[0-9]+\+trixie\.([0-9]+)\.[0-9]{12}$ ]] &&
+                 (( 10#${BASH_REMATCH[1]} < limit )); then
+                printf '%s\n' "$tag"
+              fi
+            done
+          }
+
+          all_releases=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name')
+          all_tags=$(gh api --paginate "repos/$GH_REPO/git/matching-refs/tags/trixie-v" \
+            --jq '.[].ref | sub("^refs/tags/"; "")')
+          mapfile -t releases < <(old <<<"$all_releases")
+          mapfile -t tags < <(old <<<"$all_tags")
+          printf 'Releases below build %s: %s\n' "$limit" "${#releases[@]}"
+          printf 'Tags below build %s: %s\n' "$limit" "${#tags[@]}"
+
+          # Counted on 2026-12-28. More than this means the match is wrong.
+          if (( ${#releases[@]} > 60 || ${#tags[@]} > 97 )); then
+            echo '::error::More matches than expected. Nothing was deleted.'
+            exit 1
+          fi
+
+          if [[ $DELETE != true ]]; then
+            if (( ${#tags[@]} )); then printf '%s\n' "${tags[@]}"; fi
+            echo 'Nothing deleted. Run again with the delete option on.'
+            exit 0
+          fi
+
+          # Releases go first: deleting a tag first would turn its release into a draft.
+          for tag in "${releases[@]}"; do
+            gh release delete "$tag" --yes
+            echo "Deleted release $tag"
+            sleep 1
+          done
+          for tag in "${tags[@]}"; do
+            gh api --silent -X DELETE "repos/$GH_REPO/git/refs/tags/${tag//+/%2B}"
+            echo "Deleted tag $tag"
+            sleep 1
+          done
+          printf 'Deleted %s releases and %s tags below build %s.\n' \
+            "${#releases[@]}" "${#tags[@]}" "$limit" >> "$GITHUB_STEP_SUMMARY"
