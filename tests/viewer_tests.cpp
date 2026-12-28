@@ -191,7 +191,7 @@ void installedPackHome() {
         CREATE TABLE active(id,revision,manifest);
         CREATE TABLE footprints(id,n);
         CREATE TABLE extent(n,w,e,s,north);
-        INSERT INTO active VALUES('noaa-west','r1','{"version":3}'),('osea-japan','r1','{"version":3}');
+        INSERT INTO active VALUES('noaa-west','r1','{"version":5}'),('osea-japan','r1','{"version":5}');
     )");
     const auto now = fs::file_time_type::clock::now();
     const auto latest = [&](const char* id, int minutes) {
