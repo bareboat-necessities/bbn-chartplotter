@@ -433,6 +433,9 @@ void Engine::shutdown() noexcept {
         impl->state = EngineState::stopping;
         pending.swap(impl->pending);
     }
+#ifdef BBN_CHART_QUERIES
+    impl->routing.shutdownTracker();
+#endif
     events().bus->close();
     for (auto& data : pending)
         if (data)

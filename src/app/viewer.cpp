@@ -6,7 +6,7 @@
 #include "host.hpp"
 #include "config/profile.hpp"
 #ifdef BBN_CHART_QUERIES
-#include "route_planner.hpp"
+#include "../ui/route/planner.hpp"
 #endif
 #include <SDL_vulkan.h>
 #include <iostream>
@@ -47,12 +47,12 @@ struct ViewerState {
     RoutePlanner planner{};
     bool planInput(const SDL_Event& event, Point size) {
         const auto mods = event.type == SDL_KEYDOWN ? event.key.keysym.mod : SDL_GetModState();
-        if (ui.menuOpen() || !(mods & KMOD_CTRL)) return false;
+        if (ui.menuOpen() || planner.typing() || !(mods & KMOD_CTRL)) return false;
         if (event.type == SDL_KEYDOWN && !(mods & KMOD_ALT)) return false;
         auto& engine=interaction.engine();
         if (event.type==SDL_KEYDOWN && !event.key.repeat) {
             auto key=event.key.keysym.sym;
-            if (key==SDLK_q) ui.routingMenu=!ui.routingMenu;
+            if (key==SDLK_q) ui.openRoutes(engine);
             else if (key==SDLK_l) planner.restore(engine);
             else if (key==SDLK_ESCAPE) planner.clear(engine);
             else if (key==SDLK_TAB || key==SDLK_s) return planner.review(engine,key==SDLK_s);
@@ -60,9 +60,12 @@ struct ViewerState {
             else if (key==SDLK_p || key==SDLK_m) planner.choose(engine,key==SDLK_p);
             else if (key==SDLK_LEFT || key==SDLK_RIGHT || key==SDLK_i || key==SDLK_g)
                 planner.inspect(engine,key==SDLK_LEFT?-1:key==SDLK_RIGHT?1:0,key==SDLK_g);
-            else if (key==SDLK_BACKSPACE) planner.edit(engine,'d');
-            else if (key==SDLK_z || key==SDLK_y || key==SDLK_r || key==SDLK_v || key==SDLK_e)
-                planner.edit(engine,static_cast<char>(key));
+            else if (key==SDLK_BACKSPACE) planner.edit(engine, RoutePlanner::Edit::removeLast);
+            else if (key==SDLK_z) planner.edit(engine, RoutePlanner::Edit::undo);
+            else if (key==SDLK_y) planner.edit(engine, RoutePlanner::Edit::redo);
+            else if (key==SDLK_r) planner.edit(engine, RoutePlanner::Edit::reverse);
+            else if (key==SDLK_v) planner.edit(engine, RoutePlanner::Edit::validate);
+            else if (key==SDLK_e) planner.edit(engine, RoutePlanner::Edit::useRoute);
             else if (key==SDLK_RETURN) {
                 auto p=toGeographic(interaction.view().center);
                 planner.mark(engine,{p.latitude,p.longitude},mods&KMOD_SHIFT);
@@ -272,6 +275,16 @@ struct ViewerState {
             dirty = true;
         const auto magnification = layers.magnification;
         const auto input = ui.handle(event, size, interaction);
+#ifdef BBN_CHART_QUERIES
+        if (auto p=std::exchange(planner.locate,{})) {
+            auto view=interaction.view();
+            view.center=toProjected({p->longitude,p->latitude});
+            interaction.track(view);
+            ui.suspendFollow();
+            ui.invalidate(true);
+            moved=true;
+        }
+#endif
         session.display(layers.display, layers.providers);
         const bool everySize = input == ViewerUi::Action::magnified;
         if (everySize || layers.magnification != magnification) {
@@ -535,6 +548,7 @@ bool show(bbn::chart::sdl::SessionPlan plan, navigation::NavigationState* feed,
         .reportVisibility = [&](const auto& report, Point point) { ui.reportVisibility(report, point); }};
     ViewerState state{options, window, interaction, ui, layers, *session, feed, scale, fitted.symbols, automaticScale};
 #ifdef BBN_CHART_QUERIES
+    ui.planner=&state.planner;
     if (!routePreview.empty())
         state.planner.preview(interaction.engine(), routePreview);
 #else

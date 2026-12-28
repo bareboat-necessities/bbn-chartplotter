@@ -343,7 +343,7 @@ if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
     target_sources(chart-data PRIVATE src/terrain/packed_depth.cpp src/charts/feature_inspection.cpp src/navigation/contexts.cpp
         src/navigation/coarse_shore.cpp src/navigation/water.cpp)
     target_compile_definitions(chart-data PRIVATE BBN_HAS_FEATURE_DATABASE)
-    target_sources(ChartEngine PRIVATE src/facade/queries.cpp src/routing/validation.cpp src/routing/planning.cpp src/routing/gpx.cpp src/routing/search.cpp src/routing/storage.cpp)
+    target_sources(ChartEngine PRIVATE src/facade/queries.cpp src/routing/validation.cpp src/routing/planning.cpp src/routing/gpx.cpp src/routing/search.cpp src/routing/storage.cpp src/navigation/route.cpp)
     target_compile_definitions(ChartEngine PUBLIC BBN_CHART_QUERIES)
     target_link_libraries(ChartEngine PRIVATE chart-data chart-feature-store deps::chart-data)
     if(BBN_BUILD_CHARTPLOTTER)
@@ -364,7 +364,15 @@ set(OPENBRIDGE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/third_party/openbridge")
 set(OPENBRIDGE_ENTRIES "")
 foreach(ICON sensor-gps-bad sensor-gps-full sensor-gps-medium sensor-gps-low satellite-off
              time heading-n-up-proposal heading-c-up-proposal heading-h-up-proposal
-             rotate location-generic search warning-google)
+             rotate location-generic search warning-google
+             alarm-pob center-iec chart-display-settings-iec chart-grid-iec
+             chart-info chart-layers chart-management-proposal chart-paper-symbol-iec
+             chart-safety-countour-on-proposal chart-safety-depth-proposal chart-spot-soundings-iec check-google
+             current home info measure-google
+             monitoring-route palette-day-bright pin-selected-google route-export-iec
+             route-import-iec route-planning route screen-full-google
+             settings-iec sign-exit tide undo-iec
+             waypoint-add-iec waypoint-delete-iec waypoint-edit-iec)
     set(SVG_PATH "${OPENBRIDGE_DIR}/${ICON}.svg")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SVG_PATH}")
     file(READ "${SVG_PATH}" SVG_DATA)
@@ -452,7 +460,8 @@ endif()
 target_link_libraries(chart-ui PUBLIC BBN::ChartEngine chart-language chart-ui-widgets)
 if(TARGET chart-feature-store)
     # SelectionInspector's public header depends on the same feature configuration in every consumer.
-    target_sources(chart-ui PRIVATE src/ui/geography.cpp)
+    target_sources(chart-ui PRIVATE src/ui/geography.cpp src/ui/route/planner.cpp
+        src/ui/route/actions.cpp src/ui/route/touch.cpp src/ui/route/console.cpp)
     target_compile_definitions(chart-ui PUBLIC BBN_HAS_FEATURE_DATABASE)
 endif()
 
@@ -525,6 +534,14 @@ target_include_directories(chartplotter PRIVATE "${NLOHMANN_INCLUDE_DIR}")
 target_link_libraries(chartplotter PRIVATE BBN::ChartEngineSDL chart-ui)
 if(BBN_FEATURE_DATABASE)
     target_sources(chartplotter PRIVATE src/app/cli/routing.cpp)
+    if(BUILD_TESTING)
+        add_executable(route-viewer EXCLUDE_FROM_ALL tests/route_viewer.cpp src/app/viewer.cpp ${CLI_SOURCES})
+        target_include_directories(route-viewer PRIVATE "${NLOHMANN_INCLUDE_DIR}")
+        target_link_libraries(route-viewer PRIVATE BBN::ChartEngineSDL chart-ui)
+        add_executable(route-touch-tests tests/route_touch_tests.cpp)
+        target_link_libraries(route-touch-tests PRIVATE chart-ui)
+        add_test(NAME route-touch-tests COMMAND route-touch-tests)
+    endif()
 endif()
 set_property(DIRECTORY PROPERTY LINK_LIBRARIES "${bbn_legacy_links}")
 if(BUILD_TESTING)

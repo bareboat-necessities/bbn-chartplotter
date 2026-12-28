@@ -13,6 +13,7 @@
 #include "routing_capture/relief.hpp"
 
 #include <algorithm>
+#include <thread>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -1219,6 +1220,69 @@ void testRouting(const std::filesystem::path& path) {
     require(editor.points().front()==points.back() && editor.undo() && editor.redo() && editor.undo(),"Edit history");
     editor.erase(1).value();
     require(editor.points()==points && !editor.redo() && !editor.insert(3,{0.,0.}),"Invalid edit allowed");
+    {
+        auto& store=engine->routing();
+        api::RouteDraft draft{"Göta & <A>", {{points.front(),1,"港","anchor","berth"},
+            {{0,0},2,"bend",{}, {},15,true}, {points.back(),3,"End"}}};
+        editor.apply(draft).value();
+        editor.move(1,{0,.001}).value();
+        require(!editor.draft().points[1].generated && editor.undo() && editor.draft()==draft,"Pin/undo metadata");
+        auto remainder=editor.splitDraft(1).value();
+        editor.append(remainder).value();
+        require(editor.draft()==draft,"Split lost metadata");
+        auto version=store.saveDraft(draft).value();
+        require(!store.saveDraft(draft) && store.draft(draft.name).value().draft==draft,"Draft collision or data loss");
+        auto copyVersion=store.duplicateDraft(draft.name,"Copy",version).value();
+        auto renamed=store.renameDraft("Copy","Another",copyVersion).value();
+        auto opened=store.draft("Another").value();
+        require(opened.revision==renamed && opened.draft.points==draft.points,"Rename lost keys");
+        auto newer=opened.draft;
+        newer.points.front().name="newer";
+        auto updatedVersion=store.saveDraft(newer,renamed).value();
+        require(!store.saveDraft(opened.draft,renamed) && !store.deleteDraft("Another",renamed) &&
+                !store.renameDraft("Another","Old",renamed) &&
+                store.draft("Another").value().draft==newer,"Stale editor changed newer draft");
+        store.deleteDraft("Another",updatedVersion).value();
+        auto replacement=store.saveDraft(opened.draft).value();
+        require(!store.deleteDraft("Another",updatedVersion),"Replacement reused a deleted revision");
+        store.deleteDraft("Another",replacement).value();
+        require(!store.draft("Another") && store.drafts().value().size()==1,"Draft deletion");
+        store.saveDraft({"Empty",{}}).value();
+        require(store.draft("Empty").value().draft.points.empty(),"Empty draft lost");
+        store.saveMark(draft.points.front()).value();
+        store.saveWaypoint("港", points.back()).value();
+        auto marks = store.marks().value();
+        auto updated = std::ranges::find(marks, "港", &api::RoutePoint::name);
+        require(updated != marks.end() && updated->position == points.back() && updated->symbol == "anchor" &&
+                store.draft(draft.name).value().draft == draft, "Coordinate-only update lost mark style or changed a draft");
+        auto gpx=api::readGpx(api::writeGpx({draft,store.marks().value()})).value();
+        require(gpx.marks.size()==2 && gpx.route.name==draft.name && gpx.route.points[0].name=="港" &&
+            !gpx.route.points[1].generated,"GPX names, standalone marks or fresh pins");
+        auto empty=api::readGpx(api::writeGpx({{"Empty",{}},{}})).value();
+        require(empty.route.name=="Empty" && empty.route.points.empty(),"GPX lost named empty draft");
+        auto mixed=std::string("<gpx><wpt lat='99' lon='0'/><rte><rtept lat='1' lon='0'><name>")+
+            std::string(257,'a')+"</name></rtept><rtept lat='1' lon='2'/></rte></gpx>";
+        require(api::readRouteGpx(mixed).value().size()==2 && !api::readGpx(mixed),
+                "Standalone mark or display metadata blocked geometry-only GPX");
+        auto many=api::GpxDocument{};
+        many.marks.resize(2049, draft.points.front());
+        auto bytes=api::writeGpx(many);
+        require(bytes.find("<rte>")==std::string::npos && api::readGpx(bytes).value().marks.size()==2049,
+                "Route point limit applied to mark library");
+        std::vector<api::RoutePoint> imported={{{1,2},0,"Buoy","port"},{{2,3},0,"Buoy"},{{1,4}}};
+        store.importMarks(imported).value();
+        auto persisted=store.marks().value();
+        auto buoy=std::ranges::find(persisted,"Buoy",&api::RoutePoint::name);
+        require(persisted.size()==marks.size()+3 && buoy!=persisted.end() && buoy->symbol=="port",
+                "Imported marks disappeared or collided");
+        imported.back().position.latitude=120;
+        require(!store.importMarks(imported) && store.marks().value()==persisted, "Partial GPX import");
+        auto destination=path.parent_path()/"draft.gpx";
+        api::exportGpx(destination,gpx).value();
+        require(!api::exportGpx(destination,empty) &&
+                std::filesystem::file_size(destination)==api::writeGpx(gpx).size(),"GPX export replaced a file");
+        require(!api::exportGpx(path.parent_path()/"missing"/"draft.gpx",gpx),"Failed GPX write reported success");
+    }
     engine->processEvents();
     OGRLineString deck;
     deck.addPoint(0,-.0002);
@@ -1733,6 +1797,143 @@ void testRouting(const std::filesystem::path& path) {
     auto own=engine->routing().calculateTo(points.back()).waitForResult().value();
     require(own->hasValidatedRoute(),"Missing ownship route");
     auto guidance=engine->routing().guidance(own->preferred(),0).value();
+    {
+        using namespace std::chrono;
+        const api::UtcTime noon=sys_days{2026y/December/28}+12h;
+        auto timed=own->preferred();
+        timed.legs.resize(2);
+        auto& one=timed.legs[0];
+        one.start={0,179.99};
+        auto end=geodesicDirect({179.99,0},90,1852);
+        one.end={end.latitude,end.longitude};
+        one.distanceNauticalMiles=1;
+        one.bearingTrue=90;
+        one.waitAfterArrival=api::HoldingOption{one.end,10,noon,noon+4h,10min,"fixture"};
+        auto& two=timed.legs[1];
+        two.start=one.end;
+        two.end={0,end.longitude+.1};
+        two.distanceNauticalMiles=5;
+        two.speedOverGroundKnots=5;
+        timed.distanceNauticalMiles=6;
+        auto sample=engine->navigation().snapshot();
+        sample.state.timestamp=noon;
+        sample.state.speedOverGroundKnots=6;
+        sample.state.position=one.start;
+        sample.state.courseOverGroundTrue=150;
+        auto project=[&]{return api::projectRoute(timed,0,sample,noon);};
+        auto state=project();
+        require(state.waypointEta==noon+20min && state.destinationEta==noon+90min &&
+            std::abs(*state.velocityMadeGoodKnots-3)<1e-5,"12:20 / 13:30 UTC passage timing");
+        sample.state.courseOverGroundTrue=180;
+        require(!project().waypointEta && !project().destinationEta,"Beam reach invented a live ETA");
+        sample.state.courseOverGroundTrue=210;
+        require(std::abs(*project().velocityMadeGoodKnots+3)<1e-5 && !project().waypointEta,"Negative VMG lost");
+        sample.state.position->latitude=.0001;
+        require(*project().crossTrackMeters<-11,"Port XTE");
+        sample.state.position->latitude=-.0001;
+        require(*project().crossTrackMeters>11,"Starboard XTE");
+        sample.state.speedOverGroundKnots.reset();
+        require(project().distanceMeters && !project().waypointTtg,"Geometry needs no velocity");
+        one.end={.01,179.99};
+        sample.state.position=one.start;
+        sample.state.courseOverGroundTrue=359;
+        require(std::abs(*project().courseError-1)<.001,"Course wrap");
+        one.end=one.start;
+        require(!project().bearingTrue && !project().distanceMeters,"Duplicate point assigned a bearing");
+        one.end={.01,179.99};
+        sample.stale=true;
+        require(!project().crossTrackMeters && !project().destinationEta,"Stale geometry");
+    }
+    {
+        auto& routing=engine->routing();
+        routing.startGuidance(own->preferred().id).value();
+        auto active=engine->navigation().snapshot().route;
+        require(active && active->leg==0 && active->waypointEta==guidance.arrivalAtWaypoint,"Tracker/guidance disagreement");
+        routing.suspendGuidance().value();
+        require(!routing.confirmNextLeg(active->revision,active->leg) && engine->navigation().snapshot().route->suspended,"Silent advance");
+        routing.resumeGuidance().value();
+        auto stale=fix;
+        stale.timestamp-=std::chrono::seconds(1);
+        require(!engine->navigation().update(stale),"Late fix accepted");
+        engine->navigation().clearFix().value();
+        require(!engine->navigation().snapshot().route->distanceMeters && !routing.confirmNextLeg(active->revision,active->leg),"Guiding after loss");
+        fix.timestamp=std::chrono::system_clock::now();
+        engine->navigation().update(fix).value();
+        require(engine->navigation().snapshot().route->distanceMeters.has_value(),"No recovery");
+        using namespace std::chrono;
+        engine->navigation().setFreshness(milliseconds(5)).value();
+        auto deadline=steady_clock::now()+seconds(2);
+        while(engine->navigation().snapshot().route->distanceMeters && steady_clock::now()<deadline)
+            std::this_thread::sleep_for(milliseconds(10));
+        require(!engine->navigation().snapshot().route->distanceMeters,"Expiry timer did not clear live values");
+        engine->navigation().setFreshness(seconds(10)).value();
+        fix.horizontalAccuracyMeters=0;
+        fix.timestamp=system_clock::now();
+        engine->navigation().update(fix).value();
+        const auto oldRevision=active->revision;
+        routing.stopGuidance();
+        routing.startGuidance(own->preferred().id).value();
+        active=engine->navigation().snapshot().route;
+        engine->processEvents();
+        std::vector<api::RouteNavigationEvent> queue;
+        auto ordered=engine->events().subscribe<api::RouteNavigationEvent>([&](auto& e){ queue.push_back(e); });
+        for (int i=0;i<66;++i) {
+            routing.suspendGuidance().value();
+            routing.resumeGuidance().value();
+        }
+        engine->processEvents();
+        require(queue.size()==128 && queue.front().historyLost, "Transition overflow went unreported");
+        for(size_t i=0;i<queue.size();++i)
+            require(queue[i].historyLost==(i==0) && queue[i].transition==
+                    (i%2 ? api::RouteTransition::resumed : api::RouteTransition::suspended), "Transition order");
+        unsigned arrived=0,completed=0;
+        auto transitions=engine->events().subscribe<api::RouteNavigationEvent>([&](auto& event){
+            arrived+=event.transition==api::RouteTransition::arrived;
+            completed+=event.transition==api::RouteTransition::completed;
+            (void)engine->navigation().snapshot();
+        });
+        fix.position=own->preferred().legs.front().end;
+        fix.timestamp=system_clock::now();
+        engine->navigation().update(fix).value();
+        require(engine->navigation().snapshot().route->arrived && !engine->navigation().snapshot().route->completed,
+                "Arrival silently completed the route");
+        engine->navigation().clearFix().value();
+        require(!routing.confirmNextLeg(active->revision,active->leg),"Confirmed arrival without position");
+        auto uncertain=fix;
+        uncertain.timestamp=system_clock::now();
+        uncertain.horizontalAccuracyMeters=1000;
+        engine->navigation().update(uncertain).value();
+        require(!routing.confirmNextLeg(active->revision,active->leg),"Confirmed arrival on an inaccurate fix");
+        fix.timestamp=system_clock::now();
+        engine->navigation().update(fix).value();
+        // The active profile includes live uncertainty. Wait for the background
+        // evidence check to clear the temporary accuracy restriction.
+        deadline=steady_clock::now()+seconds(3);
+        while(!engine->navigation().snapshot().route->arrived && steady_clock::now()<deadline)
+            std::this_thread::sleep_for(milliseconds(10));
+        require(engine->navigation().snapshot().route->arrived,"Lost accepted arrival at stationary waypoint");
+        require(!routing.confirmNextLeg(oldRevision,active->leg) &&
+                !routing.confirmNextLeg(active->revision,active->leg+1),"Stale confirmation advanced guidance");
+        routing.confirmNextLeg(active->revision,active->leg).value();
+        engine->processEvents();
+        auto finalState=engine->navigation().snapshot().route;
+        require(finalState && finalState->completed && finalState->progress==1 && !finalState->destinationEta &&
+                !finalState->velocityMadeGoodKnots && !finalState->crossTrackMeters, "Completion retained live data");
+        require(arrived==1 && completed==1 && !routing.confirmNextLeg(active->revision,active->leg),"Repeated arrival or completion");
+        fix.position=points.front();
+        fix.timestamp=system_clock::now();
+        engine->navigation().update(fix).value();
+        routing.stopGuidance();
+        require(!engine->navigation().snapshot().route,"Stopped route retained");
+        auto skewed=fix;
+        skewed.timestamp=system_clock::now()+1min;
+        skewed.sourceAge=20s;
+        engine->navigation().update(skewed).value();
+        require(engine->navigation().snapshot().stale,"Future UTC refreshed a stale source");
+        engine->navigation().clearFix().value();
+        engine->navigation().update(fix).value();
+    }
+
     require(guidance.timeToWaypoint && guidance.velocityMadeGoodKnots.value()>4.99 &&
             std::abs(guidance.crossTrackMeters)<.01,"Guidance did not use fix");
     {

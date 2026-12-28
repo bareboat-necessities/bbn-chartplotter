@@ -5,6 +5,9 @@
 #include <bbn/chart/language.hpp>
 #include "navigation_layout.hpp"
 #include "viewer_ui.hpp"
+#ifdef BBN_CHART_QUERIES
+#include "route/planner.hpp"
+#endif
 
 #include <algorithm>
 #include <cstdlib>
@@ -56,8 +59,20 @@ ViewerUi::Action ViewerUi::applyLayers(Interaction& interaction) {
     return providersChanged ? Action::providersChanged : Action::redraw;
 }
 
+#ifdef BBN_CHART_QUERIES
+void ViewerUi::openRoutes(bbn::chart::Engine& engine) {
+    measure_.setOpen(false);
+    layers_.measure=false;
+    layerMenu_.setEntries(layers_.entries(options_));
+    planner->show(engine);
+}
+#endif
+
 bool ViewerUi::measureInput(const SDL_Event& event, Interaction& interaction) {
     const bool consumed = measure_.handle(event, presentationView(interaction.view(), layers_.display));
+#ifdef BBN_CHART_QUERIES
+    if (planner && measure_.takeRoute()) planner->convert(interaction.engine(),measure_.points());
+#endif
     if (layers_.measure != measure_.open()) {
         layers_.measure = measure_.open();
         layerMenu_.setEntries(layers_.entries(options_));
@@ -128,7 +143,25 @@ bool ViewerUi::magnify(const SDL_Event& event) {
 ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interaction& interaction) {
     if (event.type == SDL_FINGERDOWN && event.tfinger.touchId != SDL_MOUSE_TOUCHID) touchscreen_ = true;
     // Before everything else, even a gesture that is under way.
-    if (mobInput(event, interaction)) return Action::redraw;
+    if (mobInput(event, interaction)) {
+#ifdef BBN_CHART_QUERIES
+        if(planner) planner->cancel();
+#endif
+        return Action::redraw;
+    }
+#ifdef BBN_CHART_QUERIES
+    const auto routePointer=widgets::pointerEvent(event,size);
+    const bool touchingButtons=routePointer && routePointer->phase==widgets::PointerEvent::Phase::down &&
+        widgets::contains(touch_.buttons(),routePointer->position) && !interaction.navigating();
+    if (planner && !touchingButtons && !touch_.capturing() && !chartCovered() && !measure_.open() && !mob_.active() &&
+        planner->handle(interaction.engine(), event, size, interaction.navigating())) {
+        interaction.cancelGesture();
+        piano_.cancel();
+        crosshair_.cancelGesture();
+        if(std::exchange(planner->chartData,false)) packs_.showViewport();
+        return Action::redraw;
+    }
+#endif
     if (magnify(event)) return Action::magnified;
     if (event.type == SDL_WINDOWEVENT) measureInput(event, interaction);
     if (packs_.handle(event, size)) {
@@ -217,6 +250,14 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
             return Action::quiltChanged;
         }
     }
+#ifdef BBN_CHART_QUERIES
+    if (planner && !chartCovered() && !measure_.open() && !mob_.active() &&
+        planner->chartTap(event, size, interaction.navigating())) {
+        interaction.cancelGesture();
+        crosshair_.cancelGesture();
+        return Action::redraw;
+    }
+#endif
     crosshair_.setViewport(size, statusHeight());
     // Esc would otherwise close the viewer, and the mark with it.
     if (!crosshair_.handle(event, renderer_, inspector_)) return mob_.escape(event) ? Action::redraw : Action::none;
@@ -333,7 +374,20 @@ void ViewerUi::drawMeasure(const UiFrame& frame) {
         if (!chart.rejected.empty()) renderer_.applyOverlayBatch(measure_.reject(chart.rejected));
         return renderer_.applyUiBatch(std::move(batch->ui)).rejected.empty();
     };
+#ifdef BBN_CHART_QUERIES
+    next.routes=planner;
+    if (planner && planner->open() && !measure_.open()) next.button={};
+#endif
     measure_.layout(next);
+#ifdef BBN_CHART_QUERIES
+    if (planner) {
+        auto space=next;
+        space.bottom-=attributionLayout_ ? 18 : 0;
+        space.allow &= !measure_.open() && !touch_.menuOpen() && !mob_.active();
+        planner->layout(renderer_,space);
+        routeHeight=planner->height();
+    }
+#endif
     if (!paint()) {
         next.allow = false;
         measure_.layout(std::move(next));
@@ -351,7 +405,7 @@ void ViewerUi::drawMob(const UiFrame& frame) {
     const auto size = frame.logical;
     const auto side = buttonSide(size);
     const auto buttons = touch_.buttons(), ruler = measure_.button();
-    const auto bottom = chartBottom(size) - measure_.height() - (attributionLayout_ ? 18 : 0) - 8;
+    const auto bottom = chartBottom(size) - routeHeight - measure_.height() - (attributionLayout_ ? 18 : 0) - 8;
     const auto at = [&](double west, double north) { return Bounds{west, north - side, west + side, north}; };
     // Lower left, across from the zoom buttons. An open panel there moves it, but never hides it.
     const auto usual = at(10, bottom);
@@ -419,69 +473,44 @@ std::vector<TouchControls::Tile> ViewerUi::touchMenu(const UiFrame& frame) const
     const auto& display = layers_.display;
     const bool native = !frame.official;
     std::vector<TouchControls::Tile> tiles{
-        {SDLK_l, KMOD_LSHIFT, tr("Layers")},
-        {SDLK_k, KMOD_LCTRL, tr("Chart packs")},
-        {SDLK_m, 0, tr("Measure distance")},
+        {SDLK_l, KMOD_LSHIFT, tr("Layers"), {}, true, false, "chart-layers"},
+        {SDLK_k, KMOD_LCTRL, tr("Chart packs"), {}, true, false, "chart-management-proposal"},
+        {SDLK_m, 0, tr("Measure distance"), {}, true, false, "measure-google"},
         {.key = SDLK_m, .modifiers = KMOD_LCTRL, .title = tr("Magnification"),
-            .value = std::format("{:.0f}%", layers_.magnification.factor * 100), .stay = true},
+            .value = std::format("{:.0f}%", layers_.magnification.factor * 100), .stay = true, .symbol = "search"},
         {.key = SDLK_p, .title = tr("Colors"), .value = tr(frame.palette == ChartPalette::day ? "Day" :
-            frame.palette == ChartPalette::dusk ? "Dusk" : "Night"), .stay = true},
+            frame.palette == ChartPalette::dusk ? "Dusk" : "Night"), .stay = true, .symbol = "palette-day-bright"},
         {.key = SDLK_d, .title = tr("Detail"), .value = tr(display.visibility.mode == DeclutterMode::standard ? "Standard" :
-            display.visibility.mode == DeclutterMode::full ? "Full" : "Reduced"), .enabled = native, .stay = true},
+            display.visibility.mode == DeclutterMode::full ? "Full" : "Reduced"), .enabled = native, .stay = true, .symbol = "chart-display-settings-iec"},
         {.key = SDLK_u, .title = tr("Sounding units"), .value = tr(display.soundingUnit == SoundingUnit::feet ? "FEET" :
-            display.soundingUnit == SoundingUnit::fathoms ? "FATHOMS" : "METERS"), .stay = true},
+            display.soundingUnit == SoundingUnit::fathoms ? "FATHOMS" : "METERS"), .stay = true, .symbol = "chart-spot-soundings-iec"},
         {.key = SDLK_F7, .title = tr("Safety contour"), .value = metres(frame.touch.safetyContour),
-            .enabled = frame.touch.safety},
+            .enabled = frame.touch.safety, .symbol = "chart-safety-countour-on-proposal"},
         {.key = SDLK_F8, .title = tr("Safety depth"), .value = metres(frame.touch.safetyDepth),
-            .enabled = frame.touch.safety},
-        {.key = SDLK_c, .title = tr("Center cursor"), .value = state(crosshair_.enabled())},
-        {SDLK_t, KMOD_LCTRL, tr("Tide stations"), state(layers_.tides)},
-        {SDLK_c, KMOD_LCTRL, tr("Current stations"), state(layers_.currents)},
+            .enabled = frame.touch.safety, .symbol = "chart-safety-depth-proposal"},
+        {.key = SDLK_c, .title = tr("Center cursor"), .value = state(crosshair_.enabled()), .symbol = "center-iec"},
+        {SDLK_t, KMOD_LCTRL, tr("Tide stations"), state(layers_.tides), true, false, "tide"},
+        {SDLK_c, KMOD_LCTRL, tr("Current stations"), state(layers_.currents), true, false, "current"},
 #ifdef BBN_HAS_FEATURE_DATABASE
-        {SDLK_g, KMOD_LCTRL, tr("Geographic information"), state(layers_.geoPanel)},
+        {SDLK_g, KMOD_LCTRL, tr("Geographic information"), state(layers_.geoPanel), true, false, "chart-info"},
 #endif
-        {SDLK_r, 0, tr("North up")},
-        {SDLK_HOME, 0, tr("Starting view")},
-        {SDLK_b, KMOD_LCTRL, tr("Chart keys"), state(piano_.enabled())},
-        {SDLK_s, KMOD_LCTRL, tr("Status bar"), state(statusBar_.enabled())},
-        {SDLK_F6, 0, tr("Settings"), tr("Setup Wizard")},
-        {SDLK_F11, 0, tr("Full screen"), tr(frame.touch.fullscreen ? "On" : "Off")},
+        {SDLK_r, 0, tr("North up"), {}, true, false, "heading-n-up-proposal"},
+        {SDLK_HOME, 0, tr("Starting view"), {}, true, false, "home"},
+        {SDLK_b, KMOD_LCTRL, tr("Chart keys"), state(piano_.enabled()), true, false, "chart-grid-iec"},
+        {SDLK_s, KMOD_LCTRL, tr("Status bar"), state(statusBar_.enabled()), true, false, "info"},
+        {SDLK_F6, 0, tr("Settings"), tr("Setup Wizard"), true, false, "settings-iec"},
+        {SDLK_F11, 0, tr("Full screen"), tr(frame.touch.fullscreen ? "On" : "Off"), true, false, "screen-full-google"},
     };
 #ifdef BBN_CHART_QUERIES
     constexpr Uint16 route = KMOD_LCTRL | KMOD_LALT;
-    if (routingMenu) {
-        return {
-            {.key = SDLK_q, .modifiers = route, .title = "Main menu", .stay = true},
-            {SDLK_p, route, "Next vessel"},
-            {SDLK_m, route, "Next mode"},
-            {SDLK_o, route, "Start at vessel"},
-            {SDLK_RETURN, route, "Start or end", "Chart center"},
-            {SDLK_RETURN, route | KMOD_LSHIFT, "Add via", "Chart center"},
-            {SDLK_TAB, route, "Next route"},
-            {SDLK_LEFT, route, "Previous leg"},
-            {SDLK_i, route, "Inspect leg"},
-            {SDLK_RIGHT, route, "Next leg"},
-            {SDLK_e, route, "Edit route"},
-            {SDLK_BACKSPACE, route, "Remove last"},
-            {SDLK_r, route, "Reverse"},
-            {SDLK_z, route, "Undo edit"},
-            {SDLK_y, route, "Redo edit"},
-            {SDLK_v, route, "Validate"},
-            {SDLK_s, route, "Save plan"},
-            {SDLK_l, route, "Load plan"},
-            {SDLK_g, route, "Guidance", "Toggle"},
-            {SDLK_ESCAPE, route, "Clear plan"},
-            {SDLK_SPACE, KMOD_LCTRL, tr("Man overboard")}
-        };
-    }
-    tiles.push_back({.key = SDLK_q, .modifiers = route, .title = "Route planning", .stay = true});
+    tiles.insert(tiles.begin() + 3, {SDLK_q, route, tr("Routes"), {}, true, false, "route"});
 #endif
-    if (vessel.state.position) tiles.push_back({SDLK_SPACE, 0, tr("Follow vessel"), tr(following() ? "On" : "Off")});
+    if (vessel.state.position) tiles.push_back({SDLK_SPACE, 0, tr("Follow vessel"), tr(following() ? "On" : "Off"), true, false, "sensor-gps-full"});
     if (const auto original = frame.touch.originalRaster)
-        tiles.push_back({SDLK_o, 0, tr("Original sheet"), state(*original)});
+        tiles.push_back({SDLK_o, 0, tr("Original sheet"), state(*original), true, false, "chart-paper-symbol-iec"});
     // The sheet covers the button on the chart.
-    tiles.push_back({SDLK_SPACE, KMOD_LCTRL, tr("Man overboard")});
-    tiles.push_back({SDLK_UNKNOWN, 0, tr("Exit")});
+    tiles.push_back({SDLK_SPACE, KMOD_LCTRL, tr("Man overboard"), {}, true, false, "alarm-pob"});
+    tiles.push_back({SDLK_UNKNOWN, 0, tr("Exit"), {}, true, false, "sign-exit"});
     return tiles;
 }
 
@@ -494,12 +523,12 @@ void ViewerUi::drawTouch(const UiFrame& frame, std::string editor) {
     const auto ruler = measure_.button();
     TouchControls::Frame next{.size = size, .palette = frame.palette,
         .top = std::max(box.rulerTop(), ruler.valid() ? ruler.north : 0) + 8,
-        .bottom = chartBottom(size) - (attributionLayout_ ? 18 : 0),
+        .bottom = chartBottom(size) - routeHeight - (attributionLayout_ ? 18 : 0),
         .sheetBottom = size.y - statusHeight(),
         .buttonScale = buttonScale_,
         .magnification = layers_.magnification.factor,
         .allow = active && !menuOpen() && !crosshair_.detailsOpen(),
-        .zoom = !measure_.open() && !statusBar_.expanded(),
+        .zoom = routeHeight < 140 && !measure_.open() && !statusBar_.expanded(),
         .labels = {ui::tr("Menu"), ui::tr("Cancel"), ui::tr("Apply")}};
     // An open panel can reach under the buttons on a narrow screen.
     for (const auto& panel : {geographyPanel(size), stationPanel(size)})

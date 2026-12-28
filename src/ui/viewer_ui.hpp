@@ -34,6 +34,7 @@ using bbn::chart::graticuleBand;
 
 // Main-thread controls share one screen-space layer. Only the piano's geographic
 // coverage preview and the selected feature highlight belong to the map.
+class RoutePlanner;
 class ViewerUi {
 public:
     ViewerUi(bbn::chart::Presentation& renderer, SelectionInspector& inspector, bool touchCrosshair,
@@ -41,7 +42,12 @@ public:
              bbn::chart::Storage* storage = nullptr);
 
     // The viewer supplies the active chart stack and consumes the resulting quilt.
-    bool routingMenu{}, suggestPacks{};
+    bool suggestPacks{};
+#ifdef BBN_CHART_QUERIES
+    RoutePlanner* planner{};
+    void openRoutes(bbn::chart::Engine&);
+#endif
+    double routeHeight{};
     [[nodiscard]] ChartPiano& piano() { return piano_; }
     [[nodiscard]] const MeasureTool& measure() const { return measure_; }
     [[nodiscard]] const ManOverboard& manOverboard() const { return mob_; }
@@ -120,7 +126,7 @@ private:
     // opens and closes only as a frame is drawn.
     [[nodiscard]] bool chartCovered() const;
     [[nodiscard]] bool canSuggestPacks() const {
-        return suggestPacks && !dismissed_ && !chartCovered() && !touch_.keypadOpen();
+        return routeHeight==0 && suggestPacks && !dismissed_ && !chartCovered() && !touch_.keypadOpen();
     }
     void layoutMob(const UiFrame& frame, bool keypad);
     void drawMob(const UiFrame& frame);

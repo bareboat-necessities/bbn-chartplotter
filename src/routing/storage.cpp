@@ -7,9 +7,7 @@
 #include "util/xxhash64.hpp"
 #include <ogr_geometry.h>
 #include <cstdlib>
-#include <numbers>
 #include <set>
-#include <bbn/chart/coordinates.hpp>
 #include <cmath>
 #include <format>
 
@@ -70,6 +68,17 @@ sqlite::Connection navigation(const StorageOptions &options) {
         distance_nm REAL,bearing REAL,speed_knots REAL,arrival_utc INTEGER,
         charted REAL,available REAL,ukc REAL,overhead REAL,width REAL,
         PRIMARY KEY(name,alternative,ordinal)) WITHOUT ROWID;
+      PRAGMA foreign_keys=ON;
+      CREATE TABLE IF NOT EXISTS drafts(name TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS draft_versions(
+        version INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE REFERENCES drafts(name) ON UPDATE CASCADE ON DELETE CASCADE);
+      CREATE TABLE IF NOT EXISTS draft_points(
+        draft TEXT REFERENCES drafts(name) ON UPDATE CASCADE ON DELETE CASCADE,
+        ordinal INTEGER,id INTEGER,lat REAL,lon REAL,name TEXT,symbol TEXT,mark TEXT,
+        radius REAL,generated INTEGER,stop INTEGER,PRIMARY KEY(draft,ordinal)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS mark_style(
+        name TEXT PRIMARY KEY REFERENCES waypoints_v1(name) ON DELETE CASCADE,symbol TEXT,radius REAL,stop INTEGER);
       CREATE TABLE IF NOT EXISTS routes_v1(name TEXT PRIMARY KEY,gpx TEXT NOT NULL);
     )");
     // Backfill pre-selection installations without choosing a vessel for the operator.
@@ -221,15 +230,230 @@ Result<std::vector<std::string>> Routing::profiles() const try {
 } catch (const std::exception &e) {
     return storageError(e);
 }
+namespace {
+// Read and compare under the same writer lock as the mutation. Unversioned
+// drafts from earlier installations acquire their first version on save.
+bool currentDraft(sqlite3 *db, std::string_view name, DraftRevision expected) {
+    sqlite::Statement q(db, "SELECT coalesce(version,0) FROM drafts LEFT JOIN draft_versions USING(name) WHERE name=?");
+    q.bind(1, name);
+    return q.row() && DraftRevision(q.integer(0)) == expected;
+}
+DraftRevision stampDraft(sqlite3 *db, std::string_view name) {
+    sqlite::Statement q(db, "INSERT OR REPLACE INTO draft_versions(name) VALUES(?)");
+    q.bind(1, name);
+    q.run();
+    return DraftRevision(sqlite3_last_insert_rowid(db));
+}
+Error conflict() { return {ErrorCode::invalidState, "Draft changed"}; }
+} // namespace
+Result<DraftRevision> Routing::saveDraft(const RouteDraft &draft, std::optional<DraftRevision> expected) const try {
+    RouteEditor editor;
+    if (!named(draft.name) || !editor.apply(draft)) return Error{ErrorCode::invalidArgument,"Invalid draft"};
+    auto db=navigation(engine.options().snapshot().storage);
+    sqlite::execute(db.get(),"BEGIN IMMEDIATE");
+    if (expected) {
+        if (!currentDraft(db.get(), draft.name, *expected))
+            return conflict();
+    } else {
+        sqlite::Statement add(db.get(), "INSERT OR IGNORE INTO drafts VALUES(?)");
+        add.bind(1, draft.name);
+        add.run();
+        if (!sqlite3_changes(db.get()))
+            return Error{ErrorCode::invalidArgument, "Choose another name"};
+    }
+    auto revision = stampDraft(db.get(), draft.name);
+    sqlite::Statement remove(db.get(), "DELETE FROM draft_points WHERE draft=?");
+    remove.bind(1, draft.name);
+    remove.run();
+    sqlite::Statement insert(db.get(), "INSERT INTO draft_points VALUES(?,?,?,?,?,?,?,?,?,?,?)");
+    int ordinal = 0;
+    for (const auto &p : editor.draft().points) {
+        insert.bind(1, draft.name);
+        insert.bind(2, ordinal++);
+        insert.bind(3, p.id);
+        insert.bind(4, p.position.latitude);
+        insert.bind(5, p.position.longitude);
+        insert.bind(6, p.name);
+        insert.bind(7, p.symbol);
+        insert.bind(8, p.mark);
+        insert.bind(9, p.arrivalRadiusMeters);
+        insert.bind(10, p.generated);
+        insert.bind(11, p.stop);
+        insert.run();
+        insert.reset();
+    }
+    sqlite::execute(db.get(), "COMMIT");
+    return revision;
+} catch (const std::exception &e) {
+    return storageError(e);
+}
+
+Result<SavedDraft> Routing::draft(std::string_view name) const try {
+    auto db = navigation(engine.options().snapshot().storage);
+    sqlite::Statement query(db.get(), R"(SELECT ordinal,id,lat,lon,p.name,symbol,mark,radius,generated,stop,coalesce(v.version,0)
+        FROM drafts d LEFT JOIN draft_versions v ON d.name=v.name LEFT JOIN draft_points p ON d.name=p.draft WHERE d.name=? ORDER BY ordinal)");
+    query.bind(1, name);
+    if (!query.row())
+        return Error{ErrorCode::unavailable, "Unknown draft"};
+    auto revision = DraftRevision(query.integer(10));
+    RouteDraft result{std::string(name), {}};
+    do {
+        if (sqlite3_column_type(query.get(), 0) == SQLITE_NULL)
+            break;
+        if (query.integer(0) != static_cast<int>(result.points.size()) || result.points.size() == 2048)
+            return Error{ErrorCode::corruptData, "Invalid draft order"};
+        result.points.push_back({{query.real(2), query.real(3)},
+                                 static_cast<std::uint64_t>(query.integer(1)),
+                                 query.text(4),
+                                 query.text(5),
+                                 query.text(6),
+                                 query.real(7),
+                                 bool(query.integer(8)),
+                                 bool(query.integer(9))});
+    } while (query.row());
+    RouteEditor check;
+    if (!check.apply(result) || check.draft() != result)
+        return Error{ErrorCode::corruptData, "Invalid draft"};
+    return SavedDraft{std::move(result), revision};
+} catch (const std::exception &e) {
+    return storageError(e);
+}
+Result<std::vector<std::string>> Routing::drafts() const try {
+    auto db = navigation(engine.options().snapshot().storage);
+    sqlite::Statement q(db.get(), "SELECT name FROM drafts ORDER BY name");
+    std::vector<std::string> result;
+    while (q.row())
+        result.push_back(q.text(0));
+    return result;
+} catch (const std::exception &e) {
+    return storageError(e);
+}
+Result<DraftRevision> Routing::renameDraft(std::string_view name, std::string_view next, DraftRevision expected) const try {
+    if (!named(next))
+        return Error{ErrorCode::invalidArgument, "Name required"};
+    auto db = navigation(engine.options().snapshot().storage);
+    sqlite::execute(db.get(), "BEGIN IMMEDIATE");
+    if (!currentDraft(db.get(), name, expected))
+        return conflict();
+    sqlite::Statement q(db.get(), "UPDATE drafts SET name=? WHERE name=?");
+    q.bind(1, next);
+    q.bind(2, name);
+    q.run();
+    auto revision = stampDraft(db.get(), next);
+    sqlite::execute(db.get(), "COMMIT");
+    return revision;
+} catch (const std::exception &e) {
+    return storageError(e);
+}
+Result<DraftRevision> Routing::duplicateDraft(std::string_view name, std::string_view next, DraftRevision expected) const {
+    auto copy = draft(name);
+    if (!copy)
+        return copy.error();
+    if (copy.value().revision != expected)
+        return conflict();
+    copy.value().draft.name = next;
+    return saveDraft(copy.value().draft);
+}
+Result<void> Routing::deleteDraft(std::string_view name, DraftRevision expected) const try {
+    auto db = navigation(engine.options().snapshot().storage);
+    sqlite::execute(db.get(), "BEGIN IMMEDIATE");
+    if (!currentDraft(db.get(), name, expected))
+        return conflict();
+    sqlite::Statement q(db.get(), "DELETE FROM drafts WHERE name=?");
+    q.bind(1, name);
+    q.run();
+    sqlite::execute(db.get(), "COMMIT");
+    return {};
+} catch (const std::exception &e) {
+    return storageError(e);
+}
+Result<std::vector<RoutePoint>> Routing::marks() const try {
+    auto db = navigation(engine.options().snapshot().storage);
+    sqlite::Statement q(db.get(), "SELECT latitude,longitude,name,symbol,coalesce(radius,25),stop FROM waypoints_v1 "
+                                  "LEFT JOIN mark_style USING(name) ORDER BY name");
+    std::vector<RoutePoint> result;
+    while (q.row())
+        result.push_back(
+            {{q.real(0), q.real(1)}, 0, q.text(2), q.text(3), q.text(2), q.real(4), false, bool(q.integer(5))});
+    return result;
+} catch (const std::exception &e) {
+    return storageError(e);
+}
+Result<void> Routing::deleteMark(std::string_view name) const try {
+    auto db = navigation(engine.options().snapshot().storage);
+    sqlite::Statement q(db.get(), "DELETE FROM waypoints_v1 WHERE name=?");
+    q.bind(1, name);
+    q.run();
+    return {};
+} catch (const std::exception &e) {
+    return storageError(e);
+}
+namespace {
+// A coordinate-only update must preserve any existing symbol and arrival
+// policy. REPLACE would delete the old parent and cascade to mark_style.
+void putWaypoint(sqlite3 *db, std::string_view name, GeoPosition point) {
+    sqlite::Statement insert(db, "INSERT INTO waypoints_v1(name,latitude,longitude) VALUES(?,?,?) "
+                                "ON CONFLICT(name) DO UPDATE SET latitude=excluded.latitude,longitude=excluded.longitude");
+    insert.bind(1, name);
+    insert.bind(2, point.latitude);
+    insert.bind(3, point.longitude);
+    insert.run();
+}
+// GPX import and individual edits use the same validation and style insert.
+Result<void> storeMarks(const StorageOptions &options, std::span<const RoutePoint> points, bool importing) try {
+    auto db = navigation(options);
+    sqlite::execute(db.get(), "BEGIN IMMEDIATE");
+    sqlite::Statement exists(db.get(), "SELECT 1 FROM waypoints_v1 WHERE name=?");
+    sqlite::Statement style(db.get(), "INSERT OR REPLACE INTO mark_style VALUES(?,?,?,?)");
+    size_t serial = 0;
+    for (const auto &p : points) {
+        RouteEditor check;
+        if (!check.apply({"", {p}}))
+            return Error{ErrorCode::invalidArgument, "Invalid mark"};
+        std::string name = p.name;
+        if (importing) {
+            // GPX names are optional and need not be unique. Do not replace
+            // an operator's existing mark when importing a namesake.
+            for (;;) {
+                if (named(name)) {
+                    exists.bind(1, name);
+                    const bool taken = exists.row();
+                    exists.reset();
+                    if (!taken)
+                        break;
+                }
+                name = (p.name.empty() || p.name.size() > 232 ? "WP" : p.name) + (" #" + std::to_string(++serial));
+            }
+        }
+        if (!named(name))
+            return Error{ErrorCode::invalidArgument, "Invalid mark"};
+        putWaypoint(db.get(), name, p.position);
+        style.bind(1, name);
+        style.bind(2, p.symbol);
+        style.bind(3, p.arrivalRadiusMeters);
+        style.bind(4, p.stop);
+        style.run();
+        style.reset();
+    }
+    sqlite::execute(db.get(), "COMMIT");
+    return {};
+} catch (const std::exception &e) {
+    return storageError(e);
+}
+} // namespace
+
+Result<void> Routing::saveMark(const RoutePoint &p) const {
+    return storeMarks(engine.options().snapshot().storage, {&p, 1}, false);
+}
+Result<void> Routing::importMarks(std::span<const RoutePoint> points) const {
+    return storeMarks(engine.options().snapshot().storage, points, true);
+}
+
 Result<void> Routing::saveWaypoint(std::string_view name, GeoPosition point) const try {
     if (!named(name) || !(std::abs(point.latitude) <= 90 && std::abs(point.longitude) <= 180))
         return Error{ErrorCode::invalidArgument, "Invalid waypoint"};
     auto db = navigation(engine.options().snapshot().storage);
-    sqlite::Statement s(db.get(), "INSERT OR REPLACE INTO waypoints_v1 VALUES(?,?,?)");
-    s.bind(1, name);
-    s.bind(2, point.latitude);
-    s.bind(3, point.longitude);
-    s.run();
+    putWaypoint(db.get(), name, point);
     return {};
 } catch (const std::exception &e) {
     return storageError(e);
@@ -478,63 +702,6 @@ bool Routing::needsRevalidation(const RouteCandidate &route) const {
     return validity(route) != RouteValidity::current;
 }
 
-RouteValidity Routing::remainingValidityAt(const RouteCandidate &route, size_t active, GeoPosition pos,
-                                          UtcTime utc) const {
-    using enum RouteValidity;
-    if (auto status = evidenceValidity(route); status != current)
-        return status;
-    if (!(std::abs(pos.latitude) <= 90 && std::abs(pos.longitude) <= 180))
-        return positionUnavailable;
-    if (active >= route.legs.size())
-        return revalidationRequired;
-    bool geographic = !route.legConditions.empty();
-    if (geographic && route.legConditions.size() != route.legs.size())
-        return revalidationRequired;
-    if (!geographic && !route.assumptions)
-        return current;
-    double seconds = 0;
-    for (size_t i = active; i < route.legs.size(); ++i) {
-        auto &bounds = geographic ? route.legConditions[i] : *route.assumptions;
-        auto entry = utc + std::chrono::seconds(static_cast<long long>(std::ceil(seconds)));
-        if (entry < bounds.from)
-            return beforeDepartureWindow;
-        if (entry >= bounds.until)
-            return environmentalDataExpired;
-        auto &leg = route.legs[i];
-        double distance = leg.distanceNauticalMiles * 1852;
-        if (i == active) {
-            auto geo = [](GeoPosition p) { return GeoPoint{p.longitude, p.latitude}; };
-            auto from = ::chart::geodesicInverse(geo(leg.start), geo(pos));
-            auto delta = (from.initialBearingDegrees - leg.bearingTrue) * std::numbers::pi / 180;
-            if (std::abs(from.distanceMetres * std::sin(delta)) > route.vessel.horizontalPositionUncertaintyMeters + .25 ||
-                from.distanceMetres * std::cos(delta) < -.25 || from.distanceMetres > distance + .25)
-                return revalidationRequired;
-            distance = ::chart::geodesicInverse(geo(pos), geo(leg.end)).distanceMetres;
-        }
-        if (!(leg.speedOverGroundKnots.value_or(0) > 0))
-            return revalidationRequired;
-        seconds += distance * 3600 / (1852 * *leg.speedOverGroundKnots) + leg.transitAllowance.count();
-        if (!(seconds >= 0 && seconds <= 732 * 86400.))
-            return revalidationRequired;
-        auto remaining = std::chrono::seconds(static_cast<long long>(std::ceil(seconds)));
-        if (geographic)
-            seconds = double(remaining.count());
-        auto bound = remaining + route.intent.arrivalUncertainty;
-        if (leg.waitAfterArrival) {
-            auto &hold = *leg.waitAfterArrival;
-            if (utc > UtcTime::max() - remaining || utc + remaining < hold.from)
-                return revalidationRequired;
-            bound += hold.delay;
-            seconds += hold.delay.count();
-            if (utc > UtcTime::max() - bound || utc + bound > hold.until)
-                return insufficientRemainingTime;
-        }
-        if (utc > UtcTime::max() - bound || utc + bound > bounds.until)
-            return insufficientRemainingTime;
-    }
-    return current;
-}
-
 RoutingTask Routing::validateRemaining(const RouteCandidate &route, size_t active, GeoPosition pos, UtcTime utc) const {
     if (active >= route.legs.size() || route.waypoints.size() != route.legs.size() + 1)
         return {Error{ErrorCode::invalidArgument, "Invalid remaining itinerary"}, {}};
@@ -564,154 +731,6 @@ RoutingTask Routing::revalidate(const RouteCandidate &route, UtcTime utc) const 
     if (route.waypoints.empty())
         return {Error{ErrorCode::invalidArgument, "Empty itinerary"}, {}};
     return validateRemaining(route, 0, route.waypoints.front(), utc);
-}
-
-Result<RouteProgress> Routing::monitor(const RouteCandidate &route, size_t active, UtcTime utc,
-                                       std::optional<RouteValidity> previous) const {
-    if (active >= route.legs.size())
-        return Error{ErrorCode::invalidArgument, "Invalid monitored leg"};
-    RouteProgress report;
-    const auto nav = engine.navigation().snapshot();
-    auto finish = [&]() -> Result<RouteProgress> {
-        if (previous && *previous != report.validity)
-            engine.queries().scene.bus->publish(RouteValidityChanged{route.id, *previous, report.validity});
-        return std::move(report);
-    };
-    if (nav.stale || !nav.state.position || nav.state.fix == FixQuality::absent || nav.state.fix == FixQuality::lost)
-        return finish();
-    const auto &fix = *nav.state.position;
-    report.validity = remainingValidityAt(route, active, fix, utc);
-    auto geo = [](GeoPosition p) { return GeoPoint{p.longitude, p.latitude}; };
-    auto &first = route.legs[active];
-    auto to = ::chart::geodesicInverse(geo(fix), geo(first.end));
-    auto from = ::chart::geodesicInverse(geo(first.start), geo(fix));
-    auto tolerance = route.vessel.horizontalPositionUncertaintyMeters + .25;
-    auto angle = (from.initialBearingDegrees - first.bearingTrue) * std::numbers::pi / 180;
-    // The straight-leg estimate cannot determine progress around a fillet.
-    bool virtualCorner = route.vessel.minimumTurningRadiusMeters > 0 && route.legs.size() > 1;
-    if (!virtualCorner) {
-        report.offRoute = std::abs(from.distanceMetres * std::sin(angle)) > tolerance ||
-                          from.distanceMetres * std::cos(angle) < -tolerance ||
-                          from.distanceMetres > first.distanceNauticalMiles * 1852 + tolerance;
-        if (!first.waitAfterArrival && !report.offRoute && to.distanceMetres <= tolerance && active + 1 < route.legs.size())
-            report.nextLeg = active + 1;
-    }
-    if (report.validity == RouteValidity::current && (report.offRoute || virtualCorner ||
-        nav.state.horizontalAccuracyMeters.value_or(0) > route.vessel.horizontalPositionUncertaintyMeters))
-        report.validity = RouteValidity::revalidationRequired;
-    report.recalculateSuggested = report.validity != RouteValidity::current;
-    if (report.recalculateSuggested)
-        return finish();
-
-    auto lower = [](auto &value, auto other) {
-        if (other && (!value || *other < *value))
-            value = other;
-    };
-    double elapsed{};
-    bool timed = true;
-    for (size_t i = active; i < route.legs.size(); ++i) {
-        const auto &leg = route.legs[i];
-        lower(report.minimumUnderKeelClearanceMeters, leg.minimumUnderKeelClearanceMeters);
-        lower(report.minimumOverheadClearanceMeters, leg.minimumOverheadClearanceMeters);
-        report.upcomingPassages.insert(report.upcomingPassages.end(), leg.operatingPassages.begin(),
-                                       leg.operatingPassages.end());
-        if (!timed)
-            continue;
-        double distance = i == active ? to.distanceMetres : leg.distanceNauticalMiles * 1852.;
-        auto speed = leg.speedOverGroundKnots.value_or(0.);
-        if (i == active && nav.state.speedOverGroundKnots && nav.state.courseOverGroundTrue && distance > tolerance) {
-            const double vmg = *nav.state.speedOverGroundKnots *
-                std::cos((*nav.state.courseOverGroundTrue - to.initialBearingDegrees) * std::numbers::pi / 180);
-            // Do not shorten a certified passage time based on one fast fix.
-            speed = speed > 0 ? std::min(speed, vmg) : vmg;
-        }
-        if (!(speed > 0)) {
-            timed = false;
-            continue;
-        }
-        elapsed += distance * 3600 / (1852 * speed) + leg.transitAllowance.count();
-        if (!(elapsed >= 0 && elapsed < 732 * 86400.)) {
-            timed = false;
-            continue;
-        }
-        auto remaining = std::chrono::seconds(static_cast<long long>(std::ceil(elapsed)));
-        if (leg.waitAfterArrival)
-            remaining += leg.waitAfterArrival->delay;
-        if (!route.legConditions.empty())
-            elapsed = double(remaining.count());
-        auto bound = remaining + route.intent.arrivalUncertainty;
-        if (utc > UtcTime::max() - bound) {
-            timed = false;
-            continue;
-        }
-        if ((leg.waitAfterArrival && utc + bound > leg.waitAfterArrival->until) ||
-            (!route.legConditions.empty() && utc + bound > route.legConditions[i].until) ||
-            (route.assumptions && utc + bound > route.assumptions->until)) {
-            report.validity = RouteValidity::insufficientRemainingTime;
-            report.recalculateSuggested = true;
-            return finish();
-        }
-    }
-    if (timed)
-        report.estimatedArrival = utc + std::chrono::seconds(static_cast<long long>(std::ceil(elapsed)));
-    else if (!route.legConditions.empty() || route.assumptions) {
-        report.validity = RouteValidity::revalidationRequired;
-        report.recalculateSuggested = true;
-    }
-    return finish();
-}
-
-Result<RouteGuidance> Routing::guidance(const RouteCandidate &route, std::size_t activeLeg) const {
-    auto nav = engine.navigation().snapshot();
-    const auto &state = nav.state;
-    if (!state.position || nav.stale || state.fix == FixQuality::lost || state.fix == FixQuality::absent)
-        return Error{ErrorCode::unavailable, "Fresh position required"};
-    if (activeLeg >= route.legs.size() || !(route.distanceNauticalMiles > 0))
-        return Error{ErrorCode::invalidArgument, "Invalid route leg"};
-    // A turn intersection can be outside every verified capsule. The
-    // straight-leg tracker cannot safely target that virtual waypoint.
-    if (route.vessel.minimumTurningRadiusMeters > 0 && route.legs.size() > 1)
-        return Error{ErrorCode::unavailable, "Turn tracking unavailable for a filleted route"};
-    if (remainingValidityAt(route, activeLeg, *state.position, std::chrono::system_clock::now()) != RouteValidity::current)
-        return Error{ErrorCode::invalidState, "Revalidate remaining passage"};
-    auto &leg = route.legs[activeLeg];
-    auto geo = [](GeoPosition p) { return GeoPoint{p.longitude, p.latitude}; };
-    auto to = ::chart::geodesicInverse(geo(*state.position), geo(leg.end));
-    auto from = ::chart::geodesicInverse(geo(leg.start), geo(*state.position));
-    constexpr double radians = std::numbers::pi / 180;
-    constexpr double earth = 6371008.8;
-    auto angle = (from.initialBearingDegrees - leg.bearingTrue) * radians;
-    double arc = from.distanceMetres / earth;
-    RouteGuidance g;
-    g.activeWaypoint = leg.end;
-    g.bearingTrue = to.initialBearingDegrees;
-    // Follow the tangent of the WGS84 leg at the projected position.
-    // Use a short forward step even at a waypoint, where the remaining
-    // displacement can be zero or point back along the leg.
-    g.distanceMeters = to.distanceMetres;
-    g.crossTrackMeters = earth * std::asin(std::sin(arc) * std::sin(angle));
-    g.alongTrackMeters = earth * std::atan2(std::sin(arc) * std::cos(angle), std::cos(arc));
-    const auto along = std::clamp(g.alongTrackMeters, 0., leg.distanceNauticalMiles * 1852.);
-    const auto start = geo(leg.start);
-    const auto here = ::chart::geodesicDirect(start, leg.bearingTrue, along);
-    const auto ahead = ::chart::geodesicDirect(start, leg.bearingTrue, along + 10.);
-    g.desiredTrackTrue = ::chart::geodesicInverse(here, ahead).initialBearingDegrees;
-    g.remainingMeters = g.distanceMeters;
-    for (auto i = activeLeg + 1; i < route.legs.size(); ++i)
-        g.remainingMeters += route.legs[i].distanceNauticalMiles * 1852;
-    g.progress = std::clamp(1 - g.remainingMeters / (route.distanceNauticalMiles * 1852), 0., 1.);
-    if (state.speedOverGroundKnots && state.courseOverGroundTrue) {
-        g.velocityMadeGoodKnots =
-            *state.speedOverGroundKnots * std::cos((*state.courseOverGroundTrue - g.bearingTrue) * radians);
-        if (*g.velocityMadeGoodKnots > 0) {
-            double seconds = g.distanceMeters * 3600 / (1852 * *g.velocityMadeGoodKnots);
-            if (seconds < 365 * 86400.) {
-                g.timeToWaypoint = std::chrono::seconds(std::llround(seconds));
-                g.arrivalAtWaypoint = state.timestamp + *g.timeToWaypoint;
-            }
-        }
-    }
-    return g;
 }
 
 namespace {

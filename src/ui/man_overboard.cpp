@@ -395,6 +395,12 @@ void ManOverboard::layout(Frame frame) {
 void ManOverboard::placeButton(const Bounds& area) {
     if (mark_ || !frame_.allow) return;
     button_ = area;
+    // A tall route summary can leave no unobstructed chart space. Keep
+    // the full emergency target visible, even over the top of the panel.
+    if (area.valid() && area.south < 4) {
+        button_.north += 4 - area.south;
+        button_.south = 4;
+    }
     controls_.clear();
     if (button_.valid()) controls_.push_back({button_, Action::mark, "MOB"});
 }

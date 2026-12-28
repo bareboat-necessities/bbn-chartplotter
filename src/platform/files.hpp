@@ -125,6 +125,8 @@ inline std::string narrow(const fs::path& path) {
 inline const std::string& narrow(const fs::path& path) { return path.native(); }
 #endif
 inline const std::string narrow(const char* text) { return text; }
+// Write a complete sibling file, then atomically claim the destination.
+std::error_code writeNewFile(const fs::path& path, std::string_view contents);
 std::FILE* openStream(const fs::path& path, const char* mode);
 // Hints for long sequential files. They return without waiting for the device
 // and have no effect outside Linux.

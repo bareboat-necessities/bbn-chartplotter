@@ -31,7 +31,7 @@ Colors colors(ChartPalette palette) {
         return with(color(110, 52, 40), color(236, 141, 64), color(104, 66, 56), color(84, 40, 31));
     if (palette == ChartPalette::dusk)
         return with(color(58, 98, 122), color(132, 203, 204), color(104, 118, 128), color(38, 84, 104));
-    return with(color(58, 112, 145), color(162, 227, 195), color(118, 136, 147), color(27, 90, 126));
+    return with(color(58, 112, 145), color(140, 233, 208), color(118, 136, 147), color(27, 90, 126));
 }
 
 } // namespace
@@ -112,18 +112,18 @@ void TouchControls::arrangeMenu() {
     // Smaller tiles lose their margins, but two rows of text still fit.
     const auto tileHeight = std::clamp(60 * frame_.buttonScale, 46., 90.);
     const auto available = frame_.sheetBottom - margin - headerHeight - margin;
-    const auto most = static_cast<std::size_t>(std::clamp(std::floor(width / 118), 2., 6.));
+    const auto most = static_cast<std::size_t>(std::clamp(std::floor(width / 108), 2., 6.));
     // Wider tiles hold longer words, so use only as many columns as the height needs.
     auto columns = static_cast<std::size_t>(std::clamp(std::ceil(width / 200), 2., 6.));
     const auto rowCount = [&] { return (frame_.tiles.size() + columns - 1) / columns; };
-    while (columns < most && double(rowCount()) * tileHeight > available) ++columns;
+    while (columns < most && double(rowCount()) * std::max(52., tileHeight) > available) ++columns;
     const auto rows = rowCount();
     const auto stride = std::clamp(available / double(rows), 24., tileHeight);
     const auto west = std::floor((frame_.size.x - width) / 2);
     const auto top = frame_.sheetBottom - margin / 2 - stride * double(rows) - margin / 2 - headerHeight;
     sheet_ = {west, top, west + width, frame_.sheetBottom - margin / 2};
     controls_.push_back({.kind = Control::Kind::toggleMenu,
-        .area = {sheet_.east - 60, top + 2, sheet_.east - margin / 2, top + headerHeight - 2}, .icon = Icon::close});
+        .area = {sheet_.east - 60, top, sheet_.east - margin / 2, top + headerHeight}, .icon = Icon::close});
     const auto tileWidth = (width - margin + gap) / double(columns);
     for (std::size_t i = 0; i < frame_.tiles.size(); ++i) {
         const auto& tile = frame_.tiles[i];
@@ -131,7 +131,7 @@ void TouchControls::arrangeMenu() {
         const auto y = top + headerHeight + stride * double(i / columns);
         controls_.push_back({.kind = Control::Kind::key, .area = {x, y, x + tileWidth - gap, y + stride - gap},
             .label = tile.title, .value = tile.value, .key = tile.key, .modifiers = tile.modifiers,
-            .enabled = tile.enabled, .stay = tile.stay});
+            .enabled = tile.enabled, .stay = tile.stay, .symbol = tile.symbol});
     }
 }
 
@@ -258,9 +258,11 @@ std::optional<OverlayBatch> TouchControls::draw() {
         const auto& area = control.area;
         const bool pressed = press_ && press_->control == i && control.enabled;
         const auto tint = control.enabled ? ink.ink : ink.disabled;
-        paint.box(area, {ink.edge, pressed ? ink.pressed : control.primary ? ink.primary :
+        const bool emergency = control.symbol == "alarm-pob";
+        const auto alert = frame_.palette == ChartPalette::night ? color(100, 22, 12) : color(156, 28, 36);
+        paint.box(area, {ink.edge, pressed ? ink.pressed : emergency ? alert : control.primary ? ink.primary :
                          control.enabled ? ink.control : ink.base, 1}, level + 1, 8);
-        const auto c = area.center();
+        auto c = area.center();
         const auto stroke = [&](std::initializer_list<Point> points) {
             OverlayScreenPath path{points, false};
             for (auto& p : path.points) p = {p.x * drawn + c.x, p.y * drawn + c.y};
@@ -287,8 +289,28 @@ std::optional<OverlayBatch> TouchControls::draw() {
             stroke({{-1, 4}, {7, -4}});
             break;
         }
-        const auto width = area.east - area.west - 10;
+        auto width = area.east - area.west - 10;
         const auto height = area.north - area.south;
+        if (!control.symbol.empty()) {
+            // Stacking leaves the full width for translated labels. On wider
+            // setting tiles the two lines fit alongside the symbol.
+            const bool stacked = height >= 48 && (width < 144 || control.value.empty());
+            const bool value = !control.value.empty();
+            const auto icon = stacked ? Point{c.x, area.south + height * (value ? .21 : .31)}
+                                      : Point{area.west + 18, c.y};
+            paint.add(OverlayAnnotation{icon, control.symbol, false, 0, OverlayAnnotation::Style::openBridge},
+                      {emergency ? tint : control.enabled ? ink.accent : ink.disabled, 0, 1,
+                       stacked && value ? 18. : 22.}, level + 2);
+            if (stacked) {
+                text({c.x, area.south + height * (value ? .54 : .74)}, control.label, width, value ? 12 : 13, tint);
+                if (value)
+                    text({c.x, area.south + height * .81}, control.value, width, 12,
+                         control.enabled ? ink.accent : ink.disabled);
+                continue;
+            }
+            width -= 29;
+            c.x += 14;
+        }
         if (control.value.empty()) {
             text(c, control.label, width, control.kind == Control::Kind::text ? std::min(22., height * .6) : 14, tint);
         } else {

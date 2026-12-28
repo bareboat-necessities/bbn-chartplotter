@@ -8,6 +8,9 @@
 #include "ui/navigation_layout.hpp"
 #include "ui/viewer_layers.hpp"
 #include "ui/viewer_ui.hpp"
+#ifdef BBN_CHART_QUERIES
+#include "ui/route/planner.hpp"
+#endif
 
 #include <SDL.h>
 
@@ -882,17 +885,17 @@ void testLayersOnPhoneInLandscape() {
 // Geographic information adds one tile before Settings. The fixture has
 // neither a vessel position nor an original raster sheet.
 #ifdef BBN_HAS_FEATURE_DATABASE
-constexpr int settingsTile = 17;
+constexpr int baseSettingsTile = 17;
 #else
-constexpr int settingsTile = 16;
+constexpr int baseSettingsTile = 16;
 #endif
-// Settings, Full screen, optional Route planning, Man overboard, Exit.
+// Routes follows the ruler. Settings, Full screen, Man overboard and Exit end the grid.
 #ifdef BBN_CHART_QUERIES
-constexpr int routeTile = settingsTile + 2;
-constexpr int menuTiles = routeTile + 3;
+constexpr int routeTile = 3, magnificationTile = 4, settingsTile = baseSettingsTile + 1;
 #else
-constexpr int menuTiles = settingsTile + 4;
+constexpr int magnificationTile = 3, settingsTile = baseSettingsTile;
 #endif
+constexpr int menuTiles = settingsTile + 4;
 
 void testViewerUiByTouch() {
     using namespace chart;
@@ -928,7 +931,8 @@ void testViewerUiByTouch() {
     // The viewer intercepts settings and routing shortcuts before ViewerUi.
     bool settingsRequested = false;
 #ifdef BBN_CHART_QUERIES
-    SDL_Keycode routeKey=SDLK_UNKNOWN;
+    RoutePlanner planner;
+    ui.planner = &planner;
 #endif
     const auto tap = [&](Point at) {
         for (const auto type : {SDL_FINGERDOWN, SDL_FINGERUP}) {
@@ -941,8 +945,7 @@ void testViewerUiByTouch() {
 #ifdef BBN_CHART_QUERIES
                 const auto key=typed->key.keysym;
                 if ((key.mod & KMOD_CTRL) && (key.mod & KMOD_ALT)) {
-                    routeKey=key.sym;
-                    if (routeKey==SDLK_q) ui.routingMenu=!ui.routingMenu;
+                    if (key.sym == SDLK_q) ui.openRoutes(interaction.engine());
                     continue;
                 }
 #endif
@@ -957,10 +960,12 @@ void testViewerUiByTouch() {
     // both margins on screen as additional tools become available.
     const auto tile = [&](int index, int count) {
         const auto bottom = frame.logical.y - ui.statusHeight();
-        const auto rows = (count+1)/2;
-        const auto stride = std::min(60.,(bottom-48.-16.)/rows);
-        const auto top = bottom-8-stride*rows;
-        return Point{index % 2 ? 270. : 90., top + stride*(index/2+.5)};
+        const auto available = bottom - 48. - 16.;
+        const auto columns = (count + 1) / 2 * 60 > available ? 3 : 2;
+        const auto rows = (count + columns - 1) / columns;
+        const auto stride = std::min(60., available / rows);
+        const auto top = bottom - 8 - stride * rows;
+        return Point{(index % columns + .5) * frame.logical.x / columns, top + stride * (index / columns + .5)};
     };
     tap(menu);
     tap(tile(settingsTile, menuTiles));
@@ -968,12 +973,16 @@ void testViewerUiByTouch() {
 #ifdef BBN_CHART_QUERIES
     tap(menu);
     tap(tile(routeTile, menuTiles));
-    expect(ui.routingMenu,"Route planning could not be opened by finger");
-    tap(tile(4,21));
-    expect(routeKey==SDLK_RETURN,"Start or end did not select the chart centre");
+    expect(planner.open(), "Routes could not be opened by finger");
+    tap({194, 94});
+    tap({194, 94});
+    tap({72, frame.logical.y-12});
+    expect(planner.draft().points.empty(), "GPS or status tap edited the route");
+    tap({130, 270});
+    expect(planner.draft().points.size() == 1, "A chart tap did not add a point");
+    tap({32, frame.logical.y - ui.statusHeight() - planner.height() + 24});
+    expect(!planner.open(), "Could not close the route editor");
     tap(menu);
-    tap(tile(0,21));
-    expect(!ui.routingMenu,"Could not return to the main menu");
     tap(tile(0,menuTiles));
     expect(ui.menuOpen(),"Layers unavailable after route planning");
     ui.handle(key(SDLK_ESCAPE),frame.logical,interaction);
@@ -995,7 +1004,7 @@ void testViewerUiByTouch() {
     ui.handle(key(SDLK_ESCAPE), frame.logical, interaction);
     present();
     tap(menu);
-    tap(tile(3, menuTiles));
+    tap(tile(magnificationTile, menuTiles));
     expect(layers.magnification == Magnification{1.5}, "The menu tile does not change the magnification");
 
     ui.handle(key(SDLK_ESCAPE), frame.logical, interaction);
@@ -1073,6 +1082,17 @@ void testViewerUiManOverboard() {
     layers.follow = true;
     tap(mob.button().center());
     expect(mob.mark() && mob.mark()->position == boat && !layers.follow, "One tap did not mark the boat");
+#ifdef BBN_CHART_QUERIES
+    RoutePlanner planner;
+    ui.planner = &planner;
+    planner.show(interaction.engine());
+    present();
+    expect(press(SDLK_ESCAPE) == ViewerUi::Action::redraw && mob.control(Mob::remove).valid() && planner.open(),
+           "Hidden route panel intercepted MOB confirmation");
+    press(SDLK_ESCAPE);
+    planner.hide(interaction.engine());
+    ui.planner = nullptr;
+#endif
     sail(geodesicDirect(boat, 40, 900));
     present();
     const auto inView = [&](GeoPoint other) {

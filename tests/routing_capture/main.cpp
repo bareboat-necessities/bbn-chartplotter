@@ -1,5 +1,5 @@
 #include <SDL.h>
-#include "../../src/app/route_planner.hpp"
+#include "../../src/ui/route/planner.hpp"
 #include <thread>
 #include <bbn/chart/adapters/sdl.hpp>
 #include <bbn/chart/chartplotter.hpp>
@@ -114,6 +114,10 @@ int main(int argc, char **argv) try {
         heading = "Missing chart coverage    /    Destination rejected";
         label = "";
     }
+    // These comparisons isolate whether the direct track is admissible.
+    // Balanced mode may prefer deeper water even for a legal crossing.
+    if (compare)
+        request.mode = other.mode = RoutingMode::shortestDistance;
     request.alternatives = maneuver || compare || scenario == "channel" ? 1 : 2;
     auto task = e->routing().calculate(request);
     checked(renderer.update());
@@ -178,7 +182,8 @@ int main(int argc, char **argv) try {
                 throw std::runtime_error(message);
         };
         engine->routing().saveProfile("default", request.vessel).value();
-        ::chart::app::RoutePlanner planner;
+        using ::chart::app::RoutePlanner;
+        RoutePlanner planner;
         auto finish = [&] {
             auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
             while (planner.pending() && std::chrono::steady_clock::now() < until) {
@@ -191,6 +196,8 @@ int main(int argc, char **argv) try {
         planner.mark(*engine, request.start, false);
         planner.mark(*engine, request.destination, false);
         finish();
+        planner.edit(*engine, RoutePlanner::Edit::useRoute);
+        require(planner.draft().points.size() > 2, "Viewer did not accept the detour");
         planner.inspect(*engine, 1, false);
         checked(renderer.update());
         checked(renderer.renderFrame());
@@ -198,8 +205,21 @@ int main(int argc, char **argv) try {
         require(planner.review(*engine, false) && planner.review(*engine, true), "Viewer review failed");
         auto saved = engine->routing().loadRoute("viewer").value();
         require(saved.size() > 2 && saved.front() == request.start, "Viewer saved wrong plan");
-        planner.edit(*engine, 'r');
-        planner.edit(*engine, 'v');
+        NavigationState fix;
+        fix.fix = FixQuality::standard;
+        fix.position = request.start;
+        fix.horizontalAccuracyMeters = 0;
+        checked(engine->navigation().update(fix));
+        planner.inspect(*engine, -1, false);
+        planner.inspect(*engine, 0, true);
+        require(engine->navigation().snapshot().route.has_value(), "Viewer did not activate the detour");
+        planner.edit(*engine, RoutePlanner::Edit::reverse);
+        require(planner.review(*engine, true), "Editing disabled the session checkpoint");
+        const auto checkpoint = engine->routing().loadPlan("viewer").value();
+        require(!checkpoint.empty() && checkpoint.front().activeLeg == 0 && checkpoint.front().points == saved,
+                "Checkpoint saved the edited draft instead of active guidance");
+        planner.inspect(*engine, 0, true);
+        planner.edit(*engine, RoutePlanner::Edit::validate);
         finish();
         require(planner.review(*engine, true) &&
                     engine->routing().loadRoute("viewer").value().front() == request.destination,

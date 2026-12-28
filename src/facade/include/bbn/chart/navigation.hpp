@@ -16,6 +16,8 @@ struct NavigationState {
         horizontalAccuracyMeters;
     FixQuality fix{FixQuality::absent};
     UtcTime timestamp{};
+    // Age already measured by the source, independent of host clock skew.
+    std::chrono::duration<double> sourceAge{};
 };
 struct Vessel {
     std::optional<double> lengthMeters, beamMeters, antennaForwardMeters, antennaStarboardMeters, draftMeters,
@@ -28,6 +30,42 @@ struct OwnshipStyle {
     double sizePixels{24};
     bool accuracy{true}, outline{true};
 };
+enum class RouteValidity {
+    current, beforeDepartureWindow, departureWindowExpired, environmentalDataExpired,
+    chartChanged, profileChanged, insufficientRemainingTime, positionUnavailable, revalidationRequired
+};
+enum class RouteId : std::uint64_t {};
+enum class TrackSide { center, port, starboard };
+enum class RouteTransition { started, suspended, resumed, arrived, missed, offTrack, backOnTrack,
+                             fixLost, fixRestored, advanced, completed, stopped };
+struct RouteNavigationEvent {
+    RouteId route;
+    std::size_t leg;
+    RouteTransition transition;
+    // Earlier events overflowed the queue. Refresh the navigation snapshot.
+    bool historyLost{};
+};
+struct RouteNavigationState {
+    RouteId route{};
+    std::uint64_t revision{}, sequence{}, waypointId{}, nextStopId{};
+    std::size_t leg{}, legCount{};
+    std::string target, destination, nextStop, reason;
+    GeoPosition waypoint{};
+    UtcTime fixTime{}, calculated{};
+    FixQuality quality{};
+    std::chrono::duration<double> age{};
+    std::optional<double> accuracyMeters;
+    RouteValidity validity{RouteValidity::positionUnavailable};
+    bool suspended{}, completed{}, offTrack{}, arrived{}, missed{}, generated{}, beforeStart{}, pastEnd{};
+    TrackSide side{};
+    std::optional<double> bearingTrue, bearingMagnetic, desiredTrackTrue, courseError,
+        distanceMeters, crossTrackMeters, alongTrackMeters, toArrivalLineMeters, remainingMeters, progress,
+        velocityMadeGoodKnots, alongTrackKnots, smoothedVmgKnots, nextCourseTrue, courseChange,
+        minimumUnderKeelClearanceMeters, minimumOverheadClearanceMeters;
+    std::optional<std::chrono::seconds> waypointTtg, destinationTtg, scheduleDifference, holdRemaining;
+    std::optional<UtcTime> waypointEta, smoothedWaypointEta, destinationEta, plannedArrival, conservativeArrival;
+    std::vector<std::string> operations;
+};
 struct NavigationSnapshot {
     NavigationState state;
     Vessel vessel;
@@ -36,6 +74,7 @@ struct NavigationSnapshot {
     std::chrono::duration<double> age{};
     Orientation orientation{};
     FollowMode follow{};
+    std::optional<RouteNavigationState> route{};
 };
 struct NavigationChanged {};
 struct FixChanged {

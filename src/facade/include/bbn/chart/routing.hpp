@@ -1,6 +1,7 @@
 #pragma once
 #include "queries.hpp"
 #include <functional>
+#include <filesystem>
 #include <atomic>
 
 namespace bbn::chart {
@@ -128,10 +129,6 @@ enum class RouteStatus {
     cancelled,
     failed
 };
-enum class RouteValidity {
-    current, beforeDepartureWindow, departureWindowExpired, environmentalDataExpired,
-    chartChanged, profileChanged, insufficientRemainingTime, positionUnavailable, revalidationRequired
-};
 struct RouteIssue {
     RouteStatus status;
     std::string reason;
@@ -142,7 +139,7 @@ struct RouteIssue {
     std::optional<double> requiredMeters{}, availableMeters{}, uncertaintyMeters{};
     std::string datum{};
 };
-enum class RouteId : std::uint64_t {};
+
 struct RouteLeg {
     GeoPosition start, end;
     double distanceNauticalMiles{}, bearingTrue{};
@@ -273,10 +270,45 @@ struct RouteSurvey {
     std::vector<RouteIssue> issues;
     std::vector<OverviewReplacement> overviewReplacements;
 };
+struct RoutePoint {
+    GeoPosition position;
+    std::uint64_t id{};
+    std::string name{}, symbol{}, mark{};
+    double arrivalRadiusMeters{25};
+    bool generated{}, stop{};
+    bool operator==(const RoutePoint&) const = default;
+};
+struct RouteDraft {
+    std::string name;
+    std::vector<RoutePoint> points;
+    bool operator==(const RouteDraft&) const = default;
+};
+enum class DraftRevision : std::int64_t {};
+struct SavedDraft {
+    RouteDraft draft;
+    DraftRevision revision;
+};
+struct GpxDocument {
+    RouteDraft route;
+    std::vector<RoutePoint> marks;
+};
+Result<GpxDocument> readGpx(std::string_view);
+std::string writeGpx(const GpxDocument&);
+// Publish only a complete, importable file, without replacing an existing destination.
+Result<void> exportGpx(const std::filesystem::path&, const GpxDocument&);
+
 class RouteEditor {
 public:
     using Points = std::vector<GeoPosition>;
-    const Points &points() const { return current; }
+    const Points &points() const { return coordinates; }
+    const RouteDraft &draft() const { return current; }
+    Result<void> apply(RouteDraft);
+    Result<void> move(std::size_t, GeoPosition);
+    Result<void> reorder(std::size_t from, std::size_t to);
+    Result<RouteDraft> splitDraft(std::size_t);
+    Result<void> append(const RouteDraft&);
+    // Replace unpinned bends only. Required points must match in order.
+    Result<void> accept(std::span<const GeoPosition>, std::optional<std::size_t> leg = {});
     Result<void> replace(Points);
     Result<void> insert(std::size_t, GeoPosition);
     Result<void> erase(std::size_t);
@@ -287,8 +319,11 @@ public:
     bool redo();
 
 private:
-    Points current;
-    std::vector<Points> past, future;
+    void refresh();
+    Points coordinates;
+    RouteDraft current;
+    std::vector<RouteDraft> past, future;
+    std::uint64_t nextId{1};
 };
 struct SavedPassage {
     std::vector<GeoPosition> points;
@@ -296,13 +331,34 @@ struct SavedPassage {
     std::optional<double> minimumDepthMeters, minimumUnderKeelClearanceMeters, minimumOverheadClearanceMeters;
     std::optional<std::size_t> activeLeg;
 };
+// Pure projection for playback and planning. Does not establish chart validity.
+RouteNavigationState projectRoute(const RouteCandidate&, std::size_t leg, const NavigationSnapshot&, UtcTime);
+
 class Routing {
 public:
+    // Only a validated result retained by this engine can be activated.
+    Result<void> startGuidance(RouteId, std::size_t leg = 0, RouteDraft labels = {}, double warningMeters = 25);
+    Result<void> suspendGuidance();
+    Result<void> resumeGuidance();
+    // Pass the activation revision and leg from the snapshot the operator reviewed.
+    Result<void> confirmNextLeg(std::uint64_t revision, std::size_t leg);
+    void stopGuidance();
     Result<RoutingEstimate> estimate(const RoutingRequest &) const;
     Result<QueryTask<RouteSurvey>> coverage(RoutingRequest) const;
     Result<QueryTask<RouteSurvey>> requiredData(RoutingRequest) const;
     RoutingTask reachableArea(GeoPosition, RoutingProfile, double rangeNauticalMiles = 1,
                               unsigned directions = 16) const;
+    // Omit the revision to create a draft. Replacements require the last observed version.
+    Result<DraftRevision> saveDraft(const RouteDraft&, std::optional<DraftRevision> expected = {}) const;
+    Result<SavedDraft> draft(std::string_view) const;
+    Result<std::vector<std::string>> drafts() const;
+    Result<DraftRevision> renameDraft(std::string_view, std::string_view, DraftRevision) const;
+    Result<DraftRevision> duplicateDraft(std::string_view, std::string_view, DraftRevision) const;
+    Result<void> deleteDraft(std::string_view, DraftRevision) const;
+    Result<void> importMarks(std::span<const RoutePoint>) const;
+    Result<std::vector<RoutePoint>> marks() const;
+    Result<void> saveMark(const RoutePoint&) const;
+    Result<void> deleteMark(std::string_view) const;
     Result<void> saveWaypoint(std::string_view, GeoPosition) const;
     Result<GeoPosition> waypoint(std::string_view) const;
     Result<std::vector<std::string>> profiles() const;
@@ -349,6 +405,13 @@ public:
 
 private:
     friend class Engine;
+    friend class Navigation;
+    struct Tracker;
+    std::shared_ptr<Tracker> tracker;
+    void refreshTrack(bool checkEvidence = false);
+    void shutdownTracker();
+    Result<void> transition(RouteTransition, std::uint64_t revision = 0, std::size_t leg = 0);
+    Result<std::shared_ptr<const RouteCandidate>> candidate(RouteId) const;
     explicit Routing(Engine &);
     Result<QueryTask<RouteSurvey>> survey(RoutingRequest, bool evaluate) const;
     static RoutingResult evaluateItinerary(Queries &, const RoutingRequest &, const std::vector<GeoPosition> &,
@@ -360,6 +423,7 @@ private:
     RouteValidity evidenceValidity(const RouteCandidate &) const;
     Result<void> storeProfile(std::string_view, const RoutingProfile &, bool activate) const;
     struct History;
+    static std::shared_ptr<History> makeHistory();
     std::shared_ptr<History> history;
     RoutingTask track(Result<Operation>, std::shared_ptr<RoutingResult>) const;
     Engine &engine;

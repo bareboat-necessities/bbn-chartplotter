@@ -30,24 +30,28 @@ template <class Edit> Result<void> modify(detail::Scene& scene, Edit edit) {
 }
 } // namespace
 Result<void> Navigation::update(NavigationState s) {
-    if (unsigned(s.fix) > unsigned(FixQuality::enhanced) || (s.position && !valid(*s.position)) ||
+    if (!(s.sourceAge.count() >= 0 && std::isfinite(s.sourceAge.count())) ||
+        unsigned(s.fix) > unsigned(FixQuality::enhanced) || (s.position && !valid(*s.position)) ||
         (!s.position && s.fix >= FixQuality::standard))
         return bad();
-    return modify(scene, [&](auto& data) {
+    auto result = modify(scene, [&](auto& data) {
         nav::State n;
         if (s.timestamp == UtcTime{})
             s.timestamp = std::chrono::system_clock::now();
+        if (data.value.route && s.timestamp < data.value.state.timestamp) return false;
         if (s.position)
             n.position = nav::Position{
                 s.position->latitude, s.position->longitude,
                 std::chrono::time_point_cast<std::chrono::milliseconds>(s.timestamp),
-                std::max(nav::Seconds::zero(), nav::Seconds(std::chrono::system_clock::now() - s.timestamp))};
+                std::max(s.sourceAge, nav::Seconds(std::chrono::system_clock::now() - s.timestamp))};
         // The feed retains its steady-clock receipt time for the same UTC fix.
         // Preserve the original offset too, including for heading-only changes.
         if (n.position) {
-            const auto previous = data.feed.get().state.position;
-            if (previous && previous->utc == n.position->utc)
-                n.position->ageAtReceipt = previous->ageAtReceipt;
+            const auto previous = data.feed.get();
+            if (auto &p = previous.state.position; p && p->utc == n.position->utc) {
+                const auto elapsed = nav::Seconds(nav::Clock::now() - previous.received);
+                n.position->ageAtReceipt = std::max(p->ageAtReceipt, s.sourceAge - elapsed);
+            }
         }
         if (s.fix == FixQuality::absent)
             n.position.reset();
@@ -69,6 +73,10 @@ Result<void> Navigation::update(NavigationState s) {
         data.value.state = s;
         return true;
     });
+#ifdef BBN_CHART_QUERIES
+    if (result && scene.engine) scene.engine->routing().refreshTrack();
+#endif
+    return result;
 }
 NavigationSnapshot Navigation::snapshot() const {
     auto& data = scene.nav;
@@ -81,11 +89,15 @@ NavigationSnapshot Navigation::snapshot() const {
     return result;
 }
 Result<void> Navigation::clearFix() {
-    return modify(scene, [](auto& data) {
+    auto result = modify(scene, [](auto& data) {
         data.feed.clear();
         data.value.state = {};
         return true;
     });
+#ifdef BBN_CHART_QUERIES
+    if (result && scene.engine) scene.engine->routing().refreshTrack();
+#endif
+    return result;
 }
 Result<void> Navigation::setVessel(Vessel v) {
     for (auto x : {v.lengthMeters, v.beamMeters, v.draftMeters, v.airDraftMeters})
@@ -145,7 +157,11 @@ Result<void> Navigation::setLookAhead(nav::Seconds v) {
 Result<void> Navigation::setFreshness(nav::Seconds v) {
     if (!(v.count() > 0 && v.count() <= 86400))
         return bad();
-    return modify(scene, [&](auto& data) { return data.feed.setFreshness(v); });
+    auto result = modify(scene, [&](auto& data) { return data.feed.setFreshness(v); });
+#ifdef BBN_CHART_QUERIES
+    if (result && scene.engine) scene.engine->routing().refreshTrack();
+#endif
+    return result;
 }
 Result<void> Navigation::setPredictor(nav::Seconds v) {
 #ifdef BBN_CHART_CAMERA_ONLY
