@@ -11,6 +11,7 @@
 #include <cstring>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
@@ -96,9 +97,12 @@ class RecordWriter {
     std::size_t needed_{8};
     Phase phase_{Phase::magic};
     std::uint64_t remaining_{}, bytes_, files_;
+    const std::function<void(const fs::path&)> written_;
+    fs::path current_;
 
     void complete() {
         file_.close();
+        written_(current_);
         phase_ = Phase::header;
         needed_ = 12;
     }
@@ -123,14 +127,17 @@ class RecordWriter {
             fs::create_directories(root_ / directory);
             directory_ = directory;
         }
-        file_.open(root_ / pending_);
+        current_ = root_ / pending_;
+        file_.open(current_);
         phase_ = Phase::body;
         if (!remaining_) complete();
     }
 
 public:
-    RecordWriter(const fs::path& root, std::uint64_t bytes, std::uint64_t files)
-        : root_(root), index_(root / ".bbn-index", std::ios::binary), bytes_(bytes), files_(files) {
+    RecordWriter(const fs::path& root, std::uint64_t bytes, std::uint64_t files,
+                 std::function<void(const fs::path&)> written)
+        : root_(root), index_(root / ".bbn-index", std::ios::binary), bytes_(bytes), files_(files),
+          written_(std::move(written)) {
         index_.exceptions(std::ios::failbit | std::ios::badbit);
     }
     void accept(std::string_view input, std::uint64_t& written) {
@@ -231,39 +238,44 @@ std::shared_ptr<Unpacker::Block> Unpacker::allocate(std::size_t capacity) {
     return block;
 }
 
-bool Unpacker::Queue::push(Shared block, std::stop_token stop) {
+template<class Item>
+bool Unpacker::Queue<Item>::push(Item item, std::stop_token stop) {
     std::unique_lock lock(mutex_);
-    if (!changed_.wait(lock, stop, [&] { return blocks_.size() < limit_; }) || stop.stop_requested()) return false;
-    blocks_.push_back(std::move(block));
+    if (!changed_.wait(lock, stop, [&] { return items_.size() < limit_; }) || stop.stop_requested()) return false;
+    items_.push_back(std::move(item));
     changed_.notify_all();
     return true;
 }
 
-Unpacker::Shared Unpacker::Queue::pop(std::stop_token stop) {
+template<class Item>
+Item Unpacker::Queue<Item>::pop(std::stop_token stop) {
     std::unique_lock lock(mutex_);
-    if (!changed_.wait(lock, stop, [&] { return closed_ || !blocks_.empty(); }) || stop.stop_requested() ||
-        blocks_.empty()) return {};
-    auto block = std::move(blocks_.front());
-    blocks_.pop_front();
+    if (!changed_.wait(lock, stop, [&] { return closed_ || !items_.empty(); }) || stop.stop_requested() ||
+        items_.empty()) return {};
+    auto item = std::move(items_.front());
+    items_.pop_front();
     changed_.notify_all();
-    return block;
+    return item;
 }
 
-void Unpacker::Queue::close() {
+template<class Item>
+void Unpacker::Queue<Item>::close() {
     std::lock_guard lock(mutex_);
     closed_ = true;
     changed_.notify_all();
 }
 
 Unpacker::Unpacker(fs::path root, std::uint64_t bytes, std::uint64_t files, std::stop_token stop,
-                   std::function<void(std::uint64_t)> progress)
+                   std::function<void(std::uint64_t)> progress, Inspect inspect)
     : root_(std::move(root)), bytes_(bytes), files_(files), canceled_(stop),
       relay_(stop, [this] { halt_.request_stop(); }),
-      compressed_(compressedBlocks), hashing_(decodedBlocks), writing_(decodedBlocks), progress_(std::move(progress)) {
+      compressed_(compressedBlocks), hashing_(decodedBlocks), writing_(decodedBlocks),
+      complete_(std::numeric_limits<std::size_t>::max()), progress_(std::move(progress)), inspect_(std::move(inspect)) {
     try {
         start([this] { decode(); });
         start([this] { hash(); });
         start([this] { write(); });
+        start([this] { this->inspect(); });
     } catch (...) {
         halt_.request_stop();
         throw;
@@ -330,14 +342,22 @@ void Unpacker::hash() {
 }
 
 void Unpacker::write() {
-    RecordWriter records(root_, bytes_, files_);
     const auto stop = halt_.get_token();
+    // Inspection never holds up the card.
+    RecordWriter records(root_, bytes_, files_, [&](const fs::path& file) { complete_.push(file, stop); });
     std::uint64_t written{};
     while (const auto block = writing_.pop(stop)) {
         records.accept({block->data.get(), block->size}, written);
         progress_(written);
     }
-    if (!stop.stop_requested()) records.finish();
+    if (stop.stop_requested()) return;
+    records.finish();
+    complete_.close();
+}
+
+void Unpacker::inspect() {
+    const auto stop = halt_.get_token();
+    for (auto file = complete_.pop(stop); !file.empty(); file = complete_.pop(stop)) inspect_(file, stop);
 }
 
 std::span<char> Unpacker::input() {

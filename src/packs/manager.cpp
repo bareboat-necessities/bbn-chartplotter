@@ -280,6 +280,8 @@ void integrity(const fs::path& path,std::stop_token stop,const std::function<voi
 }
 
 using VerificationProgress = std::function<void(double)>;
+// Without rehash, the caller has just extracted the files. The digest of the
+// stream and every database were checked on the way to the card.
 void verifyTree(const fs::path& root,const Json& m,std::stop_token stop,bool rehash,
                 const VerificationProgress& verified={}) {
     // Measure the existing verification passes, including the final chart
@@ -313,7 +315,9 @@ void verifyTree(const fs::path& root,const Json& m,std::stop_token stop,bool reh
         auto path=root/name;
         require(fs::canonical(path)==resolved/name && fs::file_size(path)==size,"Changed pack file "+name);
         const auto before=inspected;
-        if (verified && size>=(8ULL<<20)) {
+        if (!rehash) {
+            // Checked in the page cache, see unpack().
+        } else if (verified && size>=(8ULL<<20)) {
             integrity(path,stop,[&](U64 read) {
                 // quick_check walks the B-trees and checks table rows.
                 // Budget two passes so a large table doesn't look complete
@@ -406,6 +410,11 @@ struct Progress {
     Clock::time_point last{};
     U64 previous{};
     double validated{};
+    // Databases are checked as they are extracted, so the shares advance together.
+    void extracted(U64 bytes) {
+        event.bytesExtracted=bytes;
+        if (event.bytesToExtract) validated=double(bytes)/event.bytesToExtract;
+    }
     void send(Stage stage, std::string message = {}, bool force=false) {
         if (!request || !request->onProgress || request->preview) return;
         auto now = Clock::now();
@@ -433,7 +442,7 @@ struct Progress {
         if (!request || !request->onProgress) return {};
         send(Stage::validating);
         return [this](double fraction) {
-            validated=std::min(1.,fraction);
+            validated=std::max(validated,std::min(1.,fraction));
             if (!event.workBytes()) event.overallFraction=std::min(.99,validated);
             send(Stage::validating);
         };
@@ -443,7 +452,7 @@ struct Progress {
 // after an interrupted installation, but must pass the same SHA-256 check.
 void download(const std::string& url, const fs::path& dest, const Json& part,
               std::stop_token stop, const std::function<void(U64,int)>& report,
-              const std::function<void(Stage)>& activity) {
+              const std::function<void(Stage)>& activity, const std::function<void()>& discard) {
     bool reconnect=false;
     const auto size=part.at("size").get<U64>();
     for (int attempt=0;;++attempt) {
@@ -489,10 +498,10 @@ void download(const std::string& url, const fs::path& dest, const Json& part,
             if (position==size && fs::file_size(dest)==size && digest.finish()==field(part,"sha256")) {
                 return;
             }
-            fs::remove(dest);
+            discard();
             throw chart::RetryableDownloadError("Volume checksum mismatch");
         } catch (const std::exception& error) {
-            if (result.rangeRefused) fs::remove(dest);
+            if (result.rangeRefused) discard();
             else if (!dynamic_cast<const chart::RetryableDownloadError*>(&error)) throw;
             if (attempt>=3 || stop.stop_requested()) throw;
             if (dynamic_cast<const chart::StalledDownload*>(&error)) reconnect=true;
@@ -504,8 +513,9 @@ void download(const std::string& url, const fs::path& dest, const Json& part,
     }
 }
 
-// The v2 catalogue has no inter-pack dependencies. A pack may enter the
-// single installation lane once all its distinct volumes are verified.
+// The v2 catalogue has no inter-pack dependencies. The single installation
+// lane takes a pack whose distinct volumes are all verified. If there is none,
+// it extracts a pack from the volumes that are still growing.
 // Never post an entire catalogue or all the parts of one large pack.
 constexpr unsigned maxTransfers=4;
 int installOrder(std::string_view id) {
@@ -522,6 +532,9 @@ struct Transfer {
     std::vector<Volume> parts;
     std::size_t posted{}, running{}, verified{};
     std::exception_ptr error;
+    bool extracting{};
+    bool discarded{}; // A volume started over. An early reader may have seen damaged bytes.
+    U64 left() const { return meter.event.bytesToDownload-meter.event.bytesDownloaded; }
     bool basemap() const { return installOrder(meter.event.packId)<2; }
     bool ready() const { return !running && (error || posted==parts.size()); }
 };
@@ -533,6 +546,7 @@ class Transfers {
     std::mutex mutex, progressMutex;
     std::condition_variable_any changed;
     std::vector<Transfer*> active;
+    Transfer* installing{};
     unsigned running{};
     std::exception_ptr fatal;
     std::vector<std::jthread> workers;
@@ -570,11 +584,17 @@ class Transfers {
         },[&](Stage stage) {
             std::lock_guard lock(progressMutex);
             if (!meter.event.activeTransfers) meter.send(stage);
+        },[&] {
+            {
+                std::lock_guard lock(progressMutex);
+                pack.discarded=true;
+            }
+            fs::remove(path);
         });
         std::lock_guard lock(progressMutex);
         if (++pack.verified==pack.parts.size()) {
             meter.send(Stage::verifyingDownload);
-            meter.send(Stage::waitingForInstall);
+            meter.send(pack.extracting?Stage::extracting:Stage::waitingForInstall);
         }
     }
     // Called with mutex held, including when a worker frees a network slot
@@ -582,7 +602,10 @@ class Transfers {
     void fill() {
         while (running<limit && !stop.stop_requested() && !fatal) {
             Transfer* next=nullptr;
-            for (auto p:active) {
+            // The pack being extracted comes first among equals.
+            auto candidates=active;
+            if (installing) candidates.insert(candidates.begin(),installing);
+            for (auto p:candidates) {
                 if (p->error || p->posted==p->parts.size()) continue;
                 // Give the required map its parts first. Spare slots still
                 // fetch other packs while the map is in flight.
@@ -622,8 +645,44 @@ public:
     }
     void cancel() { stop.request_stop(); }
 
+    bool complete(const Transfer& pack) {
+        std::lock_guard lock(mutex);
+        return pack.ready();
+    }
+    U64 left(const Transfer& pack) {
+        std::lock_guard lock(progressMutex);
+        return pack.left();
+    }
+    // Pauses a reader that has caught up with a growing volume.
+    void idle(const Transfer& pack) {
+        std::unique_lock lock(mutex);
+        changed.wait_for(lock,stop.get_token(),50ms,[&]{return fatal || pack.error;});
+        check(stop.get_token());
+        if (fatal) std::rethrow_exception(fatal);
+        if (pack.error) std::rethrow_exception(pack.error);
+    }
+    // Returns when no worker uses the pack any longer and its volumes are
+    // verified. Throws the reason otherwise.
+    void settle(const Transfer& pack) {
+        std::unique_lock lock(mutex);
+        changed.wait(lock,stop.get_token(),[&]{return fatal || pack.ready();});
+        if (stop.stop_requested()) changed.wait(lock,[&]{return !pack.running;});
+        check(stop.get_token());
+        if (fatal) std::rethrow_exception(fatal);
+        if (pack.error) std::rethrow_exception(pack.error);
+    }
+    // Active transfers report the stage and the new total themselves.
+    void extracted(Transfer& pack,U64 bytes) {
+        std::lock_guard lock(progressMutex);
+        auto& meter=pack.meter;
+        meter.extracted(bytes);
+        if (pack.verified==pack.parts.size()) meter.send(Stage::extracting);
+        else if (!meter.event.activeTransfers) meter.send(meter.event.stage);
+    }
+
     // At most four packs in addition to the one being installed. Completed
-    // archives occupy slots until the installer releases them.
+    // archives occupy slots until the installer releases them. The returned
+    // pack may still be in transfer.
     Transfer& take(std::span<Transfer>& pending,const fs::path& root,U64 installBytes) {
         // Failed transfers keep reusable files, and another process may use
         // space between admissions. Count only outstanding writes here.
@@ -638,6 +697,7 @@ public:
         }
         budget.availableBytes=fs::space(root).available;
         std::unique_lock lock(mutex);
+        installing=nullptr;
         while (!pending.empty() && active.size()<limit+1) {
             budget.temporaryBytes+=pending.front().meter.event.bytesToDownload;
             if (!budget.fitsStorage()) {
@@ -650,23 +710,53 @@ public:
             active.push_back(&pending.front());
             pending=pending.subspan(1);
         }
-        fill();
-        auto ready=[&] {
-            // A small region may finish downloading before the basemap.
-            // Preserve the map order at the handoff, not only at admission.
-            if (active.front()->basemap() && !active.front()->ready()) return active.end();
-            return std::ranges::find_if(active, &Transfer::ready);
-        };
-        changed.wait(lock,stop.get_token(),[&]{return fatal || ready()!=active.end();});
         check(stop.get_token());
         if (fatal) std::rethrow_exception(fatal);
-        const auto it=ready();
-        auto& pack=**it;
-        active.erase(it);
+        // The map stays in front even if a small region has finished first.
+        std::lock_guard progress(progressMutex);
+        auto next=active.begin();
+        if (!active.front()->basemap() || active.front()->ready()) {
+            next=std::ranges::find_if(active,&Transfer::ready);
+            // Otherwise the one with the least left to transfer, so that the
+            // card works from the first bytes on.
+            if (next==active.end()) next=std::ranges::min_element(active,{},&Transfer::left);
+        }
+        auto& pack=**next;
+        pack.extracting=true;
+        active.erase(next);
+        installing=&pack;
+        fill();
         return pack;
     }
 };
-void unpack(const Json& m,const fs::path& stage,const fs::path& source,std::stop_token stop,std::ostream& out,Progress& meter) {
+// Reads a volume while it is being downloaded. The file only grows, and its
+// new bytes are still in the page cache. They are not verified yet.
+void follow(const fs::path& path,U64 size,Unpacker& files,Transfers& lane,const Transfer& job) {
+    for (U64 position=0;position<size;) {
+        const bool growing=!lane.complete(job);
+        // A restarted volume is another file under the same name.
+        const auto file=chart::platform::open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+        for (std::ptrdiff_t n=1;file>=0 && n>0 && position<size;) {
+            const auto buffer=files.input();
+            n=chart::platform::pread(file,buffer.data(),std::min<U64>(buffer.size(),size-position),
+                                     static_cast<chart::platform::Offset>(position));
+            if (n<=0) break;
+            position+=static_cast<U64>(n);
+            try { files.submit(static_cast<size_t>(n)); }
+            catch (...) { chart::platform::close(file); throw; }
+        }
+        if (file>=0) chart::platform::close(file);
+        files.check();
+        if (position<size) {
+            require(growing,"Cannot read downloaded volume");
+            lane.idle(job);
+        }
+    }
+}
+// With a transfer lane, the volumes may still be downloading.
+void unpack(const Json& m,const fs::path& stage,const fs::path& source,std::stop_token stop,std::ostream& out,
+            Transfer& job,Transfers* lane) {
+    auto& meter=job.meter;
     const auto id=field(m,"id");
     const auto bytes=m.at("installed_size").get<U64>(), count=m.at("file_count").get<U64>();
     auto volume=[&](const Json& part) {
@@ -676,14 +766,39 @@ void unpack(const Json& m,const fs::path& stage,const fs::path& source,std::stop
         if (!fs::exists(path) && m.at("volumes").size()==1) path=source/(id+".bbnpak");
         return path;
     };
-    {
+    const auto inspect=[](const fs::path& file,std::stop_token halt) { integrity(file,halt); };
+    const auto finish=[&](Unpacker& files) {
+        require(files.finish()==field(m,"content_sha256"),"Incomplete or damaged pack");
+    };
+    bool extracted=false;
+    if (lane) {
+        out << "Unpacking " << id << " during the download\n" << std::flush;
+        try {
+            Unpacker files(stage,bytes,count,stop,[&](U64 written) { lane->extracted(job,written); },inspect);
+            for (const auto& part:m.at("volumes"))
+                follow(volume(part),part.at("size").get<U64>(),files,*lane,job);
+            finish(files);
+            lane->settle(job);
+            extracted=true;
+        } catch (...) {
+            lane->settle(job);
+            if (!job.discarded) throw;
+        }
+        if (!extracted) {
+            // The verified volumes are on disk now. Start over from them.
+            fs::remove_all(stage);
+            fs::create_directories(stage);
+            meter.extracted(0);
+        }
+    }
+    if (!extracted) {
         meter.send(Stage::extracting);
         // The writer owns the meter until join. Compressed input may be
         // exhausted long before the last decoded blocks reach the card.
         Unpacker files(stage,bytes,count,stop,[&](U64 written) {
-            meter.event.bytesExtracted=written;
+            meter.extracted(written);
             meter.send(Stage::extracting);
-        });
+        },inspect);
         for (const auto& part:m.at("volumes")) {
             out << field(part,"name") << '\n' << std::flush;
             const auto path=volume(part);
@@ -700,10 +815,10 @@ void unpack(const Json& m,const fs::path& stage,const fs::path& source,std::stop
             },[&]{return files.input();});
             require(!hash || hash->finish()==field(part,"sha256"),"Incorrect volume hash");
         }
-        require(files.finish()==field(m,"content_sha256"),"Incomplete or damaged pack");
+        finish(files);
     }
     out << "Checking " << id << '\n' << std::flush;
-    meter.event.bytesExtracted=bytes;
+    meter.extracted(bytes);
     meter.send(Stage::validating);
 }
 struct Box { double west=180,south=90,east=-180,north=-90; };
@@ -962,7 +1077,9 @@ void discardVolumes(const fs::path& parent,const Json& m) {
         if (fs::is_regular_file(fs::symlink_status(path,ec))) fs::remove(path,ec);
     }
 }
-void install(Registry& registry,Json m,const fs::path& source,bool offline,std::stop_token stop,std::ostream& out,Progress& meter) {
+void install(Registry& registry,Json m,const fs::path& source,bool offline,std::stop_token stop,std::ostream& out,
+             Transfer& job,Transfers* lane) {
+    auto& meter=job.meter;
     auto id=field(m,"id"), rev=field(m,"revision");
     auto acquireRaster = registry.session.acquireRaster;
     auto parent=registry.directory/id, dest=parent/rev, stage=parent/(".stage-"+rev);
@@ -992,10 +1109,10 @@ void install(Registry& registry,Json m,const fs::path& source,bool offline,std::
                 require(!offline && acquireRaster && m.at("operation")==id,"Virtual packs need original provider access");
                 acquireRaster(id,stage,out,stop);
                 recordRaster(stage);
-            } else unpack(m,stage,source,stop,out,meter);
+            } else unpack(m,stage,source,stop,out,job,lane);
             check(stop);
             // All writers have closed. Flush the staged files while the
-            // read-only database and layout checks can still use cached pages.
+            // read-only layout checks can still use cached pages.
             // Both must succeed before publishing the directory. Cancellation
             // also waits for the in-flight flush before removing the staging tree.
             std::future<void> saving;
@@ -1601,19 +1718,24 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
         const auto local=operation=="download" ?
             std::stable_partition(jobs.begin(),jobs.end(),[](const Transfer& t){return t.basemap() || !t.parts.empty();}) :
             jobs.begin();
-        auto activate=[&](Transfer& job) {
+        auto activate=[&](Transfer& job,Transfers* pool) {
             auto& meter=job.meter;
             const auto& id=meter.event.packId;
             const auto& manifest=entries.at(id);
             std::osyncstream log(out);
             log << std::emit_on_flush;
+            // Transfer workers update the meter of a pack that is not complete.
+            const auto lane=pool && !pool->complete(job) ? pool : nullptr;
             try {
                 check(stop);
-                if (job.error) std::rethrow_exception(job.error);
-                meter.send(Stage::checkingStorage);
                 budget.availableBytes=fs::space(directory).available;
                 budget.installationBytes=meter.event.bytesToExtract;
                 budget.temporaryBytes=0;
+                if (lane) budget.temporaryBytes=lane->left(job);
+                else {
+                    if (job.error) std::rethrow_exception(job.error);
+                    meter.send(Stage::checkingStorage);
+                }
                 if (manifest.at("type")=="virtual") {
                     auto estimate=providerEstimate(manifest);
                     budget.installationBytes=estimate.storage;
@@ -1621,13 +1743,16 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
                     meter.send(Stage::downloading);
                 }
                 require(budget.fitsStorage(),"Not enough space for pack installation");
-                install(registry,manifest,sources[id],offline,stop,log,meter);
+                install(registry,manifest,sources[id],offline,stop,log,job,lane);
                 meter.event.bytesDownloaded=meter.event.bytesToDownload;
                 meter.send(Stage::installed);
                 done.push_back(id);
                 if(report) report->activated.push_back(id);
                 if(progress) progress(double(done.size())/pending.size());
             } catch (const std::exception& error) {
+                if (lane) {
+                    try { lane->settle(job); } catch (...) {}
+                }
                 meter.send(stop.stop_requested()?Stage::cancelled:Stage::failed,error.what());
                 if (pending.size()==1 || stop.stop_requested()) throw;
                 log << "Could not install " << id << ": " << error.what() << '\n' << std::flush;
@@ -1642,11 +1767,11 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
                 U64 remainingInstall=installed;
                 for (auto count=queue.size();count;--count) {
                     auto& job=pool.take(queue,directory,remainingInstall);
-                    activate(job);
+                    activate(job,&pool);
                     remainingInstall-=job.meter.event.bytesToExtract;
                 }
             }
-            for (auto it=local;it!=jobs.end();++it) activate(*it);
+            for (auto it=local;it!=jobs.end();++it) activate(*it,nullptr);
         } catch (...) {
             // Workers have joined. No late progress can overwrite cancellation.
             if (stop.stop_requested()) for (auto& job:jobs) {

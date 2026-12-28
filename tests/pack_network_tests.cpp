@@ -129,7 +129,7 @@ int main(int argc, char** argv) try {
     json events = json::array();
     std::map<std::string, unsigned> active;
     unsigned peak{};
-    bool invalidProgress{};
+    bool invalidProgress{}, waited{};
     request.onProgress = [&](const bbn::chart::PackInstallProgress& e) {
         std::lock_guard lock(mutex);
         active[e.packId] = e.activeTransfers;
@@ -140,6 +140,7 @@ int main(int argc, char** argv) try {
                            e.bytesExtracted > e.bytesToExtract ||
                            (e.activeTransfers && e.stage != Stage::downloading) ||
                            (e.stage == Stage::waitingForInstall && e.bytesDownloaded != e.bytesToDownload);
+        waited |= e.stage == Stage::waitingForInstall;
         if (e.stage == Stage::extracting || e.stage == Stage::registering || e.stage == Stage::installed)
             events.push_back({now(), e.packId, e.stage == Stage::extracting ? "extract" :
                                                e.stage == Stage::registering ? "register" : "done"});
@@ -166,6 +167,8 @@ int main(int argc, char** argv) try {
     expect(!invalidProgress && std::ranges::all_of(active, [](const auto& p) { return !p.second; }),
            "Invalid progress or transfer still active");
     expect(!stall && !failWrite && cancelled == (mode == "cancel"), "Unexpected cancellation or missing disk sync");
+    // Others finish behind a slow map or a slow disk.
+    expect(waited || (mode != "stall" && mode != "basemap"), "No pack waited for the installer");
     const bool partial = mode == "fail" || mode == "disk";
     expect(failed == (mode == "cancel" || partial), "Unexpected install status");
     bbn::chart::PackRequest verify;
