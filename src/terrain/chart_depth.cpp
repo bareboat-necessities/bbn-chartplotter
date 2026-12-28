@@ -326,6 +326,29 @@ struct PackedEstimate {
     std::int16_t height{};
 };
 
+// Cross-check the IGLD85 note against the NOAA lake and station table
+// https://tidesandcurrents.noaa.gov/gldatums.html. The December 2026
+// Oswego and Duluth exchange sets repeat Lake Michigan's 176 m value.
+// Limit corrections to reviewed cells and to the suspect or missing value.
+// Nearby river, lock and multi-lake cells do not have a single plane.
+std::optional<double> lakeReference(std::string_view name, std::optional<double> note) {
+    constexpr std::string_view ontario[] = {
+        "US4NY1JH","US4NY1JI","US4NY1KH","US4NY1KI","US4NY1KJ","US4NY1LI","US4NY1LJ",
+        "US5NY4LG","US5NY4LH","US5NY4MG","US5NY4MH","US5NY4MI","US5NY4NG","US5NY4NH",
+        "US5NY4NI","US5NY4OG","US5NY4OH","US5NY4OI"};
+    constexpr std::string_view superior[] = {
+        "US4MI2PK","US4MN1DF","US4MN1DG","US4MN1DH","US4MN1DI","US4MN1DJ","US4MN1EF",
+        "US4MN1EG","US4MN1EH","US4MN1FJ","US4MN1FK","US4MN1GK"};
+    if (note == 176) {
+        if (std::ranges::find(ontario,name) != std::end(ontario)) return 74.2;
+        if (name == "US2GRLBA") return 183.2;
+    } else if (!note) {
+        if (std::ranges::find(superior,name) != std::end(superior)) return 183.2;
+        if (name == "US5MI87M" || name == "US5MI88M") return 176;
+    }
+    return note;
+}
+
 // Replay only records intersecting this tile and its interpolation margin.
 // The query sorts integer keys, leaving large WKB blobs out of the sorter.
 void readDepthWindow(sqlite3* db, const HeightTile& tile, std::span<PackedEstimate> estimates,
@@ -343,8 +366,7 @@ void readDepthWindow(sqlite3* db, const HeightTile& tile, std::span<PackedEstima
     const bool wrap = lo.longitude > hi.longitude;
     const std::string scan = R"(
         SELECT s.cell,s.datum,s.id FROM bounds b CROSS JOIN shapes s ON s.id=b.id
-        CROSS JOIN cells c ON c.id=s.cell
-        WHERE b.w<=? AND b.e>=? AND b.s<=? AND b.n>=? AND c.plane IS NOT NULL )";
+        WHERE b.w<=? AND b.e>=? AND b.s<=? AND b.n>=? )";
     sqlite::Statement keys(db,scan + (wrap ? "UNION " + scan : "") + "ORDER BY 1,2,3");
     keys.bind(1,wrap ? 180.0 : hi.longitude); keys.bind(2,lo.longitude);
     keys.bind(3,hi.latitude); keys.bind(4,lo.latitude);
@@ -353,13 +375,21 @@ void readDepthWindow(sqlite3* db, const HeightTile& tile, std::span<PackedEstima
         keys.bind(7,hi.latitude); keys.bind(8,lo.latitude);
     }
     sqlite::Statement record(db,"SELECT kind,a,b,wkb FROM shapes WHERE id=?");
-    sqlite::Statement cell(db,"SELECT name,fingerprint,plane FROM cells WHERE id=?");
+    sqlite::Statement cell(db,"SELECT name,fingerprint,plane,datum FROM cells WHERE id=?");
     bool more = keys.row();
     while (more && !stop.stop_requested()) {
         const auto id = keys.integer(0);
         cell.bind(1,id);
-        if (!cell.row() || cell.null(2)) throw std::runtime_error("Missing depth cell");
-        PackedEstimate source{cell.text(0),cell.text(1),{},cell.real(2)};
+        if (!cell.row()) throw std::runtime_error("Missing depth cell");
+        std::optional<double> plane;
+        if (!cell.null(2)) plane = cell.real(2);
+        if (cell.textView(3)=="S57:25") plane = lakeReference(cell.textView(0),plane);
+        if (!plane) {
+            cell.reset();
+            do { more = keys.row(); } while (more && keys.integer(0)==id && !stop.stop_requested());
+            continue;
+        }
+        PackedEstimate source{cell.text(0),cell.text(1),{},*plane};
         cell.reset();
         Observations data;
         std::size_t common{};

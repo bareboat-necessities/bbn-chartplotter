@@ -207,6 +207,24 @@ void testLiveDepths(const fs::path& root) {
             bed->elevations[index(6,6)]==detail->elevations[index(6,6)] && bed->contributions.back().datum=="S57:25",
             "Inland bathymetry was referenced to ocean zero or crossed unsurveyed water");
     require(!applyChartDepths(packed,lake,cancelled.get_token()),"Cancelled depth result published");
+    {
+        auto db = sqlite::open(packed.string().c_str(),SQLITE_OPEN_READWRITE);
+        const auto rename = [&](const char* sql) {
+            sqlite::execute(db.get(),sql);
+            const auto adjusted = applyChartDepths(packed,detail);
+            require(adjusted->classification[index(0,0)]==TerrainSurface::water,
+                    "Reviewed Great Lakes reference failed to produce water");
+            return adjusted->elevations[index(0,0)];
+        };
+        require(rename("UPDATE cells SET name='US4NY1JH' WHERE name='US5DEPTH'")==67,
+                "Oswego inherited Lake Michigan's plane");
+        require(rename("UPDATE cells SET name='US2GRLBA' WHERE name='US4NY1JH'")==176,
+                "Duluth lost the Lake Superior plane");
+        require(rename("UPDATE cells SET name='US4MN1DF',plane=NULL WHERE name='US2GRLBA'")==176,
+                "A single-lake cell lost its reviewed low-water reference");
+        sqlite::execute(db.get(),"UPDATE cells SET name='US4MI1EL' WHERE name='US4MN1DF'");
+        require(applyChartDepths(packed,detail)==detail,"A sloping river inherited a flat lake reference");
+    }
     data.features.push_back(feature("M_SDAT", "local", box, {{"VERDAT", 3.}}));
     const std::array replaced{makeCell('b')};
     const ChartSurface replacement(replaced, {}, &surface);

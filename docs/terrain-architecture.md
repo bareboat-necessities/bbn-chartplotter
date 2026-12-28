@@ -367,7 +367,14 @@ are skipped. Active ENC estimates and detailed regional elevation sources keep
 priority over the packed estimates.
 
 For NOAA Great Lakes charts reporting S-57 datum 25, the packer checks each
-exchange set for an unambiguous low-water plane referenced to IGLD85. A 7 m
+exchange set for an unambiguous low-water plane referenced to IGLD85. The
+reader also checks specific cells against [NOAA's low-water datum table](https://tidesandcurrents.noaa.gov/gldatums.html).
+In the December 2026 exchange sets, 18 eastern Lake Ontario cells and the
+western Lake Superior overview report 176 m. The viewer applies 74.2 m near
+Oswego and 183.2 m near Duluth. It also supplies the published lake level for
+14 single-lake cells with missing notes. The original records remain in the
+pack. River reaches with sloping reference surfaces and ambiguous charts
+retain the base elevation wherever there is no other usable observation. A 7 m
 sounding on Lake Michigan with a 176 m plane produces a 169 m bed elevation.
 This can replace a flat positive Copernicus lake surface. These heights are
 approximate visual relief only and cannot establish navigable clearance.
