@@ -108,13 +108,6 @@ chartplotter --packs-dir /mnt/nvme/bbn-packs --download-pack osea-japan
 chartplotter --packs-dir /mnt/nvme/bbn-packs --offline
 ```
 
-On Windows, older builds can fail to open deeply nested mesh files. Before
-downgrading, close the viewer and move the entire pack directory to a short
-path such as `C:\BBN`. With the older build, run
-`chartplotter.exe --packs-dir C:\BBN --offline --verify-packs` before
-going offline. If retired files remain after removal, close all viewers and
-run `--prune-packs` on the same directory with a build that supports long paths.
-
 ## Maintenance
 
 ```sh
