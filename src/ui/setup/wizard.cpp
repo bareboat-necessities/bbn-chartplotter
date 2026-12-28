@@ -862,7 +862,7 @@ struct Wizard : PackControls {
                     else if (files.empty() && folders.empty())
                         row(tr("No charts in this folder"));
                     for (auto &[id, p] : files)
-                        row(tr(localPackLabel(id)), [select, p] { select(p); });
+                        row(ui::packLabel(id, localPackLabel(id)), [select, p] { select(p); });
                     for (auto &p : folders)
                         row("▸   " + utf8(p.filename()), [this, p, importing] { browse(p, importing); });
                     if (hidden)
@@ -1208,7 +1208,7 @@ struct Wizard : PackControls {
 
     static std::string chartName(const api::PackInfo &p) {
         auto name = packName(p);
-        if (p.type == "terrain" && !name.starts_with("World 3D")) {
+        if (p.type == "terrain" && p.id != "world-3d") {
             if (name.ends_with(" 3D"))
                 name.resize(name.size() - 3);
             name = "3D · " + name;
@@ -1412,7 +1412,8 @@ struct Wizard : PackControls {
             ++regions[name];
             if ((region == name && search.empty()) ||
                 (!search.empty() &&
-                 lower(name + " " + p.name + " " + p.id + " " + p.provider).find(search) != std::string::npos))
+                 lower(name + " " + packRegionKey(p) + " " + packName(p) + " " + p.name + " " +
+                       p.id + " " + p.provider).find(search) != std::string::npos))
                 products.push_back(&p);
         }
         if (!region.empty() || !search.empty()) {
@@ -1748,7 +1749,7 @@ struct Wizard : PackControls {
         }
         for (auto &p : inventory.packs)
             if ((p.type == "vector" || p.type == "virtual") && !p.bounds.empty()) {
-                row("Center   ·   " + p.name, [this, b = p.bounds.front()] {
+                row("Center   ·   " + packName(p), [this, b = p.bounds.front()] {
                     j["startup"] = {{"latitude", (b.south + b.north) / 2}, {"longitude", (b.east + b.west) / 2}};
                     closeSheet();
                     checkpoint();

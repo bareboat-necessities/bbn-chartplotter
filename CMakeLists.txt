@@ -282,7 +282,7 @@ add_library(chart-data STATIC
     src/enc/catalogue.cpp src/enc/catalogue_mark_spool.cpp src/enc/enc.cpp src/enc/enc_signals.cpp
     src/enc/enc_text.cpp src/enc/iso8211.cpp src/enc/s57_slices.cpp src/enc/tile_spool.cpp
     src/charts/cache.cpp src/charts/cache_pruning.cpp src/charts/cached_coverage.cpp src/charts/inland_overview.cpp
-    src/charts/chart_inventory.cpp src/charts/chart_plan.cpp src/charts/charts.cpp
+    src/charts/chart_inventory.cpp src/charts/chart_plan.cpp src/charts/pack_clip.cpp src/charts/charts.cpp
     src/charts/dataset_generation.cpp src/charts/geographic_coverage.cpp src/charts/inventory_store.cpp
     src/charts/safety_preparation.cpp src/charts/supporting_text.cpp
     src/charts/world_coastline.cpp "${WORLD_COASTLINE_HEADER}"
@@ -631,7 +631,7 @@ if(BUILD_TESTING)
     add_executable(pack-ui-tests tests/pack_ui_tests.cpp src/ui/pack_manager.cpp src/ui_widgets/pointer.cpp
                    src/core/coordinates.cpp src/core/navigation.cpp)
     target_include_directories(pack-ui-tests PRIVATE src src/facade/include)
-    target_link_libraries(pack-ui-tests PRIVATE Threads::Threads deps::sdl)
+    target_link_libraries(pack-ui-tests PRIVATE Threads::Threads deps::sdl chart-language)
     add_test(NAME pack-ui-tests COMMAND pack-ui-tests)
     set_tests_properties(pack-ui-tests PROPERTIES TIMEOUT 15)
     # The test supplies the transfers. It therefore links the installer
@@ -648,6 +648,7 @@ if(BUILD_TESTING)
     add_test(NAME setup-progress-tests COMMAND setup-progress-tests)
     add_executable(cart-tests tests/cart_tests.cpp)
     target_include_directories(cart-tests PRIVATE src/facade/include)
+    target_link_libraries(cart-tests PRIVATE chart-language)
     add_test(NAME cart-tests COMMAND cart-tests)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_executable(pack-network-tests tests/pack_network_tests.cpp)

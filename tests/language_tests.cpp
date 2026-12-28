@@ -15,12 +15,20 @@ int main() {
                       "ko", "pl", "uk", "tr", "ar", "el", "zh", "fa", "sr", "cs", "ro", "hu"}) {
         selectLanguage(code);
         check(language() == code);
+        check(packLabel("future-chart", "Publisher") == "Publisher");
+        check(packLabel("osea-europe-straits", "").find("Gdańsk") != std::string::npos);
+        check(packLabel("osea-europe-straits-3d", "") == packLabel("osea-europe-straits", "") + " 3D");
+        check(!packLabel("world-3d", "").empty());
         check((tr("Layers") == "Layers") == (language() == "en"));
         check((tr("Look ahead") == "Look ahead") == (language() == "en"));
         for (auto label : {"Antenna elevation", "Above waterline", "Below waterline", "At waterline", "Unknown elevation"})
             check((tr(label) == label) == (language() == "en"));
         check(tr("US5PORT1") == "US5PORT1" && tr("").empty());
     }
+    selectLanguage("pl_PL");
+    check(packLabel("Europe", "Europe") == "Europa");
+    check(packLabel("osea-europe-north-sea", "Old title").find("Polska (Szczecin") != std::string::npos);
+    check(packLabel("osea-japan", "Japan") == "Japonia i okoliczne wody");
     selectLanguage("de");
     check(tr("Back") == "Zurück" && tr("Reset") == "Zurücksetzen");
     selectLanguage("PT-br");

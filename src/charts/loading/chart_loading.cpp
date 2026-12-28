@@ -145,7 +145,7 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
                                           std::pair{updateNumber(packed->revision.cell.edition),
                                                     updateNumber(packed->revision.cell.update)});
                         if (!newer) {
-                            auto page = loadPacked(compiler, *packed, token, sources.meshRequest, warmOnly);
+                            auto page = loadPacked(compiler, *packed, token, sources.meshRequest, warmOnly, sources.offline);
                             return PreparationResult{.chart = std::move(page), .warmed = warmOnly,
                                 .refreshFailure = download.error ? "Using a prepared pack after a download failure" : ""};
                         }
@@ -310,7 +310,7 @@ std::optional<Chart> ChartLoader::readPreparedPage(const ChartSources& sources, 
         if (stop.stop_requested()) return {};
         const auto head = compiler.inventory().active("installed", id, false);
         if (!head || head->generationManifest.empty()) {
-            if (auto packed = packedChart(id)) return loadPacked(compiler, *packed, stop, request, false);
+            if (auto packed = packedChart(id)) return loadPacked(compiler, *packed, stop, request, false, sources.offline);
             return {};
         }
         if (head->cell.provider == ChartProvider::openseamap || head->cell.provider == ChartProvider::cm93) {

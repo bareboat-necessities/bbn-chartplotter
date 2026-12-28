@@ -678,6 +678,10 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
         if (auto* candidate = add(id, band, available, prepared ? prepared->cell : cell, prepared ? prepared->polygons : noPolygons)) {
             candidate->symbolReachOnly = cell.symbolReachOnly;
             candidate->pianoOnly = cell.pianoOnly;
+            // An independently installed or downloadable cell retains its own coverage.
+            if (offline && hasManifest && !cell.symbolReachOnly && !active->packRegions.empty() &&
+                !cell.cachedParts && !fs::is_regular_file(cell.source))
+                candidate->packRegions = active->packRegions;
             if (localCell) candidate->name = cell.cell;
         }
     }
@@ -697,7 +701,7 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
 std::vector<InventoryRevision> installedPacks(Bounds bounds, bool noaa, std::span<const ChartInventoryCell> local,
                                               std::stop_token stop) {
     std::vector<InventoryRevision> matches;
-    std::set<std::string, std::less<>> seen;
+    std::map<std::string, std::size_t, std::less<>> seen;
     for (const auto& root : chartPackRoots()) {
         checkStop(stop);
         const auto name = root.parent_path().filename().string();
@@ -707,10 +711,13 @@ std::vector<InventoryRevision> installedPacks(Bounds bounds, bool noaa, std::spa
         if (provider == ChartProvider::noaa ? !noaa :
             std::ranges::none_of(local, [&](const auto& cell) { return cell.provider == provider; })) continue;
         if (!packIntersects(root, bounds.west, bounds.south, bounds.east, bounds.north)) continue;
+        const auto region = packRegionMask(root);
         for (auto& item : packInventory(root)->candidates("installed", bounds, provider)) {
             checkStop(stop);
-            if (item.status != InventoryStatus::prepared || item.generationManifest.empty() ||
-                !seen.insert(item.identity).second) continue;
+            if (item.status != InventoryStatus::prepared || item.generationManifest.empty()) continue;
+            const auto [entry, first] = seen.emplace(item.identity, matches.size());
+            if (region) (first ? item : matches[entry->second]).packRegions.push_back(region);
+            if (!first) continue;
             // Transient, resolved only for the availability check in visibleCells.
             item.generationManifest = root / item.generationManifest;
             matches.push_back(std::move(item));

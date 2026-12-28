@@ -72,6 +72,8 @@ struct InventoryRevision {
     // Relative to the cache root. Empty for entries without a published generation.
     std::filesystem::path generationManifest;
     std::int64_t publication{};
+    // Transient pack provenance, populated only when querying installed roots.
+    std::vector<std::shared_ptr<const std::string>> packRegions{};
 };
 
 struct InventoryLifecycle {

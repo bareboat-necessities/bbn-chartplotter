@@ -588,7 +588,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                                       InitialCell* initial = nullptr);
 
 std::optional<Chart> loadPacked(const ChartCompiler& compiler, const PackedChart& packed,
-                               std::stop_token stop, ChartMeshRequest request, bool warmOnly);
+                               std::stop_token stop, ChartMeshRequest request, bool warmOnly, bool offline);
 
 std::optional<Chart> loadPublished(const ChartCompiler& compiler, const InventoryRevision& revision,
                                    std::stop_token stop, const ChartMeshRequest& request, bool warmOnly = false);

@@ -10,6 +10,7 @@
 // renderer draws (forEachVisibleTile), with residency and arrival order varied.
 
 #include "charts/chart_plan.hpp"
+#include "charts/pack_clip.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/safety_preparation.hpp"
 #include "core/navigation.hpp"
@@ -736,6 +737,53 @@ void testProviderLayers() {
            fallback.missing.empty(), "Hidden sheets or unavailable cells leaked into the fallback plan");
 }
 
+void testPackRegions() {
+    using namespace chart;
+    ChartQuilt quilt;
+    CoverageRequest request{{15,50,20,55}, 2, 0};
+    request.quilt = &quilt;
+    request.center = Point{19,51};
+    auto west = std::make_shared<const std::string>(
+        R"({"type":"MultiPolygon","coordinates":[[[[15,50],[20,55],[15,55],[15,50]],[[16,53],[16,54],[17,54],[17,53],[16,53]]]]})");
+    auto east = std::make_shared<const std::string>(
+        R"({"type":"MultiPolygon","coordinates":[[[[15,50],[20,50],[20,55],[15,50]]]]})");
+    std::array cells{CoverageCandidate{"openseamap:b2_150000000_500000000", 2, {request.view}}};
+    auto& masks = cells.front().packRegions;
+    masks.push_back(west);
+    auto select = [&] { return selectCoverage(request, cells); };
+    expect(select().charts.size() == 1 && select().stack.empty(), "Sloping border must limit the chart piano");
+    request.center = Point{16.5,53.5};
+    expect(select().stack.empty(), "Pack hole filled by overview tile");
+    request.center = Point{19,51};
+    request.view = {18.9,50.9,19.1,51.1};
+    expect(select().charts.empty(), "B2 leaked outside installed region");
+    Chart page;
+    auto& tile = page.tiles.emplace_back();
+    for (const auto& p : std::array{Point{15,50},Point{20,50},Point{20,55},Point{15,50},Point{20,55},Point{15,55}}) {
+        auto at = mercator(p.x,p.y);
+        tile.bounds.include(at);
+        tile.vertices.push_back({float(at.x),float(at.y)});
+    }
+    page.bounds = tile.bounds;
+    tile.markFeature(1, 0);
+    auto outside = page;
+    clipPackPage(outside, std::array{std::make_shared<const std::string>(
+        R"({"type":"MultiPolygon","coordinates":[[[[1,1],[2,1],[1,2],[1,1]]]]})")}, {});
+    expect(outside.tiles.empty() && !coverageContains(outside, mercator(19,51)), "Empty page still claims coverage");
+    auto clipped = page;
+    clipPackPage(clipped, masks, {});
+    expect(coverageContains(clipped, mercator(15.5,52)) && !coverageContains(clipped, mercator(19,51)) &&
+           !coverageContains(clipped, mercator(16.5,53.5)), "Boundary mesh leaked outside regional coverage");
+    expect(clipped.tiles.at(0).featureRanges.at(0).vertexCount == clipped.tiles.at(0).vertices.size(),
+           "Clipped geometry lost feature picking ranges");
+    masks.push_back(east);
+    clipPackPage(page, masks, {});
+    expect(coverageContains(page, mercator(19,51)), "Shared mesh omitted the second region");
+    expect(select().charts.size() == 1 && select().stack.size() == 1, "Second pack lost a shared B2");
+    masks.clear();
+    expect(select().charts.size() == 1, "Independent coverage should stay available");
+}
+
 void testCommunityGapFill() {
     using chart::Bounds;
     using chart::CoverageCandidate;
@@ -1446,6 +1494,7 @@ int main() {
         testInlandOverCommunity();
         testOfficialOverLegacy();
         testProviderLayers();
+        testPackRegions();
         testCommunityGapFill();
         testChartPiano(root / "piano");
         testChartEditions();

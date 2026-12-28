@@ -2,6 +2,7 @@
 
 
 #include <bbn/chart/palette.hpp>
+#include <bbn/chart/language.hpp>
 #include <bbn/chart/drawing.hpp>
 #include "../ui_widgets/overlay_painter.hpp"
 #include "../ui_widgets/pointer.hpp"
@@ -41,7 +42,7 @@ struct Item {
     std::vector<std::vector<Ring>> coverage;
 
     explicit Item(api::PackInfo p)
-        : id(std::move(p.id)), name(std::move(p.name)), type(std::move(p.type)),
+        : id(std::move(p.id)), name(ui::packLabel(id, p.name)), type(std::move(p.type)),
           installed(std::move(p.installedRevision)), revision(std::move(p.revision)),
           date(std::move(p.generatedUtc)), terrain(std::move(p.terrain)), download(p.compressedBytes),
           size(p.installedBytes), localOnly(p.installedOnly), outdated(p.outdated),
