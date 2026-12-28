@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(bbn-chartplotter VERSION 0.1.0
+project(chart_api VERSION 0.1.0
     DESCRIPTION "Vulkan chartplotter for NOAA electronic navigational charts"
     HOMEPAGE_URL "https://github.com/bareboat-necessities/bbn-chartplotter"
     LANGUAGES CXX)
@@ -11,6 +11,12 @@ endif()
 
 include(CTest)
 include(GNUInstallDirs)
+# Keep the existing distribution package name and its installed file locations.
+set(chartplotter_package_name "bbn-chartplotter")
+if(NOT "$CACHE{CMAKE_INSTALL_DOCDIR}" AND
+   CMAKE_INSTALL_DOCDIR STREQUAL "${CMAKE_INSTALL_DATAROOTDIR}/doc/${PROJECT_NAME}")
+    set(CMAKE_INSTALL_DOCDIR "${CMAKE_INSTALL_DATAROOTDIR}/doc/${chartplotter_package_name}")
+endif()
 find_package(Threads REQUIRED)
 option(CHART_API_BUILD_CHARTPLOTTER "Build the chartplotter and associated tools" ON)
 option(CHART_API_BUILD_ENGINE "Build the chart engine" ON)
@@ -215,7 +221,7 @@ set(PORTRAYAL_SOURCES
     src/portrayal/portrayal.cpp src/portrayal/portrayal_dates.cpp src/portrayal/safety_edges.cpp)
 # Terrain sampling: elevation rasters and ENC soundings, contours and land areas.
 set(TERRAIN_GRID_ASSET "${CMAKE_CURRENT_SOURCE_DIR}/assets/gebco-2026-medium.nc")
-set(TERRAIN_DATA_DESTINATION "${CMAKE_INSTALL_DATADIR}/bbn-chartplotter")
+set(TERRAIN_DATA_DESTINATION "${CMAKE_INSTALL_DATADIR}/${chartplotter_package_name}")
 # The IHO feature catalogue names the types and attributes of S-101 charts.
 set(S101_CATALOGUE_ASSET "${CMAKE_CURRENT_SOURCE_DIR}/assets/s101/101_Feature_Catalogue_2.1.0.xml")
 set(TERRAIN_SOURCES
@@ -306,9 +312,9 @@ endif()
 target_include_directories(chart-data PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>" PRIVATE src/third_party "${NLOHMANN_INCLUDE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(chart-data PRIVATE "CHART_API_PROJ_DATA_DIR=\"${PROJ_DATA_DIR}\"")
 target_compile_definitions(chart-data PRIVATE
-    "CHART_API_TERRAIN_GRID_PATH=\"${CMAKE_INSTALL_FULL_DATADIR}/bbn-chartplotter/gebco-2026-medium.nc\""
+    "CHART_API_TERRAIN_GRID_PATH=\"${CMAKE_INSTALL_FULL_DATADIR}/${chartplotter_package_name}/gebco-2026-medium.nc\""
     "CHART_API_BUILD_TERRAIN_GRID_PATH=\"${TERRAIN_GRID_ASSET}\""
-    "CHART_API_S101_CATALOGUE_PATH=\"${CMAKE_INSTALL_FULL_DATADIR}/bbn-chartplotter/101_Feature_Catalogue_2.1.0.xml\""
+    "CHART_API_S101_CATALOGUE_PATH=\"${CMAKE_INSTALL_FULL_DATADIR}/${chartplotter_package_name}/101_Feature_Catalogue_2.1.0.xml\""
     "CHART_API_BUILD_S101_CATALOGUE_PATH=\"${S101_CATALOGUE_ASSET}\"")
 target_link_libraries(chart-data PUBLIC chart-camera PRIVATE chart-cache chart-scheduler chart-geodesics chart-feature-attributes chart-spatial-partition deps::chart-data deps::catalogue deps::zstd OpenSSL::Crypto LibLZMA::LibLZMA chart-sqlite
     Threads::Threads)
@@ -585,7 +591,7 @@ if(CHART_API_GDAL_ROOT)
 endif()
 if(CHART_API_GDAL_ROOT AND NOT WIN32) # tools/package_windows.py adds the DLL.
     # Only the chartplotter's programs find this copy. It replaces the system GDAL in the process.
-    set(GDAL_LIBRARY_DESTINATION "${CMAKE_INSTALL_LIBDIR}/bbn-chartplotter")
+    set(GDAL_LIBRARY_DESTINATION "${CMAKE_INSTALL_LIBDIR}/${chartplotter_package_name}")
     file(GLOB GDAL_SONAME RELATIVE "${CHART_API_GDAL_ROOT}/lib" "${CHART_API_GDAL_ROOT}/lib/libgdal.so.[0-9][0-9]")
     file(REAL_PATH "${CHART_API_GDAL_ROOT}/lib/${GDAL_SONAME}" GDAL_LIBRARY)
     install(FILES "${GDAL_LIBRARY}" DESTINATION "${GDAL_LIBRARY_DESTINATION}" RENAME "${GDAL_SONAME}")
@@ -602,6 +608,9 @@ if(WIN32)
     set(CPACK_GENERATOR ZIP)
 else()
     set(CPACK_GENERATOR DEB)
+endif()
+if(NOT DEFINED CPACK_PACKAGE_NAME)
+    set(CPACK_PACKAGE_NAME "${chartplotter_package_name}")
 endif()
 set(CPACK_PACKAGE_CONTACT "Bareboat Necessities <mgrouch@users.noreply.github.com>")
 set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
