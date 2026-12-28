@@ -12,9 +12,11 @@ import time
 
 def measure(command, log, replay=False):
     env = os.environ.copy()
-    env.pop("CHART_API_BENCHMARK_REPLAY", None)
-    if replay:
-        env["CHART_API_BENCHMARK_REPLAY"] = "1"
+    # Either executable may predate the environment variable rename.
+    for name in ("CHART_API_BENCHMARK_REPLAY", "BBN_BENCHMARK_REPLAY"):
+        env.pop(name, None)
+        if replay:
+            env[name] = "1"
     samples = []
     start = time.monotonic()
     with log.open("w") as stream:

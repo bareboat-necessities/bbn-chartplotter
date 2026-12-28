@@ -12,7 +12,7 @@ on:
       - tests/osea/**
       - tools/storage/osea_verify.cpp
 concurrency:
-  group: chart_api-osea-verification-${{ github.ref }}
+  group: bbn-osea-verification-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
