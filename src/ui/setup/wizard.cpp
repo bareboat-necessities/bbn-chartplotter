@@ -3,6 +3,7 @@
 #include "../../app/setup/cart.hpp"
 #include "../../app/setup/progress.hpp"
 #include "pack_controls.hpp"
+#include "../../ui_widgets/pointer.hpp"
 #include "../viewer_interaction.hpp"
 #include <bbn/chart/adapters/sdl.hpp>
 #include <bbn/chart/language.hpp>
@@ -98,9 +99,15 @@ std::string tr(std::string_view key) {
         {"Installation review", {"Revisar instalación", "Installation prüfen"}},
         {"Include 3D relief", {"Incluir relieve 3D", "3D-Relief hinzufügen"}},
         {"Select on map", {"Elegir en el mapa", "Auf Karte wählen"}},
-        {"All charts", {"Todas las cartas", "Alle Karten"}},
+        {"Add all charts", {"Añadir todas", "Alle hinzufügen"}},
+        {"Hold for details", {"Mantén para ver detalles", "Für Details halten"}},
+        {"Details", {"Detalles", "Details"}},
+        {"Download details", {"Detalles de descarga", "Download-Details"}},
+        {"Selected charts", {"Cartas seleccionadas", "Gewählte Karten"}},
+        {"Check your charts", {"Revisa tus cartas", "Karten prüfen"}},
+        {"Downloading charts", {"Descargando cartas", "Kartendownload"}},
+        {"Installing charts", {"Instalando cartas", "Karteninstallation"}},
         {"Review cart", {"Ver cesta", "Auswahl prüfen"}},
-        {"Chart + 3D", {"Carta + 3D", "Karte + 3D"}},
         {"Download queue", {"Descargas", "Downloads"}},
         {"Required", {"Obligatorio", "Erforderlich"}},
         {"Retry", {"Reintentar", "Erneut versuchen"}},
@@ -195,11 +202,14 @@ struct Wizard : PackControls {
         profile.save(file);
     }
     void closeSheet() {
-        page = 0;
+        hold.reset();
+        page = detailsPage.value_or(0);
+        detailsPage.reset();
         sheet = {};
         message.clear();
     }
     void go(int n) {
+        detailsPage.reset();
         closeSheet();
         step = n;
         focus = -1;
@@ -877,7 +887,7 @@ struct Wizard : PackControls {
         top = h < 480 ? 16 : split() ? 76 : 54;
     }
 
-    void selectionPanel(Bounds b, const Cart &cart) {
+    void selectionPanel(Bounds b) {
         bool compact = !split() && b.north - b.south < 100;
         Bounds toggle = b;
         if (compact) {
@@ -923,18 +933,15 @@ struct Wizard : PackControls {
 
         panel(b, inCart);
         if (!compact) {
-            cartIcon({b.west + 24, b.center().y - 9});
+            cartIcon({b.west + 24, b.center().y});
             if (!inCart)
                 chevron({b.east - 14, b.center().y}, true, accent);
         }
         double start = b.west + (compact ? 0 : 38), end = b.east - (compact || inCart ? 0 : 18);
-        y = b.center().y - (compact ? 0 : 10);
-        label({start, y - 24, end, y}, tr("Cart") + std::format(" ({})", cart.ids.size()), 16, ink, true);
-        label({start, y, end, y + 24}, (cart.estimated ? "~"s : ""s) + sizeText(cart.downloadBytes), 17, accent, true);
-        if (!compact)
-            label({b.west + 3, y + 22, b.east - 3, y + 42},
-                  sizeText(cart.installationBytes) + " to install  ·  " + sizeText(catalogue.availableBytes) + " free",
-                  13, muted());
+        y = b.center().y;
+        label({start, y - 25, end, y}, tr("Your cart"), 19, ink, true);
+        label({start, y, end, y + 24}, tr("Hold for details"), 16, muted());
+        detailsArea = b;
         if (!inCart)
             controls.push_back({b, [this] { openCart(); }});
     }
@@ -942,6 +949,16 @@ struct Wizard : PackControls {
     void openCart() {
         inCart = true;
         page = 0;
+    }
+
+    static std::string chartName(const api::PackInfo &p) {
+        auto name = packName(p);
+        if (p.type == "terrain" && !name.starts_with("World 3D")) {
+            if (name.ends_with(" 3D"))
+                name.resize(name.size() - 3);
+            name = "3D · " + name;
+        }
+        return name;
     }
 
     void product(const api::PackInfo &p, const Cart &cart, Bounds b, bool review) {
@@ -953,54 +970,40 @@ struct Wizard : PackControls {
         panel(b, picked && !review && !unavailable);
         double y = b.center().y;
         if (editable) {
-            mark({b.west + 22, y}, picked);
-            Bounds hit = b;
+            mark({b.west + 24, y}, picked);
+            auto hit = b;
             if (!inCart)
-                hit.east = hit.west + 46;
+                hit.east -= 48;
             controls.push_back({hit, [this, id = p.id] { toggle(id); }});
-            b.west += 40;
+            b.west += 43;
         } else
             b.west += 8;
         if (!review && !inCart) {
-            auto hit = b;
-            if (editable)
-                hit.west += 6;
-            controls.push_back({hit, [this, id = p.id] {
+            Bounds info{b.east - 48, b.south, b.east, b.north};
+            paint.box({info.center().x - 13, y - 13, info.center().x + 13, y + 13}, {muted(), 0, 1.5}, 2, 13);
+            label(info, "i", 17, ink, true);
+            controls.push_back({info, [this, id = p.id] {
                                     detail = id;
                                     page = 0;
                                 }});
+            b.east -= 48;
         }
-
-        auto name = packName(p);
-        auto state = status(p, cart);
-        auto bytes = transferBytes(p);
-        bool current = packCurrent(p);
-        if (p.type == "terrain" && name.ends_with(" 3D"))
-            name.resize(name.size() - 3);
-        if (current)
-            state = packProduct(p);
-        if (!review && !inCart && autoRelief && (packAvailable(p) || current) && !locked) {
-            if (auto child = cart.relief(p)) {
-                bytes += transferBytes(*child);
-                current = current && packCurrent(*child);
-                state = tr("Chart + 3D");
-            }
+        auto name = chartName(p);
+        if (unavailable || packCurrent(p) || !p.installedRevision.empty() || p.id == "world-shapes") {
+            double width = std::min(125., (b.east - b.west) * .37);
+            label({b.east - width, b.south, b.east, b.north}, tr(status(p, cart)), 16, unavailable ? warning() : muted());
+            b.east -= width;
         }
-        auto amount = current ? tr("Installed") : unavailable ? "—" : bytes ? sizeText(bytes)
-                       : p.type == "virtual" ? "Size varies" : "On disk";
-        if (p.id == "world-shapes" && !unavailable)
-            state = tr("Required");
-        double splitAt = b.east - std::clamp((b.east - b.west) * .27, 92., 115.);
-        label({splitAt, y - 22, b.east, y}, amount, 15, ink, true);
-        label({splitAt, y, b.east, y + 22}, state, 14, unavailable ? warning() : muted());
-        int lines = b.north - b.south >= 58 && splitAt - b.west < 270 ? 3 : 2;
-        auto wrapped = widgets::textPage(name, size_t((splitAt - b.west - 10) / (lines == 3 ? 7 : 8)), lines, 0);
+        double width = b.east - b.west - 12;
+        bool narrow = width < 355;
+        int lines = b.north - b.south >= 58 && narrow ? 3 : 2;
+        auto wrapped = widgets::textPage(name, size_t(width / (narrow ? 8 : 9)), lines, 0);
         if (wrapped.pages > 1 && !wrapped.lines.empty())
             wrapped.lines.back() += "…";
-        double dy = lines == 3 ? 17 : 20;
+        double dy = lines == 3 ? 18 : 21;
         double start = y - wrapped.lines.size() * dy / 2;
         for (auto &part : wrapped.lines) {
-            label({b.west, start, splitAt, start + dy}, part, lines == 3 ? 14 : 16, tint, false, true);
+            label({b.west, start, b.east - 2, start + dy}, part, narrow ? 16 : 18, tint, false, true);
             start += dy;
         }
     }
@@ -1032,37 +1035,9 @@ struct Wizard : PackControls {
                     if (p.id == "world-shapes")
                         items.insert(items.begin(), &p);
         }
-        auto [side, body] = panes(h >= 480 ? 148 : 68);
-        panel(side);
-        unsigned tint = fits ? accent : warning();
-        double height = side.north - side.south;
-        if (height >= 145) {
-            label({side.west, side.south, side.east, side.south + height * .18}, tr("Download"), 15, muted());
-            label({side.west, side.south + height * .18, side.east, side.south + height * .35},
-                  sizeText(r.downloadBytes), split() ? 26 : 20, ink, true);
-            double y = side.south + height * .35;
-            auto metric = [&](const std::string &name, uint64_t bytes) {
-                double dy = height * .13;
-                text(side.west + 12, y + dy / 2, side.center().x - side.west, name, 14, muted());
-                label({side.center().x, y, side.east - 8, y + dy}, sizeText(bytes), 15, ink, true);
-                y += dy;
-            };
-            metric(tr("On disk"), r.installationBytes);
-            metric(tr("Peak temp"), r.temporaryBytes);
-            metric(tr("Available"), r.availableBytes);
-            double ratio = (double(r.installationBytes) + r.temporaryBytes) / std::max(1., double(r.availableBytes));
-            bar(side.west + 12, side.south + height * .78, side.east - side.west - 24, ratio, tint);
-            label({side.west, side.south + height * .84, side.east, side.north},
-                  tr(fits ? "Enough space" : "Not enough space"), 15, tint, true);
-        } else {
-            label({side.west, side.south, side.east, side.center().y},
-                  "Download  " + sizeText(r.downloadBytes) + "   ·   Install  ~" + sizeText(r.installationBytes),
-                  15, tint);
-            label({side.west, side.center().y, side.east, side.north},
-                  "Peak temp  ~" + sizeText(r.temporaryBytes) + "   ·   Free  " + sizeText(r.availableBytes), 14);
-        }
+        Bounds body{left, top, right, bottom};
         if (h >= 480)
-            packTitle(body, tr("Installation review"));
+            packTitle(body, tr("Check your charts"), tr("Details"), [this] { showDetails(); });
         if (!fits || !includesBase()) {
             label({body.west, body.south, body.east, body.south + 32},
                   !fits ? "Not enough space. Remove packs or change drive."
@@ -1075,8 +1050,7 @@ struct Wizard : PackControls {
                    accepted ? "✓   NOAA terms accepted" : "Read NOAA terms", [this] { terms(); });
             body.south += 49;
         }
-        if (body.north - body.south >= 44)
-            productList(body, cart, items, true);
+        productList(body, cart, items, true);
     }
     void overview(Bounds area, const api::PackInfo *pack = nullptr, bool markers = false) {
         double cx = area.center().x, cy = area.center().y,
@@ -1136,11 +1110,8 @@ struct Wizard : PackControls {
         }
         text(x, start + 14, width,
              packRegion(p) + "   ·   " + packProduct(p) + (cart.relief(p) ? "   ·   3D available" : ""), 15, accent);
-        if (bottom - start >= 90)
-            text(x, start + 37, width,
-                 (p.compressedBytes ? sizeText(p.compressedBytes) : "Variable") + " download   ·   " +
-                     (p.installedBytes ? sizeText(p.installedBytes) : "Variable") + " installed",
-                 15);
+        if (bottom - start >= 90 && !p.provider.empty())
+            text(x, start + 37, width, p.provider, 16);
         if (bottom - start >= 135 && !p.generatedUtc.empty())
             text(x, start + 64, width, "Published  " + p.generatedUtc.substr(0, 10), 14);
         bool locked = p.id == "world-shapes" || cart.automatic.contains(p.id) || !packAvailable(p);
@@ -1158,7 +1129,7 @@ struct Wizard : PackControls {
             return;
         }
         auto [side, body] = panes(h < 510 ? 50 : 128);
-        selectionPanel(side, cart);
+        selectionPanel(side);
         std::vector<const api::PackInfo *> products;
         std::vector<api::PackInfo> missing;
         if (inCart) {
@@ -1177,7 +1148,7 @@ struct Wizard : PackControls {
             for (auto &id : cart.ids)
                 if (id != "world-shapes")
                     append(id);
-            packTitle(body, header);
+            packTitle(body, tr("Selected charts"));
             productList(body, cart, products);
             return;
         }
@@ -1204,7 +1175,7 @@ struct Wizard : PackControls {
                 std::erase_if(products, [&](auto p) { return linked.contains(p->id) && !selected.contains(p->id); });
             }
             if (charts.size() > 1)
-                packTitle(body, header, tr("All charts"), [this, charts] {
+                packTitle(body, header, tr("Add all charts"), [this, charts] {
                     selected.insert(charts.begin(), charts.end());
                     selectionChanged();
                 });
@@ -1259,6 +1230,86 @@ struct Wizard : PackControls {
         return step == 4 ? "Installation stopped. Check storage and retry."
                          : "Check the connection and chart folder, then retry.";
     }
+    static std::string remainingTime(std::chrono::seconds duration) {
+        auto seconds = duration.count();
+        if (seconds < 5)
+            return tr("Almost done");
+        if (seconds <= 55)
+            return std::format("About {} sec left", (seconds + 4) / 5 * 5);
+        auto minutes = (seconds + 59) / 60;
+        if (minutes < 60)
+            return std::format("About {} min left", minutes);
+        return std::format("About {} h {} min left", minutes / 60, minutes % 60);
+    }
+
+    Bounds detailsArea{};
+    struct Hold {
+        widgets::PointerOwner owner;
+        Uint32 start;
+    };
+    static constexpr Uint32 holdMs = 650;
+    std::optional<Hold> hold;
+    std::optional<int> detailsPage;
+
+    bool handleHold(const widgets::PointerEvent &event, Uint32 now) {
+        using Phase = widgets::PointerEvent::Phase;
+        using Step = widgets::PointerOwner::Step;
+        if (hold) {
+            auto action = hold->owner.follow(event);
+            if (action == Step::other)
+                return true;
+            if (action == Step::lost || !widgets::contains(detailsArea, event.position)) {
+                hold.reset();
+                return true;
+            }
+            if (action == Step::up) {
+                bool longPress = now - hold->start >= holdMs;
+                hold.reset();
+                if (longPress)
+                    showDetails();
+                else
+                    activate(event.position);
+            }
+            return true;
+        }
+        if (event.phase != Phase::down || !widgets::contains(detailsArea, event.position))
+            return false;
+        if (event.primary())
+            hold = Hold{widgets::PointerOwner(event), now};
+        else if (event.button == SDL_BUTTON_RIGHT)
+            showDetails();
+        return true;
+    }
+
+    void showDetails() {
+        hold.reset();
+        detailsPage = page;
+        page = 0;
+        focus = -1;
+        title = tr("Download details");
+        sheet = [this] {
+            if (step == 4) {
+                BatchProgress batch(jobs.snapshot());
+                row(sizeText(batch.received) + " / " + sizeText(batch.total), {}, true);
+                row(std::format("{} active   ·   {} queued   ·   {}/s", batch.active, batch.queued, sizeText(batch.rate)));
+                for (auto &event : batch.rows)
+                    row(collectionLabel(event.packId) + "   ·   " + sizeText(event.bytesDownloaded) + " / " +
+                        sizeText(event.bytesToDownload));
+                return;
+            }
+            auto &source = plan ? *plan : catalogue;
+            Cart cart(source, selected, autoRelief);
+            row("Download    " + sizeText(plan ? plan->downloadBytes : cart.downloadBytes), {}, true);
+            row("On disk    " + sizeText(plan ? plan->installationBytes : cart.installationBytes));
+            if (plan)
+                row("Peak temporary space    " + sizeText(plan->temporaryBytes));
+            row("Available    " + sizeText(source.availableBytes));
+            for (auto &p : source.packs)
+                if (plan || cart.ids.contains(p.id))
+                    row(collectionLabel(p.id) + "   ·   " + sizeText(transferBytes(p)));
+        };
+    }
+
     void progress() {
         BatchProgress batch(jobs.snapshot());
         bool paused = jobs.task && jobs.task->operation.state() == api::OperationState::paused;
@@ -1286,78 +1337,57 @@ struct Wizard : PackControls {
         }
         auto [side, body] = panes(bottom - top >= 360 ? 120 : 80);
         panel(side);
-        auto tint = paused ? warning() : accent;
+        detailsArea = side;
+        unsigned tint = paused ? warning() : accent;
+        bool downloading = batch.total && batch.received < batch.total;
         auto c = side.center();
         double height = side.north - side.south;
-        double radius = split() ? std::min((side.east - side.west) * .31, (height - 110) / 2.4) : height * .36;
-        bool gauge = batch.total && radius >= 26;
+        double radius = split() ? std::min((side.east - side.west) * .32, (height - 90) / 2.4) : height * .36;
+        bool gauge = downloading && radius >= 26;
         if (gauge) {
             if (split())
-                c.y -= 52;
+                c.y -= 41;
             else
                 c.x = side.west + radius + 17;
             ring(c, radius, double(batch.received) / batch.total, tint);
         }
         double x = !split() && gauge ? c.x + radius + 10 : side.west + 4;
-        double y = split() && gauge ? side.north - 59 : side.center().y;
-        auto activity = paused ? tr("Paused") : std::format("{} active   ·   {} queued", batch.active, batch.queued);
-        auto stats = sizeText(batch.received) + " / " + sizeText(batch.total);
-        auto rate = !paused && batch.rate > 0 ? sizeText(batch.rate) + "/s" : ""s;
-        if (auto eta = batch.downloadTime(); eta && !rate.empty())
-            rate += std::format("   ·   ~{} min", 1 + (eta->count() - 1) / 60);
-        auto installed = std::format("{} / {} installed", batch.installed, count);
-        std::vector<std::string> lines{activity};
-        if (batch.total)
-            lines.push_back(stats);
-        if (!rate.empty())
-            lines.push_back(rate);
-        lines.push_back(installed);
-        double pitch = std::min(24., (height - 6) / lines.size());
-        y -= lines.size() * pitch / 2;
-        for (size_t i = 0; i < lines.size(); ++i) {
-            label({x, y, side.east - 4, y + pitch}, lines[i], i ? 15 : 17, i ? ink : tint, i == 0);
-            y += pitch;
-        }
+        double y = split() && gauge ? side.north - 48 : side.center().y;
+        auto eta = batch.downloadTime();
+        auto activity = paused ? tr("Paused") : !jobs.error.empty() ? tr("Stopped")
+                        : eta ? remainingTime(*eta)
+                        : downloading ? tr("Estimating time…") : tr(stages[int(batch.rows.front().stage)]);
+        label({x, y - 30, side.east - 4, y + 2}, activity, split() ? 21 : 19, tint, true);
+        label({x, y + 4, side.east - 4, y + 30}, tr("Hold for details"), 16, muted());
         if (bottom - body.south >= 128)
-            packTitle(body, tr(media.empty() ? "Download queue" : "USB import"));
+            packTitle(body, tr(!media.empty() ? "USB import" : downloading ? "Downloading charts" : "Installing charts"));
         Cart cart(plan ? *plan : catalogue, selected, autoRelief);
         tiles(body, int(count), 1, 60, 94, [&](Bounds tile, int i) {
             auto &e = batch.rows[i];
             auto p = cart.find(e.packId);
-            auto name = p ? packName(*p) : e.packId == "world-shapes" ? tr("World basemap")
-                                                                      : collectionLabel(e.packId);
-            if (p && p->type == "terrain" && !name.starts_with("World 3D")) {
-                if (name.ends_with(" 3D"))
-                    name.resize(name.size() - 3);
-                name = "3D  ·  " + name;
-            }
+            auto name = p ? chartName(*p) : e.packId == "world-shapes" ? tr("World basemap")
+                                                                       : collectionLabel(e.packId);
             auto state = paused && e.stage != Stage::installed && e.stage != Stage::failed ? Stage::paused : e.stage;
             unsigned color = state == Stage::failed || state == Stage::paused ? warning()
                              : state == Stage::queued ? muted() : accent;
             auto description = tr(stages[int(state)]);
-            std::string numbers;
-            double ratio = e.overallFraction.value_or(0);
-            if (e.stage == Stage::downloading || e.stage == Stage::extracting) {
-                bool net = e.stage == Stage::downloading;
-                auto bytes = net ? e.bytesDownloaded : e.bytesExtracted;
-                auto total = net ? e.bytesToDownload : e.bytesToExtract;
-                if (total) {
-                    ratio = double(bytes) / total;
-                    numbers = sizeText(bytes) + " / " + sizeText(total);
-                    if (net && !paused && e.bytesPerSecond)
-                        numbers += "   ·   " + sizeText(e.bytesPerSecond) + "/s";
-                }
-            }
+            auto ratio = e.overallFraction;
+            if (e.stage == Stage::downloading && e.bytesToDownload)
+                ratio = double(e.bytesDownloaded) / e.bytesToDownload;
+            else if (e.stage == Stage::extracting && e.bytesToExtract)
+                ratio = double(e.bytesExtracted) / e.bytesToExtract;
+            if (state == Stage::downloading && e.remaining)
+                description = remainingTime(*e.remaining);
             panel(tile, state == Stage::downloading || state == Stage::extracting);
-            auto percent = state == Stage::installed ? "✓"s : numbers.empty() && !e.overallFraction ? ""s
-                           : std::format("{}%", int(std::clamp(ratio, 0., 1.) * 100));
+            auto percent = state == Stage::installed ? "✓"s : !ratio ? ""s
+                           : std::format("{}%", int(std::clamp(*ratio, 0., 1.) * 100));
             double a = tile.west + 12, b = tile.east - 12, mid = tile.center().y;
-            double nameWidth = b - a - 52;
+            double nameWidth = b - a - 60;
             widgets::shortenText(name, size_t(nameWidth / 7.2));
-            text(a, mid - 14, nameWidth, name, 15);
-            label({b - 53, mid - 25, b + 4, mid - 3}, percent, 16, color, true);
-            text(a, mid + 6, b - a, description + "    " + numbers, 14, muted());
-            bar(a, tile.north - 11, b - a, ratio, color, 5);
+            text(a, mid - 15, nameWidth, name, 17);
+            label({b - 60, mid - 26, b + 4, mid - 4}, percent, 18, color, true);
+            text(a, mid + 6, b - a, description, 16, ink);
+            bar(a, tile.north - 10, b - a, ratio.value_or(0), color, 6);
         });
     }
     void packs() {
@@ -1368,8 +1398,7 @@ struct Wizard : PackControls {
                 row("Choose a different directory", [this] { browse(directory(config), false); });
             return;
         }
-        row(tr("World basemap") + (hasBase() ? "   ✓   Installed" : "   ✓   Required") + "    ·    " +
-            sizeText(inventory.availableBytes) + " free");
+        row(tr("World basemap") + (hasBase() ? "   ✓   Installed" : "   ✓   Required"));
         if (!config.network.offline)
             row(tr("Browse catalogue"), [this] { catalogueRequest(); }, !remote && !hasBase());
         row(tr("USB    ·    Import pack or directory"), [this] {
@@ -1554,6 +1583,7 @@ struct Wizard : PackControls {
     }
     void draw(Point size) {
         begin(size);
+        detailsArea = {};
         mapArea = {};
         if (commit) {
             keyboard();
@@ -1562,7 +1592,7 @@ struct Wizard : PackControls {
         double x = left, width = right - left;
         auto header = sheet ? title : tr(titles[step]);
         auto info = jobs.error.empty() ? message : jobs.error;
-        if (jobs.task)
+        if (jobs.task && !sheet)
             info = tr(jobs.task->operation.state() == api::OperationState::paused ? "Paused" : "Working…");
         if (step == 0 && flags.network && info.empty() && !sheet)
             info = config.network.offline     ? "Offline for this session"
@@ -1656,7 +1686,7 @@ struct Wizard : PackControls {
         if (!custom)
             list(x, width);
         if (!dashboard)
-            heading(step == 3 && remote && !plan && (inCart || detail.empty()) ? tr(titles[3]) : header);
+            heading(!sheet && step == 3 && remote && !plan && (inCart || detail.empty()) ? tr(titles[3]) : header);
         label({left, 54, right, 82}, info, 15, jobs.error.empty() ? ink : warning());
         if (sheet) {
             footer(tr("Back"), [this] { closeSheet(); }, "", {});
@@ -1713,6 +1743,17 @@ struct Wizard : PackControls {
             }));
     }
     void input(SDL_Event e) {
+        if (e.type == SDL_WINDOWEVENT && (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
+                                         e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED))
+            hold.reset();
+        if (e.type == SDL_KEYDOWN) {
+            hold.reset();
+            if (e.key.keysym.sym == SDLK_i && !sheet && !commit && (detailsArea.valid() || (step == 3 && plan))) {
+                showDetails();
+                return;
+            }
+        }
+
         if (e.type == SDL_QUIT) {
             checkpoint();
             quit = true;
@@ -1764,6 +1805,8 @@ struct Wizard : PackControls {
             }
             return;
         }
+        if (auto pointer = widgets::pointerEvent(e, {w, h}); pointer && handleHold(*pointer, e.common.timestamp))
+            return;
         bool touch = e.type == SDL_FINGERDOWN || e.type == SDL_FINGERMOTION || e.type == SDL_FINGERUP;
         bool down = e.type == SDL_FINGERDOWN || e.type == SDL_MOUSEBUTTONDOWN;
         bool up = e.type == SDL_FINGERUP || e.type == SDL_MOUSEBUTTONUP;
@@ -1837,6 +1880,10 @@ bool wizard(Profile &profile, const fs::path &file, const api::JobRequest &job, 
     while (!ui.quit) {
         if (ui.jobs.poll())
             dirty = true;
+        if (ui.hold && SDL_TICKS_PASSED(SDL_GetTicks(), ui.hold->start + Wizard::holdMs)) {
+            ui.showDetails();
+            dirty = true;
+        }
         if (dirty) {
             ui.draw(windowSize(window.get()));
             if (ui.focus >= 0 && ui.focus < int(ui.controls.size()))
@@ -1858,7 +1905,7 @@ bool wizard(Profile &profile, const fs::path &file, const api::JobRequest &job, 
         }
         SDL_Event event{};
         if (SDL_WaitEventTimeout(&event, dirty ? 16 : 200)) {
-            if (event.type == SDL_MOUSEMOTION && !ui.drag)
+            if (event.type == SDL_MOUSEMOTION && !ui.drag && !ui.hold)
                 continue;
             if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
                 scale();
