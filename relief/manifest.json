@@ -1,6 +1,6 @@
 {
-  "revision": "666bda05761b1acbfcee792e3b257be85f6ed672",
-  "plotter_sha256": "ea91a868d21f5d7837b181201b52d3bf579a75e65f9b0381bc0a7375ad365f78",
+  "revision": "a373afdb065d3e94d4df8ac63c668f7f19343edc",
+  "plotter_sha256": "2a0cc2cd250da1b3916ed56c448ebfbda6111752f49fd9079128c40d399f020b",
   "relief_arguments": [
     "--layer",
     "relief",
@@ -14,7 +14,7 @@
   "light_azimuth": 315,
   "probe_light_azimuth": 135,
   "capture_backend": "BBN Chartplotter native Vulkan framebuffer",
-  "retrieved_utc": "2026-12-28T04:03:24.675853+00:00",
+  "retrieved_utc": "2026-12-28T06:39:34.138004+00:00",
   "relief_views": [
     {
       "id": "new-york-harbor",
@@ -58,7 +58,7 @@
       "enc_cells": 19,
       "unavailable_elevation_sources": [],
       "shaded_fraction": 0.6030697916666666,
-      "automatic_shaded_fraction": 0.581359375,
+      "automatic_shaded_fraction": 0.5821760416666667,
       "image": "relief/boston-harbor.png",
       "sha256": "4dee808569a40ec1487c112bbce58035af76d0c663f7af080b641056899c03bd"
     },
@@ -127,7 +127,7 @@
       "enc_cells": 7,
       "unavailable_elevation_sources": [],
       "shaded_fraction": 0.607790625,
-      "automatic_shaded_fraction": 0.5700020833333334,
+      "automatic_shaded_fraction": 0.5709895833333334,
       "image": "relief/albany.png",
       "sha256": "2efb54827127b51b83b99cfe7ac0ec5b34072a59706a1b5b87329dd8a3e72269"
     }
