@@ -227,8 +227,11 @@ int main() try {
            !fs::exists(initial/"world-shapes"),"Wrote pack data before checking symbols");
     run(initial, batch);
     expect(portrayalChecks == 1, "Missing or repeated portrayal check");
+    run(initial, batch);
+    expect(portrayalChecks == 2, "Current vector pack did not recheck the local symbol catalogue");
     inspect(initial);
     run(initial, {"--offline", "--verify-packs"});
+    expect(portrayalChecks == 2, "Pack verification requested symbols");
     fs::rename(initial, moved);
     inspect(moved);
     run(moved, {"--offline", "--verify-packs"});

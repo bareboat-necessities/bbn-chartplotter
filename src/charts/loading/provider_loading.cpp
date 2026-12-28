@@ -56,14 +56,19 @@ std::optional<Chart> loadPacked(const ChartCompiler& compiler, const PackedChart
             const auto previous = portrayalKey({}, catalogue->layoutDigest(), stop, LabelLayout::original);
             usePrepared = manifest.mesh.filename() == fingerprintSources({}, stop, previous + ":" + selector) + ".mesh";
         }
-        if (!usePrepared) throw std::runtime_error("Incompatible prepared portrayal: " + revision.identity);
     }
     if (usePrepared) {
         page = cachedChart(manifest.mesh, compiler.resources(), stop, request, nullptr, false);
         if (!page) throw std::runtime_error("Unreadable prepared pack mesh: " + revision.identity);
     } else {
-        // Alternate safety settings reuse the immutable pack records and
-        // publish a private mesh in the ordinary cache only.
+        // An atlas can differ even at default settings, for example after
+        // moving a pack to an offline machine with only built-in symbols.
+        // Never draw that mesh with different texture coordinates. As with
+        // alternate safety settings, replay the pack records once per layout.
+        // The inventory must identify the same mesh as the manifest.
+        if (manifest.mesh != (root / revision.generationManifest).replace_extension(".mesh") ||
+            !isCacheDigest(manifest.mesh.stem().string()))
+            throw std::runtime_error("Incompatible prepared portrayal: " + revision.identity);
 #ifdef BBN_HAS_FEATURE_DATABASE
         // Name the directory after this reader's mesh version, because the pack may use an older one.
         const auto packOrder = order.filename().string();
@@ -85,7 +90,7 @@ std::optional<Chart> loadPacked(const ChartCompiler& compiler, const PackedChart
             if (!page) throw std::runtime_error("Cannot reopen alternate pack portrayal");
         }
 #else
-        throw std::runtime_error("Alternate chart pack settings require feature index support");
+        throw std::runtime_error("Alternate chart pack portrayal requires feature index support");
 #endif
     }
     if (warmOnly) return {};

@@ -1644,14 +1644,16 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
     }
     const auto prepareSymbols=[&] {
         if (!ensurePortrayal || dry) return;
-        const auto vectorPack=std::ranges::find_if(pending,[&](const auto& id) {
-            return entries.at(id).at("type")=="vector";
+        // A pack can be current in a shared directory while this viewer's
+        // writable cache has lost its symbols. A repeat install repairs it.
+        const auto vectorPack=std::ranges::find_if(ids,[&](const auto& id) {
+            return operation!="verify" && entries.at(id).at("type")=="vector";
         });
-        if (vectorPack==pending.end() && !(request && request->ensurePortrayal)) return;
+        if (vectorPack==ids.end() && !(request && request->ensurePortrayal)) return;
         // One shared catalogue serves the whole batch, even when the USB
         // bundle is on a different volume from the vector manifests.
         fs::path media;
-        if (vectorPack!=pending.end() && sources.contains(*vectorPack)) media=sources.at(*vectorPack);
+        if (vectorPack!=ids.end() && sources.contains(*vectorPack)) media=sources.at(*vectorPack);
         for (const auto& root:mediaRoots) {
             check(stop);
             if (fs::is_regular_file(root/portrayalBundleName)) {

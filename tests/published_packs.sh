@@ -47,13 +47,20 @@ show() {
     timeout 150s xvfb-run -a -s '-screen 0 1280x800x24 -noreset' "$@" \
         "$view" --size 960x640 --snapshot "$root/$name.png" --profile 2>&1 | tee "$root/$name.log"
     grep -Eq 'Ready with [1-9][0-9]* ENC cell' "$root/$name.log"
-    if grep -Fq 'Preprocessing ' "$root/$name.log"; then
+    if [[ $name != basic-first ]] && grep -Fq 'Preprocessing ' "$root/$name.log"; then
         echo 'The viewer rebuilt an installed chart' >&2
         exit 1
     fi
     test "$(od -An -N8 -tx1 "$root/$name.png" | tr -d '[:space:]')" = 89504e470d0a1a0a
 }
 show offline "${offline[@]}"
+
+# A relocated pack can outlive its local IHO symbols. Use the indexed
+# records with built-in symbols, then reopen that private mesh offline.
+basic=("$plotter" --cache-dir "$root/basic" --packs-dir "$root/packs" --offline)
+show basic-first "${basic[@]}"
+test -d "$root/basic/pack-portrayal"
+show basic-again "${basic[@]}"
 
 # A writable inventory left after clearing its generation files must not
 # hide the same charts in the mounted Australia East pack.

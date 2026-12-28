@@ -1277,6 +1277,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
                 fs::copy_file(manifest.mesh, previous);
                 publish(previous);
                 require(tileCount() > 0, "Previous label layout lost chart coverage");
+                require(!fs::exists(empty / "pack-portrayal"), "Rebuilt a compatible pack mesh");
                 const auto unknown = previous.parent_path() / (std::string(64, '0') + ".mesh");
                 fs::rename(previous, unknown);
                 publish(unknown);
@@ -1288,6 +1289,22 @@ void run(const fs::path& cache, const fs::path& portrayal) {
                 }
                 publish(manifest.mesh);
             }
+#ifdef BBN_CHART_QUERIES
+            // A different viewer cache has no signed symbols. Its built-in
+            // atlas cannot address the UVs of the published mesh.
+            {
+                auto basic = offline;
+                basic.cacheDirectory = cache / "without-symbols";
+                basic.catalogue.clear();
+                basic.resources = std::make_shared<ResourceManager>(ResourceBudgets{.temporaryBytes = 128 * mib});
+                bool drawn = false;
+                streamCharts(basic, [&](Chart chart) { drawn = chart.id() == cell.id() && !chart.tiles.empty(); });
+                require(drawn && fs::is_directory(basic.cacheDirectory / "pack-portrayal"),
+                        "Missing IHO symbols hid a packed chart");
+                require(!fs::exists(providerPackagePath(basic.cacheDirectory, cell).parent_path()),
+                        "Pack portrayal fallback needed an original archive");
+            }
+#endif
             setPackRoot({});
             require(visible == std::vector{cell.id()} && select().empty(), "Offline pack lost a cross-edge light");
 
