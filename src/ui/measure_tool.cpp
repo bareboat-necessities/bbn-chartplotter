@@ -54,16 +54,8 @@ Bounds around(Point center, double reach) {
 
 double distance(Point a, Point b) { return std::hypot(a.x - b.x, a.y - b.y); }
 
-// Below the point first, where the hand comes from.
-constexpr std::array directions{
-    Point{0, 1}, Point{0, -1}, Point{1, 0}, Point{-1, 0},
-    Point{0.7071, 0.7071}, Point{-0.7071, 0.7071}, Point{0.7071, -0.7071}, Point{-0.7071, -0.7071}};
-
-Point gripCenter(Point position, std::size_t direction) {
-    return {position.x + directions[direction].x * MeasureTool::stemLength,
-            position.y + directions[direction].y * MeasureTool::stemLength};
-}
-
+using route::directions;
+using route::gripCenter;
 } // namespace
 
 std::string MeasureTool::distanceText(double metres) {
@@ -115,13 +107,7 @@ bool MeasureTool::gripFits(Point center, bool clear) const {
 }
 
 std::size_t MeasureTool::gripDirection(Point position, std::optional<std::size_t> current) const {
-    for (const bool clear : {true, false}) {
-        // Staying put avoids needless flips while the chart moves.
-        if (current && gripFits(gripCenter(position, *current), clear)) return *current;
-        for (std::size_t i = 0; i < directions.size(); ++i)
-            if (gripFits(gripCenter(position, i), clear)) return i;
-    }
-    return current.value_or(0);
+    return route::direction(position, current, [&](Point p, bool clear) { return gripFits(p, clear); });
 }
 
 void MeasureTool::placeGrips() {
@@ -245,7 +231,8 @@ void MeasureTool::placePanel(std::size_t rows) {
         const auto buttonsTop = bottom - padding - buttonSize;
         rowsWidth_ = (wide ? buttonsWest - padding : panel_.east - padding) - panel_.west - padding - gap;
         rowsTop_ = wide ? (panel_.south + panel_.north - textHeight(rows)) * 0.5 : panel_.south + padding;
-        constexpr std::array actions{Action::add, Action::undo, Action::clear, Action::close};
+        constexpr std::array all{Action::add, Action::undo, Action::clear, Action::close, Action::makeRoute};
+        const auto actions = std::span(all).first(frame_.routes && buttonsWidth >= 256 ? 5 : 4);
         for (std::size_t i = 0; i < actions.size(); ++i) {
             const auto stride = (buttonsWidth + gap) / actions.size();
             const auto x = buttonsWest + stride * double(i);
@@ -332,6 +319,10 @@ void MeasureTool::activate(Action action) {
     switch (action) {
     case Action::toggle:
         setOpen(!open_);
+        break;
+    case Action::makeRoute:
+        makeRoute_ = points_.size() >= 2;
+        if (makeRoute_) setOpen(false);
         break;
     case Action::close:
         setOpen(false);
@@ -477,21 +468,27 @@ OverlayBatch MeasureTool::drawControls() {
                             open_ ? 2. : 1.}, 96, 8);
         const auto tint = open_ ? ink.line : ink.ink;
         const auto s = (button_.east - button_.west) / buttonSize;
-        paint.box({center.x - 17 * s, center.y - 8 * s, center.x + 17 * s, center.y + 8 * s}, {tint, 0, 2 * s}, 97, 2 * s);
-        for (int i = -2; i <= 2; ++i) {
-            const auto x = center.x + i * 6 * s;
-            paint.box({x - s, center.y - 7 * s, x + s, center.y + (i % 2 ? -2. : 1.) * s}, {tint, tint, 0}, 97);
-        }
+        paint.add(OverlayAnnotation{center, "measure-google", false, 0, OverlayAnnotation::Style::openBridge},
+                  {tint, 0, 1, 32 * s}, 97);
     }
     if (panel_.valid()) {
         paint.box(panel_, {ink.edge, ink.base, 1}, 104, 8);
         constexpr std::array names{std::pair{Action::add, "Add"}, std::pair{Action::undo, "Undo"},
-                                   std::pair{Action::clear, "Clear"}, std::pair{Action::close, "Close"}};
+                                   std::pair{Action::clear, "Clear"}, std::pair{Action::close, "Close"},
+                                   std::pair{Action::makeRoute, "Make route"}};
         for (const auto& [action, name] : names) {
             const auto area = control(action);
+            if (!area.valid()) continue;
             const bool enabled = action == Action::add ? points_.size() < maximumPoints :
                 action != Action::undo || points_.size() > 2;
             paint.box(area, {ink.edge, held(action) ? ink.pressed : enabled ? ink.control : ink.base, 1}, 105, 6);
+            if (action == Action::makeRoute) {
+                const auto x = area.center().x;
+                paint.add(OverlayAnnotation{{x, area.south + 14}, "route", false, 0, OverlayAnnotation::Style::openBridge},
+                          {ink.line, 0, 1, 23}, 106);
+                paint.text({x, area.south + 36}, ui::tr(name), area.east - area.west - 4, 12, ink.ink, 106);
+                continue;
+            }
             paint.text(area.center(), ui::tr(name), area.east - area.west - 8, 15, enabled ? ink.ink : ink.edge, 106);
         }
         auto y = rowsTop_;

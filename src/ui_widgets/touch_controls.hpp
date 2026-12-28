@@ -41,6 +41,7 @@ public:
         bool enabled{true};
         // Settings with several states keep the menu open to show the next one.
         bool stay{};
+        std::string symbol{};
 
         bool operator==(const Tile&) const = default;
     };
@@ -94,6 +95,7 @@ private:
         SDL_Keycode key{};
         Uint16 modifiers{};
         bool enabled{true}, stay{}, primary{};
+        std::string symbol{};
     };
     struct Press {
         std::optional<std::size_t> control;

@@ -10,6 +10,7 @@
 #include "../ui_widgets/pointer.hpp"
 
 #include <SDL.h>
+#include "route/gesture.hpp"
 
 #include <limits>
 #include <optional>
@@ -26,8 +27,8 @@ namespace chart {
 class MeasureTool {
 public:
     static constexpr std::size_t maximumPoints = 32;
-    static constexpr double gripSize = 48;
-    static constexpr double stemLength = 54;
+    static constexpr double gripSize = route::gripSize;
+    static constexpr double stemLength = route::stemLength;
     static constexpr double buttonSize = 48;
 
     struct Frame {
@@ -41,7 +42,7 @@ public:
         // Panels that new points and grips keep clear of when possible.
         std::vector<Bounds> obstacles{};
         // False hides every control, for menus, snapshots and batch renders.
-        bool allow{};
+        bool allow{}, routes{};
 
         bool operator==(const Frame&) const = default;
     };
@@ -74,7 +75,7 @@ public:
     [[nodiscard]] Bounds panel() const { return panel_; }
     [[nodiscard]] Bounds button() const { return button_; }
     [[nodiscard]] std::span<const Grip> grips() const { return grips_; }
-    enum class Action { none, grip, toggle, add, undo, clear, close };
+    enum class Action { none, grip, toggle, add, undo, clear, close, makeRoute };
     [[nodiscard]] Bounds control(Action action) const;
 
     // Once a frame. Applies the latest drag position and places new points.
@@ -83,6 +84,7 @@ public:
     bool handle(const SDL_Event& event, const View& view);
     // A press owns its pointer, and all others, until it is released.
     [[nodiscard]] bool capturing() const { return press_.has_value(); }
+    bool takeRoute() { return std::exchange(makeRoute_, false); }
     void cancel() { press_.reset(); }
 
     struct Drawing {
@@ -146,7 +148,7 @@ private:
 
     std::vector<GeoPoint> points_;
     std::size_t active_{};
-    bool open_{}, visible_{}, arrange_{};
+    bool makeRoute_{}, open_{}, visible_{}, arrange_{};
     std::vector<Leg> legs_;
     std::vector<std::string> rows_;
 

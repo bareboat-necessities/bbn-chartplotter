@@ -364,7 +364,15 @@ set(OPENBRIDGE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/third_party/openbridge")
 set(OPENBRIDGE_ENTRIES "")
 foreach(ICON sensor-gps-bad sensor-gps-full sensor-gps-medium sensor-gps-low satellite-off
              time heading-n-up-proposal heading-c-up-proposal heading-h-up-proposal
-             rotate location-generic search warning-google)
+             rotate location-generic search warning-google
+             alarm-pob center-iec chart-display-settings-iec chart-grid-iec
+             chart-info chart-layers chart-management-proposal chart-paper-symbol-iec
+             chart-safety-countour-on-proposal chart-safety-depth-proposal chart-spot-soundings-iec check-google
+             current home info measure-google
+             monitoring-route palette-day-bright pin-selected-google route-export-iec
+             route-import-iec route-planning route screen-full-google
+             settings-iec sign-exit tide undo-iec
+             waypoint-add-iec waypoint-delete-iec waypoint-edit-iec)
     set(SVG_PATH "${OPENBRIDGE_DIR}/${ICON}.svg")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SVG_PATH}")
     file(READ "${SVG_PATH}" SVG_DATA)

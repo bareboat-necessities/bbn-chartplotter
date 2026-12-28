@@ -419,69 +419,44 @@ std::vector<TouchControls::Tile> ViewerUi::touchMenu(const UiFrame& frame) const
     const auto& display = layers_.display;
     const bool native = !frame.official;
     std::vector<TouchControls::Tile> tiles{
-        {SDLK_l, KMOD_LSHIFT, tr("Layers")},
-        {SDLK_k, KMOD_LCTRL, tr("Chart packs")},
-        {SDLK_m, 0, tr("Measure distance")},
+        {SDLK_l, KMOD_LSHIFT, tr("Layers"), {}, true, false, "chart-layers"},
+        {SDLK_k, KMOD_LCTRL, tr("Chart packs"), {}, true, false, "chart-management-proposal"},
+        {SDLK_m, 0, tr("Measure distance"), {}, true, false, "measure-google"},
         {.key = SDLK_m, .modifiers = KMOD_LCTRL, .title = tr("Magnification"),
-            .value = std::format("{:.0f}%", layers_.magnification.factor * 100), .stay = true},
+            .value = std::format("{:.0f}%", layers_.magnification.factor * 100), .stay = true, .symbol = "search"},
         {.key = SDLK_p, .title = tr("Colors"), .value = tr(frame.palette == ChartPalette::day ? "Day" :
-            frame.palette == ChartPalette::dusk ? "Dusk" : "Night"), .stay = true},
+            frame.palette == ChartPalette::dusk ? "Dusk" : "Night"), .stay = true, .symbol = "palette-day-bright"},
         {.key = SDLK_d, .title = tr("Detail"), .value = tr(display.visibility.mode == DeclutterMode::standard ? "Standard" :
-            display.visibility.mode == DeclutterMode::full ? "Full" : "Reduced"), .enabled = native, .stay = true},
+            display.visibility.mode == DeclutterMode::full ? "Full" : "Reduced"), .enabled = native, .stay = true, .symbol = "chart-display-settings-iec"},
         {.key = SDLK_u, .title = tr("Sounding units"), .value = tr(display.soundingUnit == SoundingUnit::feet ? "FEET" :
-            display.soundingUnit == SoundingUnit::fathoms ? "FATHOMS" : "METERS"), .stay = true},
+            display.soundingUnit == SoundingUnit::fathoms ? "FATHOMS" : "METERS"), .stay = true, .symbol = "chart-spot-soundings-iec"},
         {.key = SDLK_F7, .title = tr("Safety contour"), .value = metres(frame.touch.safetyContour),
-            .enabled = frame.touch.safety},
+            .enabled = frame.touch.safety, .symbol = "chart-safety-countour-on-proposal"},
         {.key = SDLK_F8, .title = tr("Safety depth"), .value = metres(frame.touch.safetyDepth),
-            .enabled = frame.touch.safety},
-        {.key = SDLK_c, .title = tr("Center cursor"), .value = state(crosshair_.enabled())},
-        {SDLK_t, KMOD_LCTRL, tr("Tide stations"), state(layers_.tides)},
-        {SDLK_c, KMOD_LCTRL, tr("Current stations"), state(layers_.currents)},
+            .enabled = frame.touch.safety, .symbol = "chart-safety-depth-proposal"},
+        {.key = SDLK_c, .title = tr("Center cursor"), .value = state(crosshair_.enabled()), .symbol = "center-iec"},
+        {SDLK_t, KMOD_LCTRL, tr("Tide stations"), state(layers_.tides), true, false, "tide"},
+        {SDLK_c, KMOD_LCTRL, tr("Current stations"), state(layers_.currents), true, false, "current"},
 #ifdef BBN_HAS_FEATURE_DATABASE
-        {SDLK_g, KMOD_LCTRL, tr("Geographic information"), state(layers_.geoPanel)},
+        {SDLK_g, KMOD_LCTRL, tr("Geographic information"), state(layers_.geoPanel), true, false, "chart-info"},
 #endif
-        {SDLK_r, 0, tr("North up")},
-        {SDLK_HOME, 0, tr("Starting view")},
-        {SDLK_b, KMOD_LCTRL, tr("Chart keys"), state(piano_.enabled())},
-        {SDLK_s, KMOD_LCTRL, tr("Status bar"), state(statusBar_.enabled())},
-        {SDLK_F6, 0, tr("Settings"), tr("Setup Wizard")},
-        {SDLK_F11, 0, tr("Full screen"), tr(frame.touch.fullscreen ? "On" : "Off")},
+        {SDLK_r, 0, tr("North up"), {}, true, false, "heading-n-up-proposal"},
+        {SDLK_HOME, 0, tr("Starting view"), {}, true, false, "home"},
+        {SDLK_b, KMOD_LCTRL, tr("Chart keys"), state(piano_.enabled()), true, false, "chart-grid-iec"},
+        {SDLK_s, KMOD_LCTRL, tr("Status bar"), state(statusBar_.enabled()), true, false, "info"},
+        {SDLK_F6, 0, tr("Settings"), tr("Setup Wizard"), true, false, "settings-iec"},
+        {SDLK_F11, 0, tr("Full screen"), tr(frame.touch.fullscreen ? "On" : "Off"), true, false, "screen-full-google"},
     };
 #ifdef BBN_CHART_QUERIES
     constexpr Uint16 route = KMOD_LCTRL | KMOD_LALT;
-    if (routingMenu) {
-        return {
-            {.key = SDLK_q, .modifiers = route, .title = "Main menu", .stay = true},
-            {SDLK_p, route, "Next vessel"},
-            {SDLK_m, route, "Next mode"},
-            {SDLK_o, route, "Start at vessel"},
-            {SDLK_RETURN, route, "Start or end", "Chart center"},
-            {SDLK_RETURN, route | KMOD_LSHIFT, "Add via", "Chart center"},
-            {SDLK_TAB, route, "Next route"},
-            {SDLK_LEFT, route, "Previous leg"},
-            {SDLK_i, route, "Inspect leg"},
-            {SDLK_RIGHT, route, "Next leg"},
-            {SDLK_e, route, "Edit route"},
-            {SDLK_BACKSPACE, route, "Remove last"},
-            {SDLK_r, route, "Reverse"},
-            {SDLK_z, route, "Undo edit"},
-            {SDLK_y, route, "Redo edit"},
-            {SDLK_v, route, "Validate"},
-            {SDLK_s, route, "Save plan"},
-            {SDLK_l, route, "Load plan"},
-            {SDLK_g, route, "Guidance", "Toggle"},
-            {SDLK_ESCAPE, route, "Clear plan"},
-            {SDLK_SPACE, KMOD_LCTRL, tr("Man overboard")}
-        };
-    }
-    tiles.push_back({.key = SDLK_q, .modifiers = route, .title = "Route planning", .stay = true});
+    tiles.insert(tiles.begin() + 3, {SDLK_q, route, tr("Routes"), {}, true, false, "route"});
 #endif
-    if (vessel.state.position) tiles.push_back({SDLK_SPACE, 0, tr("Follow vessel"), tr(following() ? "On" : "Off")});
+    if (vessel.state.position) tiles.push_back({SDLK_SPACE, 0, tr("Follow vessel"), tr(following() ? "On" : "Off"), true, false, "sensor-gps-full"});
     if (const auto original = frame.touch.originalRaster)
-        tiles.push_back({SDLK_o, 0, tr("Original sheet"), state(*original)});
+        tiles.push_back({SDLK_o, 0, tr("Original sheet"), state(*original), true, false, "chart-paper-symbol-iec"});
     // The sheet covers the button on the chart.
-    tiles.push_back({SDLK_SPACE, KMOD_LCTRL, tr("Man overboard")});
-    tiles.push_back({SDLK_UNKNOWN, 0, tr("Exit")});
+    tiles.push_back({SDLK_SPACE, KMOD_LCTRL, tr("Man overboard"), {}, true, false, "alarm-pob"});
+    tiles.push_back({SDLK_UNKNOWN, 0, tr("Exit"), {}, true, false, "sign-exit"});
     return tiles;
 }
 
