@@ -408,7 +408,7 @@ void ViewerUi::drawMob(const UiFrame& frame) {
     const auto bottom = chartBottom(size) - routeHeight - measure_.height() - (attributionLayout_ ? 18 : 0) - 8;
     const auto at = [&](double west, double north) { return Bounds{west, north - side, west + side, north}; };
     // Lower left, across from the zoom buttons. An open panel there moves it, but never hides it.
-    const auto usual = at(10, std::clamp(bottom, side + 4, std::max(side + 4, size.y - 4)));
+    const auto usual = at(10, bottom);
     std::vector<Bounds> places{usual}, panels;
     for (const auto& panel : {geographyPanel(size), stationPanel(size)}) {
         if (!panel.valid()) continue;

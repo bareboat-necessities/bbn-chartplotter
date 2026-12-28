@@ -131,6 +131,14 @@ bool closeTo(GeoPoint a, GeoPoint b, double metres = 1) { return geodesicInverse
 
 // A tap, a hold, the mouse and both keys mark where the boat was at the press.
 void testMarking() {
+    {
+        Bench compact({568, 320});
+        compact.mob.placeButton({10, -62, 58, -14});
+        const auto visible = compact.mob.button();
+        expect(visible.south >= 0 && visible.north <= 320 && visible.north - visible.south == 48,
+               "A tall route panel pushed the emergency target off-screen");
+        expect(compact.touch(SDL_FINGERDOWN, visible.center()), "Repositioned MOB button was not tappable");
+    }
     const auto moved = geodesicDirect(harbor, 0, 40);
     const auto begin = [&](Bench& bench) {
         expect(bench.touch(SDL_FINGERDOWN, bench.mob.button().center()), "The button did not take the finger");
