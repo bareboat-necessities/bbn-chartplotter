@@ -513,7 +513,7 @@ void download(const std::string& url, const fs::path& dest, const Json& part,
     }
 }
 
-// The v2 catalogue has no inter-pack dependencies. The single installation
+// The v3 catalogue has no inter-pack dependencies. The single installation
 // lane takes a pack whose distinct volumes are all verified. If there is none,
 // it extracts a pack from the volumes that are still growing.
 // Never post an entire catalogue or all the parts of one large pack.
@@ -1403,7 +1403,7 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
             report->catalogue=request->catalogue;
         } else {
             auto temp=directory/".catalog.tmp";
-            chart::fetchHttps(std::string(base)+"catalog-v2/catalog.json",temp,8<<20,stop);
+            chart::fetchHttps(std::string(base)+"catalog-v3/catalog.json",temp,8<<20,stop);
             auto catalog=read(temp);
             fs::remove(temp);
             require(catalog.at("version")==packVersion && catalog.at("packs").is_array() &&
@@ -1600,7 +1600,7 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
             plan.meter.request=&serialized;
             plan.meter.event.packId=id;
             plan.parent=directory/id;
-            plan.url=std::string(base)+id+"-v2-"+field(m,"revision")+"/";
+            plan.url=std::string(base)+id+"-v3-"+field(m,"revision")+"/";
             // An interrupted activation can leave a complete revision on
             // disk. install() verifies it before changing the registry.
             const auto parent=directory/id;

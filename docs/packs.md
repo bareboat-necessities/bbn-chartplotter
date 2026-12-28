@@ -8,13 +8,13 @@ Your installed charts are listed under **Charts and storage**. Choose one to ver
 
 Prepared packs are published for NOAA, Japan, Australia and Europe, each with matching 3D relief. Worldwide shorelines, worldwide relief and tide stations have packs of their own. The Brazil and Peru packs contain instructions only, and Chartplotter fetches those charts from the providers. The [pack repository](https://github.com/bareboat-necessities/bbn-charts-packs) shows the coverage. The packs are unofficial evaluation data. Ordinary chart downloads and local preparation remain available.
 
-The panel and CLI read the [published v2 catalogue](https://github.com/bareboat-necessities/bbn-charts-packs/releases/download/catalog-v2/catalog.json) from GitHub Releases. New regions for supported NOAA and OSEA readers appear on the next online refresh. Use `--list-pack-regions` for current names. USB installation and offline startup use the same manifest rules without a catalogue request.
+The panel and CLI read the [published v3 catalogue](https://github.com/bareboat-necessities/bbn-charts-packs/releases/download/catalog-v3/catalog.json) from GitHub Releases. New regions for supported NOAA and OSEA readers appear on the next online refresh. Use `--list-pack-regions` for current names. USB installation and offline startup use the same manifest rules without a catalogue request.
 
 Setup and the pack panel display known region and pack names in the selected language. Search in setup also matches the original catalogue title and stable pack ID. New products keep their publisher titles until a translation is available.
 
 For the Polish Baltic coast, select `osea-europe-north-sea` for Świnoujście and Szczecin and `osea-europe-straits` for Gdynia and Gdańsk. The regional boundaries pass between ports. In offline mode BBN clips shared OSEA charts to the combined footprints of the installed packs supplying that cell. A region can include locations with only overview or general charts. Approach (B4) and Harbor (B5) require a published detail tile at that location.
 
-Chartplotter reads version 2 packs only. A version 1 pack that an earlier release installed is no longer drawn. The panel marks it, and `--update-packs` replaces it with version 2. Update before you go offline, and run `--prune-packs` afterwards to delete the old files.
+Chartplotter reads version 3 packs only. A version 1 or 2 pack that an earlier release installed is no longer drawn. The panel marks it, and `--update-packs` replaces it with version 3. Update before you go offline, and run `--prune-packs` afterwards to delete the old files.
 
 ## NOAA agreement
 

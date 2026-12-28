@@ -40,7 +40,7 @@ void expectAbsent(const fs::path& root, const Pack& rejected) {
 namespace chart {
 void fetchHttps(const std::string& url, const fs::path& path, std::uint64_t limit, std::stop_token, long,
                 const char*) {
-    expect(url == std::string(origin) + "catalog-v2/catalog.json", "Unexpected catalogue address");
+    expect(url == std::string(origin) + "catalog-v3/catalog.json", "Unexpected catalogue address");
     ++catalogues;
     auto packs = others;
     packs.push_back(served->manifest);
@@ -61,7 +61,7 @@ void fetchHttps(const std::string& url, const fs::path& path, std::uint64_t limi
         result.rangeRefused = true;
         throw RetryableDownloadError("Range refused");
     }
-    expect(url.starts_with(std::string(origin) + std::string(pack) + "-v2-"), "Unexpected volume address");
+    expect(url.starts_with(std::string(origin) + std::string(pack) + "-v3-"), "Unexpected volume address");
     const auto index = static_cast<std::size_t>(std::stoi(url.substr(url.size() - 3))) - 1;
     const auto& volume = served->volumes.at(index);
     expect(limit == volume.size() && options.resumeFrom < volume.size(), "Unexpected range");
@@ -431,12 +431,14 @@ int main() {
                "Pack paused while saving was downloaded again");
         expectTree(root, good, files);
 
-        // Packs of version 1 cannot be installed. Those of an earlier release are
+        // Older packs cannot be installed. Previously installed copies are
         // not drawn, but can be listed, updated and removed.
         {
             auto old = good;
             old.manifest["version"] = 1;
-            rejected(old, "has version 1, but this release reads version 2");
+            rejected(old, "has version 1, but this release reads version 3");
+            old.manifest["version"] = 2;
+            rejected(old, "has version 2, but this release reads version 3");
             const Pack next("r2", files);
             const auto downgraded = [&] {
                 served = &good;
@@ -445,7 +447,7 @@ int main() {
                 expect(chart::packRoots().size() == 1, "Installed pack is not in use");
                 const auto name = (root / "registry.sqlite").u8string();
                 const auto db = sqlite::open(reinterpret_cast<const char*>(name.c_str()), SQLITE_OPEN_READWRITE);
-                sqlite::execute(db.get(), "UPDATE active SET manifest=json_set(manifest,'$.version',1)");
+                sqlite::execute(db.get(), "UPDATE active SET manifest=json_set(manifest,'$.version',2)");
                 bbn::packs::configure(root, nullptr);
                 expect(chart::packRoots().empty(), "Outdated pack is still in use");
             };

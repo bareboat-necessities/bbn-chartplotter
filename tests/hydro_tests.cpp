@@ -552,7 +552,7 @@ int main(int argc, char** argv) {
         sqlite::execute(db.get(),"CREATE TABLE active(id TEXT,revision TEXT,manifest TEXT);"
            "CREATE TABLE footprints(n INTEGER PRIMARY KEY,id TEXT);"
            "CREATE VIRTUAL TABLE extent USING rtree(n,w,e,s,north);"
-                                "INSERT INTO active VALUES('tides-currents','20261221','{\"version\":2}')");
+                                "INSERT INTO active VALUES('tides-currents','20261221','{\"version\":3}')");
     }
     {
         const auto file=(root/"hydro/hydro.sqlite").u8string();

@@ -727,7 +727,7 @@ void testRoutingPacks(const std::filesystem::path& path) {
             CREATE TABLE active(id TEXT PRIMARY KEY,revision TEXT,manifest TEXT);
             CREATE TABLE footprints(n INTEGER PRIMARY KEY,id TEXT);
             CREATE VIRTUAL TABLE extent USING rtree(n,w,e,s,north);
-            INSERT INTO active VALUES('west','v1','{"version":2}'),('east','v1','{"version":2}');
+            INSERT INTO active VALUES('west','v1','{"version":3}'),('east','v1','{"version":3}');
         )");
     }
     for (bool left:{true,false}) {
@@ -885,7 +885,7 @@ void testRoutingStoreIntegrity(const std::filesystem::path& directory) {
           CREATE TABLE active(id TEXT PRIMARY KEY,revision TEXT,manifest TEXT);
           CREATE TABLE footprints(n INTEGER PRIMARY KEY,id TEXT);
           CREATE VIRTUAL TABLE extent USING rtree(n,w,e,s,north);
-          INSERT INTO active VALUES('noaa-fixture','v1','{"version":2}');
+          INSERT INTO active VALUES('noaa-fixture','v1','{"version":3}');
         )");
     }
     auto cell=coarseCell();
