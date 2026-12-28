@@ -111,13 +111,19 @@ coarse coverage ahead of refinement. The engine uses drawable extent, source
 spacing, surface roughness and shared resource pressure to bound visible
 selection. Visible tiles and covering ancestors remain eligible for
 presentation while distant residency is reclaimed. The renderer uses reusable
-indexes and RGBA8 sampled images.
+indexes and RGBA8 sampled images. The first two channels carry integer
+metres, the third carries surface class and the fourth carries the signed
+centimetre remainder biased by 128. This retains fractional heights from
+chart depths and subdivision through shading, projection and level changes.
+It does not change the stored DEM or imply centimetre survey accuracy.
 
 The projected-error cut compares the settled child with its actual parent's
 normalized triangles. It measures the maximum and RMS elevation residual,
 the largest parent-edge height span, and the largest gradient deviation.
 The comparison includes boundary knots and the samples used for halo
-gradients. The match is cached for the two immutable tile instances and
+gradients. It checks both centered differences and the shader's limited
+slopes. Even an exact linear subdivision can change the lighting beside
+a flat shoulder. The match is cached for the two immutable tile instances and
 computed by the preparation worker when its parent is already available.
 An out-of-order parent can complete the comparison during selection. The
 match is invalidated on either instance's replacement.
@@ -145,7 +151,9 @@ use the existing CDLOD parent morph and shared-edge rules.
 A bounded table in the normalized cache stores child-to-parent residuals
 independently of the compressed heightfields. It records raw maximum and
 RMS residuals, parent-edge height spans, elevation bounds, class, and
-gradient bounds. Each record covers the measured same-source pair,
+gradient bounds. Older records that only measured centered differences
+are ignored without invalidating the underlying heightfields. Each record
+covers the measured same-source pair,
 including its halos. Interactive preparation publishes records from
 existing worker comparisons. Headless preparation also compares complete
 resident pairs after the requested hierarchy finishes. Neither path
@@ -179,11 +187,15 @@ the viewport height compressor. The latitude scaling varies continuously with th
 projected viewport span to contain polar distortion in basin and worldwide views. Shading uses differences of displaced heights
 in the one-knot halos. Each axis uses a monotonized central slope limiter.
 It sets the slope to zero at a local extremum and caps its magnitude at
-twice the smaller one-sided slope. A flat interval beside a single one-metre
-step uses the centered derivative so integer quantization does not erase
-gentle slopes. A newly resolved
-drop on the far side of a ridge therefore cannot reverse the normal on its
-near slope. This also applies to lake beds above the vertical datum.
+twice the smaller one-sided slope. A flat interval beside a step of at most
+one metre uses the centered derivative to keep gentle slopes visible.
+This also applies to lake beds above the vertical datum. A steep face
+between two flat runs can have zero slope at both ends. In 3D the fragment
+shader uses the displaced triangle to light that face where its slope and
+the interpolated normal disagree. At charted banks the shader computes the
+signed distance gradient from the same four halo samples. Interpolating the
+gradient across adjacent faces softens stripes along oblique walls. The
+shader blends their light contributions after clamping shadowed faces.
 Source transitions interpolate displaced heights and
 gradients together. Distance morphs ease into both endpoints, and their normals
 account for the changing blend and contraction of odd vertices.
@@ -353,18 +365,81 @@ source fingerprints and sounding references in
 `normalized-terrain-v3/depths.sqlite`. The worldwide 3D base has no paired
 charts. A regional pack works offline even when no vector meshes are visible.
 
-Workers query the spatial index at levels 12 through 17. Above level 12 they
+Workers query the spatial index at levels 12 through 18. Level 11 also
+supports local inland depths on land DEMs. Above level 12 workers
 can subdivide the installed terrain triangles and sample the original chart
 geometry on the finer grid. This preserves nearby soundings that would merge
-on the roughly 300 m projected grid at level 12. The grid spacing at level 17
-is about 9.6 projected metres. Actual detail depends on survey coverage.
+on the roughly 300 m projected grid at level 12. The grid spacing halves from
+9.6 projected metres at level 17 to 4.8 at level 18. Both levels use the
+same observation search radius. Actual detail depends on survey coverage.
 
 Soundings and contours constrain the estimate within charted depth areas.
-Narrow ranges up to 10 m wide can supply an approximate midpoint when nearby
-observations are absent. Exclusions, land and unsurveyed areas mask estimates.
+Subdividing a regional tile preserves its source labels but cannot recover
+the shape of a channel between the parent samples. At finer levels, chart
+observations can refine that interpolated surface regardless of provider.
+Directly sampled regional bathymetry and active ENC estimates keep priority.
+
+At each display knot the shallowest compatible sounding assigned to that
+knot takes precedence. At other knots a local plane fits up to 16 nearby
+soundings and contour samples using inverse squared distance weights. This
+is a first-degree [moving least squares](https://doi.org/10.1090/S0025-5718-98-00974-0)
+fit with a small slope penalty for samples lined up along a contour.
+The search rejects observations across land, unsurveyed areas and
+incompatible depth bands. Fewer than three visible samples or a degenerate
+fit give a weighted mean. The result stays inside the contributors' depth
+range and the chart's depth band.
+
+A charted land polygon can close a submerged part of the
+interpolated surface at the local water plane. This preserves islands and
+pier footprints even in a finer chart with no additional depth survey.
+It supplies no above-water structure height. Within 1.5 grid intervals of
+the original polygon edges, the display tile records the nearest distance
+in fortieths of an interval. The upper six bits of the material byte carry
+this value. The land/water classification supplies the sign. Interpolating
+that distance locates the material boundary independently of the depth
+beside the bank. A color change alone would leave that line part way down
+the slope of a submerged triangle.
+
+Where a chart edge is present, a second shared index layout doubles the
+grid along each axis. The high bit selects this layout. Original vertices
+stay at the even grid positions. Each additional vertex belongs to one
+horizontal, vertical or diagonal triangle edge. When both endpoints have a
+chart distance and the signs differ, the renderer places the vertex at the
+interpolated zero crossing, at the chart's water level. Other added vertices
+collapse onto an endpoint, preserving the original triangle elsewhere.
+The renderer evaluates endpoints after the level-of-detail morph. CPU
+overlays use the same subdivisions and projected heights. A feature between
+all grid knots can still be missed.
+
+A display tile with nonzero reference heights carries an optional second
+block of texture rows. Water color uses depth below the local reference,
+including where the existing bed already fits a charted range far from
+shore. Land color and camera projection use absolute elevation. The rows and shore
+distances are transient and leave the v3 pack format unchanged.
+
+Without nearby observations, a range up to 10 m wide can supply a midpoint
+on a global grid or land DEM. Existing water depths within the range retain
+their variation. Exclusions, charted land and unsurveyed areas mask estimates.
 Community observations are grouped by sounding reference. Unresolved references
-are skipped. Active ENC estimates and detailed regional elevation sources keep
-priority over the packed estimates.
+are skipped except for the local inland display case below.
+
+A metric S-57 cell with local sounding datum 24 and no absolute reference
+can supply **relative visual relief** on a land-only DEM. At each covered
+grid knot the display subtracts depth from the DEM surface, preserving
+variations along a river. Already sampled bathymetry, drying ground and
+previously applied chart depths are ineligible. The search extends up to
+1,000 projected metres to reach sparse inland soundings, with a maximum
+of 210 grid intervals. Land, unsurveyed areas and incompatible depth bands
+still block interpolation. Without nearby observations the display uses
+the midpoint of a charted range up to 20 m wide or the shallow bound for
+wider or open-ended ranges. Unsurveyed water keeps the DEM elevation and
+source with water coloring. No soundings are assigned to that gap. A depth
+area with no lower bound and an upper bound of zero can define the outline
+of an existing dry wall. It remains a barrier and supplies no bed height.
+
+These heights are marked approximate. A coarse DEM can include a bank or
+span a change in pool level at a lock. It cannot establish a local vertical
+datum, current water level, gate geometry or clearance.
 
 For NOAA Great Lakes charts reporting S-57 datum 25, the packer checks each
 exchange set for an unambiguous low-water plane referenced to IGLD85. The
@@ -385,16 +460,17 @@ At CDLOD levels 12 and above, workers read active NOAA S-57 approach,
 harbor and berthing generations from the local feature index. Only metre
 observations in cells with a consistent sounding datum of MLLW qualify.
 Water masks normally refine to level 15. These cells allow refinement to
-level 17 (9.6 projected metres per interval) when the camera requires it.
+level 18 (4.8 projected metres per interval) when the camera requires it.
 
 The sampling window includes the halo and the full observation search
 radius. The interpolator uses SOUNDG and DEPCNT inside compatible DEPARE
 and DRGARE ranges. It respects coverage holes, land and unsurveyed areas.
 Without a nearby observation, the underlying depth remains. Where the
 coarse ocean extends underneath charted land the visual shoreline closes
-at sea level. These estimates apply to GEBCO and ETOPO samples only.
-They carry separate approximate attribution and stay out of the persistent
-terrain cache. A new active chart generation invalidates affected tiles.
+at sea level. These estimates apply to GEBCO, ETOPO, land DEMs and
+subdivided regional terrain. They carry separate approximate attribution
+and stay out of the persistent terrain cache. A new active chart generation
+invalidates affected tiles.
 
 Catalogue strokes retain a map-space centerline with at most 1.5 logical
 pixels of width. Projection of their perpendiculars keeps the same limit

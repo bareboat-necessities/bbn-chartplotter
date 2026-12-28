@@ -34,6 +34,9 @@ layout(push_constant) uniform TerrainView {
 layout(location = 0) in vec3 slopeNormal;
 layout(location = 1) in float elevation;
 layout(location = 2) in float shoreline;
+layout(location = 3) in vec4 surfacePosition;
+layout(location = 4) in vec2 shoreNormal;
+layout(location = 5) in float waterPlane;
 layout(location = 0) out vec4 color;
 
 vec3 linearToSrgb(vec3 value) {
@@ -42,10 +45,31 @@ vec3 linearToSrgb(vec3 value) {
 }
 
 void main() {
+    vec3 normal = normalize(slopeNormal);
+    float sunlight = max(0.0, dot(normal, view.sunDirection));
+    if (!shadeChart) {
+        // Slope limiting can leave both rims of a vertical step lit as flat.
+        // Use the displaced face where it is steep and the normals disagree.
+        // Take derivatives before discarding any fragments at the shore.
+        vec3 face = cross(dFdx(surfacePosition.xyz), dFdy(surfacePosition.xyz));
+        if (face.z < 0.0) face = -face;
+        face *= inversesqrt(max(dot(face, face), 1e-20));
+        float steepness = 1.0 - smoothstep(0.25, 0.82, face.z);
+        float difference = 1.0 - smoothstep(0.45, 0.95, dot(normal, face));
+        // Interpolate chart gradients along the bank. Triangle derivatives
+        // follow individual facets and leave stripes on straight walls.
+        float bank = smoothstep(0.75, 1.0, surfacePosition.w) * steepness;
+        vec2 edge = shoreNormal * inversesqrt(max(dot(shoreNormal, shoreNormal), 1e-20));
+        float align = bank * smoothstep(0.0, 0.1, dot(shoreNormal, shoreNormal));
+        vec3 wallNormal = normalize(vec3(edge, 0.25));
+        float wall = max(0.0, dot(wallNormal, view.sunDirection));
+        float faceLight = max(0.0, dot(face, view.sunDirection));
+        sunlight = mix(sunlight, faceLight, steepness * 0.24 * difference * (1.0 - bank));
+        sunlight = mix(sunlight, wall, 0.44 * align);
+    }
     bool land = shoreline > 0.0;
     if ((land && (view.flags & 1u) == 0u) || (!land && (view.flags & 2u) == 0u)) discard;
 
-    float sunlight = max(0.0, dot(normalize(slopeNormal), view.sunDirection));
     if (shadeChart) {
         // Leave flat areas and chart colors unchanged and darken shaded slopes.
         float shade = 1.0 - view.opacity * view.shading * 0.48 * max(view.sunDirection.z - sunlight, 0.0);
@@ -53,7 +77,7 @@ void main() {
         return;
     }
 
-    float depth = sqrt(clamp(-elevation / 80.0, 0.0, 1.0));
+    float depth = sqrt(clamp((waterPlane - elevation) / 80.0, 0.0, 1.0));
     vec3 seabed = mix(vec3(0.38, 0.58, 0.51), vec3(0.23, 0.36, 0.46), depth);
     vec3 albedo = land ? vec3(0.79, 0.66, 0.20) : seabed;
     if ((view.flags & 8u) != 0u && land) {

@@ -1211,7 +1211,7 @@ bool compatibleVisualDatum(const Candidate& a, const Candidate& b, TerrainSurfac
 } // namespace
 
 float terrainGeometricError(const HeightTile& tile) {
-    const auto height = [&](int x, int y) { return tile.elevations[HeightTile::sampleIndex(x, y)]; };
+    const auto height = [&](int x, int y) { return static_cast<float>(tile.displayElevation(HeightTile::sampleIndex(x, y))); };
     float error{};
     for (int y = 0; y <= HeightTile::intervals; ++y) {
         for (int x = 0; x <= HeightTile::intervals; ++x) {

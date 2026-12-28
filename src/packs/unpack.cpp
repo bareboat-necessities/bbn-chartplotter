@@ -1,4 +1,5 @@
 // Copyright (c) 2026 Mikhail Grushinskiy
+#include "platform/long_path.hpp"
 #include "packs/unpack.hpp"
 
 #include "downloader/http_fetch.hpp"
@@ -135,11 +136,11 @@ class RecordWriter {
         if (directory != directory_) {
             for (auto end = directory.find('/'); end != directory.npos; end = directory.find('/', end + 1)) {
                 if (!directory_.starts_with(directory.substr(0, end + 1)))
-                    fs::create_directory(root_ / directory.substr(0, end));
+                    fs::create_directory(platform::extendedPath(root_ / directory.substr(0, end)));
             }
             directory_ = directory;
         }
-        current_ = root_ / pending_;
+        current_ = platform::extendedPath(root_ / pending_);
         file_.open(current_, remaining_);
         phase_ = Phase::body;
         if (!remaining_) complete();
@@ -148,7 +149,7 @@ class RecordWriter {
 public:
     RecordWriter(const fs::path& root, std::uint64_t bytes, std::uint64_t files,
                  std::function<void(const fs::path&)> written)
-        : root_(root), index_(root / ".bbn-index", std::ios::binary), bytes_(bytes), files_(files),
+        : root_(platform::extendedPath(root)), index_(root_ / ".bbn-index", std::ios::binary), bytes_(bytes), files_(files),
           written_(std::move(written)) {
         index_.exceptions(std::ios::failbit | std::ios::badbit);
     }

@@ -52,7 +52,11 @@ double overlayTerrainMorph(const OverlayTerrainPatch& patch, const std::array<st
     }
 }
 
-double terrainShoreline(TerrainSurface material, double elevation) {
+double terrainShoreline(const HeightTile& tile, std::size_t i, double elevation) {
+    const auto material = tile.classification[i];
+    if (const auto distance = tile.shoreDistance(i)) {
+        return (material == TerrainSurface::land ? distance : -distance) / 40.0;
+    }
     if (material == TerrainSurface::land) return std::max(std::abs(elevation), 1.0);
     if (material == TerrainSurface::water || material == TerrainSurface::drying) return -std::abs(elevation);
     return elevation;
@@ -71,33 +75,37 @@ std::optional<double> sampleOverlayTerrain(const OverlayTerrainPatch& patch, Poi
     if (probe.x < grid[0] - epsilon || probe.x > grid[2] + epsilon ||
         probe.y < grid[1] - epsilon || probe.y > grid[3] + epsilon) return {};
 
-    struct Sample { Point grid; double height, shoreline; };
+    struct Sample { Point grid; double height, shoreline, support, plane; };
     const auto surface = [&](const HeightTile& tile, const HeightTile* previous, std::size_t index, double northing) {
-        const auto z = tile.elevations[index];
+        const auto z = tile.displayElevation(index);
         auto height = projection.height(z, northing);
-        auto shoreline = terrainShoreline(tile.classification[index], z);
+        auto shoreline = terrainShoreline(tile, index, z);
+        double support = tile.shoreDistance(index) ? 1.0 : 0.0;
+        double plane = tile.shorePlane(index);
         if (previous) {
-            const auto oldElevation = previous->elevations[index];
+            const auto oldElevation = previous->displayElevation(index);
             const auto factor = static_cast<double>(patch.replacementPhase) / 65535.0;
             height = std::lerp(projection.height(oldElevation, northing), height, factor);
-            shoreline = std::lerp(terrainShoreline(previous->classification[index], oldElevation), shoreline, factor);
+            shoreline = std::lerp(terrainShoreline(*previous, index, oldElevation), shoreline, factor);
+            support = std::lerp(previous->shoreDistance(index) ? 1.0 : 0.0, support, factor);
+            plane = std::lerp(static_cast<double>(previous->shorePlane(index)), plane, factor);
         }
-        return std::pair{height, shoreline};
+        return Sample{{}, height, shoreline, support, plane};
     };
     const auto vertex = [&](int x, int y) {
         const auto northing = origin.y - y * step;
         const auto morph = overlayTerrainMorph(patch, grid, x, y, camera, {origin.x + x * step, northing});
-        const auto [height, shoreline] = surface(*patch.tile, patch.previousTile.get(),
-                                                  HeightTile::sampleIndex(x, y), northing);
-        Sample sample{{x - (x % 2) * morph, y - (y % 2) * morph}, height, shoreline};
+        Sample sample = surface(*patch.tile, patch.previousTile.get(), HeightTile::sampleIndex(x, y), northing);
+        sample.grid = {x - (x % 2) * morph, y - (y % 2) * morph};
         if (morph > 0.0) {
             const auto id = patch.tile->id;
             const auto parentIndex = HeightTile::sampleIndex((id.x % 2) * (intervals / 2) + x / 2,
                                                             (id.y % 2) * (intervals / 2) + y / 2);
-            const auto [parentHeight, parentShoreline] = surface(*patch.parent, patch.previousParent.get(),
-                                                                parentIndex, northing + (y % 2) * step);
-            sample.height = std::lerp(sample.height, parentHeight, morph);
-            sample.shoreline = std::lerp(sample.shoreline, parentShoreline, morph);
+            const auto parent = surface(*patch.parent, patch.previousParent.get(), parentIndex, northing + (y % 2) * step);
+            sample.height = std::lerp(sample.height, parent.height, morph);
+            sample.shoreline = std::lerp(sample.shoreline, parent.shoreline, morph);
+            sample.support = std::lerp(sample.support, parent.support, morph);
+            sample.plane = std::lerp(sample.plane, parent.plane, morph);
         }
         if (patch.startupRoot) {
             const auto id = patch.tile->id;
@@ -113,17 +121,19 @@ std::optional<double> sampleOverlayTerrain(const OverlayTerrainPatch& patch, Poi
                 return surface(*patch.startupRoot, nullptr, HeightTile::sampleIndex(rootX + column, rootY + row),
                                worldWidth * 0.5 - (rootY + row) * rootStep);
             };
-            const auto [ne, neShoreline] = oldSurface(1, 0);
-            const auto [sw, swShoreline] = oldSurface(0, 1);
+            const auto ne = oldSurface(1, 0);
+            const auto sw = oldSurface(0, 1);
             const bool southeast = u + v > 1.0;
-            const auto [opposite, oppositeShoreline] = oldSurface(southeast, southeast);
+            const auto opposite = oldSurface(southeast, southeast);
             const auto a = southeast ? 1.0 - v : u;
             const auto b = southeast ? 1.0 - u : v;
             const auto c = 1.0 - a - b;
             const auto phase = static_cast<double>(patch.replacementPhase) / 65535.0;
-            sample.height = std::lerp(a * ne + b * sw + c * opposite, sample.height, phase);
-            sample.shoreline = std::lerp(a * neShoreline + b * swShoreline + c * oppositeShoreline,
+            sample.height = std::lerp(a * ne.height + b * sw.height + c * opposite.height, sample.height, phase);
+            sample.shoreline = std::lerp(a * ne.shoreline + b * sw.shoreline + c * opposite.shoreline,
                                          sample.shoreline, phase);
+            sample.support *= phase;
+            sample.plane *= phase;
         }
         return sample;
     };
@@ -157,14 +167,38 @@ std::optional<double> sampleOverlayTerrain(const OverlayTerrainPatch& patch, Poi
         const auto height = a.height * u + b.height * v + c.height * w;
         if (!highest || height > *highest) highest = height;
     };
+    // Mirror the doubled shoreline lattice in terrain.vert so overlays
+    // meet the same waterline as the rendered triangles, even during LOD changes.
+    const auto edge = [&](const Sample& a, const Sample& b) {
+        const auto support = std::min(a.support, b.support);
+        if (support <= 0 || a.shoreline * b.shoreline >= 0) return a;
+        const auto t = a.shoreline / (a.shoreline - b.shoreline);
+        const Point point{std::lerp(a.grid.x, b.grid.x, t), std::lerp(a.grid.y, b.grid.y, t)};
+        const double plane = std::lerp(a.plane, b.plane, t);
+        const auto z = projection.height(plane, origin.y - point.y * step);
+        return Sample{point, std::lerp(std::lerp(a.height, b.height, t), z, support), 0, support, plane};
+    };
     for (int row = 0; row <= lastY - y; ++row) {
         for (int column = 0; column <= lastX - x; ++column) {
             const auto& nw = samples[row][column];
             const auto& ne = samples[row][column + 1];
             const auto& sw = samples[row + 1][column];
             const auto& se = samples[row + 1][column + 1];
-            sampleTriangle(nw, ne, sw);
-            sampleTriangle(ne, sw, se);
+            if (!(nw.support || ne.support || sw.support || se.support)) {
+                sampleTriangle(nw, ne, sw);
+                sampleTriangle(ne, sw, se);
+                continue;
+            }
+            const auto north = edge(nw, ne), west = edge(nw, sw), center = edge(ne, sw);
+            const auto east = edge(ne, se), south = edge(sw, se);
+            sampleTriangle(nw, north, west);
+            sampleTriangle(north, west, center);
+            sampleTriangle(north, ne, center);
+            sampleTriangle(ne, center, east);
+            sampleTriangle(west, center, sw);
+            sampleTriangle(center, sw, south);
+            sampleTriangle(center, east, south);
+            sampleTriangle(east, south, se);
         }
     }
     return highest;
