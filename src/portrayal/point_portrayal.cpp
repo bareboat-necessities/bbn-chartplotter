@@ -3,6 +3,7 @@
 */
 
 #include "portrayal/points/detail.hpp"
+#include "portrayal/buoy_number.hpp"
 
 namespace chart {
 
@@ -24,6 +25,7 @@ PointNames point_names(std::span<const EncPoint> points) {
         const auto area_name = get(point, "ENC_PLACE_NAME");
         const bool light = point.acronym == "LIGHTS";
         const bool landmark = point.acronym == "LNDMRK";
+        const bool buoy = point.acronym.starts_with("BOY");
         const bool beacon = point.acronym.starts_with("BCN");
         bool light_building = false;
         if (point.acronym == "BUISGL") {
@@ -35,7 +37,7 @@ PointNames point_names(std::span<const EncPoint> points) {
         const bool coastalName = community_mark(point) &&
             (point.acronym == "FORSTC" || point.acronym == "AIRARE" || point.acronym == "LNDELV" ||
              point.acronym == "MooringArea" || point.acronym == "RESARE");
-        if (area_name.empty() && !light_site && !coastalName &&
+        if (area_name.empty() && !buoy && !light_site && !coastalName &&
             std::ranges::find(geographic, point.acronym) == geographic.end()) {
             continue;
         }
@@ -43,6 +45,7 @@ PointNames point_names(std::span<const EncPoint> points) {
         auto name = !area_name.empty() ? std::string(area_name) :
             native ? encoded_feature_name(get(point, "_name")) :
                      encoded_feature_name(get(point, "OBJNAM"), get(point, "NOBJNM"));
+        if (buoy && buoyNumber(name).empty()) continue;
         if (name.empty()) continue;
         const auto item = names.emplace(&point, PointName{std::move(name)}).first;
         // Coincident named records may describe the same navigation aid or area.
@@ -56,6 +59,11 @@ PointNames point_names(std::span<const EncPoint> points) {
         } else {
             item->second.visible = false;
         }
+    }
+    // Match a co-located light by its full name before shortening the buoy caption.
+    colocated_names.clear();
+    for (auto& [point, caption] : names) {
+        if (point->acronym.starts_with("BOY")) caption.text = std::string(buoyNumber(caption.text));
     }
     return names;
 }
@@ -386,8 +394,10 @@ MappingStats portray(EncScene& scene, const PortrayalAtlas& atlas,
                 const bool berth = point.acronym == "ACHBRT" || point.acronym == "BERTHS";
                 const auto prefix = berth ? "Nr "sv : point.acronym.starts_with("BCN") ? "bn "sv : ""sv;
                 feature_name = rendered_name == name ||
+                    (point.acronym.starts_with("BOY") && buoyNumber(rendered_name) == name) ||
                     (!prefix.empty() && rendered_name.starts_with(prefix) &&
                      std::string_view(rendered_name).substr(prefix.size()) == name);
+                if (feature_name && point.acronym.starts_with("BOY")) rendered_name = name;
                 if (feature_name && (!named_point->second.visible || name_drawn)) return;
             }
             const auto first = output.layers[text_layer].size();
