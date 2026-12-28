@@ -1,6 +1,6 @@
 {
-  "revision": "7316460bf1ccd41a3d587158057de705e5d8d5ec",
-  "plotter_sha256": "4b19630fee720af41411cabea74e2fbc666fb20a7ee8d1b9b44e096969aabd75",
+  "revision": "ad0658215dfd7971028aedc2d210f09a929d6a56",
+  "plotter_sha256": "1f835b0c2cdc31f5b9c0aca918f44d46b1fb499ba6b5b58a17e188ad2f4a161b",
   "relief_arguments": [
     "--layer",
     "relief",
@@ -14,7 +14,7 @@
   "light_azimuth": 315,
   "probe_light_azimuth": 135,
   "capture_backend": "BBN Chartplotter native Vulkan framebuffer",
-  "retrieved_utc": "2026-12-28T12:47:05.968999+00:00",
+  "retrieved_utc": "2026-12-28T19:05:14.920499+00:00",
   "relief_views": [
     {
       "id": "new-york-harbor",
@@ -34,10 +34,10 @@
       ],
       "enc_cells": 19,
       "unavailable_elevation_sources": [],
-      "shaded_fraction": 0.4713625,
-      "automatic_shaded_fraction": 0.45455625,
+      "shaded_fraction": 0.4720666666666667,
+      "automatic_shaded_fraction": 0.45574583333333335,
       "image": "relief/new-york-harbor.png",
-      "sha256": "f537be4695598882a6bce77c454999be853d0206bfa9181461ec08251988501d"
+      "sha256": "578df85a4b7b52d4e7db16fd467fd727d1c07e38f67851ba5d6334236e27a27c"
     },
     {
       "id": "boston-harbor",
@@ -57,10 +57,10 @@
       ],
       "enc_cells": 19,
       "unavailable_elevation_sources": [],
-      "shaded_fraction": 0.6030697916666666,
-      "automatic_shaded_fraction": 0.5821760416666667,
+      "shaded_fraction": 0.603240625,
+      "automatic_shaded_fraction": 0.5823052083333333,
       "image": "relief/boston-harbor.png",
-      "sha256": "4dee808569a40ec1487c112bbce58035af76d0c663f7af080b641056899c03bd"
+      "sha256": "487038c6f04e1ad3642a547568ac6cc042529e871c9f3b6723936c96209411c1"
     },
     {
       "id": "bar-harbor",
@@ -80,10 +80,10 @@
       ],
       "enc_cells": 10,
       "unavailable_elevation_sources": [],
-      "shaded_fraction": 0.862653125,
-      "automatic_shaded_fraction": 0.81361875,
+      "shaded_fraction": 0.8625875,
+      "automatic_shaded_fraction": 0.8136239583333333,
       "image": "relief/bar-harbor.png",
-      "sha256": "9b7f292f147f021b50e62bea8c0a9a94a915076c4a16b17a9d3c65a9d7df4af0"
+      "sha256": "b88c010887b29465c86b8d62d638b75c9f5a229d3bc57ec404dcafd07ebb2c1e"
     },
     {
       "id": "hudson-highlands",
@@ -103,10 +103,10 @@
       ],
       "enc_cells": 11,
       "unavailable_elevation_sources": [],
-      "shaded_fraction": 0.901978125,
-      "automatic_shaded_fraction": 0.8685927083333334,
+      "shaded_fraction": 0.9019239583333334,
+      "automatic_shaded_fraction": 0.8683416666666667,
       "image": "relief/hudson-highlands.png",
-      "sha256": "81e95fb321e53bf2b5137205fe9db0ff8b1d15b51242a81e213f0a313a51ac1b"
+      "sha256": "b1f43fc1591562e2e362415b12d9497a32623603a888079a07fa8de3b9e18bb9"
     },
     {
       "id": "albany",
@@ -127,9 +127,9 @@
       "enc_cells": 7,
       "unavailable_elevation_sources": [],
       "shaded_fraction": 0.607790625,
-      "automatic_shaded_fraction": 0.5709895833333334,
+      "automatic_shaded_fraction": 0.5709885416666667,
       "image": "relief/albany.png",
-      "sha256": "2efb54827127b51b83b99cfe7ac0ec5b34072a59706a1b5b87329dd8a3e72269"
+      "sha256": "f1b378fbcae95aaf7671823dce8eaee58990d96fb29458932129d0f360b7dea0"
     }
   ]
 }
