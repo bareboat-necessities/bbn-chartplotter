@@ -516,7 +516,25 @@ Result<void> Routing::transition(RouteTransition action) {
                 t.completed = true;
                 action = completed;
                 std::lock_guard guard(scene.nav.mutex);
-                scene.nav.value.route->completed = true;
+                // Keep an arrival record without presenting the last fix's
+                // derivatives and predictions as live after the voyage ends.
+                RouteNavigationState done;
+                done.route = s.route;
+                done.revision = s.revision;
+                done.sequence = ++t.sequence;
+                done.leg = s.leg;
+                done.legCount = s.legCount;
+                done.waypointId = s.waypointId;
+                done.waypoint = s.waypoint;
+                done.target = done.destination = s.destination;
+                done.fixTime = s.fixTime;
+                done.calculated = system_clock::now();
+                done.plannedArrival = s.plannedArrival;
+                done.completed = done.arrived = true;
+                done.remainingMeters = 0;
+                done.progress = 1;
+                done.validity = s.validity;
+                scene.nav.value.route = std::move(done);
             }
         }
     }

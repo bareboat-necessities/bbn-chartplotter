@@ -36,7 +36,9 @@ void RoutePlanner::console(widgets::OverlayPainter &paint, Bounds box, bool narr
                   : !s.reason.empty()                         ? s.reason.c_str()
                                                               : "Tracking";
     paint.add(OverlayAnnotation{{box.west + 17, box.south + 11},
-                                s.distanceMeters ? "sensor-gps-full" : "satellite-off",
+                                s.completed        ? "check-google"
+                                : s.distanceMeters ? "sensor-gps-full"
+                                                   : "satellite-off",
                                 false,
                                 0,
                                 OverlayAnnotation::Style::openBridge},
@@ -59,7 +61,7 @@ void RoutePlanner::console(widgets::OverlayPainter &paint, Bounds box, bool narr
     auto side = s.side == api::TrackSide::starboard ? tr("Starboard")
                 : s.side == api::TrackSide::port    ? tr("Port")
                                                     : "";
-    text(50 + scale, 33, narrow ? 104 : 180,
+    text(50 + scale, 33, narrow ? w * .59 - 129 : 180,
          s.crossTrackMeters ? isolate(std::format("{:+.0f} m", *s.crossTrackMeters)) + " " + side : "—", 13, accent);
     if (!narrow)
         text(w * .5, 33, w * .22, tr("Remaining") + " " + range(s.remainingMeters), 13, ink);
@@ -88,7 +90,7 @@ void RoutePlanner::console(widgets::OverlayPainter &paint, Bounds box, bool narr
         if (s.holdRemaining)
             info += "  " + duration(s.holdRemaining);
         text(10, row, w - 20, info, 13, accent);
-        auto limits = tr("VMG + plan");
+        auto limits = s.destinationEta ? tr("VMG + plan") : tr("Plan") + " " + clock(s.plannedArrival);
         if (s.nextCourseTrue)
             limits += std::format("   {} {:.0f}°T", *s.courseChange < 0 ? "↶" : "↷", *s.nextCourseTrue);
         if (s.minimumUnderKeelClearanceMeters)
@@ -98,6 +100,18 @@ void RoutePlanner::console(widgets::OverlayPainter &paint, Bounds box, bool narr
         if (!s.operations.empty())
             limits += "   " + s.operations.front();
         text(10, row + 21, w - 20, notice.empty() ? limits : notice, 13, ink);
+        std::string data;
+        if (s.desiredTrackTrue)
+            data = "DTK " + MeasureTool::bearingText(*s.desiredTrackTrue) + "T";
+        if (s.alongTrackKnots)
+            data += std::format("  {:+.1f} kn", *s.alongTrackKnots);
+        if (s.accuracyMeters)
+            data += std::format("  GPS ±{:.0f} m", *s.accuracyMeters);
+        if (s.distanceMeters)
+            data += std::format("  {:.1f} s", s.age.count());
+        if (s.smoothedWaypointEta)
+            data += "  ETA ≈ " + clock(s.smoothedWaypointEta);
+        text(10, row + 42, w - 20, data, 12, ink);
     }
 }
 } // namespace chart::app

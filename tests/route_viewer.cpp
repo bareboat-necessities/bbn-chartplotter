@@ -46,21 +46,30 @@ int main(int argc, char **argv) try {
             std::this_thread::sleep_for(milliseconds(500));
         }
     });
+    const auto palette = job.configuration.portrayal.palette;
     return api::sdl::run(
         std::move(job),
         [&](api::sdl::SessionPlan plan) {
             // A feature-store fixture has no display tiles. Portray the exact
-            // LNDARE rectangle as a native host overlay, below the viewer route.
+            // DEPARE and LNDARE shapes below the viewer route at startup.
             auto open = plan.open;
-            plan.open = [open](api::Engine &viewer, SDL_Window *window, double scale, double symbols) {
+            plan.open = [open, palette](api::Engine &viewer, SDL_Window *window, double scale, double symbols) {
                 auto session = open(viewer, window, scale, symbols);
+                const bool day = palette == api::Palette::day;
+                const bool dusk = palette == api::Palette::dusk;
+                const unsigned seaColor = day ? 0xffeedfd2u : dusk ? 0xff493524u : 0xff1b120eu;
+                const unsigned coast = day ? 0xff564436u : dusk ? 0xffbed3ddu : 0xff6686b9u;
+                const unsigned island = day ? 0xff98dce6u : dusk ? 0xff416279u : 0xff223b53u;
+                api::OverlayPolygon water;
+                water.rings.push_back({{-.1, -.1}, {.1, -.1}, {.1, .1}, {-.1, .1}, {-.1, -.1}});
                 api::OverlayPolygon land;
                 land.rings.push_back({{-.001, -.002}, {.001, -.002}, {.001, .002}, {-.001, .002}, {-.001, -.002}});
                 api::OverlayBatch setup;
-                setup.upsert.push_back({60, land, {0xff564436, 0xff98dce6, 2}, {.pickable = false}});
+                setup.upsert.push_back({59, water, {seaColor, seaColor, 1}, {.pickable = false, .zOrder = -2}});
+                setup.upsert.push_back({60, land, {coast, island, 2}, {.pickable = false, .zOrder = -1}});
                 setup.upsert.push_back({61,
                                         api::OverlayText{{0, .003}, "ISLAND · SIMULATION", {}},
-                                        {0xff402711, 0xffdceef6, 1, 12},
+                                        {coast, seaColor, 1, 12},
                                         {.pickable = false}});
                 viewer.overlays().apply(std::move(setup)).value();
                 return session;

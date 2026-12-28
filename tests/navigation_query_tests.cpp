@@ -1844,6 +1844,9 @@ void testRouting(const std::filesystem::path& path) {
                 "Arrival silently completed the route");
         routing.confirmNextLeg().value();
         engine->processEvents();
+        auto finalState=engine->navigation().snapshot().route;
+        require(finalState && finalState->completed && finalState->progress==1 && !finalState->destinationEta &&
+                !finalState->velocityMadeGoodKnots && !finalState->crossTrackMeters, "Completion retained live data");
         require(arrived==1 && completed==1 && !routing.confirmNextLeg(),"Repeated arrival or completion");
         fix.position=points.front();
         fix.timestamp=system_clock::now();

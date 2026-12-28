@@ -240,7 +240,7 @@ void RoutePlanner::layout(api::Presentation &renderer, const MeasureTool::Frame 
         list.push_back({"›", "", [this, end] { offset = end; }});
     }
     size_t rows = minimized ? 0 : (list.size() + cols - 1) / cols;
-    double topHeight = tracking ? (narrow ? 116 : 86) + (page == Page::summary ? 52 : 0) : 56;
+    double topHeight = tracking ? (narrow ? 116 : 86) + (page == Page::summary ? 72 : 0) : 56;
     double height = topHeight + (horizontal ? 0 : rows * 52) + 4;
     panel = {x, bottom - height, x + width, bottom};
     paint.box(panel, {edge, widgets::withAlpha(base, 250), 1}, 104, 9);
