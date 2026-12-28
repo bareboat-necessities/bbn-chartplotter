@@ -29,6 +29,16 @@ void test() {
     check(encoded.outline.size()<smaller.size() && encoded.mesh.size()<portals.size());
     check(restoreOutline(original,encoded.outline)==smaller);
     check(restoreMesh(original,encoded.mesh,2)==portals);
+    auto zero = corners;
+    zero[0][0] = -0.0;
+    check(triangles(original,portals,zero)==encoded.mesh);
+    auto extra = corners;
+    extra[0][0] = 0.125;
+    Buffer literalPortals;
+    for (unsigned t : {0u,3u})
+        for (unsigned i=0;i<3;++i)
+            portal(literalPortals,extra[t+i],extra[t+(i+1)%3]);
+    check(restoreMesh(original,triangles(original,literalPortals,extra),2)==literalPortals);
     // An intersection introduced by the geometry engine has no source ordinal.
     auto changed = polygon({a,{.75,0},c,d,a});
     check(restoreOutline(original,outline(original,changed))==changed);

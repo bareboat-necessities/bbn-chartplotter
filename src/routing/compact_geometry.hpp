@@ -181,6 +181,7 @@ inline std::optional<Buffer> restoreOutline(View src, View data) try {
 inline std::vector<Point> vertices(View src) {
     require(src.size() <= maxShape);
     std::vector<Point> result;
+    result.reserve(src.size() / sizeof(Point));
     auto header = [](View) {};
     auto points = [&](View run, std::uint32_t, bool) {
         while (!run.empty()) {
@@ -203,18 +204,34 @@ inline Buffer triangles(View src, View portals, std::span<const Point> corners) 
     if (corners.size() * 8 != portals.size()) return raw(portals);
     try {
         auto points = vertices(src);
-        std::vector<std::uint32_t> order(points.size());
-        for (std::uint32_t i = 0; i < order.size(); ++i) order[i] = i;
-        std::ranges::sort(order, [&](auto a, auto b) {
-            return points[a] == points[b] ? a < b : points[a] < points[b];
-        });
+        // The table stores only ordinals. Keep the first occurrence of a
+        // shared vertex so a repeated ring closure has a stable index.
+        const auto capacity = std::bit_ceil(2 * points.size() + 1);
+        constexpr auto empty = UINT32_MAX;
+        std::vector<std::uint32_t> table(capacity,empty);
+        const auto locate = [&](const Point& point) -> std::uint32_t& {
+            const auto bits = [](double d) { return std::bit_cast<std::uint64_t>(d == 0 ? 0.0 : d); };
+            auto h = bits(point[0]) ^ std::rotl(bits(point[1]),31);
+            h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9ULL;
+            h = (h ^ (h >> 27)) * 0x94d049bb133111ebULL;
+            h ^= h >> 31;
+            for (unsigned probe=0; probe<64; ++probe) {
+                auto& entry = table[(h+probe) & (capacity-1)];
+                if (entry == empty || points[entry] == point) return entry;
+            }
+            throw Invalid{};
+        };
+        for (std::uint32_t i=0; i<points.size(); ++i) {
+            auto& entry = locate(points[i]);
+            if (entry == empty) entry = i;
+        }
         auto out = begin(Codec::triangles, portals);
+        out.reserve(9+corners.size()*2);
         std::int32_t previous = 0;
         for (auto &point : corners) {
-            auto it = std::lower_bound(order.begin(), order.end(), point,
-                                       [&](auto i, const Point &p) { return points[i] < p; });
-            require(it != order.end() && points[*it] == point);
-            auto index = static_cast<std::int32_t>(*it);
+            const auto entry = locate(point);
+            require(entry != empty);
+            auto index = static_cast<std::int32_t>(entry);
             auto delta = index - previous;
             previous = index;
             auto v = static_cast<std::uint32_t>(delta < 0 ? -2*delta-1 : 2*delta);
