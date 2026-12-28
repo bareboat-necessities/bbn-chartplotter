@@ -92,7 +92,7 @@ for threshold in 0.1 0.25 0.5 1 2; do
       --prefetch-nm 0 --prepare-jobs 2 --profile --frames 32 \
       --snapshot "uyuni-$threshold.png"
 done
-python3 tools/probe_terrain_grid_density.py "$cache/normalized-terrain-v3/world.sqlite3" \
+python3 tools/probe_terrain_grid_density.py "$cache/normalized-terrain-v5/world.sqlite3" \
   uyuni-0.25.json --latitude -20.14 --metres-per-pixel 42.5388679152
 ```
 

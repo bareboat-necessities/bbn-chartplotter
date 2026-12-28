@@ -114,7 +114,7 @@ void metadata(const fs::path& catalog, const fs::path& cache, const fs::path& ta
     if (found == packs.end()) throw std::runtime_error("Missing pack definition");
     auto meta = *found;
     meta.update(Json{
-        {"revision", "ci-1"}, {"generator", environment("GITHUB_SHA")}, {"compatibility", "bbn-cache-1"},
+        {"revision", "ci-1"}, {"generator", environment("GITHUB_SHA")}, {"compatibility", "bbn-cache-5"},
         {"portrayal_catalogue", "33cd0ac8bb883eb4484ab8c7e538f6701247e28ce02abd45326d50412bbbce6c"},
         {"sources", {{"synthetic", id}}}, {"attribution", "Generated test cells only"},
         {"terrain_schema", 3}, {"feature_schema", 11}, {"inventory_schema", 5}, {"chart_count", meshes}, {"mesh_format", "enc-pages-18"},
@@ -127,7 +127,7 @@ void metadata(const fs::path& catalog, const fs::path& cache, const fs::path& ta
         meta["terrain_tiles"]=5;
         meta["maximum_zoom"]=1;
         meta["tiles_per_zoom"]={1,4};
-        meta["terrain_index_sha256"]=checksum(cache/"normalized-terrain-v3"/"runs.txt");
+        meta["terrain_index_sha256"]=checksum(cache/"normalized-terrain-v5"/"runs.txt");
     }
     std::ofstream output(target);
     output.exceptions(std::ios::badbit | std::ios::failbit);

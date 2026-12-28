@@ -5,6 +5,7 @@
 #include "terrain/terrain_canvas.hpp"
 #include "charts/basemap_runtime.hpp"
 #include "charts/pack_roots.hpp"
+#include "core/coordinates.hpp"
 #include "terrain/terrain_store.hpp"
 
 #include "scheduler/resource_manager.hpp"
@@ -79,15 +80,34 @@ public:
 
     std::shared_ptr<const HeightTile> load(TerrainTileId id, std::stop_token stop) {
         const terrain_trace::Scope trace("canvas_tile_load", id);
-        const auto overlay = [&](auto base) {
-            // The active chart gets first choice. Pack observations fill
-            // remaining coarse samples, even without a mounted vector pack.
-            return applyInstalledDepths(surface_.load()->apply(std::move(base), stop), stop);
+        const auto worldTile = [&]() -> std::shared_ptr<const HeightTile> {
+            auto world = installedWorldTerrain(id);
+            if (!world || world->id == id) return world;
+            return refinePackedTerrain(*world, id);
         };
-        if (auto prepared = installedTerrain(id)) {
-            // Keep chart overlays dynamic so newer ENC soundings can replace packed evidence.
-            return overlay(std::move(prepared));
-        }
+        const auto overlay = [&](auto base) {
+            return surface_.load()->apply(std::move(base), stop);
+        };
+        std::filesystem::path chart;
+        const auto display = [&](std::shared_ptr<const HeightTile> base) -> std::shared_ptr<const HeightTile> {
+            if (!base || stop.stop_requested()) return {};
+            if (chart.empty()) return base;
+            const auto bounds = terrainTileBounds(id);
+            const auto lo = toGeographic({bounds.west,bounds.south});
+            const auto hi = toGeographic({bounds.east,bounds.north});
+            if (!packIntersects(chart,lo.longitude,lo.latitude,hi.longitude,hi.latitude)) return worldTile();
+            auto active = overlay(std::move(base));
+#ifdef BBN_HAS_FEATURE_DATABASE
+            try {
+                return applyChartDepths(chart/"depths.sqlite",std::move(active),stop);
+            } catch (const std::exception&) {
+                if (stop.stop_requested()) return {};
+                terrain_trace::instant("packed_depth_unavailable",id);
+            }
+#endif
+            return worldTile();
+        };
+        if (auto prepared = installedDisplayTerrain(id,chart)) return display(std::move(prepared));
         if (id.zoom == 0 && world_.revision() == 0 && !packagedRoot_.load()) {
             try {
                 if (auto root = world_.loadPackagedRoot(stop)) {
@@ -103,8 +123,11 @@ public:
             const auto shift = id.zoom - 12;
             const TerrainTileId parent{12, id.x >> shift, id.y >> shift};
             if (installedRegionalTerrain(parent)) {
-                if (auto base = installedTerrain(parent)) return overlay(refinePackedTerrain(*base,id));
+                if (auto base = installedDisplayTerrain(parent,chart)) return display(refinePackedTerrain(*base,id));
             }
+        }
+        if (id.zoom > 9 && input.rasters.empty()) {
+            if (auto world = worldTile()) return world;
         }
         auto base = world_.load(id, stop);
         if (!base || stop.stop_requested()) return base;

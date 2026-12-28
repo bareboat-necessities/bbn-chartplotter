@@ -58,7 +58,7 @@ heights, least depths and hazards continue to come from nautical features.
 
 ## Cache and preparation
 
-Derived heightfields live in `normalized-terrain-v3/world.sqlite3`. The key
+Derived heightfields live in `normalized-terrain-v5/world.sqlite3`. The key
 covers the quadtree coordinates, the normalized format and the input
 generations that can contribute to a tile. SQLite stores bounded, checksummed
 Zstandard blocks. The 128 MiB default retention budget protects essential
@@ -357,13 +357,19 @@ network transfers. A viewport-only snapshot keeps its original boundaries.
 A regional generation refresh affects intersecting tiles. Existing coverage
 remains available through loading, upload and transition.
 
-### Regional chart depths in v3 packs
+### Regional chart depths in Pack v5
 
-Each regional 3D build installs the paired vector pack first. It reads the
-active feature generations in all usage bands and stores geographic geometry,
-source fingerprints and sounding references in
-`normalized-terrain-v3/depths.sqlite`. The worldwide 3D base has no paired
-charts. A regional pack works offline even when no vector meshes are visible.
+Each vector chart owns its depth data. Its `depths.sqlite` contains a spatial
+index of chart feature ordinals, cell fingerprints, class IDs and datums.
+Regional relief stores only the terrain and its coverage index. When the
+matching chart or a referenced feature is unavailable, the viewer selects
+the finest covering `world-3d` tile. Above zoom 9 it samples that tile's
+triangles in memory without writing another tile to disk.
+
+The pack stores each 35 by 35 elevation grid as signed differences with
+zigzag encoding, split into low and high byte planes. Each surface class
+takes two bits. A checksummed Zstandard frame contains the grid and its
+source information. Elevations and the missing-data sentinel are exact.
 
 Workers query the spatial index at levels 12 through 18. Level 11 also
 supports local inland depths on land DEMs. Above level 12 workers
@@ -415,7 +421,7 @@ A display tile with nonzero reference heights carries an optional second
 block of texture rows. Water color uses depth below the local reference,
 including where the existing bed already fits a charted range far from
 shore. Land color and camera projection use absolute elevation. The rows and shore
-distances are transient and leave the v3 pack format unchanged.
+distances exist only in memory.
 
 Without nearby observations, a range up to 10 m wide can supply a midpoint
 on a global grid or land DEM. Existing water depths within the range retain

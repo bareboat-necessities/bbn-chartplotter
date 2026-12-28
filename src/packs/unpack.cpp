@@ -168,7 +168,7 @@ public:
             input.remove_prefix(size);
             if (pending_.size() != needed_) continue;
             if (phase_ == Phase::magic) {
-                require(pending_ == std::string("BBNPAK1\0", 8), "Invalid BBN signature");
+                require(pending_ == std::string("BBNPAK5\0", 8), "Invalid BBN signature");
                 phase_ = Phase::header;
                 needed_ = 12;
             } else {

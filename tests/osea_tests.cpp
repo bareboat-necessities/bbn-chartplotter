@@ -526,7 +526,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         }
         {
             PackScope viewer(std::make_shared<pack_roots_detail::Registry>());
-            const auto root = regional / "packs/osea-australia-east/v3";
+            const auto root = regional / "packs/osea-australia-east/edition-5";
             const auto published = oseaCataloguePath(root, OseaRegion::australia);
             fs::create_directories(published.parent_path());
             std::ofstream(published) << sample;
@@ -1193,7 +1193,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
                 CREATE TABLE active(id,revision,manifest);
                 CREATE TABLE footprints(id,n);
                 CREATE TABLE extent(n,w,e,s,north);
-                INSERT INTO active VALUES('osea-europe-north','cold','{"version":3}');
+                INSERT INTO active VALUES('osea-europe-north','cold','{"version":5}');
                 INSERT INTO footprints VALUES('osea-europe-north',1);
                 INSERT INTO extent VALUES(1,0,1,50,51);
             )");
@@ -1316,7 +1316,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             // This packed tile lies outside the test region. Only a separate
             // full archive in the writable cache can supply it without clipping.
             sqlite::execute(db.get(), R"(
-                UPDATE active SET manifest='{"version":3,"coverage":{"type":"Polygon",
+                UPDATE active SET manifest='{"version":5,"coverage":{"type":"Polygon",
                     "coordinates":[[[1,1],[2,1],[1,2],[1,1]]]}}';
             )");
             setPackRoot(root);
@@ -1369,7 +1369,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             setPackRoot(root);
             require(tileCount() > 0, "Newer regional pack hid an independent installed generation");
             setPackRoot({});
-            sqlite::execute(db.get(), R"(UPDATE active SET manifest='{"version":3}';)");
+            sqlite::execute(db.get(), R"(UPDATE active SET manifest='{"version":5}';)");
             setPackRoot(root);
             std::vector<std::string> shown;
             streamCharts(online, [&](Chart chart) { shown.push_back(chart.sourcePackageVersion); });
@@ -2080,3 +2080,4 @@ int main(int argc, char** argv) {
     }
     fs::remove_all(pattern);
 }
+

@@ -1,4 +1,5 @@
 #include "mesh.hpp"
+#include "compact_store.hpp"
 #include "facade/scene.hpp"
 #include "charts/charts.hpp"
 #include "charts/feature_store.hpp"
@@ -12,10 +13,6 @@
 #include <format>
 
 namespace bbn::chart {
-namespace routing {
-static Result<void> prepareGeometry(Observations &, const StorageOptions &, std::stop_token,
-                                    std::span<const std::filesystem::path>, Mesh * = nullptr);
-}
 namespace {
 namespace fs = std::filesystem;
 fs::path userFile(const StorageOptions &o) {
@@ -734,15 +731,97 @@ RoutingTask Routing::revalidate(const RouteCandidate &route, UtcTime utc) const 
 }
 
 namespace {
-std::int64_t checksum(sqlite::Bytes bytes) {
-    ::chart::Xxh64 hash;
-    hash.add(bytes.data(), bytes.size());
-    return static_cast<std::int64_t>(hash.value());
-}
-
 fs::path cacheRoot(const StorageOptions &settings) {
     return settings.cacheDirectory.empty() ? ::chart::defaultCacheDirectory() : settings.cacheDirectory;
 }
+
+// Keep one connection and statement set for the scan. Bound write transactions
+// by the input batches, and never copy a hit from an installed chart.
+class RoutingIndex {
+    sqlite::Connection db;
+    std::vector<sqlite::Connection> packs;
+    std::vector<std::unique_ptr<routing::compact::Reader>> readers;
+public:
+    RoutingIndex(const StorageOptions &settings, std::span<const fs::path> roots)
+        : db(open(cacheRoot(settings) / "routing.sqlite")) {
+        sqlite::Statement pageSize(db.get(), "PRAGMA page_size");
+        if (pageSize.row() && pageSize.integer(0) > 0 && settings.diskCacheMiB) {
+            auto pages = (std::uint64_t(settings.diskCacheMiB) << 20) / pageSize.integer(0);
+            pageSize.reset();
+            sqlite::execute(db.get(), std::format("PRAGMA max_page_count={}", pages).c_str());
+        }
+        pageSize.reset();
+        routing::compact::initialize(db.get());
+        for (const auto &root : roots) {
+            const auto path = root / "routing.sqlite";
+            if (!fs::exists(path)) continue;
+            auto name = path.u8string();
+            auto pack = sqlite::open(reinterpret_cast<const char *>(name.c_str()), SQLITE_OPEN_READONLY);
+            sqlite::execute(pack.get(), "PRAGMA trusted_schema=OFF");
+            packs.push_back(std::move(pack));
+            readers.push_back(std::make_unique<routing::compact::Reader>(packs.back().get()));
+        }
+        readers.push_back(std::make_unique<routing::compact::Reader>(db.get()));
+    }
+
+    Result<void> prepare(Observations &data, std::stop_token stop, routing::Mesh *mesh = nullptr) {
+        namespace compact = routing::compact;
+        sqlite::Transaction tx(db.get(), false);
+        compact::Writer writer(db.get());
+        std::size_t written = 0;
+        for (auto &f : data.features) {
+            if (stop.stop_requested()) return Error{ErrorCode::cancelled, "Preparation cancelled"};
+            auto &bytes = f.geometryWkb;
+            const bool water = routing::meshSource(f.id.type);
+            if ((!water && bytes.size() < 512) || f.id.fingerprint.empty()) continue;
+            const auto hash = compact::digest(bytes);
+            compact::Record hit;
+            for (auto &reader : readers) {
+                if (reader->read(f.id.fingerprint, hash, bytes, water, hit)) break;
+            }
+            if ((!water && !hit.outline.empty()) ||
+                (water && routing::decodeMesh(hit.mesh, nullptr))) {
+                if (water && mesh) routing::decodeMesh(hit.mesh, mesh);
+                if (!hit.outline.empty()) bytes = std::move(hit.outline);
+                continue;
+            }
+            compact::Record encoded;
+            if (water) {
+                std::vector<compact::Point> corners;
+                auto portals = routing::triangulate(bytes, stop, corners);
+                if (routing::decodeMesh(portals, mesh)) {
+                    encoded.count = static_cast<std::int64_t>(portals.size()/24);
+                    encoded.mesh = compact::triangles(bytes, portals, corners);
+                    if (compact::restoreMesh(bytes, encoded.mesh, encoded.count) != portals)
+                        throw std::runtime_error("Routing mesh round trip failed");
+                }
+            }
+            if (bytes.size() >= 512) {
+                OGRGeometry *raw{};
+                if (OGRGeometryFactory::createFromWkb(bytes.data(), nullptr, &raw, bytes.size(), wkbVariantIso) == OGRERR_NONE) {
+                    std::unique_ptr<OGRGeometry> shape(raw);
+                    std::unique_ptr<OGRGeometry> simple(shape->getDimension() ? shape->SimplifyPreserveTopology(0.000001) : nullptr);
+                    if (simple && simple->WkbSize() < bytes.size()) {
+                        compact::Buffer smaller(simple->WkbSize());
+                        if (simple->exportToWkb(wkbNDR, smaller.data(), wkbVariantIso) == OGRERR_NONE) {
+                            encoded.outline = compact::outline(bytes, smaller);
+                            if (compact::restoreOutline(bytes, encoded.outline) != smaller)
+                                throw std::runtime_error("Routing outline round trip failed");
+                            bytes = std::move(smaller);
+                        }
+                    }
+                }
+            }
+            if (stop.stop_requested()) return Error{ErrorCode::cancelled, "Preparation cancelled"};
+            if (encoded.outline.empty() && encoded.mesh.empty()) continue;
+            written += encoded.outline.size();
+            if (written >= (8u << 20)) return Error{ErrorCode::resourceLimit, "Preparation write limit reached"};
+            writer.save(f.id.fingerprint, hash, encoded);
+        }
+        tx.commit();
+        return {};
+    }
+};
 
 // Connectivity and outlines are search hints only. Spatial candidates are a superset of
 // these shapes. Resolving survey associations here would tie preparation
@@ -773,12 +852,17 @@ Result<Operation> prepareOutlines(Engine &engine, std::optional<GeoBounds> regio
         // The complete scan is the one place that knows the active
         // source generations. Never evict during partial or failed scans.
         std::set<std::string> generations;
+        std::unique_ptr<RoutingIndex> index;
         Observations batch;
         std::size_t bytes = 0;
         auto flush = [&]() -> Result<void> {
             if (stop.stop_requested())
                 return Error{ErrorCode::cancelled, "Preparation cancelled"};
-            auto outcome = routing::prepareGeometry(batch, settings, stop, roots);
+            Result<void> outcome;
+            try {
+                if (!index) index = std::make_unique<RoutingIndex>(settings, roots);
+                outcome = index->prepare(batch, stop);
+            } catch (const std::exception &e) { return storageError(e); }
             batch.features.clear();
             bytes = 0;
             return outcome;
@@ -841,13 +925,9 @@ Result<Operation> prepareOutlines(Engine &engine, std::optional<GeoBounds> regio
                     add.bind(1,key);
                     add.run();
                 }
-                // Strip only the final colon and 16 digest characters. A
-                // fingerprint may itself contain a colon.
-                for (auto table : {"mesh_v1", "outlines_v1"}) {
-                    auto prune = std::format("DELETE FROM {} WHERE substr(key,1,length(key)-17) "
-                                             "NOT IN (SELECT fingerprint FROM live)", table);
-                    sqlite::execute(db.get(), prune.c_str());
-                }
+                sqlite::execute(db.get(), "DELETE FROM geometry WHERE source IN "
+                                          "(SELECT id FROM sources WHERE fingerprint NOT IN (SELECT fingerprint FROM live))");
+                sqlite::execute(db.get(), "DELETE FROM sources WHERE fingerprint NOT IN (SELECT fingerprint FROM live)");
                 if (stop.stop_requested())
                     return Error{ErrorCode::cancelled, "Preparation cancelled"};
                 sqlite::execute(db.get(), "COMMIT");
@@ -871,34 +951,8 @@ Result<RoutingIndexStatus> Routing::indexStatus(bool verify) const try {
     auto name = path.u8string();
     auto db = sqlite::open(reinterpret_cast<const char *>(name.c_str()), SQLITE_OPEN_READONLY);
     sqlite::execute(db.get(), "PRAGMA trusted_schema=OFF");
-    RoutingIndexStatus status{fs::file_size(path), 0};
-    if (verify) {
-        sqlite::Statement check(db.get(), "PRAGMA quick_check");
-        if (!check.row() || check.textView(0) != "ok")
-            return Error{ErrorCode::corruptData, "Invalid routing database"};
-        sqlite::Statement rows(db.get(), "SELECT checksum,wkb FROM outlines_v1");
-        while (rows.row()) {
-            if (rows.bytes(1).empty() || checksum(rows.bytes(1)) != rows.integer(0))
-                return Error{ErrorCode::corruptData, "Invalid routing outline"};
-            ++status.outlines;
-        }
-    } else {
-        sqlite::Statement count(db.get(), "SELECT count(*) FROM outlines_v1");
-        if (!count.row())
-            return Error{ErrorCode::corruptData, "Invalid routing database"};
-        status.outlines = count.integer(0);
-    }
-    sqlite::Statement schema(db.get(), "SELECT 1 FROM sqlite_master WHERE type='table' AND name='mesh_v1'");
-    if (schema.row()) {
-        sqlite::Statement tiles(db.get(), "SELECT checksum,portals FROM mesh_v1");
-        while (tiles.row()) {
-            auto bytes = tiles.bytes(1);
-            if (verify && (checksum(bytes) != tiles.integer(0) || !routing::decodeMesh(bytes, nullptr)))
-                return Error{ErrorCode::corruptData, "Invalid navigation connectivity"};
-            status.triangles += bytes.size() / 24;
-        }
-    }
-    return status;
+    auto [outlines, triangles] = routing::compact::counts(db.get(), verify);
+    return RoutingIndexStatus{fs::file_size(path), outlines, triangles};
 } catch (const std::exception &e) {
     return storageError(e);
 }
@@ -909,160 +963,8 @@ Result<void> prepareGeometry(Observations &data, const StorageOptions &settings,
     try {
         // Read exactly the immutable pack paths selected by the chart
         // query. A new registry activation must not redirect this request.
-        return prepareGeometry(data, settings, stop, observedPacks(data), mesh);
-    } catch (const std::exception &e) {
-        return storageError(e);
-    }
-}
-
-static Result<void> prepareGeometry(Observations &data, const StorageOptions &settings, std::stop_token stop,
-                                    std::span<const fs::path> roots, Mesh *mesh) {
-    try {
-        auto base = settings.cacheDirectory.empty() ? ::chart::defaultCacheDirectory() : settings.cacheDirectory;
-        auto db = open(base / "routing.sqlite");
-        // Enforce the configured disk budget without reducing the limit
-        // below an existing file. Free pages can be reused on refresh.
-        sqlite::Statement pageSize(db.get(), "PRAGMA page_size");
-        if (pageSize.row() && pageSize.integer(0) > 0 && settings.diskCacheMiB) {
-            auto pages = (std::uint64_t(settings.diskCacheMiB) << 20) / pageSize.integer(0);
-            pageSize.reset();
-            auto limit = std::format("PRAGMA max_page_count={}", pages);
-            sqlite::execute(db.get(), limit.c_str());
-        }
-        sqlite::execute(db.get(), "CREATE TABLE IF NOT EXISTS outlines_v1(key TEXT PRIMARY KEY,wkb BLOB NOT "
-                                  "NULL,checksum INTEGER NOT NULL) WITHOUT ROWID");
-        sqlite::execute(db.get(), "CREATE TABLE IF NOT EXISTS mesh_v1(key TEXT PRIMARY KEY,portals BLOB NOT "
-                                  "NULL,checksum INTEGER NOT NULL) WITHOUT ROWID");
-        sqlite::Statement saveMesh(db.get(), "INSERT OR REPLACE INTO mesh_v1 VALUES(?,?,?)");
-        sqlite::Statement read(db.get(), "SELECT wkb,checksum FROM outlines_v1 WHERE key=?");
-        sqlite::Statement write(db.get(), "INSERT OR REPLACE INTO outlines_v1 VALUES(?,?,?)");
-        sqlite::execute(db.get(), "BEGIN");
-        std::vector<sqlite::Connection> packs;
-        std::vector<std::unique_ptr<sqlite::Statement>> prepared;
-        for (const auto &root : roots) {
-            auto path = root / "routing.sqlite";
-            if (!fs::exists(path))
-                continue;
-            try {
-                auto file = path.u8string();
-                auto pack = sqlite::open(reinterpret_cast<const char *>(file.c_str()), SQLITE_OPEN_READONLY);
-                sqlite::execute(pack.get(), "PRAGMA trusted_schema=OFF");
-                packs.push_back(std::move(pack));
-                prepared.push_back(std::make_unique<sqlite::Statement>(
-                    packs.back().get(), "SELECT wkb,checksum FROM outlines_v1 WHERE key=?"));
-            } catch (const sqlite::Error &) {
-                // Optional pack index may use a newer generator.
-            }
-        }
-        std::vector<std::unique_ptr<sqlite::Statement>> readers;
-        for (auto &pack : packs) {
-            try {
-                readers.push_back(std::make_unique<sqlite::Statement>(
-                    pack.get(), "SELECT checksum,portals FROM mesh_v1 WHERE key=?"));
-            } catch (const sqlite::Error &) {
-                // Older packs contain outlines only.
-            }
-        }
-        readers.push_back(std::make_unique<sqlite::Statement>(
-            db.get(), "SELECT checksum,portals FROM mesh_v1 WHERE key=?"));
-        size_t written = 0;
-        for (auto &f : data.features) {
-            if (stop.stop_requested())
-                return Error{ErrorCode::cancelled, "Preparation cancelled"};
-            auto &bytes = f.geometryWkb;
-            const bool water = meshSource(f.id.type);
-            if ((!water && bytes.size() < 512) || f.id.fingerprint.empty())
-                continue;
-            ::chart::Xxh64 hash;
-            hash.add(bytes.data(), bytes.size());
-            auto key = std::format("{}:{:016x}", f.id.fingerprint, hash.value());
-            if (water) {
-                bool loaded = false;
-                for (auto &reader : readers) {
-                    if (!reader)
-                        continue;
-                    try {
-                        reader->bind(1, key);
-                        if (reader->row()) {
-                            auto blob = reader->bytes(1);
-                            loaded = checksum(blob) == reader->integer(0) && decodeMesh(blob, nullptr);
-                            if (loaded && mesh)
-                                decodeMesh(blob, mesh);
-                        }
-                        reader->reset();
-                    } catch (const sqlite::Error &) {
-                        reader.reset();
-                    }
-                    if (loaded)
-                        break;
-                }
-                if (!loaded) {
-                    auto portals = triangulate(bytes, stop);
-                    if (decodeMesh(portals, mesh)) {
-                        saveMesh.bind(1, key);
-                        saveMesh.bind(2, portals);
-                        saveMesh.bind(3, checksum(portals));
-                        saveMesh.run();
-                        saveMesh.reset();
-                    }
-                }
-            }
-            if (bytes.size() < 512)
-                continue;
-            bool hit = false;
-            for (auto &stmt : prepared) {
-                if (!stmt)
-                    continue;
-                try {
-                    stmt->bind(1, key);
-                    if (stmt->row() && !stmt->bytes(0).empty() && stmt->bytes(0).size() < bytes.size() &&
-                        checksum(stmt->bytes(0)) == stmt->integer(1)) {
-                        bytes = stmt->blob(0);
-                        hit = true;
-                    }
-                    stmt->reset();
-                } catch (const sqlite::Error &) {
-                    stmt.reset();
-                }
-                if (hit)
-                    break;
-            }
-            if (hit)
-                continue;
-            read.bind(1, key);
-            if (read.row() && !read.bytes(0).empty() && read.bytes(0).size() < bytes.size() &&
-                checksum(read.bytes(0)) == read.integer(1)) {
-                bytes = read.blob(0);
-                read.reset();
-                continue;
-            }
-            read.reset();
-            OGRGeometry *raw{};
-            if (OGRGeometryFactory::createFromWkb(bytes.data(), nullptr, &raw, bytes.size(), wkbVariantIso) !=
-                OGRERR_NONE)
-                continue;
-            std::unique_ptr<OGRGeometry> shape(raw);
-            if (shape->getDimension() == 0)
-                continue;
-            std::unique_ptr<OGRGeometry> simple(shape->SimplifyPreserveTopology(0.000001));
-            if (!simple || simple->WkbSize() >= bytes.size())
-                continue;
-            std::vector<std::uint8_t> smaller(simple->WkbSize());
-            if (simple->exportToWkb(wkbNDR, smaller.data(), wkbVariantIso) != OGRERR_NONE)
-                continue;
-            bytes = std::move(smaller);
-            if (written < (8U << 20)) {
-                write.bind(1, key);
-                write.bind(2, bytes);
-                write.bind(3, checksum(bytes));
-                write.run();
-                written += bytes.size();
-            }
-        }
-        sqlite::execute(db.get(), "COMMIT");
-        if (written >= (8U << 20))
-            return Error{ErrorCode::resourceLimit, "Preparation write limit reached"};
-        return {};
+        RoutingIndex index(settings, observedPacks(data));
+        return index.prepare(data, stop, mesh);
     } catch (const std::exception &e) {
         return storageError(e);
     }

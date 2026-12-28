@@ -1,5 +1,6 @@
 #pragma once
 #include "internal.hpp"
+#include "compact_geometry.hpp"
 #include "sqlite/sqlite.hpp"
 #include <ogr_geometry.h>
 #include <geos_c.h>
@@ -37,7 +38,8 @@ inline bool decodeMesh(sqlite::Bytes bytes, Mesh *output) {
     }
     return true;
 }
-inline std::vector<std::uint8_t> triangulate(sqlite::Bytes bytes, std::stop_token stop) {
+inline std::vector<std::uint8_t> triangulate(sqlite::Bytes bytes, std::stop_token stop,
+                                             std::vector<compact::Point> &corners) {
     if (bytes.size() > (2U << 20) || stop.stop_requested())
         return {};
     OGRGeometry *raw{};
@@ -75,6 +77,7 @@ inline std::vector<std::uint8_t> triangulate(sqlite::Bytes bytes, std::stop_toke
             auto x = ring->getX(i), y = ring->getY(i);
             if (!(std::abs(x) <= 180 && std::abs(y) <= 90 && std::abs(x - ring->getX(i+1)) < 180))
                 return {};
+            corners.push_back({x, y});
             write((x + ring->getX(i+1)) / 2);
             write((y + ring->getY(i+1)) / 2);
         }

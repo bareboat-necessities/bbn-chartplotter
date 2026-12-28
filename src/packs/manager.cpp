@@ -152,7 +152,7 @@ void validate(const Json& m) {
     safePath(rev);
     require(token(id) && token(rev) && m.at("format")=="bbn-pack" &&
         m.at("portable")==true && m.at("byte_order")=="little" &&
-        m.at("feature_shards")==4 && m.at("depth_shades")==4 && m.at("compatibility")=="bbn-cache-1" &&
+        m.at("feature_shards")==4 && m.at("depth_shades")==4 && m.at("compatibility")=="bbn-cache-5" &&
         !m.contains("architecture") && !m.contains("os") && !m.contains("platform") && !m.contains("gpu"), "Incompatible pack " + id);
     require(m.at("dependencies").is_array() && m.at("dependencies").empty(), "Unsupported dependencies");
     validateCoverage(m.at("coverage"));
@@ -161,7 +161,8 @@ void validate(const Json& m) {
             !m.at("sources").empty() && !m.at("attribution").empty(),
             "Missing pack provenance");
     if (type=="vector") {
-        require(m.at("feature_schema")==11 && m.at("inventory_schema")==5 &&
+        require(m.at("routing_schema")==5 && m.at("depth_reference_schema")==5 &&
+                m.at("feature_schema")==11 && m.at("inventory_schema")==5 &&
                 chart::supportedPackMesh(field(m,"mesh_format")) &&
                 m.at("safety_profile")==Json{{"shallow_contour",5},{"safety_contour",30},
                                              {"safety_depth",30},{"deep_contour",30}},
@@ -301,7 +302,7 @@ void verifyTree(const fs::path& root,const Json& m,std::stop_token stop,bool reh
     };
     const auto resolved=extendedPath(fs::canonical(root));
     Hash hash;
-    hash.add("BBNPAK1\0",8);
+    hash.add("BBNPAK5\0",8);
     std::ifstream index(root/".bbn-index",std::ios::binary);
     index.exceptions(std::ios::badbit|std::ios::failbit);
     for (U64 i=0;i<files;++i) {
@@ -358,7 +359,8 @@ void verifyTree(const fs::path& root,const Json& m,std::stop_token stop,bool reh
     }
     if (rehash) require(m.at("content_sha256")==hash.finish(),"Pack checksum changed");
     if (m.at("type")=="terrain") {
-        auto folder=root/"normalized-terrain-v3";
+        auto folder=root/"normalized-terrain-v5";
+        require(!fs::exists(folder/"depths.sqlite") && !m.contains("chart_depths"),"Terrain must use chart depth references");
         chart::TerrainPackIndex runs(folder/"runs.txt");
         auto db=openDb(folder/"pack.sqlite3",SQLITE_OPEN_READONLY);
         sqlite::execute(db.get(),"PRAGMA trusted_schema=OFF; PRAGMA cache_size=-512");
@@ -381,7 +383,7 @@ void verifyTree(const fs::path& root,const Json& m,std::stop_token stop,bool reh
                     tiles.type(2)==SQLITE_INTEGER && previous<key, "Invalid or duplicate terrain key");
             previous=key;
             require(z>=0 && z<=24 && x>=0 && x<(1LL<<z) && y>=0 && y<(1LL<<z) &&
-                    tiles.textView(3)=="bbn-pack-v1" && runs.contains(int(z),int(x),int(y)),
+                    tiles.textView(3)=="bbn-pack-v5" && runs.contains(int(z),int(x),int(y)),
                     "Terrain tile outside its index");
             ++levels.at(static_cast<size_t>(z));
             ++count;
@@ -414,6 +416,11 @@ void verifyTree(const fs::path& root,const Json& m,std::stop_token stop,bool reh
             update(++count);
         }
         require(count && count==records,"Inventory count mismatch");
+        for (auto name:{"routing.sqlite","depths.sqlite"}) {
+            auto index=openDb(root/name,SQLITE_OPEN_READONLY);
+            Statement version(index.get(),"PRAGMA user_version");
+            require(version.row() && version.integer(0)==5,"Incompatible chart index");
+        }
         for (auto name:{"features.sqlite","chart-inventory.sqlite","features.sqlite.part-0.sqlite",
                         "features.sqlite.part-1.sqlite","features.sqlite.part-2.sqlite","features.sqlite.part-3.sqlite"})
             require(fs::is_regular_file(root/name),"Missing vector database");
@@ -530,7 +537,7 @@ void download(const std::string& url, const fs::path& dest, const Json& part,
     }
 }
 
-// The v3 catalogue has no inter-pack dependencies. The single installation
+// The v5 catalogue has no inter-pack dependencies. The single installation
 // lane takes a pack whose distinct volumes are all verified. If there is none,
 // it extracts a pack from the volumes that are still growing.
 // Never post an entire catalogue or all the parts of one large pack.
@@ -1419,7 +1426,7 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
             report->catalogue=request->catalogue;
         } else {
             auto temp=directory/".catalog.tmp";
-            chart::fetchHttps(std::string(base)+"catalog-v3/catalog.json",temp,8<<20,stop);
+            chart::fetchHttps(std::string(base)+"catalog-v5/catalog.json",temp,8<<20,stop);
             auto catalog=read(temp);
             fs::remove(temp);
             require(catalog.at("version")==packVersion && catalog.at("packs").is_array() &&
@@ -1616,7 +1623,7 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
             plan.meter.request=&serialized;
             plan.meter.event.packId=id;
             plan.parent=directory/id;
-            plan.url=std::string(base)+id+"-v3-"+field(m,"revision")+"/";
+            plan.url=std::string(base)+id+"-v5-"+field(m,"revision")+"/";
             // An interrupted activation can leave a complete revision on
             // disk. install() verifies it before changing the registry.
             const auto parent=directory/id;

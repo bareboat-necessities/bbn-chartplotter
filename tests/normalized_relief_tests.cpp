@@ -138,8 +138,7 @@ void testLiveDepths(const fs::path& root) {
         require(neighbor->elevations[index(32 + x, y)] == tile->elevations[index(x, y)],
                 "ENC depth changed across a CDLOD halo");
     }
-    // A regional pack must work without loading the vector meshes. Use
-    // the active installed fingerprint and then relocate the depth index.
+    // 3D resolves active chart features without loading vector meshes.
     const auto notes = "Plane of Reference of this chart (Low Water Datum) 176.0 meters/577.5 feet. "
                        "Referred to mean water level at Rimouski, Quebec, International Great Lakes Datum (1985).";
     require(chartLowWaterPlane(notes)==176 && !chartLowWaterPlane("(Low Water Datum) 176.0 meters"),
@@ -266,7 +265,7 @@ void testLiveDepths(const fs::path& root) {
     }
     {
         auto db = sqlite::open(packed.string().c_str(),SQLITE_OPEN_READWRITE);
-        sqlite::execute(db.get(),"DELETE FROM shapes WHERE datum!='' AND cell IN "
+        sqlite::execute(db.get(),"DELETE FROM shapes WHERE datum IN (SELECT id FROM datums WHERE name!='') AND cell IN "
                         "(SELECT id FROM cells WHERE name='openseamap:B5WEST')");
         const auto landOnly = applyChartDepths(packed,pacificGrid);
         require(landOnly->classification[index(22,0)] == TerrainSurface::land &&
@@ -298,8 +297,23 @@ void testLiveDepths(const fs::path& root) {
             "A range midpoint flattened compatible seabed detail or replaced drying ground");
     {
         auto db=sqlite::open(packed.string().c_str(),SQLITE_OPEN_READWRITE);
-        sqlite::execute(db.get(),"UPDATE cells SET plane=NULL,datum='S57:24'; UPDATE shapes SET datum='S57:24';"
-                                 "UPDATE shapes SET b=18.2 WHERE kind='DEPARE'");
+        // Change the input chart itself. The index never stores a second depth value.
+        auto canal = data;
+        canal.features[1] = feature("DEPARE","range",box,{{"DRVAL1",2.},{"DRVAL2",18.2}});
+        store.stage({"canal.000",{},std::string(64,'e')},canal);
+        auto structure = canal;
+        structure.features[5] = feature("DEPARE","wall",
+            "POLYGON ((0 -.0015,.002 -.0015,.002 -.0005,0 -.0005,0 -.0015))",{{"DRVAL2",0.}});
+        store.stage({"structure.000",{},std::string(64,'f')},structure);
+        const auto select = [&](const char* source, char digest) {
+            sqlite::Statement update(db.get(),"UPDATE cells SET source=?,fingerprint=? WHERE name='US5DEPTH'");
+            update.bind(1,source);
+            update.bind(2,std::string(64,digest));
+            update.run();
+        };
+        select("canal.000",'e');
+        sqlite::execute(db.get(),"UPDATE cells SET plane=NULL,datum='S57:24';"
+                                 "UPDATE datums SET name='S57:24' WHERE name='S57:12'");
         auto pool = std::make_shared<HeightTile>(*base);
         pool->contributions.front().source = "Copernicus GLO-30 Public";
         pool->classification.fill(TerrainSurface::land);
@@ -320,18 +334,23 @@ void testLiveDepths(const fs::path& root) {
                 "A local lake or canal lost its relative bed, island, wide depth area or water level");
         require(applyChartDepths(packed,base) == base && applyChartDepths(packed,relative) == relative,
                 "Local depths were subtracted from bathymetry or applied a second time");
-        sqlite::execute(db.get(),"UPDATE shapes SET kind='DEPARE',b=0 WHERE kind='UNSARE'");
+        select("structure.000",'f');
+        sqlite::execute(db.get(),"UPDATE shapes SET kind=(SELECT id FROM kinds WHERE name='DEPARE') "
+                                 "WHERE kind=(SELECT id FROM kinds WHERE name='UNSARE')");
         const auto wall = applyChartDepths(packed,pool);
         require(wall->classification[index(1,6)] == TerrainSurface::land &&
                 wall->displayElevation(index(1,6)) == 111 && wall->shoreDistance(index(1,6)) > 0 &&
                 wall->shorePlane(index(1,6)) == 111,
                 "A zero-bounded inland structure lost its waterline or acquired an invented depth");
-        sqlite::execute(db.get(),"UPDATE shapes SET kind='UNSARE',b=NULL WHERE kind='DEPARE' AND a IS NULL AND b=0");
+        select("canal.000",'e');
+        sqlite::execute(db.get(),"UPDATE shapes SET kind=(SELECT id FROM kinds WHERE name='UNSARE') "
+                                 "WHERE ordinal=5 AND cell IN (SELECT id FROM cells WHERE name='US5DEPTH')");
         pool->id = {15,16384,16384};
         require(std::abs(applyChartDepths(packed,pool)->displayElevation(index(27,27)) - 100.9) < 1e-6,
                 "Sparse inland water outside sounding support lost its bounded depth range");
-        sqlite::execute(db.get(),"UPDATE shapes SET b=12 WHERE kind='DEPARE'");
-        sqlite::execute(db.get(),"UPDATE cells SET plane=176,datum='S57:25'; UPDATE shapes SET datum='S57:25'");
+        select("US5DEPTH.000",'a');
+        sqlite::execute(db.get(),"UPDATE cells SET plane=176,datum='S57:25';"
+                                 "UPDATE datums SET name='S57:25' WHERE name='S57:24'");
     }
     auto lake=std::make_shared<HeightTile>(*base);
     lake->elevations.fill(176);

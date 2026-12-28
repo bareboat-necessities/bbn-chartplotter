@@ -114,7 +114,7 @@ chartplotter --routing-status --cache-dir ./fixture
 chartplotter --verify-routing --cache-dir ./fixture
 ```
 
-Without a bounding box, `--prepare-routing` runs the same bulk operation as `--prepare-routing-cached`. Bulk and regional preparation scan indexed candidates from the local store and the running engine’s mounted chart packs. Both batch geometry and reuse unchanged connectivity records and outlines. Search can also read optional routing.sqlite components of mounted vector packs. Unsupported index tables do not authorize clearance. Verification checks local SQLite integrity and individual mesh and outline checksums.
+Without a bounding box, `--prepare-routing` runs the same bulk operation as `--prepare-routing-cached`. Bulk and regional preparation scan indexed candidates from the local store and the running engine’s mounted chart packs. Both batch geometry and reuse unchanged connectivity records and outlines. Search reads the required compact `routing.sqlite` in every mounted vector pack. Unsupported index tables do not authorize clearance. Verification checks local SQLite integrity and individual mesh and outline checksums.
 
 An isolated straight two-vertex SpanFixed feature can qualify if its fixed height is resolved, the encoded horizontal clearance covers the whole span, the full vessel corridor stays off the ends and no operating conditions or associations are pending. The validator accepts an overhead cable only with a resolved safe clearance. Unconfirmed openings and aggregate bridge features remain blocked. Inspect the candidate's crossings for feature identities and clearance references.
 

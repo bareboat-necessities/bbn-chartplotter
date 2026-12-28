@@ -78,7 +78,7 @@ std::string noise(std::size_t size, std::uint64_t state) {
     return readFile(path);
 }
 std::string records(const Files& files) {
-    std::string text("BBNPAK1\0", 8);
+    std::string text("BBNPAK5\0", 8);
     for (const auto& [name, body] : files) {
         const auto length = static_cast<std::uint32_t>(name.size());
         const std::uint64_t size = body.size();
@@ -116,7 +116,7 @@ struct Pack {
         manifest = {{"id", pack}, {"name", "Fixture"}, {"revision", revision}, {"type", "hydro"},
             {"provider", "hydro"}, {"region", "world"}, {"collection", "world"}, {"format", "bbn-pack"},
             {"version", chart::packVersion}, {"portable", true}, {"byte_order", "little"}, {"feature_shards", 4}, {"depth_shades", 4},
-            {"compatibility", "bbn-cache-1"}, {"dependencies", json::array()}, {"generator", std::string(40, 'a')},
+            {"compatibility", "bbn-cache-5"}, {"dependencies", json::array()}, {"generator", std::string(40, 'a')},
             {"sources", {{"fixture", "generated"}}}, {"attribution", "Generated"},
             {"coverage", {{"type", "MultiPolygon"},
                           {"coordinates", json::parse("[[[[0,0],[1,0],[1,1],[0,1],[0,0]]]]")}}},

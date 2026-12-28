@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "terrain/pack_grid.hpp"
 #include "terrain/terrain_store.hpp"
 #include "charts/pack_roots.hpp"
 #include "terrain/pack_index.hpp"
@@ -108,6 +109,26 @@ int count(const fs::path& file, const char* command) {
     return sqlite3_column_int(query.get(), 0);
 }
 
+void compactGrid() {
+    auto input = tile({0,0,0});
+    input.elevations[0] = 32767;
+    input.elevations[1] = HeightTile::noData;
+    input.elevations[2] = -32767;
+    input.elevations[3] = 32767;
+    input.classification[pack_grid::count-1] = TerrainSurface::drying;
+    std::array<std::uint8_t,pack_grid::size> bytes{};
+    pack_grid::encode(input,bytes);
+    HeightTile result;
+    expect(pack_grid::decode(bytes,result) && result.elevations==input.elevations &&
+           result.classification==input.classification,"Terrain grid changed a sample or class");
+    expect(!pack_grid::decode(std::span(bytes).subspan(1),result),"Truncated grid accepted");
+    bytes.back() |= 0x80;
+    expect(!pack_grid::decode(bytes,result),"Nonzero grid padding accepted");
+    bytes.front() = 0;
+    bytes.back() = 0;
+    expect(!pack_grid::decode(bytes,result),"Unknown terrain encoding accepted");
+}
+
 void packRelocation(const FixtureDirectory& fixture) {
     const auto root = fixture.file("packs");
     const auto directory = root / "osea-japan-3d" / "20261221" / terrainStoreCacheDirectory;
@@ -116,15 +137,15 @@ void packRelocation(const FixtureDirectory& fixture) {
     {
         TerrainStore store(directory / "pack.sqlite3");
         for (int z=0; z<5; ++z)
-            expect(store.write("bbn-pack-v1",tile({z,2>>(5-z),3>>(5-z)})), "Missing parent terrain");
-        expect(store.write("bbn-pack-v1",input), "Terrain fixture could not be persisted");
+            expect(store.write("bbn-pack-v5",tile({z,2>>(5-z),3>>(5-z)})), "Missing parent terrain");
+        expect(store.write("bbn-pack-v5",input), "Terrain fixture could not be persisted");
     }
     mutate(directory / "pack.sqlite3","PRAGMA journal_mode=DELETE");
     std::ofstream(directory / "runs.txt") << "0 0 0 0\n1 0 0 0\n2 0 0 0\n3 0 0 0\n4 1 1 1\n5 3 2 2\n";
     mutate(root / "registry.sqlite","CREATE TABLE active(id TEXT,revision TEXT,manifest TEXT);"
            "CREATE TABLE footprints(n INTEGER PRIMARY KEY,id TEXT);"
            "CREATE VIRTUAL TABLE extent USING rtree(n,w,e,s,north);"
-           "INSERT INTO active VALUES('osea-japan-3d','20261221','{\"version\":3}')");
+           "INSERT INTO active VALUES('osea-japan-3d','20261221','{\"version\":5}')");
     const auto relocated = fixture.file("moved # 東京");
     fs::rename(root, relocated);
     setPackRoot(relocated);
@@ -132,6 +153,34 @@ void packRelocation(const FixtureDirectory& fixture) {
     expect(result && result->elevations == input.elevations && result->provenance == input.provenance,
            "Relocation damaged the prepared heightfield");
     expect(!installedTerrain({5,3,3}), "Out-of-bounds terrain lookup crossed the run boundary");
+    fs::path paired;
+    expect(!installedDisplayTerrain(input.id,paired) && !installedRegionalTerrain(input.id),
+           "Unpaired regional pack reached the viewer");
+    const auto world = relocated/"world-3d"/"full"/terrainStoreCacheDirectory;
+    fs::create_directories(world);
+    {
+        TerrainStore store(world/"pack.sqlite3");
+        std::ofstream spans(world/"runs.txt");
+        for (int z=0; z<=9; ++z) {
+            auto sample = tile({z,32>>(9-z),48>>(9-z)});
+            expect(store.write("bbn-pack-v5",sample),"Missing world sample");
+            spans << z << ' ' << sample.id.y << ' ' << sample.id.x << ' ' << sample.id.x << '\n';
+        }
+    }
+    mutate(world/"pack.sqlite3","PRAGMA journal_mode=DELETE");
+    mutate(relocated/"registry.sqlite",R"(INSERT INTO active VALUES('world-3d','full','{"version":5}'))");
+    setPackRoot(relocated);
+    auto full = installedWorldTerrain({15,32<<6,48<<6});
+    expect(full && full->id==TerrainTileId{9,32,48},"Wrong world ancestor for missing regional chart");
+    expect(installedDisplayTerrain(input.id,paired) && paired.empty(),"World tile requested chart references");
+    const auto chart = relocated/"osea-japan"/"new";
+    fs::create_directories(chart);
+    std::ofstream(chart/"features.sqlite").put('x');
+    std::ofstream(chart/"depths.sqlite").put('x');
+    mutate(relocated/"registry.sqlite",R"(INSERT INTO active VALUES('osea-japan','new','{"version":5}'))");
+    setPackRoot(relocated);
+    expect(installedDisplayTerrain(input.id,paired) && paired==fs::canonical(chart),
+           "Regional terrain did not select the active chart revision");
     const auto runs=relocated / "osea-japan-3d" / "20261221" / terrainStoreCacheDirectory / "runs.txt";
     // A second worker should use the published snapshot without reopening
     // the index. Changing the registry must invalidate it.
@@ -599,16 +648,17 @@ int main(int argc, char** argv) {
             const auto directory = fs::path(argv[2]) / terrainStoreCacheDirectory;
             fs::create_directories(directory);
             TerrainStore store(directory / "pack.sqlite3");
-            expect(store.write("bbn-pack-v1",tile({0,0,0})), "Missing fixture terrain");
+            expect(store.write("bbn-pack-v5",tile({0,0,0})), "Missing fixture terrain");
             for (int y=0; y<2; ++y)
                 for (int x=0; x<2; ++x)
-                    expect(store.write("bbn-pack-v1",tile({1,x,y})), "Missing fixture child");
+                    expect(store.write("bbn-pack-v5",tile({1,x,y})), "Missing fixture child");
             std::ofstream(directory / "runs.txt") << "0 0 0 0\n1 0 0 1\n1 1 0 1\n";
             return 0;
         }
         compactAttribution();
         sharedCoordinates();
         const FixtureDirectory fixture;
+        compactGrid();
         packRelocation(fixture);
         reopenAndRepair(fixture);
         boundedStore(fixture);

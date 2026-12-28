@@ -16,12 +16,18 @@
 
 namespace chart {
 
-inline constexpr std::string_view terrainStoreCacheDirectory = "normalized-terrain-v3";
+inline constexpr std::string_view terrainStoreCacheDirectory = "normalized-terrain-v5";
 inline constexpr std::string_view normalizedTerrainDatabaseName = "world.sqlite3";
 
 // Query the shared index without opening a SQLite connection.
 [[nodiscard]] bool installedRegionalTerrain(TerrainTileId id);
 [[nodiscard]] std::shared_ptr<const HeightTile> installedTerrain(TerrainTileId id);
+
+// Display lookup pairs regional terrain with its active vector chart.
+// Raw installedTerrain remains available for archive verification.
+[[nodiscard]] std::shared_ptr<const HeightTile> installedDisplayTerrain(
+    TerrainTileId id, std::filesystem::path& chart);
+[[nodiscard]] std::shared_ptr<const HeightTile> installedWorldTerrain(TerrainTileId id);
 
 struct TerrainStoreStatus {
     std::uint64_t rows{};
@@ -43,12 +49,16 @@ struct TerrainCacheWrite {
 
 // The compressed samples of one tile. Encoding is most of the cost of a write
 // and needs no store, so a producer can do it on its own threads.
+enum class TerrainLayout { cache, pack };
+inline constexpr std::string_view terrainPackGeneration = "bbn-pack-v5";
+
 class TerrainSamples {
 public:
-    explicit TerrainSamples(const HeightTile& tile);
+    explicit TerrainSamples(const HeightTile& tile, TerrainLayout layout = TerrainLayout::cache);
 
 private:
     friend class TerrainStore;
+    TerrainLayout layout_;
     std::vector<std::uint8_t> bytes_;
 };
 

@@ -728,7 +728,7 @@ void testRoutingPacks(const std::filesystem::path& path) {
             CREATE TABLE active(id TEXT PRIMARY KEY,revision TEXT,manifest TEXT);
             CREATE TABLE footprints(n INTEGER PRIMARY KEY,id TEXT);
             CREATE VIRTUAL TABLE extent USING rtree(n,w,e,s,north);
-            INSERT INTO active VALUES('west','v1','{"version":3}'),('east','v1','{"version":3}');
+            INSERT INTO active VALUES('west','v1','{"version":5}'),('east','v1','{"version":5}');
         )");
     }
     for (bool left:{true,false}) {
@@ -779,22 +779,21 @@ void testRoutingPacks(const std::filesystem::path& path) {
     require(route->hasValidatedRoute() && route->sources.size()==2,"Cross-pack validation failed");
     {
         // Split the prepared index by source generation, then empty the
-        // local graph. This also exercises the older outline-only path
-        // above before the supplements are present.
+        // local graph. Both packs must supply the original connectivity.
         for (auto side : {"west","east"}) {
             auto file=packs/side/"v1"/"routing.sqlite";
             std::filesystem::copy_file(path/"routing.sqlite",file);
             auto name=file.u8string();
             auto db=sqlite::open(reinterpret_cast<const char*>(name.c_str()), SQLITE_OPEN_READWRITE);
-            sqlite::Statement keep(db.get(),"DELETE FROM mesh_v1 WHERE substr(key,1,4) != ?");
+            sqlite::Statement keep(db.get(),"DELETE FROM geometry WHERE source NOT IN (SELECT id FROM sources WHERE substr(fingerprint,1,4) = ?)");
             keep.bind(1,std::string(side));
             keep.run();
-            sqlite::Statement count(db.get(),"SELECT count(*) FROM mesh_v1");
+            sqlite::Statement count(db.get(),"SELECT count(mesh) FROM geometry");
             require(count.row() && count.integer(0)==1,"Missing pack mesh record");
         }
         auto name=(path/"routing.sqlite").u8string();
         auto db=sqlite::open(reinterpret_cast<const char*>(name.c_str()),SQLITE_OPEN_READWRITE);
-        sqlite::execute(db.get(),"DELETE FROM mesh_v1");
+        sqlite::execute(db.get(),"DELETE FROM geometry");
         auto cross=request;
         cross.start.latitude=cross.destination.latitude=.006;
         cross.visibilityVertexBudget=2;
@@ -855,15 +854,15 @@ void testRoutingShards(const std::filesystem::path& directory) {
     {
         auto name=(directory/"routing.sqlite").u8string();
         auto db=sqlite::open(reinterpret_cast<const char*>(name.c_str()),SQLITE_OPEN_READWRITE);
-        sqlite::execute(db.get(),"INSERT INTO mesh_v1 SELECT 'retired:0123456789abcdef',portals,checksum FROM mesh_v1 LIMIT 1");
-        sqlite::execute(db.get(),"UPDATE mesh_v1 SET checksum=checksum+1");
+        sqlite::execute(db.get(),"INSERT INTO sources(fingerprint) VALUES('retired'); INSERT INTO geometry SELECT last_insert_rowid(),hash,outline,mesh,triangles,checksum FROM geometry LIMIT 1");
+        sqlite::execute(db.get(),"UPDATE geometry SET checksum=checksum+1");
         auto e=api::Engine::create(options).value();
         e->start().value();
         require(!e->routing().indexStatus(true),"Corrupt mesh accepted");
         e->routing().prepareCached().value().wait().value();
         require(e->routing().indexStatus(true).value().triangles==2,"Mesh repair failed");
         e->shutdown();
-        sqlite::execute(db.get(),"INSERT INTO outlines_v1 VALUES('invalid',X'00',0)");
+        sqlite::execute(db.get(),"UPDATE geometry SET outline=X'00'");
     }
     {
         auto e=api::Engine::create(options).value();
@@ -886,7 +885,7 @@ void testRoutingStoreIntegrity(const std::filesystem::path& directory) {
           CREATE TABLE active(id TEXT PRIMARY KEY,revision TEXT,manifest TEXT);
           CREATE TABLE footprints(n INTEGER PRIMARY KEY,id TEXT);
           CREATE VIRTUAL TABLE extent USING rtree(n,w,e,s,north);
-          INSERT INTO active VALUES('noaa-fixture','v1','{"version":3}');
+          INSERT INTO active VALUES('noaa-fixture','v1','{"version":5}');
         )");
     }
     auto cell=coarseCell();
@@ -2355,3 +2354,4 @@ int main(int argc,char** argv) {
     std::filesystem::remove_all(directory);
     return code;
 }
+
