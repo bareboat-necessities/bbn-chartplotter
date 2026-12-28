@@ -1,6 +1,6 @@
 # Storage and preparation
 
-Configure cacheDirectory, packDirectory, featureDatabase and catalogue through EngineOptions.storage before creating the engine. Empty packDirectory uses the packs directory inside the cache. Separate roots isolate installations. Avoid competing writers to the same cache. An engine retains a registry for its installed revisions and propagates it to its loaders and workers. The published package, active-revision and database formats are unchanged.
+Configure cacheDirectory, packDirectory, featureDatabase and catalogue through EngineOptions.storage before creating the engine. Empty packDirectory uses the packs directory inside the cache. Separate roots isolate installations. Avoid competing writers to the same cache. An engine retains a registry for its installed revisions and propagates it to its loaders and workers. The reader accepts [Pack v5](../packs.md#pack-compatibility). Keep the registry and all files for each installed revision together.
 
 ## Discover, preview and install
 
@@ -15,7 +15,7 @@ request.preview = true;
 auto submitted = engine->storage().packs(request);
 ```
 
-Review downloadBytes, temporaryBytes, installationBytes and availableBytes. Present noaaAgreement() when required and record explicit consent via acceptNoaaAgreement. Submit the confirmed selection with preview cleared. For USB media choose installMedia and supply manifest or directory paths in media. The native installer validates volumes and activates revisions using the same recovery process as the CLI. Provide any required catalogue alongside the media. Verify with verifyPack(id), update with updatePack(id) and remove with removePack(id). Offline policy prohibits network acquisition. See the [pack guide](../packs.md) for selection and provider limitations.
+Review downloadBytes, temporaryBytes, installationBytes and availableBytes. Present noaaAgreement() when required and record explicit consent via acceptNoaaAgreement. Retain the available report’s `catalogue` in the preview and installation requests to pin the reviewed revisions. Submit the confirmed selection with `preview` cleared. For USB media choose installMedia and supply manifest or directory paths in media. The native installer validates volumes and activates revisions using the same recovery process as the CLI. Provide any required catalogue alongside the media. Verify with verifyPack(id), update with updatePack(id) and remove with removePack(id). Offline policy prohibits network acquisition. See the [pack guide](../packs.md) for selection and provider limitations.
 
 ## Maintenance and progress
 

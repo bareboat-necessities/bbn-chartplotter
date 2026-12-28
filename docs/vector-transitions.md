@@ -50,6 +50,8 @@ the final center and scale for each group.
 | OSEA Amsterdam | 4.89, 52.38 | 1:9,750 | Zoom out twice, pan right, pan left, zoom in twice |
 | OSEA Gulf of Bothnia | 20, 62.5 | 1:2,200,000 | Zoom in, zoom out, zoom in |
 
+The following fixtures describe the historical measurements. For a new run, select available [OSEA 7 bands](openseamap.md#how-to-open-a-chart) and record the catalog generation.
+
 The New York fixture used US4NY1AQ, US5NYCBG, US5NYCCF, US5NYCCG and
 US5NYCDG. Amsterdam used OSEA v4 bands 5 and 6 with tile suffixes
 `47500000_522500000`, `42500000_520000000`, `45000000_522500000`,

@@ -1,6 +1,20 @@
 # BBN Chartplotter user guide
 
-[Installation, controls and chart gallery](../README.md) · [Chart sources](#choose-a-chart) · [Offline use](#prepare-for-offline-use) · [Display](#chart-portrayal) · [Search](#search-chart-objects) · [Basemap](#basemap) · [Relief](#relief) · [Resource limits](#resource-limits) · [Export](#snapshots-and-pdfs)
+[Installation, controls and chart gallery](../README.md) · [Chart sources](#choose-a-chart) · [Offline use](#prepare-for-offline-use) · [Display](#chart-portrayal) · [Routes](#plan-a-route) · [Search](#search-chart-objects) · [Basemap](#basemap) · [Relief](#relief) · [Resource limits](#resource-limits) · [Export](#snapshots-and-pdfs)
+
+## First launch and network access
+
+Complete [Setup](setup.md) to choose a language, enter boat and antenna measurements and install the required world basemap. Add detailed [chart packs](packs.md) for the waters you want to view. Press **F6** to revisit settings. **Ctrl+K** opens chart installation directly.
+
+New viewer profiles start in **packs-only** mode. Choose the mode that matches how you want to get charts.
+
+| Viewer option | While browsing | Pack installation |
+| --- | --- | --- |
+| `--packs-only` | Uses installed and cached data | Allows catalogue access and explicit downloads |
+| `--offline` | Uses local data | Import local manifests and volumes |
+| `--online` | Allows provider downloads and background preparation | Allows catalogue access and explicit downloads |
+
+These flags override the saved mode for one run. For interactive examples that need uncached charts, add `--online`. Batch commands use their own arguments. Pass the same `--packs-dir` if Setup uses a custom folder.
 
 ## Choose a chart
 
@@ -13,11 +27,11 @@ chartplotter --chart-provider noaa --chart-provider usace --area=-79.965,40.455,
 chartplotter --cell US4NY1AQ --cell US5NYCBG --cell US5NYCDG
 ```
 
-The viewer starts with the visible area. Broader charts can appear first while finer detail loads. At world scale the basemap takes over. Start without a location or file to restore the last saved NOAA view, including rotation and tilt. Use **Home** to return to the starting view during a session.
+The viewer starts with the visible area. Broader charts can appear first while finer detail loads. At world scale the basemap takes over. A location or file on the command line takes precedence over the starting view in Setup. Without either, the viewer can restore the last saved NOAA view, including rotation and tilt. Use **Home** to return to the starting view during a session.
 
 To add [prepared charts](packs.md), tap **Packs** in the status bar or Layers menu, or press **Ctrl+K**. The same cart and installation screens are available in Setup. Choose **Browse catalogue** to find a region, select **Include 3D relief** for matching terrain, then review your cart. Use **Hide** to keep using the chart while installation continues. Reopen **Packs** to check progress or manage installed charts.
 
-For USB installation, drag a pack into the viewer from the file manager and confirm **Install**. In offline mode the panel uses the installed catalogue. Use **Verify** to check the selected installation, **Refresh** to reload the listing, and **Remove** followed by **Confirm removal** to remove one pack.
+For USB installation, open **Packs → Import from files** and select the folder containing the manifest and numbered volumes. Follow the [offline installation instructions](packs.md#usb-and-offline-use). To check a pack, select it under **Charts and storage** and choose **Verify installation**. To uninstall it, choose **Remove** and confirm.
 
 Press **Shift+L** to switch individual providers, including **Local ENC files** when present. **Show all** followed by **Apply** also enables NOAA online tiles and can start downloads. **Nautical charts** hides the whole group without losing the individual selections. The basemap and 3D relief have separate switches. The **Layers hidden** notice indicates a filter on a layer enabled at startup.
 
@@ -159,7 +173,7 @@ The default cache is `$XDG_CACHE_HOME/chartplotter` or `~/.cache/chartplotter`. 
 
 `--prepare-cached` prepares cached vector charts, including inland ENCs, and installed basemaps. Use [view-specific preparation](#raster-sheets) for raster charts. Keep source files, updates and the catalogue. For an incompatible feature index, select a fresh `--feature-db` path before running `chartplotter --offline --prepare-cached` and prepare any unregistered local files again. Repeat for each custom index before using `--prune-cache`. See [rebuild instructions](feature-storage.md#format-and-rebuild).
 
-Windows and Linux now use the same short filenames for prepared meshes. After upgrading, run `chartplotter --offline --prepare-cached` to rebuild them from existing downloads or let the viewer rebuild them as needed.
+Installed [prepared packs](packs.md) already include standard meshes and vector routing indexes. You can use them without running `--prepare-cached`.
 
 ### Copy a prepared cache to another computer
 
@@ -181,7 +195,7 @@ mkdir -p "$HOME/.cache/chartplotter"
 tar -C "$HOME/.cache/chartplotter" -xzf chartplotter-cache.tar.gz
 ```
 
-The `fingerprints` directory remembers the digest of each source by its place in the cache, size and modification time, so the unpacked cache opens without reading its sources again. A copy that loses modification times still works, such as `cp -r` without `-p` or copying the directory through a FAT-formatted USB drive. Its first start reads each source once to check it. Keep the feature index at its default place, `features.sqlite` in the cache. An index outside the cache names the cache by its absolute path and must be prepared again on the other computer with a fresh `--feature-db`. Caches prepared by earlier builds are not converted. Prepare them again in a fresh `--cache-dir`.
+The `fingerprints` directory remembers the digest of each source by its place in the cache, size and modification time, so the unpacked cache opens without reading its sources again. A copy that loses modification times still works, such as `cp -r` without `-p` or copying the directory through a FAT-formatted USB drive. Its first start reads each source once to check it. Keep the feature index at its default place, `features.sqlite` in the cache. An index outside the cache names the cache by its absolute path and must be prepared again on the other computer with a fresh `--feature-db`. For incompatible cache formats, follow the [rebuild instructions](feature-storage.md#format-and-rebuild).
 
 ### Download a whole chart collection
 
@@ -352,13 +366,13 @@ The mark depends on what the GPS knows:
 | Lost or old, up to two minutes | The last position, with its age in yellow. |
 | None, or older | None yet. The clock starts, and the next tap on the chart sets the mark. |
 
-Distance and bearing disappear while the position is lost or old. The released viewer has no GPS input of its own yet. It gets positions from an [application that embeds it](navigation-api.md), and otherwise asks you to tap the chart.
+Distance and bearing disappear while the position is lost or old. The standalone viewer has no built-in GPS input. It gets positions from an [application that embeds it](navigation-api.md), and otherwise asks you to tap the chart.
 
 Snapshots and batch renders omit the button and the mark.
 
 ### Measure distance
 
-> The line ignores land, depth and hazards. It is not a safe route. Plan passages on the chart itself.
+> The ruler ignores land, depth and hazards. Choose **Make route** to [check the measured path](#plan-a-route).
 
 Tap the ruler button near the right edge, press **M** or choose **Measure distance** in Layers. Two points appear in view. Drag the round grip beside each point to move it. The small ring marks the exact position, and the grip keeps your finger off it. Points stay fixed to the chart while you pan and zoom.
 
@@ -375,6 +389,19 @@ The line follows the shortest path on the WGS84 ellipsoid, so it curves on wide 
 ![New York to Lisbon, and California to Japan on world charts centered on Greenwich and on either side of the Pacific](measure-distance/passages.png)
 
 ![Night palette, a tilted chart and a window 320 pixels wide](measure-distance/views.png)
+
+## Plan a route
+
+Open **Routes** from the touch menu or press **Ctrl+Alt+Q**. To start with a measurement, choose **Make route** in the ruler. The editor copies the points and leaves the measurement intact.
+
+1. Turn on **Add** and tap the chart to place stops. For precise placement, pan the chart and choose **More → Add at center**. Turn off **Add** to select a point or leg. Each leg follows the same shortest WGS84 path as the ruler. On a wide view this can be a curve. Tap the curve and choose **Insert** to add a waypoint there.
+2. Open **More → Vessel** to choose a [vessel profile](routing/vessel-profiles.md) and check that you have detailed vector charts for the passage. **Check** tests the draft as drawn. **Show issue** centers a reported problem. Missing depth or clearance evidence can prevent validation.
+3. Use **More → Auto route** to look for a path through the required stops. **Compare** requests alternatives. Review the proposed path and its evidence, then choose **Use route** to apply it. Moving a generated turn makes it a required stop and clears the previous assessment.
+4. Choose **More → Save** to keep a draft, even if unfinished. **More → Routes** reopens saved drafts. **More → Marks** reuses saved positions and **More → GPX** exchanges route points. Check imported or edited routes again.
+
+**Start guidance** requires a current assessment and a usable [position feed](navigation-api.md). Editing a draft leaves the active route unchanged. A lost fix removes live estimates. The planned arrival remains labeled.
+
+See [editor screenshots](routing/route-editor/implementation.md), [keyboard shortcuts](routing.md#additional-viewer-shortcuts) and [routing limitations](routing/limitations.md). A validated candidate is a planning aid and cannot guarantee safe passage.
 
 ## Search chart objects
 
@@ -442,9 +469,11 @@ chartplotter --area=-70.995,42.327,-70.975,42.342 --rotation 300 --tilt 70
 
 Light comes from the northwest (315°) at 20° above the horizon by default. With north up, this lights the terrain from the upper left. Use `--relief-light-azimuth` and `--relief-light-elevation` to change the angles at startup.
 
-While the viewer is running, it downloads regional terrain and bathymetry from enabled providers for the current view and prefetch area. The current view takes priority. Requests continue after you pan, lower the tilt or hide the relief layer. Cached regional rasters are prepared on startup and as new files arrive, including during offline use. The basemap level is independent of these downloads.
+In online mode the viewer downloads regional terrain and bathymetry from enabled providers for the current view and prefetch area. The current view takes priority. Requests continue after you pan, lower the tilt or hide the relief layer. Cached regional rasters are prepared on startup and as new files arrive, including during offline use. The basemap level is independent of these downloads.
 
-At close range, active NOAA approach, harbor and berthing cells can refine the coarse worldwide seabed. This requires the local feature index. Detailed coastal grids retain priority. Use chart soundings for depths. The interpolated surface is a visual estimate.
+With [regional 3D packs](terrain-architecture.md#regional-chart-depths-in-pack-v5), the viewer reads original geometry through the matching vector pack’s depth index. Where those references are unavailable, it can reuse the finest covering `world-3d` tile.
+
+For locally prepared charts, active NOAA approach, harbor and berthing cells can refine the coarse worldwide seabed at close range. This requires the local feature index. Detailed coastal grids retain priority. Use chart soundings for depths. The interpolated surface is a visual estimate.
 
 `--no-relief-auto-download` allows chart downloads while keeping regional terrain offline. `--no-relief` disables terrain, background acquisition and preparation and caps tilt at the configured threshold. Use `--offline` to stop all downloads, or `--packs-only` to stop all except [packs](packs.md#use-packs-only) and the IHO portrayal catalogue.
 
@@ -581,6 +610,17 @@ For offline export, prepare the portrayal catalogue and use a local `.000` or si
 Use `--pdf-scale N` for a 1:N plot. Every chart has latitude and longitude lines inside a frame with alternating degree or minute bars. Unless the page is very short, it also has a metric scale at 1:50,000 or larger. Add `--pdf-grid off` to leave them out. The paper layout adds a compass rose, datum notes and depth conversions. **Use `--pdf-layout paper` with `--pdf-tables`, `--pdf-tide-stations` or `--pdf-magnetic-point`.** When a chart supplies several magnetic observations, `--pdf-magnetic-point LAT,LON` selects the nearest one. This option takes **latitude first**.
 
 Add `--pdf-tables` to include charted tidal streams, services and caution notes. To supply extra tide station levels, use `--pdf-tide-stations stations.csv` with a UTF-8 header of `station,latitude,longitude,datum,units,mhhw,mhw,mlw`. Use signed coordinates, `m` or `ft` units and blank fields for missing heights. The release examples use illustrative station data.
+
+### Preview a GPX route
+
+In a build with chart queries, [save and activate a routing profile](routing/vessel-profiles.md) first. The snapshot uses the active profile or a saved profile named `default`. It reads a GPX route of up to 8 MiB and validates the points against local chart data. If the check finds no verified passage, the image shows **UNVERIFIED GPX** with the reason. A successful PNG export alone does not establish validation.
+
+Choose a view covering the route and a separate output file.
+
+```sh
+chartplotter --offline --view=-74.1,40.5,-73.9,40.8 \
+  --snapshot-route harbor.gpx --snapshot harbor.png
+```
 
 ### Download reference plots
 

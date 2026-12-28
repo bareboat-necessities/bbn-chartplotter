@@ -12,10 +12,11 @@ Use CMake targets and public headers. Remove source tree include paths and rende
 | Overlay demo, vessel and tracks | Navigation, Overlays and OverlayBatch |
 | Pointer inspection | Queries::pick or Inspector with the current Presentation |
 | Desktop station and context panels | Environment observers, Queries and Navigation::context |
+| Passage planning and guidance | Routing for profiles, drafts, validation and guidance, NavigationSnapshot::route for tracking |
 | Preparation and maintenance | Storage::run and Storage::submit |
 | Pack management | Storage::packs with PackRequest and PackReport |
 | Image and vector output | Rendering::snapshot, Rendering::capture and exportPdf |
 
-The terminal pack entry point retains consent prompts and command output for scripts. A graphical application can use the typed request and report directly. Existing chart, preparation, pack and cache layouts are reused. Retain provider attribution, license requirements and the distinction between modeled terrain and navigational evidence.
+The terminal pack entry point retains consent prompts and command output for scripts. A graphical application can use the typed request and report directly. Check [prepared pack compatibility](../packs.md#pack-compatibility) separately from writable cache compatibility. Retain provider attribution, license requirements and the distinction between modeled terrain and navigational evidence.
 
 Public API revision 1 is experimental. Pin matching headers, libraries and resources. The project does not promise binary compatibility between compilers or revisions. Recompile consumers on upgrade and check capabilities and optional CMake targets.

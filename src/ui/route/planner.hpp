@@ -33,6 +33,8 @@ class RoutePlanner {
     std::size_t selected{}, count{};
     static constexpr api::OverlayId base = 1ULL << 46;
 
+    GeodesicView geodesics;
+    std::vector<OverlayScreenPath> screenLeg(Position from, Position to) const;
     void draw(api::Engine &, std::string, bool preview = false);
 
   public:

@@ -12,8 +12,9 @@ surface or separate routing daemon is involved.
    [Depth](depth-evidence.md) and [span](bridge-clearance.md) evidence can
    reject an endpoint before a graph is constructed.
 3. Search projects the local region, builds a vessel-specific water mask
-   and proposes waypoint sequences. The [portable mesh](navigation-graph.md)
-   and simplified outlines are optional accelerators.
+   and proposes waypoint sequences. Each [vector pack](routing-packs.md) includes a routing index. Search can reuse
+   [triangle connectivity](navigation-graph.md) and simplified outlines or
+   derive geometry from the chart when a hint is unavailable.
 4. Each sequence is checked independently against original geometries and
    continuous coverage. A geographic forecast adds a check for each leg at
    its computed arrival. Keep the source revision with the result.

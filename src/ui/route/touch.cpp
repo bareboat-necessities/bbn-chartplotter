@@ -22,6 +22,31 @@ RoutePlanner::Position RoutePlanner::position(Point p) const {
     auto geo = toGeographic(ChartCoordinates(frame.view, frame.size, frame.size).projectedAtScreen(p));
     return {geo.latitude, geo.longitude};
 }
+std::vector<OverlayScreenPath> RoutePlanner::screenLeg(Position from, Position to) const {
+    const ChartCoordinates camera(frame.view, frame.size, frame.size);
+    std::vector<OverlayScreenPath> lines;
+    auto leg = geodesics.route(std::array{from, to});
+    for (const auto &piece : leg.paths) {
+        // Match the chart renderer: choose one world copy per piece, not per vertex.
+        Bounds bounds;
+        for (auto vertex : piece)
+            bounds.include(toProjected(vertex));
+        auto center = bounds.center();
+        double shift = nearestWorldCopy(center, frame.view.center.x).x - center.x;
+        for (size_t i = 0; i < piece.size(); ++i) {
+            auto projected = toProjected(piece[i]);
+            projected.x += shift;
+            auto pixel = camera.screenAtProjected(projected);
+            if (i == 0) {
+                if (!lines.empty() && lines.back().points.back() == pixel)
+                    continue;
+                lines.emplace_back();
+            }
+            lines.back().points.push_back(pixel);
+        }
+    }
+    return lines;
+}
 void RoutePlanner::at(Point p) {
     if (adding && page == Page::edit) {
         nearby.clear();
@@ -47,17 +72,21 @@ void RoutePlanner::at(Point p) {
     }
     double best = hitRadius;
     for (size_t i = 1; i < path.size(); ++i) {
-        auto a = screen(path[i - 1]), b = screen(path[i]);
-        double x = b.x - a.x, y = b.y - a.y;
-        if (x * x + y * y < 1)
-            continue;
-        double t = std::clamp(((p.x - a.x) * x + (p.y - a.y) * y) / (x * x + y * y), 0., 1.);
-        Point nearest{a.x + t * x, a.y + t * y};
-        double d = separation(nearest, p);
-        if (d < best) {
-            best = d;
-            segment = i - 1;
-            insertion = position(nearest);
+        for (const auto &line : screenLeg(path[i - 1], path[i])) {
+            for (size_t k = 1; k < line.points.size(); ++k) {
+                auto a = line.points[k - 1], b = line.points[k];
+                double x = b.x - a.x, y = b.y - a.y;
+                if (x * x + y * y == 0)
+                    continue;
+                double t = std::clamp(((p.x - a.x) * x + (p.y - a.y) * y) / (x * x + y * y), 0., 1.);
+                Point nearest{a.x + t * x, a.y + t * y};
+                double d = separation(nearest, p);
+                if (d < best) {
+                    best = d;
+                    segment = i - 1;
+                    insertion = position(nearest);
+                }
+            }
         }
     }
     go(best < hitRadius ? Page::leg : Page::edit);
@@ -178,6 +207,8 @@ void RoutePlanner::layout(api::Presentation &renderer, const MeasureTool::Frame 
     if (frame.size != next.size || frame.view.rotation != next.view.rotation || frame.view.tilt != next.view.tilt)
         cancel();
     frame = next;
+    if (visible && geodesics.update(frame.view, frame.size))
+        draw(*engine, notice);
     buttons.clear();
     grip = {};
     panel = {};
@@ -326,7 +357,8 @@ void RoutePlanner::layout(api::Presentation &renderer, const MeasureTool::Frame 
         auto at = dragPoint ? screen(*dragPoint) : anchor;
         if (dragPoint) {
             auto line = [&](size_t i) {
-                paint.add(OverlayScreenPath{{screen(editor.points()[i]), at}, false}, {accent, 0, 4}, 100);
+                for (auto &path : screenLeg(editor.points()[i], *dragPoint))
+                    paint.add(std::move(path), {accent, 0, 4}, 100);
             };
             if (page == Page::leg) {
                 line(segment);

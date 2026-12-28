@@ -24,6 +24,17 @@ For the optional [UI Widgets Depot](https://github.com/bareboat-necessities/ui-w
 | offscreen-render | Capture chart.png using a hidden SDL surface. |
 | custom-ui | Combine navigation, action buttons, picking and overlays. |
 
+## Routing examples
+
+Build these examples with chart queries enabled. They use the same headless engine as the viewer.
+
+| Example | Task |
+| --- | --- |
+| [headless-routing](../../examples/headless-routing/main.cpp) and [automatic-routing](../../examples/automatic-routing/main.cpp) | Calculate a passage using the public API |
+| [routing-with-sqlite](../../examples/routing-with-sqlite/main.cpp) and [routing-with-prepared-packs](../../examples/routing-with-prepared-packs/main.cpp) | Select a local feature database or installed charts |
+| [route-validation](../../examples/route-validation/main.cpp) and [route-alternatives](../../examples/route-alternatives/main.cpp) | Check an itinerary or request alternatives |
+| [bridge-aware-routing](../../examples/bridge-aware-routing/main.cpp) and [tide-aware-routing](../../examples/tide-aware-routing/main.cpp) | Supply air draft or water-level conditions |
+
 ## Reference panel integration
 
 For the desktop workflow use chart_api/chart/adapters/session.hpp. Create a SessionPlan from validated settings. Use its home, saved view and window settings to initialize the camera. Call open once with the matching engine and a Vulkan SDL window. It returns a MapSession. The session drives that attachment instead of a separate renderFrame loop. Assign PanelHost callbacks individually for custom controls. Default callbacks leave automatic quilting active and do no panel drawing.

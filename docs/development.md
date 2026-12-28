@@ -31,7 +31,7 @@ tools/build_gdal.sh "$HOME/chart_api-gdal"
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCHART_API_GDAL_ROOT="$HOME/chart_api-gdal"
 ```
 
-`tools/build_gdal.sh` pins the version and has only the drivers that BBN uses: S-57, S-101, GeoTIFF, netCDF, GeoPackage, SQLite, JPEG 2000, BSB, SRTM and the built-in ones. There is no final 3.14 yet, so it pins the commit of 3.14.0beta2. The Debian package installs that library in `lib/bbn-chartplotter`, where only BBN's programs find it. It takes the place of the system GDAL, so a process never has two. The [Windows package](#build-on-windows-x64) has it beside the programs, in place of conda-forge's GDAL 3.13. CI keeps the result until the script changes or, on Windows, until conda-forge updates a library that it uses.
+`tools/build_gdal.sh` pins the version and has only the drivers that BBN uses: S-57, S-101, GeoTIFF, netCDF, GeoPackage, SQLite, JPEG 2000, BSB, SRTM and the built-in ones. The build script pins the 3.14.0beta2 commit. The Debian package installs that library in `lib/bbn-chartplotter`, where only BBN's programs find it. It takes the place of the system GDAL, so a process never has two. The [Windows package](#build-on-windows-x64) has it beside the programs, in place of conda-forge's GDAL 3.13. CI keeps the result until the script changes or, on Windows, until conda-forge updates a library that it uses.
 
 `assets/s101` has the IHO feature catalogue 2.1.0 and its licence. BBN gives it to GDAL, which then downloads nothing. After a new edition, run `python3 tools/s101_vocabulary.py` to regenerate the names and types in `src/enc/s101_vocabulary.inc`. A test fails when that table does not match the catalogue.
 
@@ -144,12 +144,15 @@ The [Chart 1 workflow](../.github/workflows/render-chart1.yml) publishes the plo
 
 ## Source layout
 
-Use includes relative to `src`, such as `#include "enc/catalogue.hpp"`. `src/ui_widgets` has no charts, navigation or translations. It must not include anything from `src/ui`.
+Applications use the public headers under `<chart_api/chart/…>`. The viewer and its UI may also include each other’s headers. Engine internals use includes relative to `src`. Keep the engine independent of the reference viewer. Run `python3 tests/check_facade.py` to check the include boundaries and CLI mapping.
 
 | Directory | Responsibility |
 | --- | --- |
 | `src/facade` | [SDK](facade/README.md), chart runtime, loading, selection, rendering and data jobs |
-| `src/app`, `src/ui` | Command line, event loop, status bar, chart piano, Layers, crosshair and object details |
+| `src/app`, `src/ui` | CLI, viewer profile, setup, event loop, chart controls, route editor and guidance console |
+| `src/packs` | Manifest and volume checks, unpacking, installation, updates and removal |
+| `src/navigation`, `src/hydro` | Ownship state, geographic contexts, station data and predictions |
+| `src/routing` | Vessel profiles, draft storage, GPX, route search, validation and tracking |
 | `src/ui_widgets` | Reusable widgets and their parts: touch buttons, menu and keypad, overlay painting, pointer events, text pages and panel colors |
 | `src/core`, `src/util` | Chart types, view navigation, projection helpers, GDAL setup, hashing and PNG output |
 | `src/downloader`, `src/noaa` | Chart catalogues, package retrieval, NOAA selection and online imagery |
@@ -175,8 +178,8 @@ The portrayal catalogue supplies the rules for areas, contours, symbols and soun
 
 ## Dynamic overlays
 
-Use `Renderer::applyOverlayBatch` on the render thread to add, move or remove overlays by ID. Overlay types include symbols, lines, polygons with holes, geographic rings and arcs, text, screen annotations, raster images and WGS 84 feature highlights. Placement can use sea level, sampled terrain or a specified elevation.
+For host applications use [Overlays](facade/overlays.md). The [custom overlay example](../examples/custom-overlays/main.cpp) shows group ownership and the [moving targets example](../examples/moving-targets/main.cpp) updates tracked positions. Overlay geometry uses longitude first. Movement and navigation use `GeoPosition` with latitude first.
 
-Build `ChartCoordinates` from the same view, logical window size and framebuffer size as the renderer. Screen coordinates start at the upper left. `pickOverlays` uses SDL logical pixels from the last frame. `geoAtScreen` intersects the chart plane. Distance, bearing and range rings use WGS 84 geodesics.
+For screen picking, use logical window pixels relative to the upper left and the last presented geometry. See [rendering](facade/rendering.md) and [queries](facade/queries.md).
 
 [User guide](user-guide.md) · [README](../README.md)

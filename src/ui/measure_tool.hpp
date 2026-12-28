@@ -10,6 +10,7 @@
 #include "../ui_widgets/pointer.hpp"
 
 #include <SDL.h>
+#include "geodesic_view.hpp"
 #include "route/gesture.hpp"
 
 #include <limits>
@@ -171,8 +172,7 @@ private:
         bool shown{};
     };
     std::vector<Path> paths_;
-    Bounds refined_;
-    double refinedScale_{};
+    GeodesicView geodesics_;
     ChartPalette refinedPalette_{};
 };
 
