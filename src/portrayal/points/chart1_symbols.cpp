@@ -130,7 +130,9 @@ void chart1_symbols(SymbolOutput& output, Rules& rules, const EncPoint& point, f
     }
     if (!chart1 || unit == SoundingUnit::any || unit == SoundingUnit::metres) {
         const bool bottom = feature_class == "SBDARE" && !get(point, "PORTRAYAL_OSEA").empty();
-        output.label_footprint(text_layer, first, order, 0.0F, feature_name || bridge_clearance || bottom);
+        // Give named anchorages first choice of space among routeing labels.
+        const float rank = feature_name && feature_class == "ACHARE" ? -1.0F : 0.0F;
+        output.label_footprint(text_layer, first, order, rank, feature_name || bridge_clearance || bottom);
     }
     output.stats.mapped_points += drawn ? 1U : 0U;
 }

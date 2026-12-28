@@ -42,6 +42,12 @@ std::uint64_t stableIdentity(std::string_view name, std::string_view type, float
 }
 
 std::uint64_t pointIdentity(const EncPoint& point) {
+    // Synthetic fairway captions can span several polygons and chart cells.
+    // Share their display identity while keeping source records for picking.
+    if (point.acronym == "NEWOBJ" && get(point, "ENC_PLACE_CLASS") == "FAIRWY") {
+        const auto name = get(point, "ENC_PLACE_NAME");
+        if (!name.empty()) return stableIdentity(name, "FAIRWY", 0, 0, 0);
+    }
     auto id = get(point, "PORTRAYAL_FEATURE_ID");
     if (id.empty() && point.acronym != "NEWOBJ") id = get(point, "LNAM");
     return stableIdentity(id,

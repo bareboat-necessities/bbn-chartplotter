@@ -13,6 +13,7 @@
 #include "core/navigation.hpp"
 #include "enc/catalogue.hpp"
 #include "portrayal/osea_water.hpp"
+#include "portrayal/buoy_number.hpp"
 #include "enc/catalogue_mark_spool.hpp"
 #include "enc/enc.hpp"
 #include "enc/feature_model.hpp"
@@ -78,6 +79,20 @@ chart::EncPoint nativeMark(chart::EncPoint point) {
 }
 
 void testScaleVisibilityPolicy() {
+    expect(chart::buoyNumber("Hudson River Lighted Buoy 07A") == "07A" &&
+           chart::buoyNumber("Buoy '12'") == "12" && chart::buoyNumber("3") == "3" &&
+           chart::buoyNumber("Upper Bay").empty(), "Incorrect buoy identifier");
+
+    chart::EncPoint caption{.x = 1, .y = 2, .acronym = "NEWOBJ",
+        .attributes = {{"ENC_PLACE_CLASS", "FAIRWY"}, {"ENC_PLACE_NAME", "Hudson River Channel"}}};
+    const auto identity = [&] { return chart::classifyPointVisibility(caption, 12000, 5, false).feature; };
+    const auto channel = identity();
+    caption.x += 500;
+    ++caption.source_record;
+    expect(channel != 0 && identity() == channel, "Repeated channel captions lost their common identity");
+    caption.attributes.back().second = "Another Channel";
+    expect(identity() != channel, "Distinct fairways shared a caption identity");
+
     using chart::DeclutterMode;
     using chart::ScaleSource;
     using chart::VisibilityClass;

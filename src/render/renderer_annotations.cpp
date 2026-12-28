@@ -762,6 +762,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         return std::tuple{dependent, priorityRank(candidate)};
     });
 
+    std::unordered_set<std::uint64_t> placedRouteNames;
     screenLayout_.reset(screen, chartLayoutObstacles_);
     for (const auto i : ordered) {
         auto& entry = candidates[i];
@@ -808,6 +809,14 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
             inspect(VisibilityCause::soundingDensity);
             continue;
         }
+        // Retain alternate anchors for panning and for blocked first choices.
+        const bool routeName = entry.kind == LayoutKind::name && entry.visibility.feature != 0 &&
+            entry.visibility.category == VisibilityClass::routing && !entry.visibility.mandatory;
+        if (routeName && placedRouteNames.contains(entry.visibility.feature)) {
+            ++visibilityReport_.collidingAnnotations;
+            inspect(VisibilityCause::collision);
+            continue;
+        }
         auto placementBounds = entry.pixels;
         // OSM waterways can have a distinct name at every junction. Leave
         // more space around names on regional views, across cell boundaries.
@@ -836,6 +845,7 @@ void Renderer::Impl::selectChartAnnotations(const ViewFootprint& footprint, View
         const bool required = requiredAnnotation(entry) || (aid && showsEveryAid(groundMpp, settings.mode));
         entry.position = screenLayout_.place(placementBounds, entry.movable, required, entry.association,
                                              isPointSymbol(entry.kind), role, entry.rank);
+        if (routeName && entry.position) placedRouteNames.insert(entry.visibility.feature);
         if (!entry.position) {
             ++visibilityReport_.collidingAnnotations;
             inspect(VisibilityCause::collision);
