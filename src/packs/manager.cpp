@@ -239,7 +239,7 @@ struct DatabaseCheck {
     ~DatabaseCheck() { sqlite3_progress_handler(db,0,nullptr,nullptr); }
 };
 void integrity(const fs::path& path,std::stop_token stop,const std::function<void(U64)>& progress={}) {
-    if (path.extension()!=".sqlite" && path.extension()!=".sqlite3") return;
+    if (!packDatabase(path)) return;
     char header[16];
     std::ifstream input(path,std::ios::binary);
     require(fs::file_size(path)>=512 && input.read(header,sizeof(header)) &&
@@ -656,7 +656,7 @@ public:
     // Pauses a reader that has caught up with a growing volume.
     void idle(const Transfer& pack) {
         std::unique_lock lock(mutex);
-        changed.wait_for(lock,stop.get_token(),50ms,[&]{return fatal || pack.error;});
+        changed.wait_for(lock,stop.get_token(),50ms,[&]{return fatal || pack.error || pack.ready();});
         check(stop.get_token());
         if (fatal) std::rethrow_exception(fatal);
         if (pack.error) std::rethrow_exception(pack.error);
@@ -754,8 +754,8 @@ void follow(const fs::path& path,U64 size,Unpacker& files,Transfers& lane,const 
     }
 }
 // With a transfer lane, the volumes may still be downloading.
-void unpack(const Json& m,const fs::path& stage,const fs::path& source,std::stop_token stop,std::ostream& out,
-            Transfer& job,Transfers* lane) {
+std::future<void> unpack(const Json& m,const fs::path& stage,const fs::path& source,std::stop_token stop,
+                         std::ostream& out,Transfer& job,Transfers* lane,chart::platform::FilesystemSync& storage) {
     auto& meter=job.meter;
     const auto id=field(m,"id");
     const auto bytes=m.at("installed_size").get<U64>(), count=m.at("file_count").get<U64>();
@@ -767,35 +767,33 @@ void unpack(const Json& m,const fs::path& stage,const fs::path& source,std::stop
         return path;
     };
     const auto inspect=[](const fs::path& file,std::stop_token halt) { integrity(file,halt); };
-    const auto finish=[&](Unpacker& files) {
-        require(files.finish()==field(m,"content_sha256"),"Incomplete or damaged pack");
+    std::optional<Unpacker> files;
+    const auto finishWrites=[&] {
+        require(files->finishWrites()==field(m,"content_sha256"),"Incomplete or damaged pack");
     };
-    bool extracted=false;
     if (lane) {
         out << "Unpacking " << id << " during the download\n" << std::flush;
         try {
-            Unpacker files(stage,bytes,count,stop,[&](U64 written) { lane->extracted(job,written); },inspect);
+            files.emplace(stage,bytes,count,stop,[&](U64 written) { lane->extracted(job,written); },inspect);
             for (const auto& part:m.at("volumes"))
-                follow(volume(part),part.at("size").get<U64>(),files,*lane,job);
-            finish(files);
+                follow(volume(part),part.at("size").get<U64>(),*files,*lane,job);
+            finishWrites();
             lane->settle(job);
-            extracted=true;
         } catch (...) {
+            files.reset();
             lane->settle(job);
             if (!job.discarded) throw;
-        }
-        if (!extracted) {
             // The verified volumes are on disk now. Start over from them.
             fs::remove_all(stage);
             fs::create_directories(stage);
             meter.extracted(0);
         }
     }
-    if (!extracted) {
+    if (!files) {
         meter.send(Stage::extracting);
         // The writer owns the meter until join. Compressed input may be
         // exhausted long before the last decoded blocks reach the card.
-        Unpacker files(stage,bytes,count,stop,[&](U64 written) {
+        files.emplace(stage,bytes,count,stop,[&](U64 written) {
             meter.extracted(written);
             meter.send(Stage::extracting);
         },inspect);
@@ -811,15 +809,22 @@ void unpack(const Json& m,const fs::path& stage,const fs::path& source,std::stop
             blocks(path,stop,[&](const char* data,size_t n) {
                 if (hash) hash->add(data,n);
                 cache.advance(n);
-                files.submit(n);
-            },[&]{return files.input();});
+                files->submit(n);
+            },[&]{return files->input();});
             require(!hash || hash->finish()==field(part,"sha256"),"Incorrect volume hash");
         }
-        finish(files);
+        finishWrites();
     }
+    // All writers are closed and both digests matched. Overlap the final
+    // flush with the remaining SQLite scans as well as the layout check.
+    check(stop);
+    std::future<void> saving;
+    if (bytes >= (8ULL<<20)) saving=std::async(std::launch::async,[&storage]{storage.sync();});
     out << "Checking " << id << '\n' << std::flush;
     meter.extracted(bytes);
     meter.send(Stage::validating);
+    files->finishInspections();
+    return saving;
 }
 struct Box { double west=180,south=90,east=-180,north=-90; };
 std::vector<Box> bounds(const Json& m) {
@@ -1105,23 +1110,17 @@ void install(Registry& registry,Json m,const fs::path& source,bool offline,std::
         if (!raster) fs::remove_all(stage);
         fs::create_directories(stage);
         try {
+            std::future<void> saving;
             if (raster) {
                 require(!offline && acquireRaster && m.at("operation")==id,"Virtual packs need original provider access");
                 acquireRaster(id,stage,out,stop);
                 recordRaster(stage);
-            } else unpack(m,stage,source,stop,out,job,lane);
-            check(stop);
-            // All writers have closed. Flush the staged files while the
-            // read-only layout checks can still use cached pages.
-            // Both must succeed before publishing the directory. Cancellation
-            // also waits for the in-flight flush before removing the staging tree.
-            std::future<void> saving;
-            if (!raster) {
-                if (meter.event.bytesToExtract >= (8ULL<<20))
-                    saving=std::async(std::launch::async,[&storage]{storage.sync();});
-                verifyTree(stage,m,stop,false,meter.verification());
+            } else {
+                saving=unpack(m,stage,source,stop,out,job,lane,storage);
                 check(stop);
+                verifyTree(stage,m,stop,false,meter.verification());
             }
+            check(stop);
             meter.send(Stage::saving);
             out << "Saving " << id << '\n' << std::flush;
             if (saving.valid()) saving.get();
