@@ -120,8 +120,10 @@ void clipPackPage(Chart& page, std::span<const std::shared_ptr<const std::string
     if (GEOSCovers_r(ctx, region.get(), rectangle(area).get()) == 1) return;
     // An empty clipped page may still retain its original envelope for
     // paging. Never fall back to that envelope for picking or chart keys.
-    if (!page.meshPage) page.meshPage = ChartMeshPage{page.bounds, true};
-    else page.meshPage->hasCoverageTiles = true;
+    // A whole cell is still a whole cell. Creating an artificial mesh
+    // page here also clips the pixel offsets of edge labels in the shader,
+    // even far from the actual regional boundary.
+    page.packClipped = true;
 
     // Bound projection and triangulation work to this page. Subdivide long
     // sloping geographic segments before projecting them into Mercator.

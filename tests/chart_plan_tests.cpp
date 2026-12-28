@@ -772,6 +772,7 @@ void testPackRegions() {
     expect(outside.tiles.empty() && !coverageContains(outside, mercator(19,51)), "Empty page still claims coverage");
     auto clipped = page;
     clipPackPage(clipped, masks, {});
+    expect(!clipped.meshPage && clipped.packClipped, "Clipping a whole cell created a page that cuts off edge labels");
     expect(coverageContains(clipped, mercator(15.5,52)) && !coverageContains(clipped, mercator(19,51)) &&
            !coverageContains(clipped, mercator(16.5,53.5)), "Boundary mesh leaked outside regional coverage");
     expect(clipped.tiles.at(0).featureRanges.at(0).vertexCount == clipped.tiles.at(0).vertices.size(),

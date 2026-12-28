@@ -300,6 +300,7 @@ struct Chart {
     std::string sourcePackageVersion{};
     std::optional<CellSafetyPortrayal> safetyPortrayal{};
     std::shared_ptr<const ChartRasterPage> rasterPage{};
+    bool packClipped{}; // Only the remaining coverage triangles own points.
 
     [[nodiscard]] const std::string& id() const { return inventoryId.empty() ? name : inventoryId; }
 };

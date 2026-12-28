@@ -1010,7 +1010,8 @@ bool coverageContains(const Chart& chart, Point world) {
             if (triangleContains({a.x, a.y}, {b.x, b.y}, {c.x, c.y}, local)) return true;
         }
     }
-    return !filled && (!chart.meshPage || !chart.meshPage->hasCoverageTiles) && inside(chart.bounds);
+    return !filled && !chart.packClipped && (!chart.meshPage || !chart.meshPage->hasCoverageTiles) &&
+           inside(chart.bounds);
 }
 
 const Chart* chartAt(std::span<const ActiveChart> charts, Point world) {
