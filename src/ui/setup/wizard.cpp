@@ -2,7 +2,9 @@
 #include "../../app/setup/installation.hpp"
 #include "../../app/setup/cart.hpp"
 #include "../../app/setup/progress.hpp"
-#include "../../ui_widgets/setup_controls.hpp"
+#include "pack_controls.hpp"
+#include "seascape.hpp"
+#include "../../ui_widgets/pointer.hpp"
 #include "../viewer_interaction.hpp"
 #include <bbn/chart/adapters/sdl.hpp>
 #include <bbn/chart/language.hpp>
@@ -45,6 +47,37 @@ static_assert(std::size(stages) == int(Stage::waitingForInstall) + 1);
 std::string tr(std::string_view key) {
     static const std::map<std::string_view, std::pair<std::string_view, std::string_view>> words{
         {"Welcome to BBN Chartplotter", {"Bienvenido a BBN Chartplotter", "Willkommen bei BBN Chartplotter"}},
+        {"Charts", {"Cartas", "Karten"}},
+        {"Installed", {"Instalado", "Installiert"}},
+        {"Starting view", {"Vista inicial", "Startansicht"}},
+        {"Choose a starting view", {"Elige la vista inicial", "Startansicht wählen"}},
+        {"Add regional charts or keep the basemap.", {"Añade cartas regionales o usa el mapa mundial.", "Regionale Karten hinzufügen oder Weltkarte verwenden."}},
+        {"Choose files with the world basemap.", {"Elige archivos con el mapa mundial.", "Dateien mit Weltkarte auswählen."}},
+        {"Find charts on this device", {"Buscar cartas en este dispositivo", "Karten auf diesem Gerät suchen"}},
+        {"Search", {"Buscar", "Suchen"}},
+        {"selected", {"seleccionados", "ausgewählt"}},
+        {"Welcome aboard", {"Bienvenido a bordo", "Willkommen an Bord"}},
+        {"Set up BBN Chartplotter for your boat.", {"Configura BBN Chartplotter para tu barco.", "BBN Chartplotter für dein Boot einrichten."}},
+        {"Skip to charts", {"Ir a las cartas", "Direkt zu Karten"}},
+        {"Leave unknown values blank.", {"Deja en blanco lo que no sepas.", "Unbekannte Werte frei lassen."}},
+        {"Drag the marker or enter distances.", {"Arrastra el marcador o introduce las distancias.", "Markierung ziehen oder Abstände eingeben."}},
+        {"Enter length and beam to use the diagram.", {"Indica eslora y manga para usar el diagrama.", "Für die Grafik Länge und Breite eingeben."}},
+        {"Routing settings", {"Ajustes de ruta", "Routeneinstellungen"}},
+        {"Units", {"Unidades", "Einheiten"}},
+        {"Maritime imperial", {"Imperial náutico", "Nautisch imperial"}},
+        {"Maritime fathoms", {"Brazas", "Nautisch in Faden"}},
+        {"Custom", {"Personalizado", "Benutzerdefiniert"}},
+        {"Offline", {"Sin conexión", "Offline"}},
+        {"Online", {"En línea", "Online"}},
+        {"Packs only", {"Solo paquetes", "Nur Pakete"}},
+        {"Import from files", {"Importar archivos", "Dateien importieren"}},
+        {"Saved network mode", {"Modo de red guardado", "Gespeicherter Netzwerkmodus"}},
+        {"Use installed charts only", {"Usar solo cartas instaladas", "Nur installierte Karten verwenden"}},
+        {"Download packs for offline use", {"Descargar paquetes para usar sin conexión", "Pakete zur Offline-Nutzung herunterladen"}},
+        {"Allow live downloads", {"Permitir descargas en directo", "Live-Downloads erlauben"}},
+        {"Midship", {"Centro", "Mitte"}},
+        {"Hull", {"Casco", "Rumpf"}},
+        {"Elevation", {"Elevación", "Höhe"}},
         {"My boat", {"Mi barco", "Mein Boot"}},
         {"GPS antenna", {"Antena GPS", "GPS-Antenne"}},
         {"Charts and storage", {"Cartas y almacenamiento", "Karten und Speicher"}},
@@ -73,8 +106,19 @@ std::string tr(std::string_view key) {
         {"Type", {"Tipo", "Typ"}},
         {"Network", {"Red", "Netzwerk"}},
         {"Storage", {"Almacenamiento", "Speicher"}},
-        {"USB    ·    Import pack or directory",
-         {"USB   ·   Importar paquete o carpeta", "USB   ·   Paket oder Ordner importieren"}},
+        {"Home folder", {"Carpeta personal", "Persönlicher Ordner"}},
+        {"External drives", {"Unidades externas", "Externe Laufwerke"}},
+        {"Up one folder", {"Subir una carpeta", "Eine Ebene höher"}},
+        {"Other folders", {"Otras carpetas", "Andere Ordner"}},
+        {"Cannot read this folder", {"No se puede leer esta carpeta", "Ordner nicht lesbar"}},
+        {"Show hidden folders", {"Mostrar carpetas ocultas", "Versteckte Ordner zeigen"}},
+        {"No charts in this folder", {"No hay cartas en esta carpeta", "Keine Karten in diesem Ordner"}},
+        {"Use this folder", {"Usar esta carpeta", "Diesen Ordner verwenden"}},
+        {"Default folder", {"Carpeta predeterminada", "Standardordner"}},
+        {"Choose a folder", {"Elige una carpeta", "Ordner auswählen"}},
+        {"World 3D relief", {"Relieve 3D mundial", "Weltweites 3D-Relief"}},
+        {"Tides and currents", {"Mareas y corrientes", "Gezeiten und Strömungen"}},
+        {"All charts in this folder", {"Importar todos los paquetes de esta carpeta", "Alle Pakete im Ordner importieren"}},
         {"Relative to hull", {"Desde el casco", "Vom Rumpf"}},
         {"Relative to midship", {"Desde el centro", "Von der Schiffsmitte"}},
         {"Under-keel clearance", {"Margen bajo la quilla", "Abstand unter Kiel"}},
@@ -96,7 +140,27 @@ std::string tr(std::string_view key) {
         {"Your cart", {"Tu cesta", "Deine Auswahl"}},
         {"Review", {"Revisar", "Prüfen"}},
         {"Installation review", {"Revisar instalación", "Installation prüfen"}},
-        {"Include 3D relief where available", {"Incluir relieve 3D si existe", "3D-Relief falls verfügbar"}},
+        {"Include 3D relief", {"Incluir relieve 3D", "3D-Relief hinzufügen"}},
+        {"Select on map", {"Elegir en el mapa", "Auf Karte wählen"}},
+        {"Add all charts", {"Añadir todas", "Alle hinzufügen"}},
+        {"Hold for details", {"Mantén para ver detalles", "Für Details halten"}},
+        {"Details", {"Detalles", "Details"}},
+        {"Download details", {"Detalles de descarga", "Download-Details"}},
+        {"Selected charts", {"Cartas seleccionadas", "Gewählte Karten"}},
+        {"Check your charts", {"Revisa tus cartas", "Karten prüfen"}},
+        {"Downloading charts", {"Descargando cartas", "Kartendownload"}},
+        {"Installing charts", {"Instalando cartas", "Karteninstallation"}},
+        {"Almost done", {"Casi listo", "Fast fertig"}},
+        {"Estimating time…", {"Calculando…", "Berechne Zeit…"}},
+        {"About {} sec left", {"Quedan unos {} s", "Noch ca. {} Sek."}},
+        {"About {} min left", {"Quedan unos {} min", "Noch ca. {} Min."}},
+        {"About {} h {} min left", {"Quedan unas {} h {} min", "Noch ca. {} Std. {} Min."}},
+        {"Choose chart regions", {"Elegir regiones", "Regionen auswählen"}},
+        {"File import", {"Importar archivos", "Dateiimport"}},
+        {"Installation details", {"Detalles de instalación", "Installationsdetails"}},
+        {"Review cart", {"Ver cesta", "Auswahl prüfen"}},
+        {"Download queue", {"Descargas", "Downloads"}},
+        {"Required", {"Obligatorio", "Erforderlich"}},
         {"Retry", {"Reintentar", "Erneut versuchen"}},
         {"Cancel", {"Cancelar", "Abbrechen"}}};
     auto it = words.find(key);
@@ -139,15 +203,16 @@ double parse(std::string s, double min = 0, double max = 1e6) {
         throw std::invalid_argument("Check the value");
     return n;
 }
-struct Wizard : widgets::SetupControls {
+struct Wizard : PackControls {
     Profile &profile;
     Json &j;
+    Json lastSaved;
     fs::path file;
     api::JobRequest original;
     Overrides flags;
     api::EngineOptions config;
     Installation jobs;
-    int step;
+    int step, columns = 1, chartsBack = 2;
     bool quit{}, finished{}, single{}, accepted{}, hull{}, forward = true, starboard = true, drag{}, shift{}, numeric{},
                                                            repair{}, confirmed{};
     std::string title, buffer, message, search, highlight;
@@ -157,7 +222,7 @@ struct Wizard : widgets::SetupControls {
     std::set<std::string> selected;
     bool autoRelief{}, inCart{};
     std::string region, detail;
-    fs::path media;
+    std::vector<fs::path> media;
     Report inventory, catalogue;
     std::optional<Report> plan;
     bool remote{}, verified{}, verifying{}, disconnected{};
@@ -186,15 +251,25 @@ struct Wizard : widgets::SetupControls {
         j["setup"]["step"] = std::min(step, 3);
         j["setup"]["selected"] = selected;
         j["setup"]["autoRelief"] = autoRelief;
-        profile.save(file);
+        // Preview, installation and verification share a restart point.
+        // Don't sync the profile and its directory again for identical state.
+        if (lastSaved != j) {
+            profile.save(file);
+            lastSaved = j;
+        }
     }
     void closeSheet() {
-        page = 0;
+        hold.reset();
+        page = detailsPage.value_or(0);
+        detailsPage.reset();
         sheet = {};
         message.clear();
     }
     void go(int n) {
+        detailsPage.reset();
         closeSheet();
+        if (n == 3 && step == 2)
+            chartsBack = 2;
         step = n;
         focus = -1;
         jobs.error.clear();
@@ -219,7 +294,7 @@ struct Wizard : widgets::SetupControls {
         std::error_code ec;
         disconnected = repair && !fs::is_directory(directory(config), ec);
         if (disconnected) {
-            message = "Reconnect storage or choose a directory";
+            message = "Reconnect storage or choose a folder";
             return;
         }
         jobs.start(config, {}, [this](auto &report) { inventory = catalogue = report; });
@@ -250,24 +325,42 @@ struct Wizard : widgets::SetupControls {
         buffer.resize(n);
     }
     void keyboard() {
-        label({left, 0, right, 50}, title + "    " + buffer, 21);
-        label({left, 48, right, 84}, message, 16, accent);
+        const double heading = shallow() ? 60 : 86;
+        double actions = h - (shallow() ? 54 : 64);
+        double caption = shallow() ? 24 : 32;
         std::string keys = numeric ? "123456789.0-"
                            : shift ? "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -_./:"
                                    : "abcdefghijklmnopqrstuvwxyz0123456789 -_./:";
-        int cols = numeric ? 3 : std::min(11, int((right - left) / 50));
-        double width = (right - left) / cols;
+        int cols = numeric ? 3 : shallow() ? 11 : std::clamp(int((right - left) / 48), 6, 11);
+        int lines = (int(keys.size()) + cols - 1) / cols;
+        double width = (right - left + 4) / cols;
+        // Keep the diagram visible on tall phones while entering measurements.
+        bool illustrated = narrow() && h >= 568 && numeric && !sheet && (step == 1 || step == 2);
+        double space = actions - heading - (illustrated ? 178 : 0);
+        double dy = std::min(compact() ? 88. : 74., space / lines);
+        double entry = narrow() ? actions - dy * lines : heading;
+        double offset = entry - heading;
+        if (illustrated) {
+            top = 12;
+            bottom = offset - 4;
+            diagram(left, right - left);
+        } else if (narrow()) {
+            // Center the value in the space above the keypad.
+            offset *= .5;
+        }
+        label({left, offset, right, offset + caption}, message.empty() ? title : message, 16, message.empty() ? muted() : warning());
+        paint.box({left, offset + caption, right, offset + heading - 5}, {accent, card, 1.5}, 1, 8);
+        label({left + 10, offset + caption, right - 10, offset + heading - 5}, buffer + "│", 21, ink, false, true);
         for (int i = 0; i < int(keys.size()); ++i) {
-            double stride = std::min(53., (h - 154) / ((int(keys.size()) + cols - 1) / cols));
-            auto x = left + i % cols * width, y = 86 + i / cols * stride;
-            button({x, y, x + width - 4, y + stride - 4}, std::string(1, keys[i]),
+            auto x = left + i % cols * width, y = entry + i / cols * dy;
+            button({x, y, x + width - 4, y + dy - 4}, keys[i] == ' ' ? "Space" : std::string(1, keys[i]),
                    [this, k = keys[i]] { buffer += k; });
         }
         int n = numeric ? 4 : 5;
         for (int i = 0; i < n; ++i) {
             double dx = (right - left) / n, x = left + i * dx;
             button(
-                {x, h - 64, x + dx - 4, h - 8}, std::array{tr("Cancel"), "⌫"s, "Clear"s, "OK"s, "Aa"s}[i],
+                {x, actions, x + dx - 4, h - (shallow() ? 5 : 8)}, std::array{tr("Cancel"), "⌫"s, "Clear"s, "OK"s, "Aa"s}[i],
                 [this, i] {
                     if (i == 0 || i == 3)
                         finishEdit(i == 3);
@@ -281,15 +374,19 @@ struct Wizard : widgets::SetupControls {
                 i == 3);
         }
     }
-    void choose(std::string name, std::vector<std::string> choices, std::function<void(std::string)> cb) {
+    void choose(std::string name, std::vector<std::string> choices, std::function<void(std::string)> cb,
+                std::string current = {}, bool grid = false) {
         title = name;
         page = 0;
-        sheet = [this, choices, cb] {
+        sheet = [this, choices, cb, current, grid] {
+            if (grid)
+                columns = std::clamp(int((right - left) / 170), 2, 4);
             for (auto &item : choices)
-                row(tr(item), [this, cb, item] {
+                row((item == current ? "✓   "s : "") + tr(item), [this, cb, item] {
                     closeSheet();
                     cb(item);
-                });
+                    checkpoint();
+                }, item == current);
         };
     }
     double factor() const { return j.at("units").at("dimensions") == "ft" ? .3048 : 1; }
@@ -297,7 +394,27 @@ struct Wizard : widgets::SetupControls {
     std::string meters(std::optional<double> v) const {
         return v ? std::format("{:.2f} {}", *v / factor(), unit()) : "—";
     }
-    void welcome() {
+    void customUnits() {
+        title = tr("Units");
+        page = 0;
+        sheet = [this] {
+            auto option = [this](std::string key, std::string name, std::vector<std::string> items) {
+                auto current = j["units"].value(key, "");
+                row(tr(name), [this, key, name, items, current] {
+                    choose(tr(name), items, [this, key](auto v) {
+                        j["units"][key] = v;
+                        customUnits();
+                    }, current);
+                }, false, current);
+            };
+            option("dimensions", "Dimensions", {"m", "ft"});
+            option("depth", "Depth", {"m", "ft", "fathoms"});
+            option("distance", "Distance", {"nm", "km", "mi"});
+            option("speed", "Speed", {"kn", "km/h", "mph"});
+            option("temperature", "Temperature", {"C", "F"});
+        };
+    }
+    void welcome(double x, double width, std::string info) {
         static const std::vector<std::string> names = {
             "System",   "English", "Español", "Français", "Русский", "Deutsch", "Português",  "Italiano", "Nederlands",
             "Norsk",    "Svenska", "Suomi",   "日本語",   "한국어",  "Polski",  "Українська", "Türkçe",   "العربية",
@@ -305,59 +422,132 @@ struct Wizard : widgets::SetupControls {
         static const std::vector<std::string> codes = {"auto", "en", "es", "fr", "ru", "de", "pt", "it", "nl",
                                                        "nb",   "sv", "fi", "ja", "ko", "pl", "uk", "tr", "ar",
                                                        "el",   "zh", "fa", "sr", "cs", "ro", "hu"};
-        auto i = std::ranges::find(codes, ui::language()) - codes.begin();
-        row(tr("Language") + "   ·   " + names.at(i), [this] {
+        auto language = std::ranges::find(codes, ui::language());
+        auto i = language == codes.end() ? 0 : language - codes.begin();
+        auto &units = j["units"];
+        auto preset = units.value("custom", false) ? "Custom"s : units.value("depth", "") == "fathoms"
+                          ? "Maritime fathoms"s : unit() == "ft" ? "Maritime imperial"s : "Maritime metric"s;
+        const double height = bottom - top;
+        double dy = std::min(102., height * .24), y = bottom - dy * 3;
+        bool localized = ui::language() == "en" || ui::language() == "de" || ui::language() == "es";
+        double center = (top + y) / 2;
+        label({x, center - 36, x + width, center - 2},
+              localized ? tr("Welcome aboard") : tr(titles[0]), height > 375 ? 32 : 26, ink, true, true);
+        label({x, center + 3, x + width, center + 31},
+              !info.empty() ? info : tr(localized ? "Set up BBN Chartplotter for your boat."
+                                                  : "Configure your boat and install charts for offline use."),
+              16, info.empty() ? muted() : warning(), false, true);
+
+        auto setting = [&](int icon, std::string name, std::string value, Click action) {
+            Bounds b{x, y + 3, x + width, y + dy - 6};
+            paint.box(b, {edge(), card, 1}, 1, 12);
+            double cx = rtl ? b.east - 34 : x + 34, cy = b.center().y;
+            if (icon == 0) {
+                for (double radius : {12., 5.}) {
+                    auto pts = widgets::circle({cx, cy}, 12, 32);
+                    for (auto &p : pts)
+                        p.x = cx + (p.x - cx) * radius / 12;
+                    pts.push_back(pts.front());
+                    stroke(std::move(pts), accent, 1.7);
+                }
+                stroke({{cx - 12, cy}, {cx + 12, cy}}, accent, 1.7);
+            } else if (icon == 1) {
+                stroke({{cx - 13, cy + 5}, {cx + 5, cy - 13}, {cx + 13, cy - 5},
+                        {cx - 5, cy + 13}, {cx - 13, cy + 5}}, accent);
+                for (int n : {-8, -3, 2})
+                    stroke({{cx + n, cy - 8 - n}, {cx + n + 3, cy - 5 - n}}, accent);
+            } else {
+                for (double r : {6., 12., 18.}) {
+                    std::vector<Point> arc;
+                    for (int j = -48; j <= 48; j += 4)
+                        arc.push_back(widgets::polar({cx, cy + 9}, j, r));
+                    stroke(std::move(arc), accent);
+                }
+                paint.box({cx - 2, cy + 7, cx + 2, cy + 11}, {0, accent, 0}, 2, 2);
+            }
+            auto l = x + (rtl ? 36 : 58), r = b.east - (rtl ? 58 : 36);
+            label({l, cy - 21, r, cy - 3}, name, 14, muted(), false, true);
+            label({l, cy, r, cy + 24}, value, 18, ink, true, true);
+            chevron({rtl ? x + 21 : b.east - 21, cy}, true, muted());
+            controls.push_back({b, std::move(action)});
+            y += dy;
+        };
+        setting(0, tr("Language"), names.at(i), [this] {
+            auto id = j["appearance"].value("language", "auto");
+            auto it = std::ranges::find(codes, id);
             choose(tr("Language"), names, [this](auto value) {
                 j["appearance"]["language"] = codes[std::ranges::find(names, value) - names.begin()];
                 refresh();
-            });
+            }, it == codes.end() ? "" : names[it - codes.begin()], true);
         });
-        auto &units = j["units"];
-        row("Maritime   ·   " + units.value("depth", "") + "   /   " + unit() + "   /   " +
-                units.value("distance", "") + "   /   " + units.value("speed", ""),
-            [this] {
-                choose("Units", {"Maritime metric", "Maritime imperial", "Maritime fathoms", "Custom"},
-                       [this](auto value) {
-                           if (value == "Custom") {
-                               j["units"]["custom"] = true;
-                               return;
-                           }
-                           j["units"] = Profile().data["units"];
-                           if (value != "Maritime metric") {
-                               j["units"]["dimensions"] = "ft";
-                               j["units"]["depth"] = value == "Maritime imperial" ? "ft" : "fathoms";
-                           }
-                       });
-            });
-        if (units.value("custom", false)) {
-            for (auto &[k, items] : std::map<std::string, std::vector<std::string>>{{"dimensions", {"m", "ft"}},
-                                                                                    {"depth", {"m", "ft", "fathoms"}},
-                                                                                    {"distance", {"nm", "km", "mi"}},
-                                                                                    {"speed", {"kn", "km/h", "mph"}},
-                                                                                    {"temperature", {"C", "F"}}})
-                row(k + "   ·   " + units.value(k, ""),
-                    [this, k, items] { choose(k, items, [this, k](auto v) { j["units"][k] = v; }); });
-        }
-        row(tr("Network") + "   ·   " + j["network"].value("mode", ""), [this] {
-            choose("Network", {"offline", "packs-only", "online"}, [this](auto mode) {
-                j["network"]["mode"] = mode;
-                refresh();
-            });
+        auto summary = tr(preset) + "  ·  " + units.value("depth", "");
+        if (units.value("depth", "") != unit())
+            summary += " / " + unit();
+        summary += " / " + units.value("distance", "") + " / " + units.value("speed", "");
+        setting(1, tr("Units"), width < 380 && preset != "Custom" ? tr(preset) : summary, [this, preset] {
+            choose(tr("Units"), {"Maritime metric", "Maritime imperial", "Maritime fathoms", "Custom"},
+                   [this](auto value) {
+                       if (value == "Custom") {
+                           j["units"]["custom"] = true;
+                           customUnits();
+                           return;
+                       }
+                       j["units"] = Profile().data["units"];
+                       if (value != "Maritime metric") {
+                           j["units"]["dimensions"] = "ft";
+                           j["units"]["depth"] = value == "Maritime imperial" ? "ft" : "fathoms";
+                       }
+                   }, preset);
         });
-        row(tr("Configure your boat and install charts for offline use."));
-        if (!single)
-            row(tr("Configure later") + "   →   " + tr(titles[3]), [this] { go(3); });
+        setting(2, tr(flags.network ? "Saved network mode" : "Network"), tr(networkMode()), [this] {
+            title = tr("Network");
+            page = 0;
+            sheet = [this] {
+                auto option = [this](std::string name, std::string key, std::string detail) {
+                    row(tr(name), [this, key] {
+                        closeSheet();
+                        j["network"]["mode"] = key;
+                        refresh();
+                        checkpoint();
+                    }, networkMode() == name, tr(detail));
+                };
+                option("Offline", "offline", "Use installed charts only");
+                option("Packs only", "packs-only", "Download packs for offline use");
+                option("Online", "online", "Allow live downloads");
+            };
+        });
     }
-    void boatFields() {
-        row(tr("Boat name") + "    " + j["vessel"].value("name", ""), [this] {
-            edit(tr("Boat name"), j["vessel"].value("name", ""), false, [this](auto s) { j["vessel"]["name"] = s; });
-        });
-        row(tr("Type") + "    " + j["vessel"].value("type", "—"), [this] {
-            choose("Boat type",
-                   {"Sailing yacht", "Motor yacht", "Catamaran", "Motorboat", "Commercial vessel", "Fishing vessel",
-                    "Inland vessel", "Other"},
-                   [this](auto v) { j["vessel"]["type"] = v; });
-        });
+    std::string networkMode() const {
+        auto mode = j["network"].value("mode", "");
+        return mode == "packs-only" ? "Packs only" : mode == "offline" ? "Offline" : "Online";
+    }
+    // Pair the length and beam, or reference and elevation, on short screens.
+    bool paired() const { return bottom - top < 264; }
+    Bounds slot(double x, double width, int index, int half = -1) const {
+        double gap = shallow() ? 4 : 6;
+        double pitch = (bottom - top + gap) / (paired() ? 4 : 5);
+        if (half >= 0) {
+            width = (width - 8) / 2;
+            if (half != int(rtl))
+                x += width + 8;
+        }
+        double y = top + index * pitch;
+        return {x, y, x + width, y + pitch - gap};
+    }
+    void boatFields(double x, double width, bool routing = false) {
+        if (!routing) {
+            auto name = j["vessel"].value("name", "");
+            field(slot(x, width, 0, 0), tr("Boat name"), name.empty() ? "—" : name, [this, name] {
+                edit(tr("Boat name"), name, false, [this](auto s) { j["vessel"]["name"] = s; });
+            });
+            auto type = j["vessel"].value("type", "—");
+            field(slot(x, width, 0, 1), tr("Type"), type, [this, type] {
+                choose("Boat type",
+                       {"Sailing yacht", "Motor yacht", "Catamaran", "Motorboat", "Commercial vessel", "Fishing vessel",
+                        "Inland vessel", "Other"},
+                       [this](auto v) { j["vessel"]["type"] = v; }, type, true);
+            });
+        }
         static const char *keys[] = {"lengthMeters",
                                      "beamMeters",
                                      "draftMeters",
@@ -367,32 +557,47 @@ struct Wizard : widgets::SetupControls {
                                      "cruisingSpeedKnots"};
         static const char *labels[] = {
             "Length", "Beam", "Draft", "Air draft", "Under-keel clearance", "Overhead clearance", "Cruising speed"};
-        for (int i = 0; i < 7; i++) {
+        for (int i = routing ? 4 : 0; i < (routing ? 7 : 4); i++) {
             auto &section = j[i < 4 ? "vessel" : "routing"];
             auto k = keys[i];
             auto speed = j["units"].value("speed", "kn");
             double conversion = i != 6 ? factor() : speed == "km/h" ? 1 / 1.852 : speed == "mph" ? 1 / 1.150779448 : 1;
             auto value = section.contains(k) ? std::format("{:.3f}", section[k].get<double>() / conversion) : "";
             auto name = tr(labels[i]) + "  (" + (i == 6 ? speed : unit()) + ")";
-            row(
-                name + "     " + (value.empty() ? "—" : value),
-                [this, k, i, name, value, conversion] {
-                    highlight = k;
-                    edit(name, value, true, [this, k, i, value, conversion](auto input) {
-                        if (input == value)
-                            return;
-                        auto &target = j[i < 4 ? "vessel" : "routing"];
-                        if (input.empty())
-                            target.erase(k);
-                        else
-                            target[k] = parse(input, (i == 0 || i == 1 || i == 6) ? .0001 : 0) * conversion;
-                        confirmed = false;
-                    });
-                },
-                highlight == k);
+            auto change = [this, k, i, name, value, conversion] {
+                highlight = k;
+                edit(name, value, true, [this, k, i, value, conversion](auto input) {
+                    if (input == value)
+                        return;
+                    auto &target = j[i < 4 ? "vessel" : "routing"];
+                    if (input.empty())
+                        target.erase(k);
+                    else
+                        target[k] = parse(input, (i == 0 || i == 1 || i == 6) ? .0001 : 0) * conversion;
+                    confirmed = false;
+                });
+            };
+            auto display = value.empty() ? "—"s : value;
+            if (!value.empty()) {
+                while (display.ends_with('0'))
+                    display.pop_back();
+                if (display.ends_with('.'))
+                    display.pop_back();
+            }
+            if (routing)
+                row(name, change, highlight == k, display);
+            else {
+                int index = paired() ? 1 + i / 2 : std::min(3, i + 1);
+                int half = paired() || i >= 2 ? i % 2 : -1;
+                field(slot(x, width, index, half), name, display, change, highlight == k);
+            }
         }
-        if (!single)
-            row(tr("Configure later"), [this] { go(3); });
+        if (!routing)
+            field(slot(x, width, paired() ? 3 : 4), tr("Routing settings"), {}, [this] {
+                title = tr("Routing settings");
+                page = 0;
+                sheet = [this] { boatFields(left, right - left, true); };
+            });
     }
     void line(std::vector<Point> pts, unsigned c, double width = 2) {
         paint.add(OverlayScreenPath{std::move(pts), false}, {c, 0, width}, 3);
@@ -413,33 +618,45 @@ struct Wizard : widgets::SetupControls {
     }
     void diagram(double x, double width) {
         double cx = x + width / 2, cy = (top + bottom) / 2;
+        unsigned panel = blend(bg, card, 60), grid = blend(panel, ink, 7);
+        paint.box({x, top, x + width, bottom}, {edge(), panel, 1}, 1, 12);
+        for (double gx = cx - std::floor((width / 2 - 12) / 26) * 26; gx < x + width - 10; gx += 26)
+            paint.box({gx, top + 6, gx + 1, bottom - 6}, {0, grid, 0}, 1);
+        for (double gy = cy - std::floor((cy - top - 12) / 26) * 26; gy < bottom - 10; gy += 26)
+            paint.box({x + 6, gy, x + width - 6, gy + 1}, {0, grid, 0}, 1);
         if (step == 1) {
-            if (bottom - top < 260) {
-                icon({cx, cy}, "heading-h-up-proposal", 88, accent);
-                return;
-            }
             double a = width * .39;
+            double scale = std::min(1., (bottom - top) / 292.);
+            auto y = [cy, scale](double offset) { return cy + offset * scale; };
             paint.add(
-                OverlayScreenPath{{{cx - a, cy}, {cx + a, cy}, {cx + a * .63, cy + 32}, {cx - a * .8, cy + 32}}, true},
+                OverlayScreenPath{{{cx - a, cy}, {cx + a, cy}, {cx + a * .63, y(32)}, {cx - a * .8, y(32)}}, true},
                 {accent, card, 3}, 2);
-            line({{cx, cy}, {cx, cy - 93}, {cx + a * .68, cy - 8}, {cx, cy - 8}}, ink);
-            line({{cx - a - 8, cy + 15}, {cx + a + 8, cy + 15}}, accent);
-            line({{cx, cy + 32}, {cx - 8, cy + 63}, {cx + 10, cy + 63}, {cx + 14, cy + 32}}, ink);
+            line({{cx, cy}, {cx, y(-105)}}, ink, 2);
+            paint.add(OverlayScreenPath{{{cx + 5, y(-92)}, {cx + a * .78, y(-10)}, {cx + 5, y(-14)}}, true},
+                      {0, ink, 0}, 2);
+            paint.add(OverlayScreenPath{{{cx - 5, y(-94)}, {cx - 5, y(-13)}, {cx - a * .46, y(-10)},
+                                         {cx - a * .33, y(-55)}}, true}, {0, blend(card, accent, 65), 0}, 2);
+            paint.add(OverlayScreenPath{{{cx, y(-105)}, {cx - 21, y(-100)}, {cx, y(-95)}}, true},
+                      {0, warning(), 0}, 2);
+            for (int i = -2; i <= 1; ++i)
+                paint.box({cx + 14 * i, y(6), cx + 14 * i + 8, y(10)}, {0, ink, 0}, 3, 2);
+            line({{cx - a - 8, y(15)}, {cx + a + 8, y(15)}}, accent);
+            line({{cx, y(32)}, {cx - 8, y(63)}, {cx + 10, y(63)}, {cx + 14, y(32)}}, ink);
             auto dim = [&](Point a, Point b, std::string name, std::string key) {
                 unsigned c = highlight == key ? accent : ink;
                 arrow(a, b, c, highlight == key ? 3 : 1.5);
-                double tx = (a.x + b.x) / 2;
-                double ty = key == "draftMeters" ? b.y + 17 : key == "lengthMeters" ? b.y + 18 : a.y - 18;
-                if (width < 190 && key == "airDraftMeters")
-                    ty -= 17;
+                double tx = std::clamp((a.x + b.x) / 2, x + 56, x + width - 56);
+                double gap = scale < 1 ? 12 : 18;
+                double ty = key == "airDraftMeters" ? a.y - gap : b.y + gap;
                 label({tx - 56, ty - 12, tx + 56, ty + 12}, tr(name), 14, c);
             };
-            dim({cx - a * .58, cy - 74}, {cx - a * .58, cy + 15}, "Air draft", "airDraftMeters");
-            dim({cx + a * .56, cy + 36}, {cx + a * .56, cy + 66}, "Draft", "draftMeters");
-            dim({cx - a, cy + 110}, {cx + a, cy + 110}, "Length", "lengthMeters");
+            dim({cx - a * .58, y(-105)}, {cx - a * .58, y(15)}, "Air draft", "airDraftMeters");
+            dim({cx + a * .56, y(15)}, {cx + a * .56, y(66)}, "Draft", "draftMeters");
+            dim({cx - a, y(110)}, {cx + a, y(110)}, "Length", "lengthMeters");
             return;
         }
-        double b = width * .23, l = std::min((bottom - top) * .4, b * 2.4);
+        double l = std::min((bottom - top) * .4, width * .65);
+        double b = std::min(width * .23, l * .58);
         boat = {cx - b, cy - l, cx + b, cy + l};
         paint.add(OverlayScreenPath{{{cx, cy - l},
                                      {cx + b * .77, cy - l * .65},
@@ -450,6 +667,18 @@ struct Wizard : widgets::SetupControls {
                                      {cx - b * .77, cy - l * .65}},
                                     true},
                   {accent, card, 3}, 2);
+        paint.box({cx - b * .55, cy - l * .44, cx + b * .55, cy + l * .42},
+                  {edge(), panel, 2}, 2, 12);
+        paint.box({cx - b * .52, cy + l * .55, cx + b * .52, cy + l * .85},
+                  {edge(), panel, 2}, 2, 6);
+        if (narrow()) {
+            label({x, cy - 18, cx - b * 1.35, cy + 18}, tr("Port"), 14, muted());
+            label({cx + b * 1.35, cy - 18, x + width, cy + 18}, tr("Starboard"), 14, muted());
+        }
+        if (bottom - top >= 220) {
+            label({x, top, x + width, cy - l}, tr("Bow"), 14, muted());
+            label({x, cy + l, x + width, bottom}, tr("Stern"), 14, muted());
+        }
         line({{cx, cy - l}, {cx, cy + l}}, ink, 1);
         line({{cx - b, cy}, {cx + b, cy}}, ink, 1);
         auto v = profile.vessel();
@@ -458,7 +687,7 @@ struct Wizard : widgets::SetupControls {
             double py = cy - std::clamp(*v.antennaForwardMeters * 2 / v.lengthMeters.value_or(1), -1.15, 1.15) * l;
             arrow({cx, cy}, {cx, py}, accent, 2);
             arrow({cx, py}, {px, py}, accent, 2);
-            paint.add(OverlayScreenPath{widgets::circle({px, py}, 11, 32), true}, {ink, accent, 3}, 4);
+            paint.add(OverlayScreenPath{widgets::circle({px, py}, 11, 32), true}, {ink, warning(), 3}, 4);
         }
     }
     void move(Point p) {
@@ -491,7 +720,6 @@ struct Wizard : widgets::SetupControls {
                            j["vessel"].erase("antennaElevationMeters");
                        else
                            j["vessel"]["antennaElevationMeters"] = 0.;
-                       checkpoint();
                        return;
                    }
                    auto initial = elevation ? std::format("{:.3f}", std::abs(*elevation) / factor()) : "";
@@ -501,15 +729,15 @@ struct Wizard : widgets::SetupControls {
                                 j["vessel"].erase("antennaElevationMeters");
                                 return;
                             }
-                            double distance =
-                                input == initial && elevation ? std::abs(*elevation) : parse(input) * factor();
+                            double distance = input == initial && elevation ? std::abs(*elevation) : parse(input) * factor();
                             j["vessel"]["antennaElevationMeters"] = above ? distance : -distance;
                         });
                });
     }
-    void antenna() {
+    void antenna(double x, double width) {
         auto v = profile.vessel();
-        row(tr(hull ? "Relative to hull" : "Relative to midship"), [this] {
+        auto reference = paired() ? tr(hull ? "Hull" : "Midship") : tr(hull ? "Relative to hull" : "Relative to midship");
+        button(slot(x, width, 0, paired() ? 0 : -1), reference + "    ⇄", [this] {
             hull = !hull;
             if (!hull) {
                 auto position = profile.vessel();
@@ -525,14 +753,18 @@ struct Wizard : widgets::SetupControls {
             auto name = tr(longitudinal ? (hull ? (pos ? "Bow" : "Stern") : (pos ? "Forward" : "Aft"))
                                         : (pos ? "Starboard" : "Port"));
             double d = value ? (hull && span ? *span / 2 - (pos ? 1 : -1) * *value : std::abs(*value)) : 0;
-            row(name + "   ⇄", [this, longitudinal, key, value] {
+            int index = longitudinal ? 1 : 2;
+            button(slot(x, width, index, 0), name + "   ⇄", [this, longitudinal, key, value] {
                 auto &side = longitudinal ? forward : starboard;
                 side = !side;
-                if (!hull && value)
+                if (!hull && value) {
                     j["vessel"][key] = -*value;
+                    checkpoint();
+                }
                 confirmed = false;
             });
-            row(name + "    " + (value && (!hull || span) ? meters(d) : "—"), [this, name, d, value, span, key, pos] {
+            field(slot(x, width, index, 1), value && (!hull || span) ? meters(d) : "—  " + unit(), {},
+                  [this, name, d, value, span, key, pos] {
                 if (hull && !span) {
                     message = "Enter length and beam first";
                     return;
@@ -547,42 +779,59 @@ struct Wizard : widgets::SetupControls {
                      });
             });
         }
-        row(elevationLabel(v.antennaElevationMeters),
-            [this, height = v.antennaElevationMeters] { editElevation(height); });
-        row(tr("Reset to center"), [this] {
+        auto height = v.antennaElevationMeters;
+        auto editHeight = [this, height] { editElevation(height); };
+        if (paired())
+            field(slot(x, width, 0, 1), tr("Elevation"), (height && *height > 0 ? "+"s : ""s) + meters(height), editHeight);
+        else
+            field(slot(x, width, 3), elevationLabel(height), {}, editHeight);
+        button(slot(x, width, paired() ? 3 : 4, 0), tr("Reset to center"), [this] {
             j["vessel"]["antennaForwardMeters"] = 0.;
             j["vessel"]["antennaStarboardMeters"] = 0.;
+            checkpoint();
         });
-        row(tr("Position unknown"), [this] {
+        button(slot(x, width, paired() ? 3 : 4, 1), tr("Position unknown"), [this] {
             j["vessel"].erase("antennaForwardMeters");
             j["vessel"].erase("antennaStarboardMeters");
+            checkpoint();
         });
     }
     bool hasBase() const {
         return std::ranges::any_of(inventory.packs, [](auto &p) { return p.id == "world-shapes" && !p.outdated; });
     }
-    void browse(fs::path dir, bool usb) {
+    void browse(fs::path dir, bool importing, bool showHidden = false) {
         std::error_code ec;
-        dir = fs::absolute(dir);
-        while (!fs::is_directory(dir, ec) && dir.has_parent_path() && dir != dir.parent_path())
-            dir = dir.parent_path();
-        std::vector<fs::path> folders, files;
-        for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
-            auto p = it->path();
-            if (it->is_directory(ec))
-                folders.push_back(p);
-            else if (usb && utf8(p).ends_with(".manifest.json"))
-                files.push_back(p);
+        const bool locations = dir.empty();
+        std::vector<fs::path> folders;
+        std::map<std::string, fs::path> files;
+        bool hidden = false;
+        if (!locations) {
+            dir = fs::absolute(dir);
+            for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+                auto p = it->path();
+                std::error_code status;
+                if (it->is_directory(status)) {
+                    if (!showHidden && utf8(p.filename()).starts_with('.'))
+                        hidden = true;
+                    else
+                        folders.push_back(p);
+                } else if (importing && !status && utf8(p).ends_with(".manifest.json"))
+                    files.emplace(utf8(p.stem().stem()), p);
+            }
+            std::ranges::sort(folders);
         }
-        std::ranges::sort(folders);
-        std::ranges::sort(files);
         page = 0;
-        title = utf8(dir);
-        sheet = [this, dir, usb, folders, files] {
-            auto select = [this, usb](fs::path p) {
+        title = locations ? tr(importing ? "Import from files" : "Choose a folder")
+                          : dir.has_filename() ? utf8(dir.filename()) : tr("Other folders");
+#ifndef _WIN32
+        if (dir == "/media")
+            title = tr("External drives");
+#endif
+        sheet = [this, dir, importing, locations, hidden, ec, folders = std::move(folders), files = std::move(files)] {
+            auto select = [this, importing](fs::path p) {
                 closeSheet();
-                if (usb) {
-                    media = p;
+                if (importing) {
+                    media = {p};
                     preview();
                 } else {
                     j["storage"]["packDirectory"] = utf8(p);
@@ -590,26 +839,46 @@ struct Wizard : widgets::SetupControls {
                     inspect();
                 }
             };
-            row(usb ? "Import all manifests here" : "Use this directory", [select, dir] { select(dir); }, true);
-            row("Enter path", [this, select, dir] {
-                edit("Path", utf8(dir), false, [select](auto s) {
-                    if (!s.empty())
-                        select(path(s));
-                });
-            });
-            row("↑   " + utf8(dir.parent_path()), [this, dir, usb] { browse(dir.parent_path(), usb); });
+            if (locations) {
+#ifdef _WIN32
+                auto home = _wgetenv(L"USERPROFILE");
+#else
+                auto home = std::getenv("HOME");
+#endif
+                if (home && *home)
+                    row(tr("Home folder"), [this, root = fs::path(home), importing] { browse(root, importing); });
+#ifndef _WIN32
+                row(tr("External drives"), [this, importing] { browse("/media", importing); });
+                row(tr("Other folders"), [this, importing] { browse("/", importing); });
+#endif
+            } else {
+                if (ec) {
+                    row(tr("Cannot read this folder"));
+                } else {
+                    if (!importing)
+                        row(tr("Use this folder"), [select, dir] { select(dir); }, true);
+                    else if (files.size() > 1)
+                        row(tr("All charts in this folder"), [select, dir] { select(dir); }, true);
+                    else if (files.empty() && folders.empty())
+                        row(tr("No charts in this folder"));
+                    for (auto &[id, p] : files)
+                        row(tr(localPackLabel(id)), [select, p] { select(p); });
+                    for (auto &p : folders)
+                        row("▸   " + utf8(p.filename()), [this, p, importing] { browse(p, importing); });
+                    if (hidden)
+                        row(tr("Show hidden folders"), [this, dir, importing] { browse(dir, importing, true); });
+                }
+                if (dir != dir.parent_path())
+                    row("↑   " + tr("Up one folder"), [this, dir, importing] { browse(dir.parent_path(), importing); });
+            }
 #ifdef _WIN32
             for (char drive = 'A'; drive <= 'Z'; ++drive) {
                 fs::path root = std::string(1, drive) + ":/";
                 std::error_code ec;
                 if (fs::is_directory(root, ec) && dir.root_path() != root)
-                    row(utf8(root), [this, root, usb] { browse(root, usb); });
+                    row(utf8(root), [this, root, importing] { browse(root, importing); });
             }
 #endif
-            for (auto &p : files)
-                row(utf8(p.filename()), [select, p] { select(p); });
-            for (auto &p : folders)
-                row("▸   " + utf8(p.filename()), [this, p, usb] { browse(p, usb); });
         };
     }
     void catalogueRequest(bool review = false) {
@@ -629,7 +898,9 @@ struct Wizard : widgets::SetupControls {
         Request r;
         if (!media.empty()) {
             r.action = Action::installMedia;
-            r.media.push_back(media);
+            r.media = media;
+            r.shapes = !hasBase();
+            r.matchingTerrain = autoRelief;
         } else {
             r.action = Action::install;
             if (remote) {
@@ -639,9 +910,9 @@ struct Wizard : widgets::SetupControls {
                 r.ids.assign(selected.begin(), selected.end());
                 r.matchingTerrain = autoRelief;
             }
-            if (plan)
-                r.catalogue = plan->catalogue;
         }
+        if (plan)
+            r.catalogue = plan->catalogue;
         r.ensurePortrayal = true;
         r.acceptNoaaAgreement = accepted;
         return r;
@@ -658,7 +929,7 @@ struct Wizard : widgets::SetupControls {
             return;
         }
         if (media.empty() && config.network.offline) {
-            message = "Choose USB media or reconnect your drive";
+            browse({}, true);
             return;
         }
         if (media.empty() && !remote && (selected.size() > 1 || autoRelief)) {
@@ -734,8 +1005,7 @@ struct Wizard : widgets::SetupControls {
     }
     void toggle(std::string id) {
         togglePack(selected, id);
-        plan.reset();
-        checkpoint();
+        selectionChanged();
     }
     void map() {
         title = "Select on map";
@@ -792,7 +1062,6 @@ struct Wizard : widgets::SetupControls {
                         selected.contains(id));
         };
     }
-    unsigned muted() const { return (ink & card) + (((ink ^ card) & 0xfefefefeu) >> 1); }
     unsigned warning() const { return bg == color(32, 14, 21) ? accent : color(255, 185, 106); }
 
     void heading(std::string name) {
@@ -847,89 +1116,157 @@ struct Wizard : widgets::SetupControls {
             return "Required";
         if (cart.automatic.contains(p.id))
             return "Auto 3D";
-        if (selected.contains(p.id))
-            return "Selected";
         return packProduct(p);
     }
-    void cartStrip(const Cart &cart) {
-        double width = right - left;
-        bool wide = width >= 600;
-        bottom -= wide ? 60 : 104;
-        double x = wide ? left + width * .53 : left;
-        double y = bottom + (wide ? 5 : 56);
-        box({left, bottom + 5, wide ? x - 8 : right, bottom + 51}, card);
-        double span = (wide ? x - 8 : right) - left;
-        text(left + 10, bottom + 19, span - 18,
-             std::format("{} {}   ·   {}{} download", cart.ids.size(), cart.ids.size() == 1 ? "pack" : "packs",
-                         cart.estimated ? "~" : "", sizeText(cart.downloadBytes)),
-             16, accent);
-        text(left + 10, bottom + 39, span - 18,
-             sizeText(cart.installationBytes) + " to install   ·   " + sizeText(catalogue.availableBytes) + " free",
-             14);
-        if (!inCart)
-            controls.push_back({{left, bottom + 5, wide ? x - 8 : right, bottom + 51}, [this] {
-                                    inCart = true;
-                                    page = 0;
-                                }});
-        Bounds b{x, y, right, y + 44};
-        box(b, card);
-        text(x + 9, y + 22, right - x - 67, tr("Include 3D relief where available"), 15);
-        paint.box({right - 54, y + 10, right - 9, y + 34}, {0, autoRelief ? accent : muted(), 0}, 2, 12);
-        paint.add(OverlayScreenPath{widgets::circle({right - (autoRelief ? 21. : 42.), y + 22}, 9, 24), true},
-                  {0, bg, 0}, 3);
-        controls.push_back({b, [this] {
+    void steps() {
+        static constexpr const char *names[] = {"Welcome", "My boat", "GPS", "Charts", "Install", "Review"};
+        double dx = (right - left) / 6;
+        for (int i = 0; i < 6; ++i) {
+            double x = left + (rtl ? 5.5 - i : i + .5) * dx;
+            if (h < 480) {
+                paint.box({x - dx / 2 + 2, 5, x + dx / 2 - 2, 9}, {0, i <= step ? accent : edge(), 0}, 1, 2);
+                continue;
+            }
+            if (i < 5) {
+                double dir = rtl ? -1 : 1;
+                stroke({{x + dir * 22, 26}, {x + dir * (dx - 22), 26}}, i < step ? accent : edge());
+            }
+            if (i == step)
+                paint.box({x - 20, 6, x + 20, 46}, {0, blend(bg, accent, 21), 0}, 1, 20);
+            paint.box({x - 15, 11, x + 15, 41}, {i <= step ? accent : edge(), i == step ? accent : bg, 1.5}, 2, 15);
+            label({x - 19, 11, x + 19, 41}, step >= 3 && i > chartsBack && i < 3 ? "–" : i < step ? "✓" : std::to_string(i + 1), 15,
+                  i == step ? bg : i < step ? accent : muted(), true);
+            if (split())
+                label({x - dx / 2, 43, x + dx / 2, 68}, tr(names[i]), 14, i <= step ? accent : muted(), i == step);
+        }
+        top = h < 480 ? 16 : split() ? 76 : 54;
+    }
+
+    void selectionPanel(Bounds b, size_t count) {
+        bool compact = !split() && b.north - b.south < 100;
+        Bounds toggle = b;
+        if (compact) {
+            toggle.west = b.center().x + 4;
+            b.east = toggle.west - 8;
+        } else {
+            toggle.south = b.north - 46;
+            b.north = toggle.south - 8;
+        }
+        panel(toggle, autoRelief);
+        double x = toggle.east - 32, y = toggle.center().y;
+        paint.box({x - 21, y - 12, x + 21, y + 12}, {0, autoRelief ? accent : edge(), 0}, 2, 12);
+        double knob = x + (autoRelief ? 9 : -9);
+        paint.box({knob - 9, y - 9, knob + 9, y + 9}, {0, autoRelief ? bg : ink, 0}, 3, 9);
+        label({toggle.west, toggle.south, x - 24, toggle.north}, tr(compact ? "3D relief" : "Include 3D relief"),
+              16, autoRelief ? accent : ink, true);
+        controls.push_back({toggle, [this] {
                                 autoRelief = !autoRelief;
+                                page = 0;
                                 selectionChanged();
                             }});
+
+        Bounds mapButton = b;
+        if (!compact) {
+            if (split()) {
+                b.south = b.north - 82;
+                mapButton.north = b.south - 8;
+            } else {
+                mapButton.east = b.west + (b.east - b.west) * .34;
+                b.west = mapButton.east + 8;
+            }
+            panel(mapButton);
+            Bounds world{mapButton.west + 6, mapButton.south + 4, mapButton.east - 6,
+                         mapButton.north - (split() ? 42 : 25)};
+            overview(world, nullptr, true);
+            label({mapButton.west, world.north, mapButton.east, mapButton.north},
+                  tr("Select on map"), split() ? 16 : 14, accent, true);
+            controls.push_back({mapButton, [this] {
+                                    inCart = false;
+                                    map();
+                                }});
+        }
+
+        panel(b, inCart);
+        if (!compact) {
+            cartIcon({b.west + 24, b.center().y});
+            if (!inCart)
+                chevron({b.east - 14, b.center().y}, true, accent);
+        }
+        double start = b.west + (compact ? 0 : 38), end = b.east - (compact || inCart ? 0 : 18);
+        y = b.center().y;
+        label({start, y - 25, end, y}, tr("Your cart") + std::format(" ({})", count), 19, ink, true);
+        label({start, y, end, y + 24}, tr("Hold for details"), 16, muted());
+        detailsArea = b;
+        if (!inCart)
+            controls.push_back({b, [this] { openCart(); }});
     }
-    void product(const api::PackInfo &p, const Cart &cart, double y, double stride, bool review) {
+
+    void openCart() {
+        inCart = true;
+        page = 0;
+    }
+
+    static std::string chartName(const api::PackInfo &p) {
+        auto name = packName(p);
+        if (p.type == "terrain" && !name.starts_with("World 3D")) {
+            if (name.ends_with(" 3D"))
+                name.resize(name.size() - 3);
+            name = "3D · " + name;
+        }
+        return name;
+    }
+
+    void product(const api::PackInfo &p, const Cart &cart, Bounds b, bool review) {
         bool picked = cart.ids.contains(p.id);
         bool locked = p.id == "world-shapes" || cart.automatic.contains(p.id);
         bool editable = !review && !locked && (picked || packAvailable(p));
-        double span = right - left;
-        Bounds b{left, y, right, y + stride - 5};
-        box(b, card);
-        auto tint = cart.unavailable.contains(p.id) ? warning() : picked ? accent : ink;
-        if (picked)
-            paint.box({left, y + 7, left + 4, b.north - 7}, {0, tint, 0}, 2, 2);
-        double reserved = review ? 12 : 58;
-        auto name = packName(p);
-        widgets::shortenText(name, size_t((span - reserved - 16) / 8.5));
-        text(left + 13, y + 16, span - reserved - 16, name, 16);
-        auto state = status(p, cart);
-        if (p.id == "world-shapes" && state != "Required")
-            state = "Required · " + state;
-        if (state != packProduct(p) && span > 520)
-            state = packProduct(p) + "   ·   " + state;
-        if (!packCurrent(p) && !cart.unavailable.contains(p.id)) {
-            auto bytes = p.remainingBytes.value_or(p.compressedBytes);
-            state += "   ·   " + (bytes ? sizeText(bytes) : p.type == "virtual" ? "Size varies" : "On disk");
-        }
-        if (!review && !inCart && cart.relief(p))
-            state += "   ·   3D";
-        text(left + 13, y + stride - 20, span - reserved - 16, state, 14, tint);
-        if (review)
-            return;
-        if (!inCart)
-            controls.push_back({{left, y, right - 54, b.north}, [this, id = p.id] {
+        bool unavailable = cart.unavailable.contains(p.id);
+        unsigned tint = unavailable ? warning() : picked && !review ? accent : ink;
+        panel(b, picked && !review && !unavailable);
+        double y = b.center().y;
+        if (editable) {
+            mark({b.west + 24, y}, picked);
+            auto hit = b;
+            if (!inCart)
+                hit.east -= 48;
+            controls.push_back({hit, [this, id = p.id] { toggle(id); }});
+            b.west += 43;
+        } else
+            b.west += 8;
+        if (!review && !inCart) {
+            Bounds info{b.east - 48, b.south, b.east, b.north};
+            paint.box({info.center().x - 13, y - 13, info.center().x + 13, y + 13}, {muted(), 0, 1.5}, 2, 13);
+            label(info, "i", 17, ink, true);
+            controls.push_back({info, [this, id = p.id] {
                                     detail = id;
                                     page = 0;
                                 }});
-        Bounds mark{right - 50, y + 2, right - 4, b.north - 2};
-        if (editable)
-            button(
-                inCart ? Bounds{right - 52, y + 2, right - 5, b.north - 2} : mark, picked ? (inCart ? "−" : "✓") : "+",
-                [this, id = p.id] { toggle(id); }, picked);
-        else
-            label(mark, picked ? "✓" : "—", 21, tint);
+            b.east -= 48;
+        }
+        auto name = chartName(p);
+        if (unavailable || packCurrent(p) || !p.installedRevision.empty() || p.id == "world-shapes") {
+            double width = std::min(125., (b.east - b.west) * .37);
+            label({b.east - width, b.south, b.east, b.north}, tr(status(p, cart)), 16, unavailable ? warning() : muted());
+            b.east -= width;
+        }
+        double width = b.east - b.west - 12;
+        bool narrow = width < 355;
+        int lines = b.north - b.south >= 58 && narrow ? 3 : 2;
+        auto wrapped = widgets::textPage(name, size_t(width / (narrow ? 8 : 9)), lines, 0);
+        if (wrapped.pages > 1 && !wrapped.lines.empty())
+            wrapped.lines.back() += "…";
+        double dy = lines == 3 ? 18 : 21;
+        double start = y - wrapped.lines.size() * dy / 2;
+        for (auto &part : wrapped.lines) {
+            label({b.west, start, b.east - 2, start + dy}, part, narrow ? 16 : 18, tint, false, true);
+            start += dy;
+        }
     }
-    void productList(const Cart &cart, const std::vector<const api::PackInfo *> &items, bool review = false) {
-        const double stride = h < 410 ? 54 : std::clamp((bottom - top) / 5, 56., 60.);
-        int count = paginate(int(items.size()), stride);
-        for (int i = 0; i < count && page * count + i < int(items.size()); ++i)
-            product(*items[page * count + i], cart, top + i * stride, stride, review);
+
+    void productList(Bounds body, const Cart &cart, const std::vector<const api::PackInfo *> &items, bool review = false) {
+        tiles(body, int(items.size()), 1, 58, 75, [&](Bounds tile, int i) { product(*items[i], cart, tile, review); });
         if (items.empty())
-            label({left, top, right, bottom}, "No matching products", 17);
+            label(body, "No matching products", 17);
     }
     bool includesBase() const {
         return hasBase() ||
@@ -953,28 +1290,23 @@ struct Wizard : widgets::SetupControls {
                     if (p.id == "world-shapes")
                         items.insert(items.begin(), &p);
         }
-        box({left, top, right, top + 58}, card);
-        text(left + 10, top + 17, right - left - 20,
-             "Download  " + sizeText(r.downloadBytes) + "    ·    Install  ~" + sizeText(r.installationBytes), 16,
-             accent);
-        text(left + 10, top + 40, right - left - 20,
-             "Peak temp  ~" + sizeText(r.temporaryBytes) + "    ·    Free  " + sizeText(r.availableBytes), 15);
-        top += 64;
+        Bounds body{left, top, right, bottom};
+        packTitle(body, tr("Check your charts"), tr("Details"), [this] { showDetails(); });
         if (!fits || !includesBase()) {
-            label({left, top, right, top + 32},
+            label({body.west, body.south, body.east, body.south + 32},
                   !fits ? "Not enough space. Remove packs or change drive."
-                        : "Choose media with the required world basemap.",
+                        : "Choose a folder with the world basemap.",
                   15, warning());
-            top += 36;
+            body.south += 36;
         }
         if (r.requiresNoaaAgreement) {
-            button({left, top, right, top + 44}, accepted ? "✓   NOAA terms accepted" : "Read NOAA terms",
-                   [this] { terms(); });
-            top += 49;
+            button({body.west, body.south, body.east, body.south + 44},
+                   accepted ? "✓   NOAA terms accepted" : "Read NOAA terms", [this] { terms(); });
+            body.south += 49;
         }
-        productList(cart, items, true);
+        productList(body, cart, items, true);
     }
-    void overview(Bounds area, const api::PackInfo *pack = nullptr) {
+    void overview(Bounds area, const api::PackInfo *pack = nullptr, bool markers = false) {
         double cx = area.center().x, cy = area.center().y,
                l = std::min((area.east - area.west) / 2, area.north - area.south);
         box(area, card);
@@ -983,7 +1315,26 @@ struct Wizard : widgets::SetupControls {
             OverlayScreenPath shape{{}, true};
             for (int i = 0; i < std::abs(count); ++i, it += 2)
                 shape.points.push_back({cx + it[0] * l / 1800, cy - it[1] * l / 1800});
-            paint.add(std::move(shape), {0, count > 0 ? muted() : card, 0}, 2);
+            paint.add(std::move(shape), {0, count > 0 ? blend(card, accent, 65) : card, 0}, 2);
+        }
+        if (markers) {
+            for (auto &p : catalogue.packs) {
+                if ((p.type != "vector" && p.type != "virtual") || p.bounds.empty())
+                    continue;
+                bool chosen = selected.contains(p.id);
+                if (!chosen && (inCart || (!region.empty() && region != packRegion(p))))
+                    continue;
+                auto &extent = *std::ranges::max_element(p.bounds, {}, [](auto b) {
+                    return std::abs((b.east - b.west) * (b.north - b.south));
+                });
+                double lon = (extent.west + extent.east) / 2;
+                if (extent.west > extent.east)
+                    lon += lon < 0 ? 180 : -180;
+                Point at{cx + lon * l / 180, cy - (extent.north + extent.south) * l / 360};
+                double radius = std::clamp(l / 34, 1.5, 3.5);
+                paint.add(OverlayScreenPath{widgets::circle(at, chosen ? radius * 1.7 : radius, 16), true},
+                          {bg, chosen ? warning() : ink, 1}, chosen ? 4 : 3);
+            }
         }
         if (!pack)
             return;
@@ -1013,11 +1364,8 @@ struct Wizard : widgets::SetupControls {
         }
         text(x, start + 14, width,
              packRegion(p) + "   ·   " + packProduct(p) + (cart.relief(p) ? "   ·   3D available" : ""), 15, accent);
-        if (bottom - start >= 90)
-            text(x, start + 37, width,
-                 (p.compressedBytes ? sizeText(p.compressedBytes) : "Variable") + " download   ·   " +
-                     (p.installedBytes ? sizeText(p.installedBytes) : "Variable") + " installed",
-                 15);
+        if (bottom - start >= 90 && !p.provider.empty())
+            text(x, start + 37, width, p.provider, 16);
         if (bottom - start >= 135 && !p.generatedUtc.empty())
             text(x, start + 64, width, "Published  " + p.generatedUtc.substr(0, 10), 14);
         bool locked = p.id == "world-shapes" || cart.automatic.contains(p.id) || !packAvailable(p);
@@ -1028,9 +1376,14 @@ struct Wizard : widgets::SetupControls {
                 {x, bottom - 44, right, bottom}, selected.contains(p.id) ? "Remove from cart" : "Add to cart",
                 [this, id = p.id] { toggle(id); }, true);
     }
-    void browser() {
+    void browser(const std::string &header) {
         Cart cart(catalogue, selected, autoRelief);
-        cartStrip(cart);
+        if (auto p = cart.find(detail); !inCart && p) {
+            productDetails(*p, cart);
+            return;
+        }
+        auto [side, body] = panes(h < 510 ? 50 : 128);
+        selectionPanel(side, cart.ids.size());
         std::vector<const api::PackInfo *> products;
         std::vector<api::PackInfo> missing;
         if (inCart) {
@@ -1049,11 +1402,8 @@ struct Wizard : widgets::SetupControls {
             for (auto &id : cart.ids)
                 if (id != "world-shapes")
                     append(id);
-            productList(cart, products);
-            return;
-        }
-        if (auto p = cart.find(detail)) {
-            productDetails(*p, cart);
+            packTitle(body, tr("Selected charts"));
+            productList(body, cart, products);
             return;
         }
         std::map<std::string, int> regions;
@@ -1071,67 +1421,62 @@ struct Wizard : widgets::SetupControls {
             for (auto p : products)
                 if ((p->type == "vector" || p->type == "virtual") && packAvailable(*p))
                     charts.push_back(p->id);
-            if (charts.size() > 1) {
-                button({left, top, right, top + 44}, "Select all charts", [this, charts] {
+            if (autoRelief && search.empty()) {
+                std::set<std::string> linked;
+                for (auto p : products)
+                    if (auto child = cart.relief(*p); child && (packAvailable(*p) || packCurrent(*p)))
+                        linked.insert(child->id);
+                std::erase_if(products, [&](auto p) { return linked.contains(p->id) && !selected.contains(p->id); });
+            }
+            if (charts.size() > 1)
+                packTitle(body, header, tr("Add all charts"), [this, charts] {
                     selected.insert(charts.begin(), charts.end());
                     selectionChanged();
                 });
-                top += 49;
-            }
-            productList(cart, products);
+            else
+                packTitle(body, header);
+            productList(body, cart, products);
             return;
         }
-        bool wide = right - left >= 590;
-        double x = wide ? left + (right - left) * .45 : left;
-        double end = wide ? x - 12 : right;
-        double y = top;
-        if (wide && bottom - top >= 175) {
-            overview({left, y, end, bottom - 56});
-            controls.push_back({{left, y, end, bottom - 56}, [this] { map(); }});
-            y = bottom - 49;
-        }
-        double half = (end - left - 6) / 2;
-        button({left, y, left + half, y + 44}, tr("Search"), [this] {
+        packTitle(body, header, tr("Search"), [this] {
             edit("Country or region", search, false, [this](auto s) {
                 search = lower(s);
                 page = 0;
             });
         });
-        button({left + half + 6, y, end, y + 44}, "Select on map", [this] { map(); });
-        if (!wide || y == top)
-            top += 51;
-        if (wide && y == top - 51)
-            x = left;
-        int cols = wide && bottom - top < 270 ? 2 : 1;
-        int count = paginate((int(regions.size()) + cols - 1) / cols, 48);
-        int index = 0;
-        double dx = (right - x + 6) / cols;
-        for (auto &[name, n] : regions) {
-            int i = index++ - page * count * cols;
-            if (i < 0 || i >= count * cols)
-                continue;
-            double xx = x + i % cols * dx, yy = top + i / cols * 48;
-            Bounds area{xx, yy, xx + dx - 6, yy + 45};
-            box(area, card);
-            icon({xx + 21, yy + 22}, "location-generic", 19, accent);
-            text(xx + 40, yy + 23, dx - 111, name, 16);
-            label({area.east - 72, yy, area.east, yy + 45}, std::format("{}   ›", n), 17, accent);
-            controls.push_back({area, [this, name] {
+        if (!split() && h < 510) {
+            button({body.west, body.south, body.east, body.south + 44}, tr("Select on map"), [this] { map(); });
+            body.south += 50;
+        }
+        if (regions.empty())
+            label(body, "No regions available");
+        int cols = split() && body.north - body.south < 295 ? 2 : 1;
+        tiles(body, int(regions.size()), cols, 44, 75, [&](Bounds tile, int i) {
+            auto &[name, n] = *std::next(regions.begin(), i);
+            panel(tile);
+            double y = tile.center().y;
+            icon({tile.west + 21, y}, "location-generic", 19, accent);
+            text(tile.west + 40, y, tile.east - tile.west - 100, name, 16);
+            label({tile.east - 60, tile.south, tile.east - 20, tile.north}, std::to_string(n), 16, accent, true);
+            chevron({tile.east - 14, y}, true, muted());
+            controls.push_back({tile, [this, name] {
                                     region = name;
                                     page = 0;
                                 }});
-        }
-        if (regions.empty())
-            label({x, top, right, bottom}, "No regions available");
+        });
     }
     std::string failureText() const {
         auto reason = lower(jobs.error);
+        if (!media.empty() && (reason.starts_with("chart files changed") || reason.starts_with("installed revision changed")))
+            return "Charts changed. Retry to review them again.";
         if (reason.find("installed revision changed") != std::string::npos)
             return "Charts changed. Go back and reload the catalogue.";
         if (reason.find("space") != std::string::npos || reason.find("disk full") != std::string::npos)
             return "Storage full. Free space or choose another drive.";
         if (reason.find("cancel") != std::string::npos)
             return "Cancelled. Retry to reuse saved data.";
+        if (!media.empty() && step == 3)
+            return "Could not open these charts. Check the folder.";
         if (reason.find("hash") != std::string::npos || reason.find("checksum") != std::string::npos ||
             reason.find("damaged") != std::string::npos)
             return "Damaged data. Retry to check the files again.";
@@ -1143,11 +1488,100 @@ struct Wizard : widgets::SetupControls {
         return step == 4 ? "Installation stopped. Check storage and retry."
                          : "Check the connection and chart folder, then retry.";
     }
+    static std::string remainingTime(std::chrono::seconds duration) {
+        auto seconds = duration.count();
+        if (seconds < 5)
+            return tr("Almost done");
+        auto estimate = [](const char *phrase, auto... values) {
+            return std::vformat(tr(phrase), std::make_format_args(values...));
+        };
+        if (seconds <= 55)
+            return estimate("About {} sec left", (seconds + 4) / 5 * 5);
+        auto minutes = (seconds + 59) / 60;
+        if (minutes < 60)
+            return estimate("About {} min left", minutes);
+        return estimate("About {} h {} min left", minutes / 60, minutes % 60);
+    }
+
+    Bounds detailsArea{};
+    struct Hold {
+        widgets::PointerOwner owner;
+        Uint32 start;
+    };
+    static constexpr Uint32 holdMs = 650;
+    std::optional<Hold> hold;
+    std::optional<int> detailsPage;
+
+    bool handleHold(const widgets::PointerEvent &event, Uint32 now) {
+        using Phase = widgets::PointerEvent::Phase;
+        using Step = widgets::PointerOwner::Step;
+        if (hold) {
+            auto action = hold->owner.follow(event);
+            if (action == Step::other)
+                return true;
+            if (action == Step::lost || !widgets::contains(detailsArea, event.position)) {
+                hold.reset();
+                return true;
+            }
+            if (action == Step::up) {
+                bool longPress = now - hold->start >= holdMs;
+                hold.reset();
+                if (longPress)
+                    showDetails();
+                else
+                    activate(event.position);
+            }
+            return true;
+        }
+        if (event.phase != Phase::down || !widgets::contains(detailsArea, event.position))
+            return false;
+        if (event.primary())
+            hold = Hold{widgets::PointerOwner(event), now};
+        else if (event.button == SDL_BUTTON_RIGHT)
+            showDetails();
+        return true;
+    }
+
+    void showDetails() {
+        hold.reset();
+        detailsPage = page;
+        page = 0;
+        focus = -1;
+        title = tr(media.empty() ? "Download details" : "Installation details");
+        sheet = [this] {
+            if (step == 4) {
+                BatchProgress batch(jobs.snapshot());
+                if (batch.total) {
+                    row(sizeText(batch.received) + " / " + sizeText(batch.total), {}, true);
+                    row(std::format("{} active   ·   {} queued   ·   {}/s", batch.active, batch.queued, sizeText(batch.rate)));
+                }
+                for (auto &event : batch.rows) {
+                    auto value = tr(stages[int(event.stage)]);
+                    if (event.stage == Stage::downloading && event.bytesToDownload)
+                        value = sizeText(event.bytesDownloaded) + " / " + sizeText(event.bytesToDownload);
+                    else if (event.bytesToExtract)
+                        value += "   ·   " + sizeText(event.bytesExtracted) + " / " + sizeText(event.bytesToExtract);
+                    row(collectionLabel(event.packId), {}, false, value);
+                }
+                return;
+            }
+            auto &source = plan ? *plan : catalogue;
+            Cart cart(source, selected, autoRelief);
+            row("Download    " + sizeText(plan ? plan->downloadBytes : cart.downloadBytes), {}, true);
+            row("On disk    " + sizeText(plan ? plan->installationBytes : cart.installationBytes));
+            if (plan)
+                row("Peak temporary space    " + sizeText(plan->temporaryBytes));
+            row("Available    " + sizeText(source.availableBytes));
+            for (auto &p : source.packs)
+                if (plan || cart.ids.contains(p.id))
+                    row(collectionLabel(p.id) + "   ·   " + sizeText(transferBytes(p)));
+        };
+    }
+
     void progress() {
         BatchProgress batch(jobs.snapshot());
         bool paused = jobs.task && jobs.task->operation.state() == api::OperationState::paused;
         double width = right - left;
-        bool wide = width >= 560;
         auto count = batch.rows.size();
         if (!jobs.task) {
             button({left, top, left + width * .32, top + 44}, "Details", [this] {
@@ -1159,9 +1593,14 @@ struct Wizard : widgets::SetupControls {
                         row(line);
                 };
             });
-            if (!verifying)
+            bool baseReady = hasBase() || std::ranges::any_of(batch.rows, [](auto &e) {
+                return e.packId == "world-shapes" && e.stage == Stage::installed;
+            });
+            if (!verifying && baseReady)
                 button({left + width * .32 + 6, top, right, top + 44}, "Verify basemap and continue",
                        [this] { verify(); });
+            if (!count)
+                return;
             top += 50;
         }
         if (!count) {
@@ -1169,85 +1608,75 @@ struct Wizard : widgets::SetupControls {
                   verifying ? "Checking world basemap and symbols" : "Preparing chart data…", 18, accent);
             return;
         }
-        auto counts = std::format("{} / {} installed", batch.installed, count);
-        auto traffic = std::format("{} active   ·   {} queued", batch.active, batch.queued);
-        if (paused)
-            traffic = "Paused";
-        text(left, top + 9, width * .48, counts, 16, accent);
-        text(left + width * .5, top + 9, width * .5, traffic, 15);
-        auto stats = sizeText(batch.received) + " / " + sizeText(batch.total);
-        if (!paused && batch.rate > 0) {
-            stats += "    ·    " + sizeText(batch.rate) + "/s";
-            if (auto eta = batch.downloadTime())
-                stats += std::format("   ·   ~{} min", 1 + (eta->count() - 1) / 60);
+        auto [side, body] = panes(bottom - top >= 360 ? 120 : 80);
+        panel(side);
+        detailsArea = side;
+        unsigned tint = paused ? warning() : accent;
+        bool downloading = batch.total && batch.received < batch.total;
+        auto c = side.center();
+        double height = side.north - side.south;
+        double radius = split() ? std::min((side.east - side.west) * .32, (height - 90) / 2.4) : height * .36;
+        bool gauge = downloading && radius >= 26;
+        if (gauge) {
+            if (split())
+                c.y -= 41;
+            else
+                c.x = side.west + radius + 17;
+            ring(c, radius, double(batch.received) / batch.total, tint);
         }
-        if (batch.total) {
-            text(left, top + 31, width, stats, 15);
-            bar(left, top + 46, width, double(batch.received) / batch.total, accent);
-            top += 60;
-        } else
-            top += 28;
+        double x = !split() && gauge ? c.x + radius + 10 : side.west + 4;
+        double y = split() && gauge ? side.north - 48 : side.center().y;
+        auto eta = batch.downloadTime();
+        auto activity = paused ? tr("Paused") : !jobs.error.empty() ? tr("Stopped")
+                        : eta ? remainingTime(*eta)
+                        : downloading ? tr("Estimating time…") : tr(stages[int(batch.rows.front().stage)]);
+        label({x, y - 30, side.east - 4, y + 2}, activity, split() ? 21 : 19, tint, true);
+        label({x, y + 4, side.east - 4, y + 30}, tr("Hold for details"), 16, muted());
+        if (bottom - body.south >= 128)
+            packTitle(body, tr(!media.empty() ? "File import" : downloading ? "Downloading charts" : "Installing charts"));
         Cart cart(plan ? *plan : catalogue, selected, autoRelief);
-        double stride = wide ? std::clamp((bottom - top) / 4, 50., 72.) : 72;
-        int per = paginate(int(count), stride);
-        for (int i = 0; i < per && page * per + i < int(count); ++i) {
-            auto &e = batch.rows[page * per + i];
+        tiles(body, int(count), 1, 60, 94, [&](Bounds tile, int i) {
+            auto &e = batch.rows[i];
             auto p = cart.find(e.packId);
-            auto name = p ? packName(*p) : collectionLabel(e.packId);
-            if (p && p->type == "terrain" && !name.starts_with("World 3D")) {
-                if (name.ends_with(" 3D"))
-                    name.resize(name.size() - 3);
-                name = "3D  ·  " + name;
-            }
-            auto state = paused && e.stage != Stage::installed ? Stage::paused : e.stage;
-            unsigned tint = state == Stage::failed ? warning() : state == Stage::queued ? muted() : accent;
+            auto name = p ? chartName(*p) : e.packId == "world-shapes" ? tr("World basemap")
+                                                                       : collectionLabel(e.packId);
+            auto state = paused && e.stage != Stage::installed && e.stage != Stage::failed ? Stage::paused : e.stage;
+            unsigned color = state == Stage::failed || state == Stage::paused ? warning()
+                             : state == Stage::queued ? muted() : accent;
             auto description = tr(stages[int(state)]);
-            std::string numbers;
-            double ratio = e.overallFraction.value_or(0);
-            if (state == Stage::downloading || state == Stage::extracting) {
-                bool net = state == Stage::downloading;
-                auto bytes = net ? e.bytesDownloaded : e.bytesExtracted;
-                auto total = net ? e.bytesToDownload : e.bytesToExtract;
-                if (total) {
-                    ratio = double(bytes) / total;
-                    numbers = sizeText(bytes) + " / " + sizeText(total);
-                    if (net && e.bytesPerSecond)
-                        numbers += "   ·   " + sizeText(e.bytesPerSecond) + "/s";
-                }
-            }
-            double y = top + i * stride;
-            double nameWidth = wide ? width * .4 : width - 10;
-            widgets::shortenText(name, size_t(nameWidth / 8.4));
-            text(left + 2, y + 16, nameWidth, name, 16);
-            double dy = wide ? y + 16 : y + 39;
-            text(wide ? left + width * .42 : left + 2, dy, wide ? width * .20 : width * .33, description, 14, tint);
-            text(left + width * (wide ? .63 : .35), dy, width * (wide ? .37 : .65), numbers, 14);
-            bar(left, y + stride - 14, width, ratio, tint, 5);
-        }
+            auto ratio = e.overallFraction;
+            if (e.stage == Stage::downloading && e.bytesToDownload)
+                ratio = double(e.bytesDownloaded) / e.bytesToDownload;
+            else if (e.stage == Stage::extracting && e.bytesToExtract)
+                ratio = double(e.bytesExtracted) / e.bytesToExtract;
+            if (state == Stage::downloading && e.remaining)
+                description = remainingTime(*e.remaining);
+            panel(tile, state == Stage::downloading || state == Stage::extracting);
+            auto percent = state == Stage::installed ? "✓"s : !ratio ? ""s
+                           : std::format("{}%", int(std::clamp(*ratio, 0., 1.) * 100));
+            double a = tile.west + 12, b = tile.east - 12, mid = tile.center().y;
+            double nameWidth = b - a - 60;
+            widgets::shortenText(name, size_t(nameWidth / 7.2));
+            text(a, mid - 15, nameWidth, name, 17);
+            label({b - 60, mid - 26, b + 4, mid - 4}, percent, 18, color, true);
+            text(a, mid + 6, b - a, description, 16, ink);
+            bar(a, tile.north - 10, b - a, ratio.value_or(0), color, 6);
+        });
     }
     void packs() {
         if (disconnected) {
-            row(utf8(directory(config)));
             row("Reconnect and check storage", [this] { inspect(); }, true);
             if (!flags.directory)
-                row("Choose a different directory", [this] { browse(directory(config), false); });
+                row("Choose another folder", [this] { browse({}, false); });
             return;
         }
-        row(tr("World basemap") + (hasBase() ? "   ✓   Installed" : "   ✓   Required") + "    ·    " +
-            sizeText(inventory.availableBytes) + " free");
         if (!config.network.offline)
-            row(tr("Browse catalogue"), [this] { catalogueRequest(); }, !remote && !hasBase());
-        row(tr("USB    ·    Import pack or directory"), [this] {
-#ifdef _WIN32
-            browse(directory(config), true);
-#else
-            browse("/media",true);
-#endif
-        });
-        if (!flags.directory)
-            row(tr("Storage") + "    ·    " + utf8(directory(config)), [this] { browse(directory(config), false); });
-        else
-            row(utf8(directory(config)));
+            row(tr("Browse catalogue"), [this] { catalogueRequest(); }, !hasBase(), tr("Choose chart regions"));
+        row(tr("Import from files"), [this] { browse({}, true); }, config.network.offline && !hasBase(),
+            tr("Find charts on this device"));
+        auto path = directory(config);
+        auto storage = config.storage.packDirectory.empty() ? tr("Default folder") : utf8(path.filename());
+        row(tr("Storage"), flags.directory ? Click{} : Click([this] { browse({}, false); }), false, storage);
         if (hasBase())
             row("Verify installation", [this] { verify(); });
         if (repair && !inventory.packs.empty() &&
@@ -1275,28 +1704,38 @@ struct Wizard : widgets::SetupControls {
             terrain += p.type == "terrain";
             tides |= p.id == "tides-currents";
         }
-        box({left, top, right, top + 62}, card);
-        icon({left + 31, top + 31}, "location-generic", 30, accent);
-        text(left + 60, top + 19, right - left - 68, "✓   " + tr("World basemap") + " verified", 17, accent);
-        text(left + 60, top + 43, right - left - 68,
-             std::format("{} charts   ·   {} relief{}", regional, terrain, tides ? "   ·   Tides" : ""), 15);
-        top += 69;
-        if (!regional)
-            row(tr("No detailed nautical charts installed."));
-        row(j["vessel"].value("name", "—") + "   ·   " + meters(v.lengthMeters) + " × " + meters(v.beamMeters));
-        row(tr("Draft") + "   " + meters(v.draftMeters) + "     " + tr("Air draft") + "   " + meters(v.airDraftMeters));
+        if (regional || terrain || tides)
+            row(tr("Charts"), {}, true, std::format("{}{}{}", regional, terrain ? " + 3D" : "", tides ? " + tides" : ""));
+        auto dimensions = j["vessel"].value("name", tr("My boat")) + "   ·   " + meters(v.lengthMeters) + " × " + meters(v.beamMeters);
+        auto drafts = tr("Draft") + "   " + meters(v.draftMeters) + "     " + tr("Air draft") + "   " + meters(v.airDraftMeters);
+        if (v.lengthMeters || v.beamMeters || v.draftMeters || v.airDraftMeters)
+            row(dimensions, {}, false, drafts);
         auto side = [this](auto d, auto pos, auto neg) {
             return d ? meters(std::abs(*d)) + " " + tr(*d < 0 ? neg : pos) : "—";
         };
-        row("GPS   " + side(v.antennaForwardMeters, "Forward", "Aft") + "   " +
-            side(v.antennaStarboardMeters, "Starboard", "Port"));
-        row("GPS   ·   " + elevationLabel(v.antennaElevationMeters));
-        auto mode = j["network"].value("mode", "");
-        row(mode == "packs-only" ? "Offline charts   ·   On-demand packs"
-            : mode == "online"   ? "Online charts"
-                                 : "Offline");
+        if (v.antennaForwardMeters || v.antennaStarboardMeters)
+            row("GPS", {}, false, side(v.antennaForwardMeters, "Forward", "Aft") + "   " +
+                side(v.antennaStarboardMeters, "Starboard", "Port"));
+        if (v.antennaElevationMeters)
+            row(tr("Antenna elevation"), {}, false, elevationLabel(v.antennaElevationMeters));
         auto &loc = j["startup"];
-        row(tr("World overview"), [this] { j["startup"] = {{"world", true}}; }, loc.value("world", false));
+        auto view = loc.value("world", false) ? tr("World overview") : tr("Choose a starting view");
+        if (loc.contains("latitude") || loc.contains("longitude"))
+            view = std::format("{}, {}", loc.contains("latitude") ? loc["latitude"].dump() : "—",
+                               loc.contains("longitude") ? loc["longitude"].dump() : "—");
+        row(tr("Starting view"), [this] {
+            title = tr("Starting view");
+            page = 0;
+            sheet = [this] { startingView(); };
+        }, false, view);
+    }
+    void startingView() {
+        auto &loc = j["startup"];
+        row(tr("World overview"), [this] {
+            j["startup"] = {{"world", true}};
+            closeSheet();
+            checkpoint();
+        }, loc.value("world", false));
         for (auto key : {"latitude", "longitude"}) {
             auto value = loc.contains(key) ? std::format("{:.6f}", loc.at(key).get<double>()) : "";
             row("Home port   ·   "s + key + "   " + value, [this, key, value] {
@@ -1311,6 +1750,8 @@ struct Wizard : widgets::SetupControls {
             if ((p.type == "vector" || p.type == "virtual") && !p.bounds.empty()) {
                 row("Center   ·   " + p.name, [this, b = p.bounds.front()] {
                     j["startup"] = {{"latitude", (b.south + b.north) / 2}, {"longitude", (b.east + b.west) / 2}};
+                    closeSheet();
+                    checkpoint();
                 });
             }
     }
@@ -1417,8 +1858,88 @@ struct Wizard : widgets::SetupControls {
         }
         go(step + 1);
     }
+    void formLayout(double &x, double &width, const std::string &header, std::string &info) {
+        const bool portrait = narrow() || (step == 0 && w < h);
+        bool map = step == 3 || step == 5;
+        if (info.empty()) {
+            if (step == 1)
+                info = tr("Leave unknown values blank.");
+            if (step == 2)
+                info = !profile.vessel().lengthMeters || !profile.vessel().beamMeters
+                           ? tr("Enter length and beam to use the diagram.")
+                           : tr("Drag the marker or enter distances.");
+            if (step == 3 && (!config.network.offline || !hasBase()))
+                info = tr(config.network.offline ? "Choose files with the world basemap."
+                                                 : "Add regional charts or keep the basemap.");
+            if (step == 5 && std::ranges::none_of(inventory.packs, [](const auto &p) {
+                    return p.type == "vector" || p.type == "virtual";
+                }))
+                info = tr("No detailed nautical charts installed.");
+        }
+
+        auto illustration = [&](Bounds area) {
+            if (step == 0) {
+                auto palette = config.portrayal.palette;
+                seascape(*this, area, palette == api::Palette::night, palette == api::Palette::dusk);
+            } else if (map) {
+                panel(area);
+                double y = area.center().y;
+                auto state = hasBase() ? tr("Installed") : tr("Required");
+                if (portrait) {
+                    double mid = area.west + width * .38;
+                    overview({area.west + 6, area.south + 6, mid, area.north - 6});
+                    label({mid, y - 27, area.east, y}, tr("World basemap"), 17, ink, true);
+                    label({mid, y, area.east, y + 27}, state, 16, accent);
+                } else {
+                    overview({area.west + 8, area.south + 56, area.east - 8, area.north - 56});
+                    label({area.west, area.south, area.east, area.south + 56}, tr("World basemap"), 19, ink, true);
+                    label({area.west, area.north - 56, area.east, area.north}, state, 18, accent, true);
+                }
+            } else {
+                double end = bottom;
+                bottom = area.north;
+                diagram(area.west, area.east - area.west);
+                bottom = end;
+            }
+        };
+        if (!portrait) {
+            double dx = width * (step == 0 ? .44 : .38);
+            double start = rtl ? right - dx : x;
+            illustration({start, top, start + dx, bottom});
+            dx += width * (step == 0 ? .045 : .025);
+            if (!rtl)
+                x += dx;
+            width -= dx;
+        }
+        if (step != 0) {
+            double dy = shallow() ? 46 : 56;
+            if (info.empty())
+                label({x, top, x + width, top + dy}, header, 24, ink, true, true);
+            else {
+                label({x, top, x + width, top + dy * .48}, header, 22, ink, true, true);
+                label({x, top + dy * .46, x + width, top + dy - 3}, info, 16,
+                      jobs.error.empty() && message.empty() ? muted() : warning(), false, true);
+            }
+            top += dy;
+        }
+        if (portrait) {
+            double available = bottom - top;
+            double height = step == 0 ? std::min(width, available - 270)
+                           : map ? std::min(116., available - 292)
+                                 : std::min(300., available - (available >= 430 ? 278 : 220));
+            if (height >= (step == 0 ? width * .48 : map ? 66 : 116)) {
+                illustration({x, top, right, top + height});
+                top += height + 8;
+            } else if (map)
+                row(tr("World basemap") + "   ·   " + tr(hasBase() ? "Installed" : "Required"));
+        }
+    }
+
     void draw(Point size) {
         begin(size);
+        columns = 1;
+        boat = {};
+        detailsArea = {};
         mapArea = {};
         if (commit) {
             keyboard();
@@ -1427,16 +1948,16 @@ struct Wizard : widgets::SetupControls {
         double x = left, width = right - left;
         auto header = sheet ? title : tr(titles[step]);
         auto info = jobs.error.empty() ? message : jobs.error;
-        if (jobs.task)
+        if (jobs.task && !sheet)
             info = tr(jobs.task->operation.state() == api::OperationState::paused ? "Paused" : "Working…");
         if (step == 0 && flags.network && info.empty() && !sheet)
             info = config.network.offline     ? "Offline for this session"
                    : config.network.packsOnly ? "Packs only for this session"
                                               : "Online for this session";
         if (step == 3 && disconnected)
-            info = "Reconnect storage or choose a directory";
+            info = "Reconnect storage or choose a folder";
         if (step == 4 && verifying && jobs.task && jobs.task->operation.state() != api::OperationState::paused)
-            info = tr("Verifying") + "   ·   " + tr("World basemap") + " + IHO";
+            info = tr("Verifying") + "   ·   " + tr("World basemap");
         if (step == 3 && repair && !remote && !plan && info.empty())
             info = "Repair installation";
         if (!jobs.error.empty())
@@ -1453,14 +1974,22 @@ struct Wizard : widgets::SetupControls {
             info.clear();
         if (step == 5 && !sheet)
             header = tr(titles[5]);
-        if (step == 2 && !sheet && info.empty() && profile.vessel().antennaForwardMeters)
-            info = "Drag the marker to set the GPS position";
         if (step == 2 && !sheet && info.empty() && outside(profile.vessel()))
             info = "Outside vessel dimensions";
-        if (step == 2 && !sheet && info.empty() && !profile.vessel().antennaForwardMeters)
-            info = tr("Position unknown");
         bool custom = !sheet && (step == 4 || (step == 3 && (remote || plan)));
-        if (custom)
+        bool dashboard = custom && info.empty() &&
+                         ((step == 3 && (plan || inCart || detail.empty())) || (step == 4 && jobs.task));
+        bool form = !custom && !sheet && step < 6;
+        if (dashboard || form) {
+            left = std::max(left, std::min(24., w * .033));
+            right = w - left;
+            steps();
+            if (form) {
+                x = left;
+                width = right - left;
+                formLayout(x, width, header, info);
+            }
+        } else if (custom)
             top = info.empty() ? 59 : 85;
         if (sheet) {
             auto show = sheet;
@@ -1468,26 +1997,19 @@ struct Wizard : widgets::SetupControls {
         } else
             switch (step) {
             case 0:
-                welcome();
+                welcome(x, width, info);
                 break;
             case 1:
-            case 2: {
-                auto dx = std::min(320., width * .39);
-                diagram(rtl ? right - dx : x, dx);
-                if (!rtl)
-                    x += dx;
-                width -= dx;
-                if (step == 1)
-                    boatFields();
-                else
-                    antenna();
+                boatFields(x, width);
                 break;
-            }
+            case 2:
+                antenna(x, width);
+                break;
             case 3:
                 if (plan)
                     reviewPacks();
                 else if (remote)
-                    browser();
+                    browser(header);
                 else
                     packs();
                 break;
@@ -1512,10 +2034,12 @@ struct Wizard : widgets::SetupControls {
                     });
                 break;
             }
-        if (!custom)
-            list(x, width);
-        heading(header);
-        label({left, 54, right, 82}, info, 15, jobs.error.empty() ? ink : warning());
+        if (!custom && (!form || step > 2))
+            list(x, width, columns);
+        if (!dashboard && !form) {
+            heading(!sheet && step == 3 && remote && !plan && (inCart || detail.empty()) ? tr(titles[3]) : header);
+            label({left, 54, right, 82}, info, 15, jobs.error.empty() ? ink : warning());
+        }
         if (sheet) {
             footer(tr("Back"), [this] { closeSheet(); }, "", {});
             return;
@@ -1541,8 +2065,10 @@ struct Wizard : widgets::SetupControls {
             : step == 4                         ? tr("Retry")
             : step == 3
                 ? (plan ? tr("Install")
+                   : disconnected ? tr("Retry")
+                   : config.network.offline && !hasBase() ? tr("Import from files")
                    : remote && !inCart
-                       ? tr("Cart") + " (" + std::to_string(Cart(catalogue, selected, autoRelief).ids.size()) + ")"
+                       ? tr("Review cart")
                        : tr("Review"))
                 : tr("Next");
         footer(
@@ -1561,17 +2087,31 @@ struct Wizard : widgets::SetupControls {
                 }
                 if (step == 3 && packBack())
                     return;
-                go(single ? 6 : step >= 4 ? 3 : step - 1);
+                go(single ? 6 : step >= 4 ? 3 : step == 3 ? chartsBack : step - 1);
             },
             advance, step == 3 && plan && (!fitsStorage(*plan) || !includesBase()) ? Click{} : Click([this] {
                 if (step == 3 && remote && !plan && !inCart) {
-                    inCart = true;
-                    page = 0;
+                    openCart();
                 } else
                     next();
-            }));
+            }), tr("Skip to charts"), !single && step < 2 ? Click([this] {
+                chartsBack = step;
+                go(3);
+            }) : Click{});
+
     }
     void input(SDL_Event e) {
+        if (e.type == SDL_WINDOWEVENT && (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
+                                         e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED))
+            hold.reset();
+        if (e.type == SDL_KEYDOWN) {
+            hold.reset();
+            if (e.key.keysym.sym == SDLK_i && !sheet && !commit && (detailsArea.valid() || (step == 3 && plan))) {
+                showDetails();
+                return;
+            }
+        }
+
         if (e.type == SDL_QUIT) {
             checkpoint();
             quit = true;
@@ -1603,7 +2143,7 @@ struct Wizard : widgets::SetupControls {
                     checkpoint();
                     quit = true;
                 } else if (step != 3 || !packBack())
-                    go(step >= 4 ? 3 : step - 1);
+                    go(step >= 4 ? 3 : step == 3 ? chartsBack : step - 1);
             }
             if (key == SDLK_RIGHT || key == SDLK_PAGEDOWN)
                 turn(1);
@@ -1623,6 +2163,8 @@ struct Wizard : widgets::SetupControls {
             }
             return;
         }
+        if (auto pointer = widgets::pointerEvent(e, {w, h}); pointer && handleHold(*pointer, e.common.timestamp))
+            return;
         bool touch = e.type == SDL_FINGERDOWN || e.type == SDL_FINGERMOTION || e.type == SDL_FINGERUP;
         bool down = e.type == SDL_FINGERDOWN || e.type == SDL_MOUSEBUTTONDOWN;
         bool up = e.type == SDL_FINGERUP || e.type == SDL_MOUSEBUTTONUP;
@@ -1642,8 +2184,10 @@ struct Wizard : widgets::SetupControls {
                 activate(p);
         } else if (drag)
             move(p);
-        if (up)
+        if (up && drag) {
             drag = false;
+            checkpoint();
+        }
     }
 };
 } // namespace
@@ -1693,10 +2237,20 @@ bool wizard(Profile &profile, const fs::path &file, const api::JobRequest &job, 
     const bool trace = std::getenv("BBN_STATUS_TRACE") != nullptr;
     int lastStep = -1;
     bool dirty = true;
+    Uint32 lastFrame{};
     while (!ui.quit) {
         if (ui.jobs.poll())
             dirty = true;
+        if (ui.hold && SDL_TICKS_PASSED(SDL_GetTicks(), ui.hold->start + Wizard::holdMs)) {
+            ui.showDetails();
+            dirty = true;
+        }
+        // Coalesce callbacks from all transfer lanes. Input and terminal
+        // state changes still paint immediately, even on a stalled SD card.
+        if (ui.jobs.task && ui.jobs.progressChanged() && SDL_GetTicks() - lastFrame >= 200)
+            dirty = true;
         if (dirty) {
+            lastFrame = SDL_GetTicks();
             ui.draw(windowSize(window.get()));
             if (ui.focus >= 0 && ui.focus < int(ui.controls.size()))
                 ui.paint.box(ui.controls[ui.focus].area, {ui.ink, 0, 3}, 6, 8);
@@ -1717,7 +2271,7 @@ bool wizard(Profile &profile, const fs::path &file, const api::JobRequest &job, 
         }
         SDL_Event event{};
         if (SDL_WaitEventTimeout(&event, dirty ? 16 : 200)) {
-            if (event.type == SDL_MOUSEMOTION && !ui.drag)
+            if (event.type == SDL_MOUSEMOTION && !ui.drag && !ui.hold)
                 continue;
             if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
                 scale();
@@ -1731,8 +2285,7 @@ bool wizard(Profile &profile, const fs::path &file, const api::JobRequest &job, 
                 ui.message = e.what();
             }
             dirty = true;
-        } else
-            dirty |= bool(ui.jobs.task);
+        }
     }
     return ui.finished;
 }

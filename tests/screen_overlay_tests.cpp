@@ -78,6 +78,13 @@ void fontCoverage() {
     checkRaster(bounded, {2, 2});
     expect(bounded.bounds.east - bounded.bounds.west <= 182,
            "A wide line overran the details panel after rasterization");
+    auto heading = note;
+    heading.style = OverlayAnnotation::Style::bold;
+    const auto bold = rasterizeScreenText(heading, 15, {1, 1}, nullptr, Priority::visibleChart);
+    checkRaster(bold, {1, 1});
+    const auto plain = rasterizeScreenText(note, 15, {1, 1}, nullptr, Priority::visibleChart);
+    expect(bold.image->rgba != plain.image->rgba, "Bold headings reused the plain text mask");
+
     const auto empty = rasterizeScreenText({{20, 20}, "", true, 100}, 15, {1, 1},
                                            nullptr, Priority::visibleChart);
     expect(!empty.image, "Empty text allocated a visible screen image");

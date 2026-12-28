@@ -16,6 +16,10 @@ inline bool packAvailable(const api::PackInfo &pack) {
     return !pack.installedOnly && !pack.offerExpired;
 }
 
+inline std::uint64_t transferBytes(const api::PackInfo &pack) {
+    return packCurrent(pack) ? 0 : pack.remainingBytes.value_or(pack.compressedBytes);
+}
+
 inline std::string collectionLabel(std::string token) {
     bool first = true;
     for (auto &c : token) {
@@ -65,6 +69,22 @@ inline std::string packName(const api::PackInfo &pack) {
     return collectionLabel(pack.id);
 }
 
+// Label local choices without opening every pack on the UI thread. The
+// manager supplies the publisher's full chart title during review.
+inline std::string localPackLabel(std::string id) {
+    if (id == "world-shapes" || id == "world-3d")
+        return id == "world-shapes" ? "World basemap" : "World 3D relief";
+    if (id == "tides-currents")
+        return "Tides and currents";
+    if (id.starts_with("osea-"))
+        id.erase(0, 5);
+    if (id.starts_with("noaa-"))
+        id.replace(0, 4, "NOAA");
+    if (id.ends_with("-3d"))
+        id.back() = 'D';
+    return collectionLabel(id);
+}
+
 inline bool fitsStorage(const api::PackReport &report) { return report.fitsStorage(); }
 
 inline void togglePack(std::set<std::string> &selected, const std::string &id) {
@@ -111,7 +131,7 @@ class Cart {
             ++pending;
             estimated |= pack->type == "virtual" || !pack->installedBytes ||
                          (!pack->remainingBytes && !pack->compressedBytes);
-            downloadBytes += pack->remainingBytes.value_or(pack->compressedBytes);
+            downloadBytes += transferBytes(*pack);
             installationBytes += pack->installedBytes;
         }
     }

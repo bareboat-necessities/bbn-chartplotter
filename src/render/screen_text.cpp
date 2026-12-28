@@ -144,7 +144,8 @@ ScreenOverlayRaster rasterizeScreenText(const OverlayAnnotation& annotation, dou
     const double size = fontSizePixels * pixelsPerLogical.y;
     pango_font_description_set_family(font.get(), "DejaVu Sans");
     pango_font_description_set_absolute_size(font.get(), size * PANGO_SCALE);
-    if (embossed) pango_font_description_set_weight(font.get(), PANGO_WEIGHT_BOLD);
+    if (embossed || annotation.style == OverlayAnnotation::Style::bold)
+        pango_font_description_set_weight(font.get(), PANGO_WEIGHT_BOLD);
     pango_layout_set_font_description(layout.get(), font.get());
     std::unique_ptr<gchar, decltype(&g_free)> utf8(
         g_utf8_make_valid(annotation.text.data(), annotation.text.size()), g_free);

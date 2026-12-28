@@ -21,6 +21,9 @@ int main() {
         batch.queued != 1 || batch.rows.front().stage != Stage::extracting ||
         batch.downloadTime() != std::chrono::seconds(30))
         throw std::runtime_error("Incorrect byte weighting or disk activity");
+    b.remaining = std::chrono::seconds(45);
+    if (BatchProgress(events).downloadTime() != b.remaining)
+        throw std::runtime_error("Batch estimate shorter than an active download");
     b.stage = Stage::waitingForInstall;
     b.bytesDownloaded = 900;
     auto waiting = BatchProgress(events);

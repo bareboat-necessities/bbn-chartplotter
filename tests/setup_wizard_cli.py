@@ -78,13 +78,23 @@ def checkpoint(file, step, **fields):
 def enter(tap, digits):
     for key in digits:
         row, col = divmod("123456789.0-".index(key), 3)
-        tap(140 + col * 260, 110 + row * 53)
+        tap(140 + col * 260, 121 + row * 74)
     tap(690, 445)  # OK
 
 
 def exercise(binary, work):
     file = work / "bbn-chartplotter/config.json"
     with launch(binary, work, "Welcome to BBN Chartplotter") as tap:
+        tap(370, 445)  # Skip to charts
+        checkpoint(file, 3)
+        # Wait for the asynchronous storage check to enable navigation.
+        deadline = time.monotonic() + 10
+        while "Setup status | Charts and storage" not in (work / "wizard.log").read_text():
+            if time.monotonic() > deadline:
+                raise AssertionError("Storage check did not finish")
+            time.sleep(.05)
+        tap(80, 445)  # Return to the page that offered the shortcut
+        checkpoint(file, 0)
         tap(655, 442)  # Welcome -> boat
         checkpoint(file, 1)
         tap(500, 210)
@@ -96,7 +106,7 @@ def exercise(binary, work):
         tap(655, 442)
         checkpoint(file, 2, antennaElevationMeters=None)
         tap(205, 265)  # aft and starboard
-        tap(500, 370)
+        tap(500, 316)
         tap(400, 102)  # above
         enter(tap, "3.25")
         saved = checkpoint(file, 2, antennaElevationMeters=3.25)
@@ -106,16 +116,16 @@ def exercise(binary, work):
 
     # The restarted wizard must open the GPS page and retain the unedited magnitude.
     with launch(binary, work, "GPS antenna") as tap:
-        tap(500, 370)
+        tap(500, 316)
         tap(400, 156)  # below
         tap(690, 445)
         boat["antennaElevationMeters"] = -3.25
         checkpoint(file, 2, **boat)
-        tap(500, 370)
+        tap(500, 316)
         tap(400, 210)  # at waterline
         boat["antennaElevationMeters"] = 0
         checkpoint(file, 2, **boat)
-        tap(500, 370)
+        tap(500, 316)
         tap(400, 264)  # unknown
         boat.pop("antennaElevationMeters")
         saved = checkpoint(file, 2, antennaElevationMeters=None, **boat)
@@ -124,7 +134,7 @@ def exercise(binary, work):
     saved["vessel"]["airDraftMeters"] = 17.5
     file.write_text(json.dumps(saved))
     with launch(binary, work, "GPS antenna") as tap:
-        tap(500, 370)
+        tap(500, 316)
         tap(400, 102)
         enter(tap, "10")
         checkpoint(file, 2, antennaElevationMeters=3.048, **saved["vessel"])

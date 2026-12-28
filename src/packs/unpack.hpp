@@ -16,6 +16,7 @@
 #include <memory>
 #include <mutex>
 #include <stop_token>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -66,9 +67,10 @@ public:
     Unpacker(const Unpacker&) = delete;
     Unpacker& operator=(const Unpacker&) = delete;
 
-    // Compressed bytes in stream order. Returns false after a failure or a
-    // stop request. check() and finish() report the reason.
-    bool add(const char* data, std::size_t size);
+    // Read directly into the next compressed block. submit transfers
+    // ownership to the decoder, invalidating the writable span.
+    std::span<char> input();
+    void submit(std::size_t size);
     void check();
     std::uint64_t extracted() const { return written_.load(); }
     // Waits for the last file and returns the SHA-256 of the decoded stream.

@@ -55,6 +55,10 @@ struct BatchProgress {
         if (!active || rate < 1 || received >= total || !received)
             return {};
         auto seconds = (total - received) / rate;
+        // A slow transfer may finish later than the pooled rate suggests.
+        for (const auto &event : rows)
+            if (event.stage == Stage::downloading && event.remaining)
+                seconds = std::max(seconds, double(event.remaining->count()));
         if (seconds < 1 || seconds > 86400)
             return {};
         return std::chrono::seconds(static_cast<long long>(seconds));

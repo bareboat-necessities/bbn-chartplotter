@@ -1,6 +1,7 @@
 #pragma once
 #include "../config/profile.hpp"
 #include <bbn/chart/engine.hpp>
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <set>
@@ -22,6 +23,7 @@ inline Request verifyBase() {
 class Installation {
     std::mutex mutex;
     std::map<std::string, Event> events;
+    std::atomic_bool changed{};
     std::unique_ptr<api::Engine> engine;
     std::function<void(const Report &)> done;
 
@@ -33,13 +35,16 @@ class Installation {
             task->operation.cancel();
         engine.reset();
     }
+    bool progressChanged() const { return changed.load(); }
     auto snapshot() {
         std::lock_guard lock(mutex);
+        changed = false;
         return events;
     }
     void clear() {
         std::lock_guard lock(mutex);
         events.clear();
+        changed = false;
     }
     std::string agreement() const { return std::string(engine->storage().noaaAgreement()); }
     void start(api::EngineOptions options, Request request, std::function<void(const Report &)> success) {
@@ -62,6 +67,7 @@ class Installation {
             request.onProgress = [this](const Event &e) {
                 std::lock_guard lock(mutex);
                 events[e.packId] = e;
+                changed = true;
             };
         }
         auto queued = engine->storage().packs(std::move(request));

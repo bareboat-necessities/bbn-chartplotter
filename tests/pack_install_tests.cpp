@@ -467,6 +467,39 @@ int main() {
             others = json::array();
         }
 
+        // A valid chart under a companion filename is not the required basemap.
+        {
+            root = fresh();
+            bbn::packs::Session session{root, nullptr, {}};
+            const auto chart = good.save(usb);
+            const auto base = usb / "world-shapes.manifest.json";
+            fs::copy_file(chart, base);
+            bbn::chart::PackRequest media;
+            media.action = bbn::chart::PackAction::installMedia;
+            media.media = {chart};
+            media.shapes = media.matchingTerrain = media.preview = true;
+            try {
+                bbn::packs::manage(session, media, true, {}, {});
+                throw std::runtime_error("Wrong companion accepted");
+            } catch (const std::runtime_error& error) {
+                expect(std::string(error.what()).find("Incorrect companion pack") != std::string::npos,
+                       "Missing companion identity check");
+            }
+            fs::remove(base);
+            media.catalogue = bbn::packs::manage(session, media, true, {}, {}).catalogue;
+            expect(media.catalogue != nullptr, "Missing media review");
+            media.preview = false;
+            Pack("r2", files).save(usb);
+            try {
+                bbn::packs::manage(session, media, true, {}, {});
+                throw std::runtime_error("Changed files installed without review");
+            } catch (const std::runtime_error& error) {
+                expect(std::string(error.what()).find("Chart files changed") != std::string::npos,
+                       "Media revision change was not detected");
+            }
+            expectAbsent(root, good);
+        }
+
         // Nothing is transferred before the NOAA agreement is accepted.
         {
             auto noaa = good;
@@ -496,6 +529,7 @@ int main() {
             expect(preview.requiresNoaaAgreement && checks.empty(),
                    "Preview should report consent without preparing symbols");
             media.preview = false;
+            media.catalogue = preview.catalogue;
             try {
                 bbn::packs::manage(session, media, true, {}, {});
                 throw std::runtime_error("USB installation skipped consent");
