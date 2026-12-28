@@ -217,7 +217,7 @@ struct PackManager::Panel {
                             "Ready to install"};
                         static_assert(std::size(stages)==int(api::PackInstallStage::waitingForInstall)+1);
                         std::lock_guard lock(mutex);
-                        progress=event.packId+" · "+stages[int(event.stage)];
+                        progress=ui::packLabel(event.packId, event.packId)+" · "+stages[int(event.stage)];
                         if(event.overallFraction)progress+=std::format(" {:.0f}%",100 * *event.overallFraction);
                         notify();
                     };

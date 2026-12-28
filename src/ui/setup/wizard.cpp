@@ -1562,7 +1562,7 @@ struct Wizard : PackControls {
                         value = sizeText(event.bytesDownloaded) + " / " + sizeText(event.bytesToDownload);
                     else if (event.bytesToExtract)
                         value += "   ·   " + sizeText(event.bytesExtracted) + " / " + sizeText(event.bytesToExtract);
-                    row(collectionLabel(event.packId), {}, false, value);
+                    row(ui::packLabel(event.packId, localPackLabel(event.packId)), {}, false, value);
                 }
                 return;
             }
@@ -1575,7 +1575,7 @@ struct Wizard : PackControls {
             row("Available    " + sizeText(source.availableBytes));
             for (auto &p : source.packs)
                 if (plan || cart.ids.contains(p.id))
-                    row(collectionLabel(p.id) + "   ·   " + sizeText(transferBytes(p)));
+                    row(chartName(p) + "   ·   " + sizeText(transferBytes(p)));
         };
     }
 
@@ -1639,8 +1639,7 @@ struct Wizard : PackControls {
         tiles(body, int(count), 1, 60, 94, [&](Bounds tile, int i) {
             auto &e = batch.rows[i];
             auto p = cart.find(e.packId);
-            auto name = p ? chartName(*p) : e.packId == "world-shapes" ? tr("World basemap")
-                                                                       : collectionLabel(e.packId);
+            auto name = p ? chartName(*p) : ui::packLabel(e.packId, localPackLabel(e.packId));
             auto state = paused && e.stage != Stage::installed && e.stage != Stage::failed ? Stage::paused : e.stage;
             unsigned color = state == Stage::failed || state == Stage::paused ? warning()
                              : state == Stage::queued ? muted() : accent;
