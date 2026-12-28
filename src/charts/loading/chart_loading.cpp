@@ -152,7 +152,7 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
                         const auto local = compiler.inventory().active("installed", cell, false);
                         // Offline selection uses the whole installed generation,
                         // even when the regional pack has a newer edition.
-                        const bool preferLocal = local && !local->generationManifest.empty() &&
+                        const bool preferLocal = local && localGenerationAvailable(compiler.cacheDirectory(), *local) &&
                             ((sources.offline && descriptor && descriptor->osea) ||
                             (descriptor ? (local->providerFingerprint == wanted ||
                                            packed->revision.providerFingerprint != wanted)
@@ -327,16 +327,16 @@ std::optional<Chart> ChartLoader::readPreparedPage(const ChartSources& sources, 
         PackScope scope(mounts);
         if (stop.stop_requested()) return {};
         const auto head = compiler.inventory().active("installed", id, false);
-        if (!head || head->generationManifest.empty()) {
-            if (auto packed = packedChart(id)) {
+        if (auto packed = packedChart(id)) {
+            if (!head || !localGenerationAvailable(compiler.cacheDirectory(), *head)) {
                 const auto* cell = remoteProviderCell(sources, id);
                 const bool independent = independentOseaSource(sources, cell, stop);
                 if (independent && packed->revision.providerFingerprint != cell->completeVersion() &&
                     packed->revision.providerFingerprint != cell->version()) return {};
                 return loadPacked(compiler, *packed, stop, request, false, sources.offline && !independent);
             }
-            return {};
         }
+        if (!head || head->generationManifest.empty()) return {};
         if (head->cell.provider == ChartProvider::openseamap || head->cell.provider == ChartProvider::cm93) {
             const auto* cell = remoteProviderCell(sources, id);
             if (!cell || head->providerFingerprint != cell->version()) return {};

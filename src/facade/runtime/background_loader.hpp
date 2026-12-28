@@ -150,6 +150,7 @@ private:
             return ready.wait_for(lock, std::forward<Args>(args)...);
         }
     } changed_;
+    std::size_t viewportPackGeneration_;
     std::optional<ViewRequest> viewport_;
     std::optional<ChartProviderSelection> pendingProviders_;
     std::optional<NoaaViewport> loadingViewport_;

@@ -119,13 +119,27 @@ int main() {
         };
 
         expectTree(install(good, true).first, good, files);
-        // A frame that ends exactly at a full decoded block.
+        // The frame ends at a full decoded block. The last file crosses
+        // both a volume boundary and the 8 MiB writeback threshold.
         {
             Files exact{{"hydro/hydro.sqlite", tides}, {"z.bin", ""}};
-            exact["z.bin"] = noise((4 << 20) - records(exact).size(), 3);
-            expect(records(exact).size() == 4 << 20, "Fixture size");
-            const Pack aligned("r1", exact);
+            exact["z.bin"] = noise((10 << 20) - records(exact).size(), 3);
+            expect(records(exact).size() == 10 << 20, "Fixture size");
+            const Pack aligned("r1", exact, 6 << 20);
             expectTree(install(aligned, true).first, aligned, exact);
+        }
+
+        // A late failure in any shard must stop activation, including
+        // .sqlite3 files queued after the first few workers started.
+        {
+            Files shards{{"hydro/hydro.sqlite", tides}};
+            for (int i = 0; i < 4; ++i)
+                shards.emplace("parts/" + std::to_string(i) + ".sqlite", tides);
+            shards.emplace("parts/last.sqlite3", tides);
+            const Pack valid("r1", shards, 5 << 20);
+            expectTree(install(valid, true).first, valid, shards);
+            shards.at("parts/last.sqlite3")[0] = 'X';
+            rejected(Pack("r1", shards, 5 << 20), "Invalid SQLite header");
         }
 
         const auto stream = records(files);

@@ -24,6 +24,10 @@ inline std::shared_ptr<InventoryStore> packInventory(const std::filesystem::path
     return recent.front().second;
 }
 
+// The writable inventory may outlive its generation files. Only let it
+// take precedence over a mounted pack while the published files exist.
+bool localGenerationAvailable(const std::filesystem::path& cache, const InventoryRevision& revision);
+
 struct PackedChart {
     std::filesystem::path root;
     InventoryRevision revision;

@@ -597,7 +597,9 @@ CoverageSelection visibleCells(const NoaaViewport& viewport, Bounds bounds, cons
         installedById.emplace(revision.cell.id(), &revision);
     }
     for (const auto& revision : packed) {
-        installedById.try_emplace(revision.cell.id(), &revision);
+        auto [entry, inserted] = installedById.try_emplace(revision.cell.id(), &revision);
+        if (!inserted && !localGenerationAvailable(downloadDir.parent_path(), *entry->second))
+            entry->second = &revision;
     }
     std::vector<CoverageCandidate> ordered;
     ordered.reserve(advertised.size() + local.size());

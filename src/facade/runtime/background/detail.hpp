@@ -247,6 +247,7 @@ struct BackgroundLoader::Session {
     ProviderInventory providers;
     bool awaitingInventory{};
     loader_detail::RetryTimes retryAfter;
+    std::size_t retryPackRevision{};
     std::unordered_set<std::string> warmed;
     struct WarmRequest {
         std::string id;
