@@ -13,6 +13,7 @@ struct Row {
     std::string label;
     Click click;
     bool selected;
+    std::string value;
 };
 struct SetupControls {
     OverlayBlock block{1000};
@@ -24,6 +25,9 @@ struct SetupControls {
     std::vector<Row> rows;
     int page{}, pages = 1, focus = -1;
     bool rtl{};
+    bool narrow() const { return w < 560; }
+    bool shallow() const { return h < 480; }
+    bool compact() const { return narrow() || shallow(); }
     static unsigned blend(unsigned a, unsigned b, int percent) {
         auto channel = [&](int shift) {
             return (((a >> shift) & 255) * (100 - percent) + ((b >> shift) & 255) * percent) / 100;
@@ -54,21 +58,54 @@ struct SetupControls {
         if (click)
             controls.push_back({b, std::move(click)});
     }
-    void row(std::string s, Click click = {}, bool selected = false) {
-        rows.push_back({std::move(s), std::move(click), selected});
+    void field(Bounds b, std::string name, std::string value, Click click, bool selected = false) {
+        paint.box(b, {selected ? accent : edge(), selected ? blend(card, accent, 12) : card, 1}, 1, 9);
+        auto text = b;
+        text.west += rtl && click ? 30 : 9;
+        text.east -= !rtl && click ? 30 : 9;
+        if (click)
+            chevron({rtl ? b.west + 17 : b.east - 17, b.center().y}, true, selected ? accent : muted());
+        if (value.empty())
+            label(text, std::move(name), 17, selected ? accent : ink, false, true);
+        else if (text.east - text.west < 185 || value.size() > (text.east - text.west) / 22 || (!click && compact())) {
+            double y = text.center().y;
+            label({text.west, y - 20, text.east, y - 2}, std::move(name), 14, muted(), false, true);
+            label({text.west, y, text.east, y + 20}, std::move(value), 16, selected ? accent : ink, false, true);
+        } else {
+            const double split = text.center().x;
+            auto first = text, second = text;
+            (rtl ? first.west : first.east) = split;
+            (rtl ? second.east : second.west) = split;
+            label(first, std::move(name), 16, muted(), false, true);
+            label(second, std::move(value), 17, selected ? accent : ink, true);
+        }
+        if (click)
+            controls.push_back({b, std::move(click)});
     }
-    void list(double x, double width) {
-        int count = std::max(1, int((bottom - top) / 54));
+    void row(std::string s, Click click = {}, bool selected = false, std::string value = {}) {
+        rows.push_back({std::move(s), std::move(click), selected, std::move(value)});
+    }
+    void list(double x, double width, int cols = 1) {
+        int lines = std::max(1, int((bottom - top + 6) / 54));
+        double pitch = std::min(68., (bottom - top + 6) / lines);
+        // On phones, keep paging separate from the primary actions.
+        if (narrow() && lines > 1 && int(rows.size()) > lines * cols) {
+            raisedPager = true;
+            --lines;
+        }
+        int count = lines * cols;
         pages = std::max(1, (int(rows.size()) + count - 1) / count);
         page = std::clamp(page, 0, pages - 1);
+        double dx = (width + 8) / cols;
         for (int i = 0; i < count && page * count + i < int(rows.size()); ++i) {
             auto &item = rows[page * count + i];
-            double y = top + i * 54;
-            Bounds b{x, y, x + width, y + 49};
-            if (item.click)
-                button(b, item.label, std::move(item.click), item.selected);
+            double y = top + i / cols * pitch;
+            double start = x + (rtl ? cols - 1 - i % cols : i % cols) * dx;
+            Bounds b{start, y, start + dx - 8, y + pitch - 6};
+            if (item.click || !item.value.empty())
+                field(b, item.label, item.value, std::move(item.click), item.selected);
             else
-                label(b, item.label, 16, item.selected ? accent : ink);
+                label(b, item.label, 16, item.selected ? accent : muted(), item.selected, true);
         }
     }
     void turn(int dir) {
@@ -89,7 +126,7 @@ struct SetupControls {
                       height / 2);
     }
     bool raisedPager{};
-    void footer(std::string back, Click prev, std::string next, Click advance) {
+    void footer(std::string back, Click prev, std::string next, Click advance, std::string skip = {}, Click bypass = {}) {
         const double width = right - left;
         bool inlinePager = pages > 1 && !raisedPager;
         auto place = [&](double x, double length) {
@@ -98,6 +135,13 @@ struct SetupControls {
         };
         double backWidth = std::min(144., (width - (inlinePager ? 112 : 8)) * .40);
         double nextWidth = std::min(208., width - backWidth - (inlinePager ? 112 : 8));
+        if (bypass && pages == 1) {
+            backWidth = std::min(backWidth, width * .27);
+            nextWidth = std::min(nextWidth, width * .30);
+            auto b = place(backWidth + 4, width - backWidth - nextWidth - 8);
+            label(b, skip, 16, accent, true);
+            controls.push_back({b, std::move(bypass)});
+        }
         if (prev) {
             auto b = place(0, backWidth);
             paint.box(b, {edge(), bg, 2}, 1, 9);

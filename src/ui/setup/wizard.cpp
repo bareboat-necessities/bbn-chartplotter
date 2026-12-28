@@ -3,6 +3,7 @@
 #include "../../app/setup/cart.hpp"
 #include "../../app/setup/progress.hpp"
 #include "pack_controls.hpp"
+#include "seascape.hpp"
 #include "../../ui_widgets/pointer.hpp"
 #include "../viewer_interaction.hpp"
 #include <bbn/chart/adapters/sdl.hpp>
@@ -46,6 +47,37 @@ static_assert(std::size(stages) == int(Stage::waitingForInstall) + 1);
 std::string tr(std::string_view key) {
     static const std::map<std::string_view, std::pair<std::string_view, std::string_view>> words{
         {"Welcome to BBN Chartplotter", {"Bienvenido a BBN Chartplotter", "Willkommen bei BBN Chartplotter"}},
+        {"Charts", {"Cartas", "Karten"}},
+        {"Installed", {"Instalado", "Installiert"}},
+        {"Starting view", {"Vista inicial", "Startansicht"}},
+        {"Choose a starting view", {"Elige la vista inicial", "Startansicht wählen"}},
+        {"Add regional charts or keep the basemap.", {"Añade cartas regionales o usa el mapa mundial.", "Regionale Karten hinzufügen oder Weltkarte verwenden."}},
+        {"Choose a USB pack with the world basemap.", {"Elige un paquete USB con el mapa mundial.", "USB-Paket mit Weltkarte auswählen."}},
+        {"Install local packs", {"Instala paquetes locales", "Lokale Pakete installieren"}},
+        {"Search", {"Buscar", "Suchen"}},
+        {"selected", {"seleccionados", "ausgewählt"}},
+        {"Welcome aboard", {"Bienvenido a bordo", "Willkommen an Bord"}},
+        {"Set up BBN Chartplotter for your boat.", {"Configura BBN Chartplotter para tu barco.", "BBN Chartplotter für dein Boot einrichten."}},
+        {"Skip to charts", {"Ir a las cartas", "Direkt zu Karten"}},
+        {"Leave unknown values blank.", {"Deja en blanco lo que no sepas.", "Unbekannte Werte frei lassen."}},
+        {"Drag the marker or enter distances.", {"Arrastra el marcador o introduce las distancias.", "Markierung ziehen oder Abstände eingeben."}},
+        {"Enter length and beam to use the diagram.", {"Indica eslora y manga para usar el diagrama.", "Für die Grafik Länge und Breite eingeben."}},
+        {"Routing settings", {"Ajustes de ruta", "Routeneinstellungen"}},
+        {"Units", {"Unidades", "Einheiten"}},
+        {"Maritime imperial", {"Imperial náutico", "Nautisch imperial"}},
+        {"Maritime fathoms", {"Brazas", "Nautisch in Faden"}},
+        {"Custom", {"Personalizado", "Benutzerdefiniert"}},
+        {"Offline", {"Sin conexión", "Offline"}},
+        {"Online", {"En línea", "Online"}},
+        {"Packs only", {"Solo paquetes", "Nur Pakete"}},
+        {"Import from USB", {"Importar de USB", "Von USB importieren"}},
+        {"Saved network mode", {"Modo de red guardado", "Gespeicherter Netzwerkmodus"}},
+        {"Use installed charts only", {"Usar solo cartas instaladas", "Nur installierte Karten verwenden"}},
+        {"Download packs for offline use", {"Descargar paquetes para usar sin conexión", "Pakete zur Offline-Nutzung herunterladen"}},
+        {"Allow live downloads", {"Permitir descargas en directo", "Live-Downloads erlauben"}},
+        {"Midship", {"Centro", "Mitte"}},
+        {"Hull", {"Casco", "Rumpf"}},
+        {"Elevation", {"Elevación", "Höhe"}},
         {"My boat", {"Mi barco", "Mein Boot"}},
         {"GPS antenna", {"Antena GPS", "GPS-Antenne"}},
         {"Charts and storage", {"Cartas y almacenamiento", "Karten und Speicher"}},
@@ -107,6 +139,14 @@ std::string tr(std::string_view key) {
         {"Check your charts", {"Revisa tus cartas", "Karten prüfen"}},
         {"Downloading charts", {"Descargando cartas", "Kartendownload"}},
         {"Installing charts", {"Instalando cartas", "Karteninstallation"}},
+        {"Almost done", {"Casi listo", "Fast fertig"}},
+        {"Estimating time…", {"Calculando…", "Berechne Zeit…"}},
+        {"About {} sec left", {"Quedan unos {} s", "Noch ca. {} Sek."}},
+        {"About {} min left", {"Quedan unos {} min", "Noch ca. {} Min."}},
+        {"About {} h {} min left", {"Quedan unas {} h {} min", "Noch ca. {} Std. {} Min."}},
+        {"Choose chart regions", {"Elegir regiones", "Regionen auswählen"}},
+        {"USB import", {"Importar de USB", "USB-Import"}},
+        {"Installation details", {"Detalles de instalación", "Installationsdetails"}},
         {"Review cart", {"Ver cesta", "Auswahl prüfen"}},
         {"Download queue", {"Descargas", "Downloads"}},
         {"Required", {"Obligatorio", "Erforderlich"}},
@@ -161,7 +201,7 @@ struct Wizard : PackControls {
     Overrides flags;
     api::EngineOptions config;
     Installation jobs;
-    int step;
+    int step, columns = 1, chartsBack = 2;
     bool quit{}, finished{}, single{}, accepted{}, hull{}, forward = true, starboard = true, drag{}, shift{}, numeric{},
                                                            repair{}, confirmed{};
     std::string title, buffer, message, search, highlight;
@@ -217,6 +257,8 @@ struct Wizard : PackControls {
     void go(int n) {
         detailsPage.reset();
         closeSheet();
+        if (n == 3 && step == 2)
+            chartsBack = 2;
         step = n;
         focus = -1;
         jobs.error.clear();
@@ -272,24 +314,42 @@ struct Wizard : PackControls {
         buffer.resize(n);
     }
     void keyboard() {
-        label({left, 0, right, 50}, title + "    " + buffer, 21);
-        label({left, 48, right, 84}, message, 16, accent);
+        const double heading = shallow() ? 60 : 86;
+        double actions = h - (shallow() ? 54 : 64);
+        double caption = shallow() ? 24 : 32;
         std::string keys = numeric ? "123456789.0-"
                            : shift ? "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -_./:"
                                    : "abcdefghijklmnopqrstuvwxyz0123456789 -_./:";
-        int cols = numeric ? 3 : std::min(11, int((right - left) / 50));
-        double width = (right - left) / cols;
+        int cols = numeric ? 3 : shallow() ? 11 : std::clamp(int((right - left) / 48), 6, 11);
+        int lines = (int(keys.size()) + cols - 1) / cols;
+        double width = (right - left + 4) / cols;
+        // Keep the diagram visible on tall phones while entering measurements.
+        bool illustrated = narrow() && h >= 568 && numeric && !sheet && (step == 1 || step == 2);
+        double space = actions - heading - (illustrated ? 178 : 0);
+        double dy = std::min(compact() ? 88. : 74., space / lines);
+        double entry = narrow() ? actions - dy * lines : heading;
+        double offset = entry - heading;
+        if (illustrated) {
+            top = 12;
+            bottom = offset - 4;
+            diagram(left, right - left);
+        } else if (narrow()) {
+            // Center the value in the space above the keypad.
+            offset *= .5;
+        }
+        label({left, offset, right, offset + caption}, message.empty() ? title : message, 16, message.empty() ? muted() : warning());
+        paint.box({left, offset + caption, right, offset + heading - 5}, {accent, card, 1.5}, 1, 8);
+        label({left + 10, offset + caption, right - 10, offset + heading - 5}, buffer + "│", 21, ink, false, true);
         for (int i = 0; i < int(keys.size()); ++i) {
-            double stride = std::min(53., (h - 154) / ((int(keys.size()) + cols - 1) / cols));
-            auto x = left + i % cols * width, y = 86 + i / cols * stride;
-            button({x, y, x + width - 4, y + stride - 4}, std::string(1, keys[i]),
+            auto x = left + i % cols * width, y = entry + i / cols * dy;
+            button({x, y, x + width - 4, y + dy - 4}, keys[i] == ' ' ? "Space" : std::string(1, keys[i]),
                    [this, k = keys[i]] { buffer += k; });
         }
         int n = numeric ? 4 : 5;
         for (int i = 0; i < n; ++i) {
             double dx = (right - left) / n, x = left + i * dx;
             button(
-                {x, h - 64, x + dx - 4, h - 8}, std::array{tr("Cancel"), "⌫"s, "Clear"s, "OK"s, "Aa"s}[i],
+                {x, actions, x + dx - 4, h - (shallow() ? 5 : 8)}, std::array{tr("Cancel"), "⌫"s, "Clear"s, "OK"s, "Aa"s}[i],
                 [this, i] {
                     if (i == 0 || i == 3)
                         finishEdit(i == 3);
@@ -303,15 +363,19 @@ struct Wizard : PackControls {
                 i == 3);
         }
     }
-    void choose(std::string name, std::vector<std::string> choices, std::function<void(std::string)> cb) {
+    void choose(std::string name, std::vector<std::string> choices, std::function<void(std::string)> cb,
+                std::string current = {}, bool grid = false) {
         title = name;
         page = 0;
-        sheet = [this, choices, cb] {
+        sheet = [this, choices, cb, current, grid] {
+            if (grid)
+                columns = std::clamp(int((right - left) / 170), 2, 4);
             for (auto &item : choices)
-                row(tr(item), [this, cb, item] {
+                row((item == current ? "✓   "s : "") + tr(item), [this, cb, item] {
                     closeSheet();
                     cb(item);
-                });
+                    checkpoint();
+                }, item == current);
         };
     }
     double factor() const { return j.at("units").at("dimensions") == "ft" ? .3048 : 1; }
@@ -319,7 +383,27 @@ struct Wizard : PackControls {
     std::string meters(std::optional<double> v) const {
         return v ? std::format("{:.2f} {}", *v / factor(), unit()) : "—";
     }
-    void welcome() {
+    void customUnits() {
+        title = tr("Units");
+        page = 0;
+        sheet = [this] {
+            auto option = [this](std::string key, std::string name, std::vector<std::string> items) {
+                auto current = j["units"].value(key, "");
+                row(tr(name), [this, key, name, items, current] {
+                    choose(tr(name), items, [this, key](auto v) {
+                        j["units"][key] = v;
+                        customUnits();
+                    }, current);
+                }, false, current);
+            };
+            option("dimensions", "Dimensions", {"m", "ft"});
+            option("depth", "Depth", {"m", "ft", "fathoms"});
+            option("distance", "Distance", {"nm", "km", "mi"});
+            option("speed", "Speed", {"kn", "km/h", "mph"});
+            option("temperature", "Temperature", {"C", "F"});
+        };
+    }
+    void welcome(double x, double width, std::string info) {
         static const std::vector<std::string> names = {
             "System",   "English", "Español", "Français", "Русский", "Deutsch", "Português",  "Italiano", "Nederlands",
             "Norsk",    "Svenska", "Suomi",   "日本語",   "한국어",  "Polski",  "Українська", "Türkçe",   "العربية",
@@ -327,59 +411,132 @@ struct Wizard : PackControls {
         static const std::vector<std::string> codes = {"auto", "en", "es", "fr", "ru", "de", "pt", "it", "nl",
                                                        "nb",   "sv", "fi", "ja", "ko", "pl", "uk", "tr", "ar",
                                                        "el",   "zh", "fa", "sr", "cs", "ro", "hu"};
-        auto i = std::ranges::find(codes, ui::language()) - codes.begin();
-        row(tr("Language") + "   ·   " + names.at(i), [this] {
+        auto language = std::ranges::find(codes, ui::language());
+        auto i = language == codes.end() ? 0 : language - codes.begin();
+        auto &units = j["units"];
+        auto preset = units.value("custom", false) ? "Custom"s : units.value("depth", "") == "fathoms"
+                          ? "Maritime fathoms"s : unit() == "ft" ? "Maritime imperial"s : "Maritime metric"s;
+        const double height = bottom - top;
+        double dy = std::min(102., height * .24), y = bottom - dy * 3;
+        bool localized = ui::language() == "en" || ui::language() == "de" || ui::language() == "es";
+        double center = (top + y) / 2;
+        label({x, center - 36, x + width, center - 2},
+              localized ? tr("Welcome aboard") : tr(titles[0]), height > 375 ? 32 : 26, ink, true, true);
+        label({x, center + 3, x + width, center + 31},
+              !info.empty() ? info : tr(localized ? "Set up BBN Chartplotter for your boat."
+                                                  : "Configure your boat and install charts for offline use."),
+              16, info.empty() ? muted() : warning(), false, true);
+
+        auto setting = [&](int icon, std::string name, std::string value, Click action) {
+            Bounds b{x, y + 3, x + width, y + dy - 6};
+            paint.box(b, {edge(), card, 1}, 1, 12);
+            double cx = rtl ? b.east - 34 : x + 34, cy = b.center().y;
+            if (icon == 0) {
+                for (double radius : {12., 5.}) {
+                    auto pts = widgets::circle({cx, cy}, 12, 32);
+                    for (auto &p : pts)
+                        p.x = cx + (p.x - cx) * radius / 12;
+                    pts.push_back(pts.front());
+                    stroke(std::move(pts), accent, 1.7);
+                }
+                stroke({{cx - 12, cy}, {cx + 12, cy}}, accent, 1.7);
+            } else if (icon == 1) {
+                stroke({{cx - 13, cy + 5}, {cx + 5, cy - 13}, {cx + 13, cy - 5},
+                        {cx - 5, cy + 13}, {cx - 13, cy + 5}}, accent);
+                for (int n : {-8, -3, 2})
+                    stroke({{cx + n, cy - 8 - n}, {cx + n + 3, cy - 5 - n}}, accent);
+            } else {
+                for (double r : {6., 12., 18.}) {
+                    std::vector<Point> arc;
+                    for (int j = -48; j <= 48; j += 4)
+                        arc.push_back(widgets::polar({cx, cy + 9}, j, r));
+                    stroke(std::move(arc), accent);
+                }
+                paint.box({cx - 2, cy + 7, cx + 2, cy + 11}, {0, accent, 0}, 2, 2);
+            }
+            auto l = x + (rtl ? 36 : 58), r = b.east - (rtl ? 58 : 36);
+            label({l, cy - 21, r, cy - 3}, name, 14, muted(), false, true);
+            label({l, cy, r, cy + 24}, value, 18, ink, true, true);
+            chevron({rtl ? x + 21 : b.east - 21, cy}, true, muted());
+            controls.push_back({b, std::move(action)});
+            y += dy;
+        };
+        setting(0, tr("Language"), names.at(i), [this] {
+            auto id = j["appearance"].value("language", "auto");
+            auto it = std::ranges::find(codes, id);
             choose(tr("Language"), names, [this](auto value) {
                 j["appearance"]["language"] = codes[std::ranges::find(names, value) - names.begin()];
                 refresh();
-            });
+            }, it == codes.end() ? "" : names[it - codes.begin()], true);
         });
-        auto &units = j["units"];
-        row("Maritime   ·   " + units.value("depth", "") + "   /   " + unit() + "   /   " +
-                units.value("distance", "") + "   /   " + units.value("speed", ""),
-            [this] {
-                choose("Units", {"Maritime metric", "Maritime imperial", "Maritime fathoms", "Custom"},
-                       [this](auto value) {
-                           if (value == "Custom") {
-                               j["units"]["custom"] = true;
-                               return;
-                           }
-                           j["units"] = Profile().data["units"];
-                           if (value != "Maritime metric") {
-                               j["units"]["dimensions"] = "ft";
-                               j["units"]["depth"] = value == "Maritime imperial" ? "ft" : "fathoms";
-                           }
-                       });
-            });
-        if (units.value("custom", false)) {
-            for (auto &[k, items] : std::map<std::string, std::vector<std::string>>{{"dimensions", {"m", "ft"}},
-                                                                                    {"depth", {"m", "ft", "fathoms"}},
-                                                                                    {"distance", {"nm", "km", "mi"}},
-                                                                                    {"speed", {"kn", "km/h", "mph"}},
-                                                                                    {"temperature", {"C", "F"}}})
-                row(k + "   ·   " + units.value(k, ""),
-                    [this, k, items] { choose(k, items, [this, k](auto v) { j["units"][k] = v; }); });
-        }
-        row(tr("Network") + "   ·   " + j["network"].value("mode", ""), [this] {
-            choose("Network", {"offline", "packs-only", "online"}, [this](auto mode) {
-                j["network"]["mode"] = mode;
-                refresh();
-            });
+        auto summary = tr(preset) + "  ·  " + units.value("depth", "");
+        if (units.value("depth", "") != unit())
+            summary += " / " + unit();
+        summary += " / " + units.value("distance", "") + " / " + units.value("speed", "");
+        setting(1, tr("Units"), width < 380 && preset != "Custom" ? tr(preset) : summary, [this, preset] {
+            choose(tr("Units"), {"Maritime metric", "Maritime imperial", "Maritime fathoms", "Custom"},
+                   [this](auto value) {
+                       if (value == "Custom") {
+                           j["units"]["custom"] = true;
+                           customUnits();
+                           return;
+                       }
+                       j["units"] = Profile().data["units"];
+                       if (value != "Maritime metric") {
+                           j["units"]["dimensions"] = "ft";
+                           j["units"]["depth"] = value == "Maritime imperial" ? "ft" : "fathoms";
+                       }
+                   }, preset);
         });
-        row(tr("Configure your boat and install charts for offline use."));
-        if (!single)
-            row(tr("Configure later") + "   →   " + tr(titles[3]), [this] { go(3); });
+        setting(2, tr(flags.network ? "Saved network mode" : "Network"), tr(networkMode()), [this] {
+            title = tr("Network");
+            page = 0;
+            sheet = [this] {
+                auto option = [this](std::string name, std::string key, std::string detail) {
+                    row(tr(name), [this, key] {
+                        closeSheet();
+                        j["network"]["mode"] = key;
+                        refresh();
+                        checkpoint();
+                    }, networkMode() == name, tr(detail));
+                };
+                option("Offline", "offline", "Use installed charts only");
+                option("Packs only", "packs-only", "Download packs for offline use");
+                option("Online", "online", "Allow live downloads");
+            };
+        });
     }
-    void boatFields() {
-        row(tr("Boat name") + "    " + j["vessel"].value("name", ""), [this] {
-            edit(tr("Boat name"), j["vessel"].value("name", ""), false, [this](auto s) { j["vessel"]["name"] = s; });
-        });
-        row(tr("Type") + "    " + j["vessel"].value("type", "—"), [this] {
-            choose("Boat type",
-                   {"Sailing yacht", "Motor yacht", "Catamaran", "Motorboat", "Commercial vessel", "Fishing vessel",
-                    "Inland vessel", "Other"},
-                   [this](auto v) { j["vessel"]["type"] = v; });
-        });
+    std::string networkMode() const {
+        auto mode = j["network"].value("mode", "");
+        return mode == "packs-only" ? "Packs only" : mode == "offline" ? "Offline" : "Online";
+    }
+    // Pair the length and beam, or reference and elevation, on short screens.
+    bool paired() const { return bottom - top < 264; }
+    Bounds slot(double x, double width, int index, int half = -1) const {
+        double gap = shallow() ? 4 : 6;
+        double pitch = (bottom - top + gap) / (paired() ? 4 : 5);
+        if (half >= 0) {
+            width = (width - 8) / 2;
+            if (half != int(rtl))
+                x += width + 8;
+        }
+        double y = top + index * pitch;
+        return {x, y, x + width, y + pitch - gap};
+    }
+    void boatFields(double x, double width, bool routing = false) {
+        if (!routing) {
+            auto name = j["vessel"].value("name", "");
+            field(slot(x, width, 0, 0), tr("Boat name"), name.empty() ? "—" : name, [this, name] {
+                edit(tr("Boat name"), name, false, [this](auto s) { j["vessel"]["name"] = s; });
+            });
+            auto type = j["vessel"].value("type", "—");
+            field(slot(x, width, 0, 1), tr("Type"), type, [this, type] {
+                choose("Boat type",
+                       {"Sailing yacht", "Motor yacht", "Catamaran", "Motorboat", "Commercial vessel", "Fishing vessel",
+                        "Inland vessel", "Other"},
+                       [this](auto v) { j["vessel"]["type"] = v; }, type, true);
+            });
+        }
         static const char *keys[] = {"lengthMeters",
                                      "beamMeters",
                                      "draftMeters",
@@ -389,32 +546,47 @@ struct Wizard : PackControls {
                                      "cruisingSpeedKnots"};
         static const char *labels[] = {
             "Length", "Beam", "Draft", "Air draft", "Under-keel clearance", "Overhead clearance", "Cruising speed"};
-        for (int i = 0; i < 7; i++) {
+        for (int i = routing ? 4 : 0; i < (routing ? 7 : 4); i++) {
             auto &section = j[i < 4 ? "vessel" : "routing"];
             auto k = keys[i];
             auto speed = j["units"].value("speed", "kn");
             double conversion = i != 6 ? factor() : speed == "km/h" ? 1 / 1.852 : speed == "mph" ? 1 / 1.150779448 : 1;
             auto value = section.contains(k) ? std::format("{:.3f}", section[k].get<double>() / conversion) : "";
             auto name = tr(labels[i]) + "  (" + (i == 6 ? speed : unit()) + ")";
-            row(
-                name + "     " + (value.empty() ? "—" : value),
-                [this, k, i, name, value, conversion] {
-                    highlight = k;
-                    edit(name, value, true, [this, k, i, value, conversion](auto input) {
-                        if (input == value)
-                            return;
-                        auto &target = j[i < 4 ? "vessel" : "routing"];
-                        if (input.empty())
-                            target.erase(k);
-                        else
-                            target[k] = parse(input, (i == 0 || i == 1 || i == 6) ? .0001 : 0) * conversion;
-                        confirmed = false;
-                    });
-                },
-                highlight == k);
+            auto change = [this, k, i, name, value, conversion] {
+                highlight = k;
+                edit(name, value, true, [this, k, i, value, conversion](auto input) {
+                    if (input == value)
+                        return;
+                    auto &target = j[i < 4 ? "vessel" : "routing"];
+                    if (input.empty())
+                        target.erase(k);
+                    else
+                        target[k] = parse(input, (i == 0 || i == 1 || i == 6) ? .0001 : 0) * conversion;
+                    confirmed = false;
+                });
+            };
+            auto display = value.empty() ? "—"s : value;
+            if (!value.empty()) {
+                while (display.ends_with('0'))
+                    display.pop_back();
+                if (display.ends_with('.'))
+                    display.pop_back();
+            }
+            if (routing)
+                row(name, change, highlight == k, display);
+            else {
+                int index = paired() ? 1 + i / 2 : std::min(3, i + 1);
+                int half = paired() || i >= 2 ? i % 2 : -1;
+                field(slot(x, width, index, half), name, display, change, highlight == k);
+            }
         }
-        if (!single)
-            row(tr("Configure later"), [this] { go(3); });
+        if (!routing)
+            field(slot(x, width, paired() ? 3 : 4), tr("Routing settings"), {}, [this] {
+                title = tr("Routing settings");
+                page = 0;
+                sheet = [this] { boatFields(left, right - left, true); };
+            });
     }
     void line(std::vector<Point> pts, unsigned c, double width = 2) {
         paint.add(OverlayScreenPath{std::move(pts), false}, {c, 0, width}, 3);
@@ -435,33 +607,45 @@ struct Wizard : PackControls {
     }
     void diagram(double x, double width) {
         double cx = x + width / 2, cy = (top + bottom) / 2;
+        unsigned panel = blend(bg, card, 60), grid = blend(panel, ink, 7);
+        paint.box({x, top, x + width, bottom}, {edge(), panel, 1}, 1, 12);
+        for (double gx = cx - std::floor((width / 2 - 12) / 26) * 26; gx < x + width - 10; gx += 26)
+            paint.box({gx, top + 6, gx + 1, bottom - 6}, {0, grid, 0}, 1);
+        for (double gy = cy - std::floor((cy - top - 12) / 26) * 26; gy < bottom - 10; gy += 26)
+            paint.box({x + 6, gy, x + width - 6, gy + 1}, {0, grid, 0}, 1);
         if (step == 1) {
-            if (bottom - top < 260) {
-                icon({cx, cy}, "heading-h-up-proposal", 88, accent);
-                return;
-            }
             double a = width * .39;
+            double scale = std::min(1., (bottom - top) / 292.);
+            auto y = [cy, scale](double offset) { return cy + offset * scale; };
             paint.add(
-                OverlayScreenPath{{{cx - a, cy}, {cx + a, cy}, {cx + a * .63, cy + 32}, {cx - a * .8, cy + 32}}, true},
+                OverlayScreenPath{{{cx - a, cy}, {cx + a, cy}, {cx + a * .63, y(32)}, {cx - a * .8, y(32)}}, true},
                 {accent, card, 3}, 2);
-            line({{cx, cy}, {cx, cy - 93}, {cx + a * .68, cy - 8}, {cx, cy - 8}}, ink);
-            line({{cx - a - 8, cy + 15}, {cx + a + 8, cy + 15}}, accent);
-            line({{cx, cy + 32}, {cx - 8, cy + 63}, {cx + 10, cy + 63}, {cx + 14, cy + 32}}, ink);
+            line({{cx, cy}, {cx, y(-105)}}, ink, 2);
+            paint.add(OverlayScreenPath{{{cx + 5, y(-92)}, {cx + a * .78, y(-10)}, {cx + 5, y(-14)}}, true},
+                      {0, ink, 0}, 2);
+            paint.add(OverlayScreenPath{{{cx - 5, y(-94)}, {cx - 5, y(-13)}, {cx - a * .46, y(-10)},
+                                         {cx - a * .33, y(-55)}}, true}, {0, blend(card, accent, 65), 0}, 2);
+            paint.add(OverlayScreenPath{{{cx, y(-105)}, {cx - 21, y(-100)}, {cx, y(-95)}}, true},
+                      {0, warning(), 0}, 2);
+            for (int i = -2; i <= 1; ++i)
+                paint.box({cx + 14 * i, y(6), cx + 14 * i + 8, y(10)}, {0, ink, 0}, 3, 2);
+            line({{cx - a - 8, y(15)}, {cx + a + 8, y(15)}}, accent);
+            line({{cx, y(32)}, {cx - 8, y(63)}, {cx + 10, y(63)}, {cx + 14, y(32)}}, ink);
             auto dim = [&](Point a, Point b, std::string name, std::string key) {
                 unsigned c = highlight == key ? accent : ink;
                 arrow(a, b, c, highlight == key ? 3 : 1.5);
-                double tx = (a.x + b.x) / 2;
-                double ty = key == "draftMeters" ? b.y + 17 : key == "lengthMeters" ? b.y + 18 : a.y - 18;
-                if (width < 190 && key == "airDraftMeters")
-                    ty -= 17;
+                double tx = std::clamp((a.x + b.x) / 2, x + 56, x + width - 56);
+                double gap = scale < 1 ? 12 : 18;
+                double ty = key == "airDraftMeters" ? a.y - gap : b.y + gap;
                 label({tx - 56, ty - 12, tx + 56, ty + 12}, tr(name), 14, c);
             };
-            dim({cx - a * .58, cy - 74}, {cx - a * .58, cy + 15}, "Air draft", "airDraftMeters");
-            dim({cx + a * .56, cy + 36}, {cx + a * .56, cy + 66}, "Draft", "draftMeters");
-            dim({cx - a, cy + 110}, {cx + a, cy + 110}, "Length", "lengthMeters");
+            dim({cx - a * .58, y(-105)}, {cx - a * .58, y(15)}, "Air draft", "airDraftMeters");
+            dim({cx + a * .56, y(15)}, {cx + a * .56, y(66)}, "Draft", "draftMeters");
+            dim({cx - a, y(110)}, {cx + a, y(110)}, "Length", "lengthMeters");
             return;
         }
-        double b = width * .23, l = std::min((bottom - top) * .4, b * 2.4);
+        double l = std::min((bottom - top) * .4, width * .65);
+        double b = std::min(width * .23, l * .58);
         boat = {cx - b, cy - l, cx + b, cy + l};
         paint.add(OverlayScreenPath{{{cx, cy - l},
                                      {cx + b * .77, cy - l * .65},
@@ -472,6 +656,18 @@ struct Wizard : PackControls {
                                      {cx - b * .77, cy - l * .65}},
                                     true},
                   {accent, card, 3}, 2);
+        paint.box({cx - b * .55, cy - l * .44, cx + b * .55, cy + l * .42},
+                  {edge(), panel, 2}, 2, 12);
+        paint.box({cx - b * .52, cy + l * .55, cx + b * .52, cy + l * .85},
+                  {edge(), panel, 2}, 2, 6);
+        if (narrow()) {
+            label({x, cy - 18, cx - b * 1.35, cy + 18}, tr("Port"), 14, muted());
+            label({cx + b * 1.35, cy - 18, x + width, cy + 18}, tr("Starboard"), 14, muted());
+        }
+        if (bottom - top >= 220) {
+            label({x, top, x + width, cy - l}, tr("Bow"), 14, muted());
+            label({x, cy + l, x + width, bottom}, tr("Stern"), 14, muted());
+        }
         line({{cx, cy - l}, {cx, cy + l}}, ink, 1);
         line({{cx - b, cy}, {cx + b, cy}}, ink, 1);
         auto v = profile.vessel();
@@ -480,7 +676,7 @@ struct Wizard : PackControls {
             double py = cy - std::clamp(*v.antennaForwardMeters * 2 / v.lengthMeters.value_or(1), -1.15, 1.15) * l;
             arrow({cx, cy}, {cx, py}, accent, 2);
             arrow({cx, py}, {px, py}, accent, 2);
-            paint.add(OverlayScreenPath{widgets::circle({px, py}, 11, 32), true}, {ink, accent, 3}, 4);
+            paint.add(OverlayScreenPath{widgets::circle({px, py}, 11, 32), true}, {ink, warning(), 3}, 4);
         }
     }
     void move(Point p) {
@@ -513,7 +709,6 @@ struct Wizard : PackControls {
                            j["vessel"].erase("antennaElevationMeters");
                        else
                            j["vessel"]["antennaElevationMeters"] = 0.;
-                       checkpoint();
                        return;
                    }
                    auto initial = elevation ? std::format("{:.3f}", std::abs(*elevation) / factor()) : "";
@@ -523,15 +718,15 @@ struct Wizard : PackControls {
                                 j["vessel"].erase("antennaElevationMeters");
                                 return;
                             }
-                            double distance =
-                                input == initial && elevation ? std::abs(*elevation) : parse(input) * factor();
+                            double distance = input == initial && elevation ? std::abs(*elevation) : parse(input) * factor();
                             j["vessel"]["antennaElevationMeters"] = above ? distance : -distance;
                         });
                });
     }
-    void antenna() {
+    void antenna(double x, double width) {
         auto v = profile.vessel();
-        row(tr(hull ? "Relative to hull" : "Relative to midship"), [this] {
+        auto reference = paired() ? tr(hull ? "Hull" : "Midship") : tr(hull ? "Relative to hull" : "Relative to midship");
+        button(slot(x, width, 0, paired() ? 0 : -1), reference + "    ⇄", [this] {
             hull = !hull;
             if (!hull) {
                 auto position = profile.vessel();
@@ -547,14 +742,18 @@ struct Wizard : PackControls {
             auto name = tr(longitudinal ? (hull ? (pos ? "Bow" : "Stern") : (pos ? "Forward" : "Aft"))
                                         : (pos ? "Starboard" : "Port"));
             double d = value ? (hull && span ? *span / 2 - (pos ? 1 : -1) * *value : std::abs(*value)) : 0;
-            row(name + "   ⇄", [this, longitudinal, key, value] {
+            int index = longitudinal ? 1 : 2;
+            button(slot(x, width, index, 0), name + "   ⇄", [this, longitudinal, key, value] {
                 auto &side = longitudinal ? forward : starboard;
                 side = !side;
-                if (!hull && value)
+                if (!hull && value) {
                     j["vessel"][key] = -*value;
+                    checkpoint();
+                }
                 confirmed = false;
             });
-            row(name + "    " + (value && (!hull || span) ? meters(d) : "—"), [this, name, d, value, span, key, pos] {
+            field(slot(x, width, index, 1), value && (!hull || span) ? meters(d) : "—  " + unit(), {},
+                  [this, name, d, value, span, key, pos] {
                 if (hull && !span) {
                     message = "Enter length and beam first";
                     return;
@@ -569,15 +768,21 @@ struct Wizard : PackControls {
                      });
             });
         }
-        row(elevationLabel(v.antennaElevationMeters),
-            [this, height = v.antennaElevationMeters] { editElevation(height); });
-        row(tr("Reset to center"), [this] {
+        auto height = v.antennaElevationMeters;
+        auto editHeight = [this, height] { editElevation(height); };
+        if (paired())
+            field(slot(x, width, 0, 1), tr("Elevation"), (height && *height > 0 ? "+"s : ""s) + meters(height), editHeight);
+        else
+            field(slot(x, width, 3), elevationLabel(height), {}, editHeight);
+        button(slot(x, width, paired() ? 3 : 4, 0), tr("Reset to center"), [this] {
             j["vessel"]["antennaForwardMeters"] = 0.;
             j["vessel"]["antennaStarboardMeters"] = 0.;
+            checkpoint();
         });
-        row(tr("Position unknown"), [this] {
+        button(slot(x, width, paired() ? 3 : 4, 1), tr("Position unknown"), [this] {
             j["vessel"].erase("antennaForwardMeters");
             j["vessel"].erase("antennaStarboardMeters");
+            checkpoint();
         });
     }
     bool hasBase() const {
@@ -680,7 +885,7 @@ struct Wizard : PackControls {
             return;
         }
         if (media.empty() && config.network.offline) {
-            message = "Choose USB media or reconnect your drive";
+            importUsb();
             return;
         }
         if (media.empty() && !remote && (selected.size() > 1 || autoRelief)) {
@@ -885,7 +1090,7 @@ struct Wizard : PackControls {
             if (i == step)
                 paint.box({x - 20, 6, x + 20, 46}, {0, blend(bg, accent, 21), 0}, 1, 20);
             paint.box({x - 15, 11, x + 15, 41}, {i <= step ? accent : edge(), i == step ? accent : bg, 1.5}, 2, 15);
-            label({x - 19, 11, x + 19, 41}, i < step ? "✓" : std::to_string(i + 1), 15,
+            label({x - 19, 11, x + 19, 41}, step >= 3 && i > chartsBack && i < 3 ? "–" : i < step ? "✓" : std::to_string(i + 1), 15,
                   i == step ? bg : i < step ? accent : muted(), true);
             if (split())
                 label({x - dx / 2, 43, x + dx / 2, 68}, tr(names[i]), 14, i <= step ? accent : muted(), i == step);
@@ -1042,8 +1247,7 @@ struct Wizard : PackControls {
                         items.insert(items.begin(), &p);
         }
         Bounds body{left, top, right, bottom};
-        if (h >= 480)
-            packTitle(body, tr("Check your charts"), tr("Details"), [this] { showDetails(); });
+        packTitle(body, tr("Check your charts"), tr("Details"), [this] { showDetails(); });
         if (!fits || !includesBase()) {
             label({body.west, body.south, body.east, body.south + 32},
                   !fits ? "Not enough space. Remove packs or change drive."
@@ -1240,12 +1444,15 @@ struct Wizard : PackControls {
         auto seconds = duration.count();
         if (seconds < 5)
             return tr("Almost done");
+        auto estimate = [](const char *phrase, auto... values) {
+            return std::vformat(tr(phrase), std::make_format_args(values...));
+        };
         if (seconds <= 55)
-            return std::format("About {} sec left", (seconds + 4) / 5 * 5);
+            return estimate("About {} sec left", (seconds + 4) / 5 * 5);
         auto minutes = (seconds + 59) / 60;
         if (minutes < 60)
-            return std::format("About {} min left", minutes);
-        return std::format("About {} h {} min left", minutes / 60, minutes % 60);
+            return estimate("About {} min left", minutes);
+        return estimate("About {} h {} min left", minutes / 60, minutes % 60);
     }
 
     Bounds detailsArea{};
@@ -1292,15 +1499,22 @@ struct Wizard : PackControls {
         detailsPage = page;
         page = 0;
         focus = -1;
-        title = tr("Download details");
+        title = tr(media.empty() ? "Download details" : "Installation details");
         sheet = [this] {
             if (step == 4) {
                 BatchProgress batch(jobs.snapshot());
-                row(sizeText(batch.received) + " / " + sizeText(batch.total), {}, true);
-                row(std::format("{} active   ·   {} queued   ·   {}/s", batch.active, batch.queued, sizeText(batch.rate)));
-                for (auto &event : batch.rows)
-                    row(collectionLabel(event.packId) + "   ·   " + sizeText(event.bytesDownloaded) + " / " +
-                        sizeText(event.bytesToDownload));
+                if (batch.total) {
+                    row(sizeText(batch.received) + " / " + sizeText(batch.total), {}, true);
+                    row(std::format("{} active   ·   {} queued   ·   {}/s", batch.active, batch.queued, sizeText(batch.rate)));
+                }
+                for (auto &event : batch.rows) {
+                    auto value = tr(stages[int(event.stage)]);
+                    if (event.stage == Stage::downloading && event.bytesToDownload)
+                        value = sizeText(event.bytesDownloaded) + " / " + sizeText(event.bytesToDownload);
+                    else if (event.bytesToExtract)
+                        value += "   ·   " + sizeText(event.bytesExtracted) + " / " + sizeText(event.bytesToExtract);
+                    row(collectionLabel(event.packId), {}, false, value);
+                }
                 return;
             }
             auto &source = plan ? *plan : catalogue;
@@ -1396,6 +1610,13 @@ struct Wizard : PackControls {
             bar(a, tile.north - 10, b - a, ratio.value_or(0), color, 6);
         });
     }
+    void importUsb() {
+#ifdef _WIN32
+        browse(directory(config), true);
+#else
+        browse("/media", true);
+#endif
+    }
     void packs() {
         if (disconnected) {
             row(utf8(directory(config)));
@@ -1404,20 +1625,13 @@ struct Wizard : PackControls {
                 row("Choose a different directory", [this] { browse(directory(config), false); });
             return;
         }
-        row(tr("World basemap") + (hasBase() ? "   ✓   Installed" : "   ✓   Required"));
         if (!config.network.offline)
-            row(tr("Browse catalogue"), [this] { catalogueRequest(); }, !remote && !hasBase());
-        row(tr("USB    ·    Import pack or directory"), [this] {
-#ifdef _WIN32
-            browse(directory(config), true);
-#else
-            browse("/media",true);
-#endif
-        });
-        if (!flags.directory)
-            row(tr("Storage") + "    ·    " + utf8(directory(config)), [this] { browse(directory(config), false); });
-        else
-            row(utf8(directory(config)));
+            row(tr("Browse catalogue"), [this] { catalogueRequest(); }, !hasBase(), tr("Choose chart regions"));
+        row(tr("Import from USB"), [this] { importUsb(); }, config.network.offline && !hasBase(), tr("Install local packs"));
+        auto path = directory(config);
+        auto storage = path.filename().empty() ? utf8(path) : utf8(path.filename());
+        row(tr("Storage"), flags.directory ? Click{} : Click([this] { browse(directory(config), false); }),
+            false, flags.directory ? utf8(path) : storage);
         if (hasBase())
             row("Verify installation", [this] { verify(); });
         if (repair && !inventory.packs.empty() &&
@@ -1445,28 +1659,38 @@ struct Wizard : PackControls {
             terrain += p.type == "terrain";
             tides |= p.id == "tides-currents";
         }
-        box({left, top, right, top + 62}, card);
-        icon({left + 31, top + 31}, "location-generic", 30, accent);
-        text(left + 60, top + 19, right - left - 68, "✓   " + tr("World basemap") + " verified", 17, accent);
-        text(left + 60, top + 43, right - left - 68,
-             std::format("{} charts   ·   {} relief{}", regional, terrain, tides ? "   ·   Tides" : ""), 15);
-        top += 69;
-        if (!regional)
-            row(tr("No detailed nautical charts installed."));
-        row(j["vessel"].value("name", "—") + "   ·   " + meters(v.lengthMeters) + " × " + meters(v.beamMeters));
-        row(tr("Draft") + "   " + meters(v.draftMeters) + "     " + tr("Air draft") + "   " + meters(v.airDraftMeters));
+        if (regional || terrain || tides)
+            row(tr("Charts"), {}, true, std::format("{}{}{}", regional, terrain ? " + 3D" : "", tides ? " + tides" : ""));
+        auto dimensions = j["vessel"].value("name", tr("My boat")) + "   ·   " + meters(v.lengthMeters) + " × " + meters(v.beamMeters);
+        auto drafts = tr("Draft") + "   " + meters(v.draftMeters) + "     " + tr("Air draft") + "   " + meters(v.airDraftMeters);
+        if (v.lengthMeters || v.beamMeters || v.draftMeters || v.airDraftMeters)
+            row(dimensions, {}, false, drafts);
         auto side = [this](auto d, auto pos, auto neg) {
             return d ? meters(std::abs(*d)) + " " + tr(*d < 0 ? neg : pos) : "—";
         };
-        row("GPS   " + side(v.antennaForwardMeters, "Forward", "Aft") + "   " +
-            side(v.antennaStarboardMeters, "Starboard", "Port"));
-        row("GPS   ·   " + elevationLabel(v.antennaElevationMeters));
-        auto mode = j["network"].value("mode", "");
-        row(mode == "packs-only" ? "Offline charts   ·   On-demand packs"
-            : mode == "online"   ? "Online charts"
-                                 : "Offline");
+        if (v.antennaForwardMeters || v.antennaStarboardMeters)
+            row("GPS", {}, false, side(v.antennaForwardMeters, "Forward", "Aft") + "   " +
+                side(v.antennaStarboardMeters, "Starboard", "Port"));
+        if (v.antennaElevationMeters)
+            row(tr("Antenna elevation"), {}, false, elevationLabel(v.antennaElevationMeters));
         auto &loc = j["startup"];
-        row(tr("World overview"), [this] { j["startup"] = {{"world", true}}; }, loc.value("world", false));
+        auto view = loc.value("world", false) ? tr("World overview") : tr("Choose a starting view");
+        if (loc.contains("latitude") || loc.contains("longitude"))
+            view = std::format("{}, {}", loc.contains("latitude") ? loc["latitude"].dump() : "—",
+                               loc.contains("longitude") ? loc["longitude"].dump() : "—");
+        row(tr("Starting view"), [this] {
+            title = tr("Starting view");
+            page = 0;
+            sheet = [this] { startingView(); };
+        }, false, view);
+    }
+    void startingView() {
+        auto &loc = j["startup"];
+        row(tr("World overview"), [this] {
+            j["startup"] = {{"world", true}};
+            closeSheet();
+            checkpoint();
+        }, loc.value("world", false));
         for (auto key : {"latitude", "longitude"}) {
             auto value = loc.contains(key) ? std::format("{:.6f}", loc.at(key).get<double>()) : "";
             row("Home port   ·   "s + key + "   " + value, [this, key, value] {
@@ -1481,6 +1705,8 @@ struct Wizard : PackControls {
             if ((p.type == "vector" || p.type == "virtual") && !p.bounds.empty()) {
                 row("Center   ·   " + p.name, [this, b = p.bounds.front()] {
                     j["startup"] = {{"latitude", (b.south + b.north) / 2}, {"longitude", (b.east + b.west) / 2}};
+                    closeSheet();
+                    checkpoint();
                 });
             }
     }
@@ -1587,8 +1813,87 @@ struct Wizard : PackControls {
         }
         go(step + 1);
     }
+    void formLayout(double &x, double &width, const std::string &header, std::string &info) {
+        const bool portrait = narrow() || (step == 0 && w < h);
+        bool map = step == 3 || step == 5;
+        if (info.empty()) {
+            if (step == 1)
+                info = tr("Leave unknown values blank.");
+            if (step == 2)
+                info = !profile.vessel().lengthMeters || !profile.vessel().beamMeters
+                           ? tr("Enter length and beam to use the diagram.")
+                           : tr("Drag the marker or enter distances.");
+            if (step == 3 && (!config.network.offline || !hasBase()))
+                info = tr(config.network.offline ? "Choose a USB pack with the world basemap."
+                                                 : "Add regional charts or keep the basemap.");
+            if (step == 5 && std::ranges::none_of(inventory.packs, [](const auto &p) {
+                    return p.type == "vector" || p.type == "virtual";
+                }))
+                info = tr("No detailed nautical charts installed.");
+        }
+
+        auto illustration = [&](Bounds area) {
+            if (step == 0) {
+                auto palette = config.portrayal.palette;
+                seascape(*this, area, palette == api::Palette::night, palette == api::Palette::dusk);
+            } else if (map) {
+                panel(area);
+                double y = area.center().y;
+                auto state = hasBase() ? tr("Installed") : tr("Required");
+                if (portrait) {
+                    double mid = area.west + width * .38;
+                    overview({area.west + 6, area.south + 6, mid, area.north - 6});
+                    label({mid, y - 27, area.east, y}, tr("World basemap"), 17, ink, true);
+                    label({mid, y, area.east, y + 27}, state, 16, accent);
+                } else {
+                    overview({area.west + 8, area.south + 56, area.east - 8, area.north - 56});
+                    label({area.west, area.south, area.east, area.south + 56}, tr("World basemap"), 19, ink, true);
+                    label({area.west, area.north - 56, area.east, area.north}, state, 18, accent, true);
+                }
+            } else {
+                double end = bottom;
+                bottom = area.north;
+                diagram(area.west, area.east - area.west);
+                bottom = end;
+            }
+        };
+        if (!portrait) {
+            double dx = width * (step == 0 ? .44 : .38);
+            double start = rtl ? right - dx : x;
+            illustration({start, top, start + dx, bottom});
+            dx += width * (step == 0 ? .045 : .025);
+            if (!rtl)
+                x += dx;
+            width -= dx;
+        }
+        if (step != 0) {
+            double dy = shallow() ? 46 : 56;
+            if (info.empty())
+                label({x, top, x + width, top + dy}, header, 24, ink, true, true);
+            else {
+                label({x, top, x + width, top + dy * .48}, header, 22, ink, true, true);
+                label({x, top + dy * .46, x + width, top + dy - 3}, info, 16,
+                      jobs.error.empty() && message.empty() ? muted() : warning(), false, true);
+            }
+            top += dy;
+        }
+        if (portrait) {
+            double available = bottom - top;
+            double height = step == 0 ? std::min(width, available - 270)
+                           : map ? std::min(116., available - 292)
+                                 : std::min(300., available - (available >= 430 ? 278 : 220));
+            if (height >= (step == 0 ? width * .48 : map ? 66 : 116)) {
+                illustration({x, top, right, top + height});
+                top += height + 8;
+            } else if (map)
+                row(tr("World basemap") + "   ·   " + tr(hasBase() ? "Installed" : "Required"));
+        }
+    }
+
     void draw(Point size) {
         begin(size);
+        columns = 1;
+        boat = {};
         detailsArea = {};
         mapArea = {};
         if (commit) {
@@ -1624,19 +1929,21 @@ struct Wizard : PackControls {
             info.clear();
         if (step == 5 && !sheet)
             header = tr(titles[5]);
-        if (step == 2 && !sheet && info.empty() && profile.vessel().antennaForwardMeters)
-            info = "Drag the marker to set the GPS position";
         if (step == 2 && !sheet && info.empty() && outside(profile.vessel()))
             info = "Outside vessel dimensions";
-        if (step == 2 && !sheet && info.empty() && !profile.vessel().antennaForwardMeters)
-            info = tr("Position unknown");
         bool custom = !sheet && (step == 4 || (step == 3 && (remote || plan)));
         bool dashboard = custom && info.empty() &&
-                         ((step == 3 && (plan ? h >= 480 : inCart || detail.empty())) || (step == 4 && jobs.task));
-        if (dashboard) {
+                         ((step == 3 && (plan || inCart || detail.empty())) || (step == 4 && jobs.task));
+        bool form = !custom && !sheet && step < 6;
+        if (dashboard || form) {
             left = std::max(left, std::min(24., w * .033));
             right = w - left;
             steps();
+            if (form) {
+                x = left;
+                width = right - left;
+                formLayout(x, width, header, info);
+            }
         } else if (custom)
             top = info.empty() ? 59 : 85;
         if (sheet) {
@@ -1645,21 +1952,14 @@ struct Wizard : PackControls {
         } else
             switch (step) {
             case 0:
-                welcome();
+                welcome(x, width, info);
                 break;
             case 1:
-            case 2: {
-                auto dx = std::min(320., width * .39);
-                diagram(rtl ? right - dx : x, dx);
-                if (!rtl)
-                    x += dx;
-                width -= dx;
-                if (step == 1)
-                    boatFields();
-                else
-                    antenna();
+                boatFields(x, width);
                 break;
-            }
+            case 2:
+                antenna(x, width);
+                break;
             case 3:
                 if (plan)
                     reviewPacks();
@@ -1689,11 +1989,12 @@ struct Wizard : PackControls {
                     });
                 break;
             }
-        if (!custom)
-            list(x, width);
-        if (!dashboard)
+        if (!custom && (!form || step > 2))
+            list(x, width, columns);
+        if (!dashboard && !form) {
             heading(!sheet && step == 3 && remote && !plan && (inCart || detail.empty()) ? tr(titles[3]) : header);
-        label({left, 54, right, 82}, info, 15, jobs.error.empty() ? ink : warning());
+            label({left, 54, right, 82}, info, 15, jobs.error.empty() ? ink : warning());
+        }
         if (sheet) {
             footer(tr("Back"), [this] { closeSheet(); }, "", {});
             return;
@@ -1719,6 +2020,8 @@ struct Wizard : PackControls {
             : step == 4                         ? tr("Retry")
             : step == 3
                 ? (plan ? tr("Install")
+                   : disconnected ? tr("Retry")
+                   : config.network.offline && !hasBase() ? tr("Import from USB")
                    : remote && !inCart
                        ? tr("Review cart")
                        : tr("Review"))
@@ -1739,14 +2042,18 @@ struct Wizard : PackControls {
                 }
                 if (step == 3 && packBack())
                     return;
-                go(single ? 6 : step >= 4 ? 3 : step - 1);
+                go(single ? 6 : step >= 4 ? 3 : step == 3 ? chartsBack : step - 1);
             },
             advance, step == 3 && plan && (!fitsStorage(*plan) || !includesBase()) ? Click{} : Click([this] {
                 if (step == 3 && remote && !plan && !inCart) {
                     openCart();
                 } else
                     next();
-            }));
+            }), tr("Skip to charts"), !single && step < 2 ? Click([this] {
+                chartsBack = step;
+                go(3);
+            }) : Click{});
+
     }
     void input(SDL_Event e) {
         if (e.type == SDL_WINDOWEVENT && (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
@@ -1791,7 +2098,7 @@ struct Wizard : PackControls {
                     checkpoint();
                     quit = true;
                 } else if (step != 3 || !packBack())
-                    go(step >= 4 ? 3 : step - 1);
+                    go(step >= 4 ? 3 : step == 3 ? chartsBack : step - 1);
             }
             if (key == SDLK_RIGHT || key == SDLK_PAGEDOWN)
                 turn(1);
@@ -1832,8 +2139,10 @@ struct Wizard : PackControls {
                 activate(p);
         } else if (drag)
             move(p);
-        if (up)
+        if (up && drag) {
             drag = false;
+            checkpoint();
+        }
     }
 };
 } // namespace
