@@ -30,12 +30,12 @@ void publish(const fs::path& work, bbn::chart::PackRequest& request, std::string
             PRAGMA application_id=0x42424e54;
             PRAGMA user_version=3;
             CREATE TABLE terrain_tiles(zoom INTEGER, x INTEGER, y INTEGER, generation TEXT);
-            INSERT INTO terrain_tiles VALUES(0,0,0,'bbn-pack-v1');
+            INSERT INTO terrain_tiles VALUES(0,0,0,'bbn-pack-v5');
         )");
     }
     const std::string runs = "0 0 0 0\n";
-    Files files{{"normalized-terrain-v3/pack.sqlite3", readFile(path)},
-                {"normalized-terrain-v3/runs.txt", runs}};
+    Files files{{"normalized-terrain-v5/pack.sqlite3", readFile(path)},
+                {"normalized-terrain-v5/runs.txt", runs}};
     // Whichever download finishes first must hit the asynchronous flush.
     if (mode == "disk" || mode == "recover")
         files["large.bin"] = std::string(8 << 20, 'x');

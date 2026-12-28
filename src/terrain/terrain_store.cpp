@@ -1003,11 +1003,13 @@ std::vector<HeightTile> readPackagedTerrain(const std::filesystem::path& path, s
 
 // A small per-worker pool keeps the serial SQLite handles private. An index
 // of contiguous runs rules out other regions before opening their databases.
-static std::shared_ptr<const HeightTile> lookupTerrain(TerrainTileId id, bool* regional) {
+static std::shared_ptr<const HeightTile> lookupTerrain(TerrainTileId id, bool* regional,
+        std::filesystem::path* chart = nullptr, bool worldOnly = false) {
     struct Region {
         std::filesystem::path root;
         TerrainPackIndex runs;
         bool world;
+        std::filesystem::path chart;
     };
     struct Reader {
         std::filesystem::path root;
@@ -1036,10 +1038,23 @@ static std::shared_ptr<const HeightTile> lookupTerrain(TerrainTileId id, bool* r
         std::lock_guard lock(rebuild);
         if (published != generation) {
             auto next = std::make_shared<Regions>();
-            for (const auto& root : packRoots()) {
-                if (!root.parent_path().filename().string().ends_with("-3d")) continue;
+            const auto roots = packRoots();
+            for (const auto& root : roots) {
+                auto name = root.parent_path().filename().string();
+                if (!name.ends_with("-3d")) continue;
+                name.resize(name.size()-3);
+                std::filesystem::path paired;
+                if (name != "world") {
+                    for (const auto& candidate : roots) {
+                        if (candidate.parent_path().filename() != name) continue;
+                        std::error_code ec;
+                        if (std::filesystem::is_regular_file(candidate/"depths.sqlite",ec) &&
+                            std::filesystem::is_regular_file(candidate/"features.sqlite",ec)) paired = candidate;
+                        break;
+                    }
+                }
                 next->push_back({root,TerrainPackIndex(root / terrainStoreCacheDirectory / "runs.txt"),
-                                 root.parent_path().filename()=="world-3d"});
+                                 name == "world",std::move(paired)});
             }
             // Preserve revision order within each group. The global base always comes last.
             std::stable_partition(next->begin(), next->end(), [](const Region& r) { return !r.world; });
@@ -1052,7 +1067,9 @@ static std::shared_ptr<const HeightTile> lookupTerrain(TerrainTileId id, bool* r
     }
     if (!regions) return {};
     for (const auto& region : *regions) {
+        if (!region.world && (worldOnly || ((regional || chart) && region.chart.empty()))) continue;
         if (!region.runs.contains(id.zoom,id.x,id.y)) continue;
+        if (chart) *chart = region.chart;
         if (regional) {
             *regional = !region.world;
             return {};
@@ -1064,7 +1081,7 @@ static std::shared_ptr<const HeightTile> lookupTerrain(TerrainTileId id, bool* r
         }
         auto* query = pool.front()->query.get();
         const StatementUse use(query);
-        bindKey(use,id,"bbn-pack-v1");
+        bindKey(use,id,"bbn-pack-v5");
         auto tile = std::make_shared<HeightTile>();
         tile->id = id;
         if (use.step() != SQLITE_ROW || !unpackTile(query,*tile))
@@ -1082,6 +1099,18 @@ bool installedRegionalTerrain(TerrainTileId id) {
 
 std::shared_ptr<const HeightTile> installedTerrain(TerrainTileId id) {
     return lookupTerrain(id, nullptr);
+}
+
+std::shared_ptr<const HeightTile> installedDisplayTerrain(TerrainTileId id, std::filesystem::path& chart) {
+    chart.clear();
+    return lookupTerrain(id, nullptr, &chart);
+}
+
+std::shared_ptr<const HeightTile> installedWorldTerrain(TerrainTileId id) {
+    // The full world pyramid ends at z9. Never substitute another region.
+    if (!validTerrainTileId(id)) return {};
+    while (id.zoom > 9) id = {id.zoom-1, id.x/2, id.y/2};
+    return lookupTerrain(id, nullptr, nullptr, true);
 }
 
 TerrainStoreStatus normalizedTerrainStatus(

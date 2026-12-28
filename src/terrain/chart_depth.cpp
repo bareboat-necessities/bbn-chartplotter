@@ -419,7 +419,7 @@ std::optional<double> lakeReference(std::string_view name, std::optional<double>
 
 // Replay only records intersecting this tile and its interpolation margin.
 // The query sorts integer keys, leaving large WKB blobs out of the sorter.
-void readDepthWindow(sqlite3* db, const HeightTile& tile, std::span<PackedEstimate> estimates,
+void readDepthWindow(sqlite3* db, FeatureStore& features, const HeightTile& tile, std::span<PackedEstimate> estimates,
                      ChartShore& shore, std::stop_token stop) {
     const auto nw = terrainTileSample(tile.id,-1,-1);
     const auto se = terrainTileSample(tile.id,HeightTile::intervals+1,HeightTile::intervals+1);
@@ -434,7 +434,7 @@ void readDepthWindow(sqlite3* db, const HeightTile& tile, std::span<PackedEstima
     // UNION also handles geometries whose envelope spans both halves.
     const bool wrap = lo.longitude > hi.longitude;
     const std::string scan = R"(
-        SELECT s.cell,s.datum,s.id FROM bounds b CROSS JOIN shapes s ON s.id=b.id
+        SELECT s.cell,d.name,s.id FROM bounds b CROSS JOIN shapes s ON s.id=b.id JOIN datums d ON d.id=s.datum
         WHERE b.w<=? AND b.e>=? AND b.s<=? AND b.n>=? )";
     sqlite::Statement keys(db,scan + (wrap ? "UNION " + scan : "") + "ORDER BY 1,2,3");
     keys.bind(1,wrap ? 180.0 : hi.longitude); keys.bind(2,lo.longitude);
@@ -443,8 +443,8 @@ void readDepthWindow(sqlite3* db, const HeightTile& tile, std::span<PackedEstima
         keys.bind(5,hi.longitude); keys.bind(6,-180.0);
         keys.bind(7,hi.latitude); keys.bind(8,lo.latitude);
     }
-    sqlite::Statement record(db,"SELECT kind,a,b,wkb FROM shapes WHERE id=?");
-    sqlite::Statement cell(db,"SELECT name,fingerprint,plane,datum FROM cells WHERE id=?");
+    sqlite::Statement record(db,"SELECT kind,ordinal FROM shapes WHERE id=?");
+    sqlite::Statement cell(db,"SELECT name,fingerprint,plane,datum,source,member FROM cells WHERE id=?");
     bool more = keys.row();
     while (more && !stop.stop_requested()) {
         const auto id = keys.integer(0);
@@ -463,6 +463,7 @@ void readDepthWindow(sqlite3* db, const HeightTile& tile, std::span<PackedEstima
             continue;
         }
         PackedEstimate source{cell.text(0),cell.text(1),{},plane.value_or(0)};
+        const DatasetVersionRef version{cell.text(4),cell.text(5),source.fingerprint};
         cell.reset();
         Observations data;
         std::size_t common{};
@@ -475,15 +476,19 @@ void readDepthWindow(sqlite3* db, const HeightTile& tile, std::span<PackedEstima
             do {
                 record.bind(1,keys.integer(2));
                 if (!record.row()) throw std::runtime_error("Missing depth record");
-                ChartFeature f;
-                f.sourceType = record.text(0);
-                if (!record.null(1)) f.attributes.emplace_back(f.sourceType=="M_COVR" ? "CATCOV" :
-                    f.sourceType=="DEPCNT" ? "VALDCO" : "DRVAL1",record.real(1));
-                if (!record.null(2)) f.attributes.emplace_back("DRVAL2",record.real(2));
-                if (record.bytes(3).size() > (8u<<20)) throw std::length_error("Oversized depth geometry");
-                f.geometry = record.blob(3);
+                auto kind = static_cast<DepthKind>(record.integer(0));
+                auto ordinal = record.integer(1);
                 record.reset();
-                data.add(f,knots.center().x,stop,&window);
+                if (ordinal < 0) throw std::runtime_error("Invalid chart depth ordinal");
+                auto feature = features.recordAtOrdinal(version,static_cast<std::size_t>(ordinal));
+                if (!feature || feature->geometry.empty() || feature->geometry.size() > (8u<<20))
+                    throw std::runtime_error("Unavailable chart depth geometry");
+                // Preserve original attributes and coordinates. Only normalize the
+                // portrayal class (including local datum exclusion polygons).
+                feature->sourceType = std::string(depthKindName(kind));
+                if (kind == DepthKind::coverage && source.name.starts_with("openseamap:"))
+                    feature->attributes.insert(feature->attributes.begin(), FeatureAttribute{"CATCOV",1.0});
+                data.add(*feature,knots.center().x,stop,&window);
                 more = keys.row();
             } while (more && keys.integer(0)==id && keys.textView(1)==source.datum && !stop.stop_requested());
             if (source.datum.empty()) {
@@ -576,7 +581,10 @@ std::shared_ptr<const HeightTile> applyChartDepths(const std::filesystem::path& 
     sqlite::execute(db.get(),"PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA cache_size=-256");
     std::vector<PackedEstimate> estimates(tile->elevations.size());
     ChartShore shore;
-    readDepthWindow(db.get(),*tile,estimates,shore,stop);
+    sqlite::Statement schema(db.get(),"PRAGMA user_version");
+    if (!schema.row() || schema.integer(0)!=5) throw std::runtime_error("Unsupported chart depth index");
+    FeatureStore features(database.parent_path()/"features.sqlite", FeatureStore::Mode::readOnly);
+    readDepthWindow(db.get(),features,*tile,estimates,shore,stop);
     if (stop.stop_requested()) return {};
     std::shared_ptr<HeightTile> output;
     for (std::size_t i=0;i<estimates.size();++i) {
@@ -619,9 +627,7 @@ std::shared_ptr<const HeightTile> applyChartDepths(const std::filesystem::path& 
 }
 #endif
 
-// The regional DEM ends at level 12. At finer levels, sample its original
-// triangles directly, including the halo. A standalone pack needs no raw
-// world grid, and portions outside the chart retain the regional heights.
+// Sample the original world or regional triangles in memory, including the halo.
 std::shared_ptr<const HeightTile> refinePackedTerrain(const HeightTile& parent, TerrainTileId id) {
     if (!validTerrainTileId(id) || id.zoom <= parent.id.zoom || !validTerrainTileId(parent.id)) return {};
     const int scale = 1 << (id.zoom - parent.id.zoom);
@@ -660,30 +666,6 @@ std::shared_ptr<const HeightTile> refinePackedTerrain(const HeightTile& parent, 
         }
     }
     tile->maximumError = terrainGeometricError(*tile);
-    return tile;
-}
-
-std::shared_ptr<const HeightTile> applyInstalledDepths(std::shared_ptr<const HeightTile> tile, std::stop_token stop) {
-#ifdef BBN_HAS_FEATURE_DATABASE
-    if (!tile || tile->id.zoom<11 || tile->id.zoom>ChartSurface::depthZoom) return tile;
-    const auto area=terrainTileBounds(tile->id);
-    const auto lo=toGeographic({area.west,area.south}), hi=toGeographic({area.east,area.north});
-    for (const auto& root : packRoots()) {
-        if (!root.parent_path().filename().string().ends_with("-3d") ||
-            !packIntersects(root,lo.longitude,lo.latitude,hi.longitude,hi.latitude)) continue;
-        const auto file=root/terrainStoreCacheDirectory/"depths.sqlite";
-        if (!std::filesystem::is_regular_file(file)) continue;
-        try {
-            tile=applyChartDepths(file,tile,stop);
-            if (!tile || stop.stop_requested()) return {};
-        } catch (const std::exception&) {
-            if (stop.stop_requested()) return {};
-            terrain_trace::instant("packed_depth_unavailable",tile->id);
-        }
-    }
-#else
-    (void)stop;
-#endif
     return tile;
 }
 

@@ -360,12 +360,6 @@ void checkLakeMichigan(const HeightTile& parent, const Path& index) {
 
 void checkTerrain(const Path& registry, const Path& runs) {
     setPackRoot(registry);
-    const auto dir = runs.parent_path();
-    if (dir.parent_path().parent_path().filename()=="noaa-lakes-rivers-3d") {
-        const auto parent = installedTerrain({12,1050,1521});
-        if (!parent) throw std::runtime_error("Missing Chicago terrain");
-        checkLakeMichigan(*parent,dir/"depths.sqlite");
-    }
     // Only the immutable installed reader is reachable here. No source grids,
     // chart preparation or writable generated-data store are opened.
     forEachRun(runs, [](int zoom, int y, int first, int last) {
@@ -434,7 +428,7 @@ void terrain(const Path& cache, const Path& runs) {
         std::vector<TerrainCacheEntry> entries;
         entries.reserve(band->tiles.size());
         for (const auto& tile : band->tiles) {
-            entries.push_back({"bbn-pack-v1", *tile.heights, {.prepared = true}, &*tile.samples});
+            entries.push_back({"bbn-pack-v5", *tile.heights, {.prepared = true}, &*tile.samples});
         }
         if (output.writeBatch(entries) != entries.size()) throw std::runtime_error("Terrain pack write failed");
         pending -= band->tiles.size();
@@ -482,8 +476,8 @@ int main(int argc, char** argv) try {
     else if (action == "check-hydro-pilot") checkHydroPilot(argv[1],argv[3]);
     else if (action == "terrain-inputs" || action == "terrain-plan")
         terrainInputs(argv[1],argv[3],action == "terrain-inputs");
-    else if (action == "chart-depths") {
-        exportChartDepths(argv[1],argv[3]);
+    else if (action == "chart-depths" || action == "check-chart-depths") {
+        if (action == "chart-depths") exportChartDepths(argv[1],argv[3]);
         if (Path(argv[1]).parent_path().filename()=="noaa-lakes-rivers") {
             HeightTile lake;
             lake.id = {12,1050,1521};

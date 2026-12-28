@@ -83,8 +83,8 @@ void inspectHarmonics(sqlite3* hydro) {
 }
 
 void inspectSupport(const fs::path& directory) {
-    const auto heights = db(directory / "noaa-east-3d/ci-1/normalized-terrain-v3/pack.sqlite3");
-    sqlite::Statement terrain(heights.get(), "SELECT samples FROM terrain_tiles WHERE generation='bbn-pack-v1'"
+    const auto heights = db(directory / "noaa-east-3d/ci-1/normalized-terrain-v5/pack.sqlite3");
+    sqlite::Statement terrain(heights.get(), "SELECT samples FROM terrain_tiles WHERE generation='bbn-pack-v5'"
         " AND zoom=0 AND x=0 AND y=0 AND source='fixture' AND error=13.75");
     expect(terrain.row(), "Missing terrain root");
     const auto samples = decode(terrain,0);
@@ -92,7 +92,7 @@ void inspectSupport(const fs::path& directory) {
            samples[5+36*3]==2 && samples[5+37*3]==3 && samples[5+38*3]==1, "Terrain halo or class mismatch");
 
     sqlite::Statement children(heights.get(),
-        "SELECT x,y,samples FROM terrain_tiles WHERE generation='bbn-pack-v1' AND zoom=1 ORDER BY y,x");
+        "SELECT x,y,samples FROM terrain_tiles WHERE generation='bbn-pack-v5' AND zoom=1 ORDER BY y,x");
     for (int i=0; i<4; ++i) {
         expect(children.row() && children.integer(0)==i%2 && children.integer(1)==i/2,
                "Missing child terrain coordinate");
@@ -153,6 +153,11 @@ void inspect(const fs::path& directory) {
     const auto roots = chart::vectorPackRoots("noaa-");
     expect(roots.size() == 1, "Missing active vector pack");
     const auto& pack = roots.front();
+    for (auto name : {"routing.sqlite","depths.sqlite"}) {
+        const auto index = db(pack / name);
+        sqlite::Statement schema(index.get(),"PRAGMA user_version");
+        expect(schema.row() && schema.integer(0)==5,"Missing compact chart index");
+    }
     const auto inventory = db(pack / "chart-inventory.sqlite");
     const auto routing = db(pack / "features.sqlite");
     expect(count(routing.get(), "SELECT count FROM feature_layout") == 4, "Wrong feature layout");

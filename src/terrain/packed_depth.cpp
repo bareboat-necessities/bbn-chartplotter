@@ -11,6 +11,7 @@
 #include <cmath>
 #include <iostream>
 #include <set>
+#include <map>
 
 namespace chart {
 namespace fs = std::filesystem;
@@ -91,8 +92,7 @@ constexpr std::array<std::string_view, 15> classes{
     "M_COVR","M_SDAT","LNDARE","UNSARE","DEPARE","DRGARE","DEPCNT","SOUNDG",
     "osea:DataCoverage","osea:LandArea","osea:UnsurveyedArea","osea:DepthArea",
     "osea:DredgedArea","osea:DepthContour","osea:Sounding"};
-constexpr std::array<std::string_view, 7> equivalent{
-    "M_COVR","LNDARE","UNSARE","DEPARE","DRGARE","DEPCNT","SOUNDG"};
+
 }
 
 void exportChartDepths(const fs::path& installed, const fs::path& output) {
@@ -105,13 +105,22 @@ void exportChartDepths(const fs::path& installed, const fs::path& output) {
     auto db = sqlite::open(output.string().c_str(), SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
     sqlite::Transaction tx(db.get());
     sqlite::execute(db.get(), R"(
-        PRAGMA user_version=1;
-        CREATE TABLE cells(id INTEGER PRIMARY KEY,name TEXT UNIQUE,fingerprint TEXT,band INTEGER,datum TEXT,plane REAL);
-        CREATE TABLE shapes(id INTEGER PRIMARY KEY,cell INTEGER,kind TEXT,a REAL,b REAL,wkb BLOB,datum TEXT);
+        PRAGMA user_version=5;
+        CREATE TABLE cells(id INTEGER PRIMARY KEY,name TEXT UNIQUE,fingerprint TEXT,band INTEGER,datum TEXT,plane REAL,source TEXT NOT NULL,member TEXT NOT NULL);
+        CREATE TABLE kinds(id INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE);
+        CREATE TABLE datums(id INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE);
+        CREATE TABLE shapes(id INTEGER PRIMARY KEY,cell INTEGER NOT NULL,kind INTEGER NOT NULL,
+                            ordinal INTEGER NOT NULL CHECK(ordinal>=0),datum INTEGER NOT NULL);
         CREATE VIRTUAL TABLE bounds USING rtree(id,w,e,s,n);
     )");
-    sqlite::Statement cell(db.get(), "INSERT INTO cells VALUES(?,?,?,?,?,?)");
-    sqlite::Statement shape(db.get(), "INSERT INTO shapes VALUES(?,?,?,?,?,?,?)");
+    sqlite::Statement kindRow(db.get(), "INSERT INTO kinds VALUES(?,?)");
+    for (unsigned i=0; i<depthKinds.size(); ++i) {
+        kindRow.bind(1,i); kindRow.bind(2,depthKinds[i]); kindRow.run();
+    }
+    std::map<std::string, std::size_t> datums;
+    sqlite::Statement datumRow(db.get(), "INSERT INTO datums VALUES(?,?)");
+    sqlite::Statement cell(db.get(), "INSERT INTO cells VALUES(?,?,?,?,?,?,?,?)");
+    sqlite::Statement shape(db.get(), "INSERT INTO shapes VALUES(?,?,?,?,?)");
     sqlite::Statement box(db.get(), "INSERT INTO bounds VALUES(?,?,?,?,?)");
     std::int64_t cells{}, shapes{}, lakes{}, missing{};
     while (rows.row()) {
@@ -139,7 +148,7 @@ void exportChartDepths(const fs::path& installed, const fs::path& output) {
         // bed height can be computed. A local datum can give the reader
         // relative depths on a land DEM without supplying a vertical offset.
         if (metric) records->replaySourceTypes(classes, ChartRecordLinks::optional,
-            [&](const ChartFeature& f, std::size_t) {
+            [&](const ChartFeature& f, std::size_t ordinal) {
                 std::string_view kind = f.sourceType;
                 const auto number = [&](std::string_view key) { return chartNumber(chartAttribute(f,{key})); };
                 if (kind == "M_SDAT") {
@@ -154,39 +163,34 @@ void exportChartDepths(const fs::path& installed, const fs::path& output) {
                 if (community) {
                     auto it = std::ranges::find(classes, kind);
                     if (it < classes.begin()+8 || it == classes.end()) return;
-                    kind = equivalent[it - classes.begin() - 8];
+                    kind = depthKinds[it - classes.begin() - 8];
                     // OSEA's background UNSARE is the wet clipping mask for
                     // supplemental bathymetry, not a gap in those surveys.
                     if (kind == "UNSARE" && !f.scaleMinimum) return;
                 }
-                std::optional<double> a,b;
-                if (kind == "M_COVR") a = community ? std::optional<double>(1) : number("CATCOV");
                 if (kind == "SOUNDG") {
                     const auto* q = chartAttribute(f,{"QUASOU"});
                     if (encodedObservationCode(q ? &q->value() : nullptr,
                         [](auto code) { return code == 2 || code == 5 || code == 7; })) return;
                 }
-                if (kind == "DEPCNT") a = number("VALDCO");
-                if (kind == "DEPARE" || kind == "DRGARE") {
-                    a = number("DRVAL1");
-                    b = number("DRVAL2");
+                auto name = community ? std::string{} : datum;
+                if (const auto* reference = chartAttribute(f,{"osea:datum"})) {
+                    name = attributeText(reference->value());
+                    if (name.empty() || name == "unknown" || name.find("unverified") != name.npos ||
+                        name == "Unverified survey reference") return;
                 }
+                auto [ref, fresh] = datums.try_emplace(name, datums.size());
+                if (fresh) {
+                    datumRow.bind(1,ref->second); datumRow.bind(2,name); datumRow.run();
+                }
+                // Replay reports one-based positions. FeatureStore reads zero-based ordinals.
+                auto code = std::ranges::find(depthKinds, kind);
+                if (!ordinal || code == depthKinds.end()) throw std::runtime_error("Invalid chart depth reference");
                 shape.bind(1,++shapes);
                 shape.bind(2,cells);
-                shape.bind(3,kind);
-                if (a) shape.bind(4,*a); else shape.bindNull(4);
-                if (b) shape.bind(5,*b); else shape.bindNull(5);
-                shape.bind(6,sqlite::Bytes(f.geometry));
-                const auto* reference = chartAttribute(f,{"osea:datum"});
-                if (reference) {
-                    const auto name = attributeText(reference->value());
-                    if (name.empty() || name == "unknown" || name.find("unverified") != name.npos ||
-                        name == "Unverified survey reference") {
-                        --shapes;
-                        return;
-                    }
-                    shape.bind(7,name);
-                } else shape.bind(7,community ? "" : datum);
+                shape.bind(3,code-depthKinds.begin());
+                shape.bind(4,ordinal-1);
+                shape.bind(5,ref->second);
                 shape.run();
                 box.bind(1,shapes);
                 box.bind(2,f.bounds->minX); box.bind(3,f.bounds->maxX);
@@ -196,9 +200,10 @@ void exportChartDepths(const fs::path& installed, const fs::path& output) {
         cell.bind(1,cells); cell.bind(2,rows.textView(0)); cell.bind(3,version.fingerprint);
         cell.bind(4,rows.integer(4)); cell.bind(5,datum);
         if (plane) cell.bind(6,*plane); else cell.bindNull(6);
+        cell.bind(7,version.source); cell.bind(8,version.member);
         cell.run();
     }
-    if (!cells || !shapes) throw std::runtime_error("No chart relief records");
+    if (!cells) throw std::runtime_error("No chart relief records");
     tx.commit();
     std::cout << "Chart relief: " << cells << " cells, " << shapes << " shapes, " << lakes
               << " IGLD85 planes, " << missing << " unresolved IGLD85 charts\n";

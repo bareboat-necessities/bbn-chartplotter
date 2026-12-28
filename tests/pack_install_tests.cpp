@@ -40,7 +40,7 @@ void expectAbsent(const fs::path& root, const Pack& rejected) {
 namespace chart {
 void fetchHttps(const std::string& url, const fs::path& path, std::uint64_t limit, std::stop_token, long,
                 const char*) {
-    expect(url == std::string(origin) + "catalog-v3/catalog.json", "Unexpected catalogue address");
+    expect(url == std::string(origin) + "catalog-v5/catalog.json", "Unexpected catalogue address");
     ++catalogues;
     auto packs = others;
     packs.push_back(served->manifest);
@@ -61,7 +61,7 @@ void fetchHttps(const std::string& url, const fs::path& path, std::uint64_t limi
         result.rangeRefused = true;
         throw RetryableDownloadError("Range refused");
     }
-    expect(url.starts_with(std::string(origin) + std::string(pack) + "-v3-"), "Unexpected volume address");
+    expect(url.starts_with(std::string(origin) + std::string(pack) + "-v5-"), "Unexpected volume address");
     const auto index = static_cast<std::size_t>(std::stoi(url.substr(url.size() - 3))) - 1;
     const auto& volume = served->volumes.at(index);
     expect(limit == volume.size() && options.resumeFrom < volume.size(), "Unexpected range");
@@ -449,10 +449,10 @@ int main() {
         // not drawn, but can be listed, updated and removed.
         {
             auto old = good;
-            old.manifest["version"] = 1;
-            rejected(old, "has version 1, but this release reads version 3");
-            old.manifest["version"] = 2;
-            rejected(old, "has version 2, but this release reads version 3");
+            for (int v : {1,2,3,4,6}) {
+                old.manifest["version"] = v;
+                rejected(old, "has version " + std::to_string(v) + ", but this release reads version 5");
+            }
             const Pack next("r2", files);
             const auto downgraded = [&] {
                 served = &good;
