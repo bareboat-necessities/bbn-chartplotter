@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 #include "platform/files.hpp"
+#include "platform/long_path.hpp"
 
 #include <algorithm>
 #include <array>
@@ -88,6 +89,20 @@ void randomSuffix(char* suffix) {
 }
 
 } // namespace
+
+fs::path extendedPath(fs::path path) {
+    path.make_preferred();
+    if (path.native().starts_with(LR"(\\?\)") || path.native().starts_with(LR"(\\.\)")) return path;
+    // Resolve relative components before switching to verbatim syntax.
+    std::array<wchar_t, 32768> full;
+    const auto size = GetFullPathNameW(path.c_str(), static_cast<DWORD>(full.size()), full.data(), nullptr);
+    if (!size || size >= full.size())
+        throw fs::filesystem_error("Resolve path", path,
+            std::error_code(size ? ERROR_FILENAME_EXCED_RANGE : GetLastError(), std::system_category()));
+    const std::wstring_view name(full.data(), size);
+    if (name.starts_with(LR"(\\)")) return LR"(\\?\UNC\)" + std::wstring(name.substr(2));
+    return LR"(\\?\)" + std::wstring(name);
+}
 
 int open(const fs::path& path, int flags, int) {
     const bool writable = (flags & O_ACCMODE) != O_RDONLY;

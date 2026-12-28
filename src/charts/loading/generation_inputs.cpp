@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/long_path.hpp"
 #include "charts/loading/detail.hpp"
 #include "enc/s101_text.hpp"
 
@@ -148,7 +149,7 @@ fs::path safeArtifactPath(const fs::path& directory, const fs::path& relative) {
 
 GenerationManifest readGenerationManifest(const fs::path& cacheDirectory, const InventoryRevision& revision) {
     const auto path = safeArtifactPath(cacheDirectory, revision.generationManifest);
-    std::ifstream input(path);
+    std::ifstream input(platform::extendedPath(path));
     std::string format, fingerprint, source, mesh, member;
     if (!(input >> format >> fingerprint >> std::quoted(source) >> std::quoted(mesh) >> std::quoted(member)) ||
         format != "BBN-GENERATION-1" || fingerprint != revision.cell.fingerprint) {

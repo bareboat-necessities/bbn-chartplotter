@@ -80,7 +80,9 @@ void fetchHttps(const std::string& url,const fs::path& path,std::uint64_t limit,
 }
 
 int main() try {
-    const fs::path root="transport-test";
+    // The two chart digests, record order and pack revision push the
+    // staged and installed mesh beyond MAX_PATH on Windows profiles.
+    const fs::path root=fs::absolute("transport-test") / std::string(90,'p');
     check(!fs::exists(root),"Use a fresh test directory");
     manifest=json::parse(std::ifstream("reference/noaa-east.manifest.json"));
     bbn::packs::configure(root,nullptr);
