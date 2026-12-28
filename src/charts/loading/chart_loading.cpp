@@ -107,7 +107,12 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
             ? Priority::firstVisibleChart : priority;
         charges[index] = bytes;
         decoding += bytes;
-        batch.post(index, workPriority, [&, index, sourceIndex, download = std::move(*source)]() mutable {
+        // The viewer can reuse a pool created before its engine. Use the
+        // same live mounts as selection and acquisition, including packs
+        // added or removed while the chart is open.
+        batch.post(index, workPriority, [&, index, sourceIndex, mounts = currentPacks(),
+                                         download = std::move(*source)]() mutable {
+            PackScope scope(mounts);
             checkStop(stop);
             const auto& cell = cells[sourceIndex];
             const auto saved = remoteArchive(sources, cell);
@@ -306,7 +311,8 @@ std::optional<Chart> ChartLoader::readPreparedPage(const ChartSources& sources, 
     const auto& compiler = *impl_->compiler;
     request.preparedOnly = true;
     request.metadataOnly = false;
-    return impl_->pool.submit(Priority::nearbyChart, [&]() -> std::optional<Chart> {
+    return impl_->pool.submit(Priority::nearbyChart, [&, mounts = currentPacks()]() -> std::optional<Chart> {
+        PackScope scope(mounts);
         if (stop.stop_requested()) return {};
         const auto head = compiler.inventory().active("installed", id, false);
         if (!head || head->generationManifest.empty()) {

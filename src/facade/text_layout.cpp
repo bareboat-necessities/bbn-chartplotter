@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <glib.h>
+#include <memory>
 
 namespace chart {
 // Width of one UTF-8 code point for fixed-column inspection panels.
@@ -21,6 +22,13 @@ unsigned screenCharacterColumns(std::string_view character) {
 } // namespace chart
 
 namespace chart::widgets {
+std::string foldCase(std::string_view text) {
+    if (text.empty() || !g_utf8_validate(text.data(), text.size(), nullptr))
+        return std::string(text);
+    std::unique_ptr<gchar, decltype(&g_free)> folded(g_utf8_casefold(text.data(), text.size()), g_free);
+    return folded.get();
+}
+
 namespace {
 
 bool continuation(char c) { return (static_cast<unsigned char>(c) & 0xc0) == 0x80; }

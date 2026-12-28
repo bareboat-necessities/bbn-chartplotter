@@ -5,10 +5,29 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
 import time
+
+
+def check_translations():
+    src = Path(__file__).resolve().parents[1] / "src"
+    catalogue = (src / "facade/messages.inc").read_text(encoding="utf-8")
+    languages = re.findall(r'"([a-z]{2})"sv', catalogue.splitlines()[1])
+    rows = {}
+    for block in catalogue.split("    {\n")[1:]:
+        values = re.findall(r'"(.*)"sv, // ([a-z]{2})', block)
+        key = values[0][0]
+        assert [code for _, code in values] == languages, key
+        for text, code in values:
+            assert text and text.count("{}") == key.count("{}"), (key, code)
+        rows[key] = values
+    wizard = (src / "ui/setup/wizard.cpp").read_text(encoding="utf-8")
+    # Missing keys silently fall back to English at runtime.
+    missing = set(re.findall(r'\btr\("([^"]+)"', wizard)) - rows.keys()
+    assert not missing, missing
 
 
 def xdo(*args):
@@ -105,6 +124,15 @@ def exercise(binary, work):
         checkpoint(file, 1, beamMeters=3.8)
         tap(655, 442)
         checkpoint(file, 2, antennaElevationMeters=None)
+        # Both the step label and the circle return to an editable page.
+        tap(210, 54)
+        checkpoint(file, 1, lengthMeters=12, beamMeters=3.8)
+        tap(86, 26)
+        checkpoint(file, 0, lengthMeters=12)
+        tap(655, 442)
+        checkpoint(file, 1)
+        tap(655, 442)
+        checkpoint(file, 2, beamMeters=3.8)
         tap(205, 265)  # aft and starboard
         tap(500, 316)
         tap(400, 102)  # above
@@ -154,5 +182,6 @@ def exercise(binary, work):
 
 
 if __name__ == "__main__":
+    check_translations()
     with tempfile.TemporaryDirectory() as directory:
         exercise(Path(sys.argv[1]).resolve(), Path(directory))

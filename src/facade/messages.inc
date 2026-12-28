@@ -28,6 +28,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "2D árnyékolt domborzat"sv, // hu
     },
     {
+        "3D available"sv, // en
+        "3D disponible"sv, // es
+        "3D disponible"sv, // fr
+        "Доступно 3D"sv, // ru
+        "3D verfügbar"sv, // de
+        "3D disponível"sv, // pt
+        "3D disponibile"sv, // it
+        "3D beschikbaar"sv, // nl
+        "3D tilgjengelig"sv, // nb
+        "3D tillgängligt"sv, // sv
+        "3D saatavilla"sv, // fi
+        "3D対応"sv, // ja
+        "3D 지원"sv, // ko
+        "Dostępne 3D"sv, // pl
+        "Доступно 3D"sv, // uk
+        "3B mevcut"sv, // tr
+        "ثلاثي الأبعاد متاح"sv, // ar
+        "Διαθέσιμο 3D"sv, // el
+        "支持三维"sv, // zh
+        "سه‌بعدی موجود است"sv, // fa
+        "Доступан 3Д"sv, // sr
+        "3D k dispozici"sv, // cs
+        "3D disponibil"sv, // ro
+        "3D elérhető"sv, // hu
+    },
+    {
         "3D relief"sv, // en
         "Relieve 3D"sv, // es
         "Relief 3D"sv, // fr
@@ -130,6 +156,84 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Kurz na 6 min"sv, // cs
         "Curs la 6 min"sv, // ro
         "6 perces irány"sv, // hu
+    },
+    {
+        "About {} h {} min left"sv, // en
+        "Quedan unas {} h {} min"sv, // es
+        "Encore environ {} h {} min"sv, // fr
+        "Ещё около {} ч {} мин"sv, // ru
+        "Noch ca. {} Std. {} Min."sv, // de
+        "Faltam cerca de {} h {} min"sv, // pt
+        "Ancora circa {} h {} min"sv, // it
+        "Nog ca. {} u {} min"sv, // nl
+        "Ca. {} t {} min igjen"sv, // nb
+        "Ca {} h {} min kvar"sv, // sv
+        "Noin {} t {} min jäljellä"sv, // fi
+        "残り約{}時間{}分"sv, // ja
+        "약 {}시간 {}분 남음"sv, // ko
+        "Pozostało ok. {} godz. {} min"sv, // pl
+        "Ще близько {} год {} хв"sv, // uk
+        "Yaklaşık {} sa {} dk kaldı"sv, // tr
+        "تبقى نحو {} س و{} د"sv, // ar
+        "Περίπου {} ώρ. {} λεπτά ακόμα"sv, // el
+        "约剩 {} 小时 {} 分钟"sv, // zh
+        "حدود {} ساعت و {} دقیقه مانده"sv, // fa
+        "Још око {} ч {} мин"sv, // sr
+        "Zbývá asi {} h {} min"sv, // cs
+        "Mai sunt circa {} h {} min"sv, // ro
+        "Kb. {} óra {} perc van hátra"sv, // hu
+    },
+    {
+        "About {} min left"sv, // en
+        "Quedan unos {} min"sv, // es
+        "Encore environ {} min"sv, // fr
+        "Ещё около {} мин"sv, // ru
+        "Noch ca. {} Min."sv, // de
+        "Faltam cerca de {} min"sv, // pt
+        "Ancora circa {} min"sv, // it
+        "Nog ca. {} min"sv, // nl
+        "Ca. {} min igjen"sv, // nb
+        "Ca {} min kvar"sv, // sv
+        "Noin {} min jäljellä"sv, // fi
+        "残り約{}分"sv, // ja
+        "약 {}분 남음"sv, // ko
+        "Pozostało ok. {} min"sv, // pl
+        "Ще близько {} хв"sv, // uk
+        "Yaklaşık {} dk kaldı"sv, // tr
+        "تبقى نحو {} د"sv, // ar
+        "Περίπου {} λεπτά ακόμα"sv, // el
+        "约剩 {} 分钟"sv, // zh
+        "حدود {} دقیقه مانده"sv, // fa
+        "Још око {} мин"sv, // sr
+        "Zbývá asi {} min"sv, // cs
+        "Mai sunt circa {} min"sv, // ro
+        "Kb. {} perc van hátra"sv, // hu
+    },
+    {
+        "About {} sec left"sv, // en
+        "Quedan unos {} s"sv, // es
+        "Encore environ {} s"sv, // fr
+        "Ещё около {} с"sv, // ru
+        "Noch ca. {} Sek."sv, // de
+        "Faltam cerca de {} s"sv, // pt
+        "Ancora circa {} s"sv, // it
+        "Nog ca. {} sec"sv, // nl
+        "Ca. {} s igjen"sv, // nb
+        "Ca {} s kvar"sv, // sv
+        "Noin {} s jäljellä"sv, // fi
+        "残り約{}秒"sv, // ja
+        "약 {}초 남음"sv, // ko
+        "Pozostało ok. {} s"sv, // pl
+        "Ще близько {} с"sv, // uk
+        "Yaklaşık {} sn kaldı"sv, // tr
+        "تبقى نحو {} ث"sv, // ar
+        "Περίπου {} δευτ. ακόμα"sv, // el
+        "约剩 {} 秒"sv, // zh
+        "حدود {} ثانیه مانده"sv, // fa
+        "Још око {} с"sv, // sr
+        "Zbývá asi {} s"sv, // cs
+        "Mai sunt circa {} s"sv, // ro
+        "Kb. {} mp van hátra"sv, // hu
     },
     {
         "Above waterline"sv, // en
@@ -262,6 +366,110 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Hozzáadás"sv, // hu
     },
     {
+        "Add all charts"sv, // en
+        "Añadir todas"sv, // es
+        "Ajouter toutes les cartes"sv, // fr
+        "Добавить все карты"sv, // ru
+        "Alle hinzufügen"sv, // de
+        "Adicionar todas as cartas"sv, // pt
+        "Aggiungi tutte le carte"sv, // it
+        "Alle kaarten toevoegen"sv, // nl
+        "Legg til alle kart"sv, // nb
+        "Lägg till alla sjökort"sv, // sv
+        "Lisää kaikki kartat"sv, // fi
+        "すべての海図を追加"sv, // ja
+        "모든 해도 추가"sv, // ko
+        "Dodaj wszystkie mapy"sv, // pl
+        "Додати всі карти"sv, // uk
+        "Tüm haritaları ekle"sv, // tr
+        "أضف كل الخرائط"sv, // ar
+        "Προσθήκη όλων των χαρτών"sv, // el
+        "添加所有海图"sv, // zh
+        "افزودن همه نقشه‌ها"sv, // fa
+        "Додај све карте"sv, // sr
+        "Přidat všechny mapy"sv, // cs
+        "Adaugă toate hărțile"sv, // ro
+        "Minden térkép hozzáadása"sv, // hu
+    },
+    {
+        "Add regional charts or keep the basemap."sv, // en
+        "Añade cartas regionales o usa el mapa mundial."sv, // es
+        "Ajoutez des cartes régionales ou gardez le fond mondial."sv, // fr
+        "Добавьте карты районов или оставьте карту мира."sv, // ru
+        "Regionale Karten hinzufügen oder Weltkarte verwenden."sv, // de
+        "Adicione cartas regionais ou mantenha o mapa mundial."sv, // pt
+        "Aggiungi carte locali o mantieni la carta base."sv, // it
+        "Voeg regiokaarten toe of houd de wereldkaart."sv, // nl
+        "Legg til lokale kart eller behold verdenskartet."sv, // nb
+        "Lägg till lokala sjökort eller behåll världskartan."sv, // sv
+        "Lisää aluekarttoja tai pidä maailmankartta."sv, // fi
+        "地域の海図を追加するか、世界基本図のみを使います。"sv, // ja
+        "지역 해도를 추가하거나 세계 기본 지도를 유지하세요."sv, // ko
+        "Dodaj mapy regionalne lub zostaw mapę świata."sv, // pl
+        "Додайте карти районів або залиште карту світу."sv, // uk
+        "Bölgesel harita ekleyin veya dünya haritasını koruyun."sv, // tr
+        "أضف خرائط إقليمية أو احتفظ بخريطة العالم."sv, // ar
+        "Προσθέστε τοπικούς χάρτες ή κρατήστε τον παγκόσμιο."sv, // el
+        "添加区域海图或保留世界底图。"sv, // zh
+        "نقشه‌های منطقه‌ای را اضافه کنید یا نقشه جهان را نگه دارید."sv, // fa
+        "Додајте регионалне карте или задржите карту света."sv, // sr
+        "Přidejte regionální mapy nebo ponechte mapu světa."sv, // cs
+        "Adăugați hărți regionale sau păstrați harta lumii."sv, // ro
+        "Adjon hozzá helyi térképeket, vagy tartsa meg a világtérképet."sv, // hu
+    },
+    {
+        "Add to cart"sv, // en
+        "Añadir a la cesta"sv, // es
+        "Ajouter au panier"sv, // fr
+        "В корзину"sv, // ru
+        "Zur Auswahl"sv, // de
+        "Adicionar ao carrinho"sv, // pt
+        "Aggiungi al carrello"sv, // it
+        "In winkelwagen"sv, // nl
+        "Legg i kurven"sv, // nb
+        "Lägg i varukorgen"sv, // sv
+        "Lisää koriin"sv, // fi
+        "カートに追加"sv, // ja
+        "장바구니에 담기"sv, // ko
+        "Dodaj do koszyka"sv, // pl
+        "Додати в кошик"sv, // uk
+        "Sepete ekle"sv, // tr
+        "أضف إلى السلة"sv, // ar
+        "Στο καλάθι"sv, // el
+        "加入购物车"sv, // zh
+        "افزودن به سبد"sv, // fa
+        "Додај у корпу"sv, // sr
+        "Do košíku"sv, // cs
+        "Adaugă în coș"sv, // ro
+        "Kosárba"sv, // hu
+    },
+    {
+        "Aft"sv, // en
+        "Popa"sv, // es
+        "Arrière"sv, // fr
+        "К корме"sv, // ru
+        "Achtern"sv, // de
+        "À ré"sv, // pt
+        "Verso poppa"sv, // it
+        "Achteruit"sv, // nl
+        "Akterover"sv, // nb
+        "Akterut"sv, // sv
+        "Perään"sv, // fi
+        "後方"sv, // ja
+        "뒤쪽"sv, // ko
+        "Ku rufie"sv, // pl
+        "До корми"sv, // uk
+        "Kıça"sv, // tr
+        "للخلف"sv, // ar
+        "Προς πρύμνη"sv, // el
+        "向后"sv, // zh
+        "به عقب"sv, // fa
+        "Ка крми"sv, // sr
+        "K zádi"sv, // cs
+        "Spre pupa"sv, // ro
+        "Hátra"sv, // hu
+    },
+    {
         "Age"sv, // en
         "Antigüedad"sv, // es
         "Âge"sv, // fr
@@ -286,6 +494,136 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Stáří"sv, // cs
         "Vechime"sv, // ro
         "Kor"sv, // hu
+    },
+    {
+        "Air draft"sv, // en
+        "Calado aéreo"sv, // es
+        "Tirant d’air"sv, // fr
+        "Надводная высота"sv, // ru
+        "Durchfahrtshöhe"sv, // de
+        "Calado aéreo"sv, // pt
+        "Tirante d’aria"sv, // it
+        "Kruiphoogte"sv, // nl
+        "Høyde over vann"sv, // nb
+        "Höjd över vatten"sv, // sv
+        "Korkeus vedestä"sv, // fi
+        "水面上の高さ"sv, // ja
+        "수면 위 높이"sv, // ko
+        "Wysokość nad wodą"sv, // pl
+        "Висота над водою"sv, // uk
+        "Su üstü yüksekliği"sv, // tr
+        "الارتفاع فوق الماء"sv, // ar
+        "Ύψος από το νερό"sv, // el
+        "水面以上高度"sv, // zh
+        "ارتفاع از آب"sv, // fa
+        "Висина над водом"sv, // sr
+        "Výška nad vodou"sv, // cs
+        "Înălțime deasupra apei"sv, // ro
+        "Víz feletti magasság"sv, // hu
+    },
+    {
+        "All charts in this folder"sv, // en
+        "Importar todos los paquetes de esta carpeta"sv, // es
+        "Toutes les cartes du dossier"sv, // fr
+        "Все карты в этой папке"sv, // ru
+        "Alle Pakete im Ordner importieren"sv, // de
+        "Todas as cartas desta pasta"sv, // pt
+        "Tutte le carte nella cartella"sv, // it
+        "Alle kaarten in deze map"sv, // nl
+        "Alle kart i mappen"sv, // nb
+        "Alla sjökort i mappen"sv, // sv
+        "Kaikki kansion kartat"sv, // fi
+        "このフォルダーのすべての海図"sv, // ja
+        "이 폴더의 모든 해도"sv, // ko
+        "Wszystkie mapy w folderze"sv, // pl
+        "Усі карти в цій теці"sv, // uk
+        "Klasördeki tüm haritalar"sv, // tr
+        "كل خرائط هذا المجلد"sv, // ar
+        "Όλοι οι χάρτες του φακέλου"sv, // el
+        "此文件夹中的所有海图"sv, // zh
+        "همه نقشه‌های این پوشه"sv, // fa
+        "Све карте из фасцикле"sv, // sr
+        "Všechny mapy ve složce"sv, // cs
+        "Toate hărțile din dosar"sv, // ro
+        "A mappa összes térképe"sv, // hu
+    },
+    {
+        "All downloads busy"sv, // en
+        "Descargas en curso"sv, // es
+        "Téléchargements en cours"sv, // fr
+        "Все загрузки заняты"sv, // ru
+        "Alle Downloads belegt"sv, // de
+        "Transferências ocupadas"sv, // pt
+        "Download occupati"sv, // it
+        "Alle downloads bezet"sv, // nl
+        "Alle nedlastinger opptatt"sv, // nb
+        "Alla hämtningar upptagna"sv, // sv
+        "Lataukset varattu"sv, // fi
+        "他のダウンロードを待機中"sv, // ja
+        "다른 다운로드 대기 중"sv, // ko
+        "Pobieranie zajęte"sv, // pl
+        "Усі завантаження зайняті"sv, // uk
+        "İndirmeler meşgul"sv, // tr
+        "جميع التنزيلات مشغولة"sv, // ar
+        "Όλες οι λήψεις σε χρήση"sv, // el
+        "所有下载通道均在使用"sv, // zh
+        "همه دانلودها مشغولند"sv, // fa
+        "Сва преузимања су заузета"sv, // sr
+        "Stahování je obsazeno"sv, // cs
+        "Toate descărcările sunt ocupate"sv, // ro
+        "Minden letöltés foglalt"sv, // hu
+    },
+    {
+        "Allow live downloads"sv, // en
+        "Permitir descargas en directo"sv, // es
+        "Autoriser les téléchargements en direct"sv, // fr
+        "Разрешить загрузку в реальном времени"sv, // ru
+        "Live-Downloads erlauben"sv, // de
+        "Permitir transferências em tempo real"sv, // pt
+        "Consenti download in tempo reale"sv, // it
+        "Live downloaden toestaan"sv, // nl
+        "Tillat direkte nedlasting"sv, // nb
+        "Tillåt direkthämtning"sv, // sv
+        "Salli reaaliaikaiset lataukset"sv, // fi
+        "リアルタイムのダウンロードを許可"sv, // ja
+        "실시간 다운로드 허용"sv, // ko
+        "Zezwalaj na pobieranie na żywo"sv, // pl
+        "Дозволити завантаження наживо"sv, // uk
+        "Canlı indirmelere izin ver"sv, // tr
+        "السماح بالتنزيل المباشر"sv, // ar
+        "Άμεσες λήψεις"sv, // el
+        "允许实时下载"sv, // zh
+        "اجازه دانلود زنده"sv, // fa
+        "Дозволи преузимање уживо"sv, // sr
+        "Povolit průběžné stahování"sv, // cs
+        "Permite descărcări în timp real"sv, // ro
+        "Élő letöltések engedélyezése"sv, // hu
+    },
+    {
+        "Almost done"sv, // en
+        "Casi listo"sv, // es
+        "Presque terminé"sv, // fr
+        "Почти готово"sv, // ru
+        "Fast fertig"sv, // de
+        "Quase pronto"sv, // pt
+        "Quasi finito"sv, // it
+        "Bijna klaar"sv, // nl
+        "Nesten ferdig"sv, // nb
+        "Snart klar"sv, // sv
+        "Melkein valmis"sv, // fi
+        "まもなく完了"sv, // ja
+        "거의 완료"sv, // ko
+        "Prawie gotowe"sv, // pl
+        "Майже готово"sv, // uk
+        "Bitmek üzere"sv, // tr
+        "أوشك على الانتهاء"sv, // ar
+        "Σχεδόν έτοιμο"sv, // el
+        "即将完成"sv, // zh
+        "تقریباً تمام شد"sv, // fa
+        "Скоро готово"sv, // sr
+        "Téměř hotovo"sv, // cs
+        "Aproape gata"sv, // ro
+        "Majdnem kész"sv, // hu
     },
     {
         "Antenna elevation"sv, // en
@@ -340,6 +678,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Alkalmaz"sv, // hu
     },
     {
+        "Approximate coverage"sv, // en
+        "Cobertura aproximada"sv, // es
+        "Couverture approximative"sv, // fr
+        "Примерное покрытие"sv, // ru
+        "Ungefähre Abdeckung"sv, // de
+        "Cobertura aproximada"sv, // pt
+        "Copertura indicativa"sv, // it
+        "Geschatte dekking"sv, // nl
+        "Omtrentlig dekning"sv, // nb
+        "Ungefärlig täckning"sv, // sv
+        "Arvioitu kattavuus"sv, // fi
+        "おおよその範囲"sv, // ja
+        "대략적인 범위"sv, // ko
+        "Przybliżony zasięg"sv, // pl
+        "Приблизне покриття"sv, // uk
+        "Yaklaşık kapsam"sv, // tr
+        "التغطية التقريبية"sv, // ar
+        "Κάλυψη κατά προσέγγιση"sv, // el
+        "大致覆盖范围"sv, // zh
+        "پوشش تقریبی"sv, // fa
+        "Приближна покривеност"sv, // sr
+        "Přibližné pokrytí"sv, // cs
+        "Acoperire aproximativă"sv, // ro
+        "Hozzávetőleges lefedettség"sv, // hu
+    },
+    {
         "Arriving"sv, // en
         "Llegada"sv, // es
         "Arrivée"sv, // fr
@@ -392,6 +756,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "A vízvonalon"sv, // hu
     },
     {
+        "Australia"sv, // en
+        "Australia"sv, // es
+        "Australie"sv, // fr
+        "Австралия"sv, // ru
+        "Australien"sv, // de
+        "Austrália"sv, // pt
+        "Australia"sv, // it
+        "Australië"sv, // nl
+        "Australia"sv, // nb
+        "Australien"sv, // sv
+        "Australia"sv, // fi
+        "オーストラリア"sv, // ja
+        "호주"sv, // ko
+        "Australia"sv, // pl
+        "Австралія"sv, // uk
+        "Avustralya"sv, // tr
+        "أستراليا"sv, // ar
+        "Αυστραλία"sv, // el
+        "澳大利亚"sv, // zh
+        "استرالیا"sv, // fa
+        "Аустралија"sv, // sr
+        "Austrálie"sv, // cs
+        "Australia"sv, // ro
+        "Ausztrália"sv, // hu
+    },
+    {
         "Auto"sv, // en
         "Auto"sv, // es
         "Auto"sv, // fr
@@ -416,6 +806,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Auto"sv, // cs
         "Auto"sv, // ro
         "Auto"sv, // hu
+    },
+    {
+        "Auto 3D"sv, // en
+        "3D automático"sv, // es
+        "3D auto"sv, // fr
+        "Авто 3D"sv, // ru
+        "3D automatisch"sv, // de
+        "3D automático"sv, // pt
+        "3D auto"sv, // it
+        "Auto 3D"sv, // nl
+        "Auto 3D"sv, // nb
+        "Auto 3D"sv, // sv
+        "Auto 3D"sv, // fi
+        "自動3D"sv, // ja
+        "자동 3D"sv, // ko
+        "Auto 3D"sv, // pl
+        "Авто 3D"sv, // uk
+        "Otomatik 3B"sv, // tr
+        "ثلاثي الأبعاد تلقائيًا"sv, // ar
+        "Αυτόματο 3D"sv, // el
+        "自动三维"sv, // zh
+        "سه‌بعدی خودکار"sv, // fa
+        "Ауто 3Д"sv, // sr
+        "Auto 3D"sv, // cs
+        "3D automat"sv, // ro
+        "Auto 3D"sv, // hu
     },
     {
         "Available"sv, // en
@@ -496,6 +912,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Sáv"sv, // hu
     },
     {
+        "Basemap check failed. Go back to repair or retry."sv, // en
+        "Fallo del mapa. Vuelve o reintenta."sv, // es
+        "Échec du contrôle du fond. Revenez pour réparer ou réessayez."sv, // fr
+        "Ошибка проверки карты мира. Повторите или вернитесь для восстановления."sv, // ru
+        "Kartenfehler. Zurück oder erneut versuchen."sv, // de
+        "Falha no mapa mundial. Volte para reparar ou tente de novo."sv, // pt
+        "Carta base non verificata. Torna a ripararla o riprova."sv, // it
+        "Controle wereldkaart mislukt. Ga terug voor herstel of probeer opnieuw."sv, // nl
+        "Feil på verdenskartet. Gå tilbake for å reparere eller prøv igjen."sv, // nb
+        "Fel på världskartan. Gå tillbaka för att reparera eller försök igen."sv, // sv
+        "Maailmankartan tarkistus epäonnistui. Palaa korjaamaan tai yritä uudelleen."sv, // fi
+        "基本図を確認できません。戻って修復するか再試行してください。"sv, // ja
+        "기본 지도 확인 실패. 돌아가서 복구하거나 다시 시도하세요."sv, // ko
+        "Błąd mapy świata. Wróć do naprawy lub spróbuj ponownie."sv, // pl
+        "Помилка карти світу. Поверніться для відновлення або повторіть."sv, // uk
+        "Dünya haritası doğrulanamadı. Onarıma dönün veya yeniden deneyin."sv, // tr
+        "تعذر فحص خريطة العالم. ارجع للإصلاح أو أعد المحاولة."sv, // ar
+        "Σφάλμα χάρτη. Επιστρέψτε για επισκευή ή δοκιμάστε ξανά."sv, // el
+        "底图检查失败。请返回修复或重试。"sv, // zh
+        "بررسی نقشه جهان ناموفق بود. برای ترمیم برگردید یا دوباره تلاش کنید."sv, // fa
+        "Грешка карте света. Вратите се на поправку или покушајте поново."sv, // sr
+        "Kontrola mapy selhala. Vraťte se k opravě nebo to zkuste znovu."sv, // cs
+        "Eroare la harta lumii. Reveniți pentru reparare sau reîncercați."sv, // ro
+        "Hibás világtérkép. Lépjen vissza a javításhoz vagy próbálja újra."sv, // hu
+    },
+    {
         "Basemap coastline"sv, // en
         "Costa del mapa base"sv, // es
         "Côte du fond de carte"sv, // fr
@@ -574,6 +1016,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Alaptérkép vizei"sv, // hu
     },
     {
+        "Beam"sv, // en
+        "Manga"sv, // es
+        "Largeur"sv, // fr
+        "Ширина"sv, // ru
+        "Breite"sv, // de
+        "Boca"sv, // pt
+        "Larghezza"sv, // it
+        "Breedte"sv, // nl
+        "Bredde"sv, // nb
+        "Bredd"sv, // sv
+        "Leveys"sv, // fi
+        "船幅"sv, // ja
+        "폭"sv, // ko
+        "Szerokość"sv, // pl
+        "Ширина"sv, // uk
+        "En"sv, // tr
+        "العرض"sv, // ar
+        "Πλάτος"sv, // el
+        "船宽"sv, // zh
+        "عرض"sv, // fa
+        "Ширина"sv, // sr
+        "Šířka"sv, // cs
+        "Lățime"sv, // ro
+        "Szélesség"sv, // hu
+    },
+    {
         "Below waterline"sv, // en
         "Bajo la línea de flotación"sv, // es
         "Sous la flottaison"sv, // fr
@@ -626,6 +1094,110 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Hajó"sv, // hu
     },
     {
+        "Boat draft"sv, // en
+        "Calado"sv, // es
+        "Tirant d’eau"sv, // fr
+        "Осадка"sv, // ru
+        "Tiefgang"sv, // de
+        "Calado"sv, // pt
+        "Pescaggio"sv, // it
+        "Diepgang"sv, // nl
+        "Dypgående"sv, // nb
+        "Djupgående"sv, // sv
+        "Syväys"sv, // fi
+        "喫水"sv, // ja
+        "흘수"sv, // ko
+        "Zanurzenie"sv, // pl
+        "Осадка"sv, // uk
+        "Su çekimi"sv, // tr
+        "الغاطس"sv, // ar
+        "Βύθισμα"sv, // el
+        "吃水"sv, // zh
+        "آبخور"sv, // fa
+        "Газ"sv, // sr
+        "Ponor"sv, // cs
+        "Pescaj"sv, // ro
+        "Merülés"sv, // hu
+    },
+    {
+        "Boat name"sv, // en
+        "Nombre del barco"sv, // es
+        "Nom du bateau"sv, // fr
+        "Название судна"sv, // ru
+        "Bootsname"sv, // de
+        "Nome da embarcação"sv, // pt
+        "Nome barca"sv, // it
+        "Bootnaam"sv, // nl
+        "Båtnavn"sv, // nb
+        "Båtnamn"sv, // sv
+        "Veneen nimi"sv, // fi
+        "船名"sv, // ja
+        "선박명"sv, // ko
+        "Nazwa łodzi"sv, // pl
+        "Назва судна"sv, // uk
+        "Tekne adı"sv, // tr
+        "اسم القارب"sv, // ar
+        "Όνομα σκάφους"sv, // el
+        "船名"sv, // zh
+        "نام قایق"sv, // fa
+        "Назив пловила"sv, // sr
+        "Název lodi"sv, // cs
+        "Numele bărcii"sv, // ro
+        "Hajónév"sv, // hu
+    },
+    {
+        "Boat type"sv, // en
+        "Tipo de barco"sv, // es
+        "Type de bateau"sv, // fr
+        "Тип судна"sv, // ru
+        "Bootstyp"sv, // de
+        "Tipo de embarcação"sv, // pt
+        "Tipo di barca"sv, // it
+        "Boottype"sv, // nl
+        "Båttype"sv, // nb
+        "Båttyp"sv, // sv
+        "Venetyyppi"sv, // fi
+        "船の種類"sv, // ja
+        "선박 종류"sv, // ko
+        "Typ łodzi"sv, // pl
+        "Тип судна"sv, // uk
+        "Tekne türü"sv, // tr
+        "نوع القارب"sv, // ar
+        "Τύπος σκάφους"sv, // el
+        "船舶类型"sv, // zh
+        "نوع قایق"sv, // fa
+        "Тип пловила"sv, // sr
+        "Typ lodi"sv, // cs
+        "Tip de barcă"sv, // ro
+        "Hajótípus"sv, // hu
+    },
+    {
+        "Bow"sv, // en
+        "Proa"sv, // es
+        "Étrave"sv, // fr
+        "Нос"sv, // ru
+        "Bug"sv, // de
+        "Proa"sv, // pt
+        "Prua"sv, // it
+        "Boeg"sv, // nl
+        "Baug"sv, // nb
+        "För"sv, // sv
+        "Keula"sv, // fi
+        "船首"sv, // ja
+        "선수"sv, // ko
+        "Dziób"sv, // pl
+        "Ніс"sv, // uk
+        "Baş"sv, // tr
+        "مقدمة"sv, // ar
+        "Πλώρη"sv, // el
+        "船首"sv, // zh
+        "سینه"sv, // fa
+        "Прамац"sv, // sr
+        "Příď"sv, // cs
+        "Prova"sv, // ro
+        "Orr"sv, // hu
+    },
+    {
         "Brazil raster"sv, // en
         "Brasil ráster"sv, // es
         "Brésil raster"sv, // fr
@@ -650,6 +1222,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Brazílie rastr"sv, // cs
         "Brazilia raster"sv, // ro
         "Brazília raszter"sv, // hu
+    },
+    {
+        "Browse catalogue"sv, // en
+        "Ver catálogo"sv, // es
+        "Parcourir le catalogue"sv, // fr
+        "Открыть каталог"sv, // ru
+        "Katalog öffnen"sv, // de
+        "Ver catálogo"sv, // pt
+        "Sfoglia catalogo"sv, // it
+        "Catalogus bekijken"sv, // nl
+        "Se katalogen"sv, // nb
+        "Bläddra i katalogen"sv, // sv
+        "Selaa luetteloa"sv, // fi
+        "カタログを見る"sv, // ja
+        "목록 보기"sv, // ko
+        "Przeglądaj katalog"sv, // pl
+        "Переглянути каталог"sv, // uk
+        "Kataloğa göz at"sv, // tr
+        "تصفح الفهرس"sv, // ar
+        "Περιήγηση στον κατάλογο"sv, // el
+        "浏览目录"sv, // zh
+        "مرور فهرست"sv, // fa
+        "Преглед каталога"sv, // sr
+        "Procházet katalog"sv, // cs
+        "Vezi catalogul"sv, // ro
+        "Katalógus böngészése"sv, // hu
     },
     {
         "Bundled coastline"sv, // en
@@ -806,6 +1404,110 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Zrušit"sv, // cs
         "Anulare"sv, // ro
         "Mégse"sv, // hu
+    },
+    {
+        "Cancelled"sv, // en
+        "Cancelado"sv, // es
+        "Annulé"sv, // fr
+        "Отменено"sv, // ru
+        "Abgebrochen"sv, // de
+        "Cancelado"sv, // pt
+        "Annullato"sv, // it
+        "Geannuleerd"sv, // nl
+        "Avbrutt"sv, // nb
+        "Avbrutet"sv, // sv
+        "Peruutettu"sv, // fi
+        "キャンセル済み"sv, // ja
+        "취소됨"sv, // ko
+        "Anulowano"sv, // pl
+        "Скасовано"sv, // uk
+        "İptal edildi"sv, // tr
+        "أُلغي"sv, // ar
+        "Ακυρώθηκε"sv, // el
+        "已取消"sv, // zh
+        "لغو شد"sv, // fa
+        "Отказано"sv, // sr
+        "Zrušeno"sv, // cs
+        "Anulat"sv, // ro
+        "Megszakítva"sv, // hu
+    },
+    {
+        "Cancelled. Retry to reuse saved data."sv, // en
+        "Cancelado. Reintenta para continuar."sv, // es
+        "Annulé. Réessayez pour réutiliser les données."sv, // fr
+        "Отменено. При повторе используем сохранённые данные."sv, // ru
+        "Abgebrochen. Zum Fortsetzen erneut versuchen."sv, // de
+        "Cancelado. Tente de novo para usar dados salvos."sv, // pt
+        "Annullato. Riprova per riusare i dati salvati."sv, // it
+        "Geannuleerd. Probeer opnieuw met de bewaarde gegevens."sv, // nl
+        "Avbrutt. Prøv igjen med lagrede data."sv, // nb
+        "Avbrutet. Försök igen för att använda sparade data."sv, // sv
+        "Peruttu. Yritä uudelleen tallennetuilla tiedoilla."sv, // fi
+        "中止しました。再試行すると保存済みデータを使います。"sv, // ja
+        "취소되었습니다. 다시 시도하면 저장된 데이터를 사용합니다."sv, // ko
+        "Anulowano. Spróbuj ponownie z zapisanymi danymi."sv, // pl
+        "Скасовано. Повторіть зі збереженими даними."sv, // uk
+        "İptal edildi. Kayıtlı verilerle tekrar deneyin."sv, // tr
+        "أُلغي. أعد المحاولة لاستخدام البيانات المحفوظة."sv, // ar
+        "Ακυρώθηκε. Δοκιμάστε ξανά με τα αποθηκευμένα δεδομένα."sv, // el
+        "已取消。重试将使用已保存的数据。"sv, // zh
+        "لغو شد. دوباره با داده‌های ذخیره‌شده تلاش کنید."sv, // fa
+        "Отказано. Покушајте поново са сачуваним подацима."sv, // sr
+        "Zrušeno. Opakováním využijete uložená data."sv, // cs
+        "Anulat. Reîncercați cu datele salvate."sv, // ro
+        "Megszakítva. Próbálja újra a mentett adatokkal."sv, // hu
+    },
+    {
+        "Cannot read this folder"sv, // en
+        "No se puede leer esta carpeta"sv, // es
+        "Dossier illisible"sv, // fr
+        "Не удалось открыть папку"sv, // ru
+        "Ordner nicht lesbar"sv, // de
+        "Não foi possível ler a pasta"sv, // pt
+        "Cartella illeggibile"sv, // it
+        "Kan map niet lezen"sv, // nl
+        "Kan ikke lese mappen"sv, // nb
+        "Kan inte läsa mappen"sv, // sv
+        "Kansiota ei voi lukea"sv, // fi
+        "フォルダーを読み込めません"sv, // ja
+        "폴더를 읽을 수 없습니다"sv, // ko
+        "Nie można odczytać folderu"sv, // pl
+        "Не вдалося прочитати теку"sv, // uk
+        "Klasör okunamıyor"sv, // tr
+        "تعذرت قراءة المجلد"sv, // ar
+        "Αδυναμία ανάγνωσης φακέλου"sv, // el
+        "无法读取此文件夹"sv, // zh
+        "پوشه خوانده نمی‌شود"sv, // fa
+        "Фасцикла није читљива"sv, // sr
+        "Složku nelze přečíst"sv, // cs
+        "Dosarul nu poate fi citit"sv, // ro
+        "A mappa nem olvasható"sv, // hu
+    },
+    {
+        "Catamaran"sv, // en
+        "Catamarán"sv, // es
+        "Catamaran"sv, // fr
+        "Катамаран"sv, // ru
+        "Katamaran"sv, // de
+        "Catamarã"sv, // pt
+        "Catamarano"sv, // it
+        "Catamaran"sv, // nl
+        "Katamaran"sv, // nb
+        "Katamaran"sv, // sv
+        "Katamaraani"sv, // fi
+        "双胴船"sv, // ja
+        "쌍동선"sv, // ko
+        "Katamaran"sv, // pl
+        "Катамаран"sv, // uk
+        "Katamaran"sv, // tr
+        "قارب ثنائي الهيكل"sv, // ar
+        "Καταμαράν"sv, // el
+        "双体船"sv, // zh
+        "دوبدنه"sv, // fa
+        "Катамаран"sv, // sr
+        "Katamarán"sv, // cs
+        "Catamaran"sv, // ro
+        "Katamarán"sv, // hu
     },
     {
         "Center"sv, // en
@@ -1042,6 +1744,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Térképi mélységek"sv, // hu
     },
     {
+        "Chart details"sv, // en
+        "Detalles de la carta"sv, // es
+        "Détails de la carte"sv, // fr
+        "Сведения о карте"sv, // ru
+        "Kartendetails"sv, // de
+        "Detalhes da carta"sv, // pt
+        "Dettagli carta"sv, // it
+        "Kaartgegevens"sv, // nl
+        "Kartdetaljer"sv, // nb
+        "Sjökortsdetaljer"sv, // sv
+        "Kartan tiedot"sv, // fi
+        "海図の詳細"sv, // ja
+        "해도 세부 정보"sv, // ko
+        "Szczegóły mapy"sv, // pl
+        "Відомості про карту"sv, // uk
+        "Harita ayrıntıları"sv, // tr
+        "تفاصيل الخريطة"sv, // ar
+        "Στοιχεία χάρτη"sv, // el
+        "海图详情"sv, // zh
+        "جزئیات نقشه"sv, // fa
+        "Детаљи карте"sv, // sr
+        "Podrobnosti mapy"sv, // cs
+        "Detalii hartă"sv, // ro
+        "Térkép adatai"sv, // hu
+    },
+    {
         "Chart keys"sv, // en
         "Teclas de cartas"sv, // es
         "Touches de cartes"sv, // fr
@@ -1172,6 +1900,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Térképsík"sv, // hu
     },
     {
+        "Chart regions"sv, // en
+        "Regiones de cartas"sv, // es
+        "Zones de cartes"sv, // fr
+        "Районы плавания"sv, // ru
+        "Kartenregionen"sv, // de
+        "Regiões das cartas"sv, // pt
+        "Zone delle carte"sv, // it
+        "Kaartgebieden"sv, // nl
+        "Kartområder"sv, // nb
+        "Sjökortsområden"sv, // sv
+        "Kartta-alueet"sv, // fi
+        "海域"sv, // ja
+        "해역"sv, // ko
+        "Akweny"sv, // pl
+        "Райони плавання"sv, // uk
+        "Harita bölgeleri"sv, // tr
+        "مناطق الخرائط"sv, // ar
+        "Περιοχές χαρτών"sv, // el
+        "海区"sv, // zh
+        "مناطق نقشه"sv, // fa
+        "Подручја карата"sv, // sr
+        "Oblasti map"sv, // cs
+        "Regiuni cu hărți"sv, // ro
+        "Térképrégiók"sv, // hu
+    },
+    {
         "Chart symbol size"sv, // en
         "Tamaño de símbolos"sv, // es
         "Taille des symboles"sv, // fr
@@ -1233,7 +1987,7 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Avviso carta"sv, // it
         "Kaartwaarschuwing"sv, // nl
         "Kartvarsel"sv, // nb
-        "Sjökortsvarning"sv, // 
+        "Sjökortsvarning"sv, // sv
         "Karttavaroitus"sv, // fi
         "海図の警告"sv, // ja
         "해도 경고"sv, // ko
@@ -1276,6 +2030,110 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Térképek"sv, // hu
     },
     {
+        "Charts and storage"sv, // en
+        "Cartas y almacenamiento"sv, // es
+        "Cartes et stockage"sv, // fr
+        "Карты и хранилище"sv, // ru
+        "Karten und Speicher"sv, // de
+        "Cartas e armazenamento"sv, // pt
+        "Carte e memoria"sv, // it
+        "Kaarten en opslag"sv, // nl
+        "Kart og lagring"sv, // nb
+        "Sjökort och lagring"sv, // sv
+        "Kartat ja tallennustila"sv, // fi
+        "海図とストレージ"sv, // ja
+        "해도 및 저장 공간"sv, // ko
+        "Mapy i pamięć"sv, // pl
+        "Карти та сховище"sv, // uk
+        "Haritalar ve depolama"sv, // tr
+        "الخرائط والتخزين"sv, // ar
+        "Χάρτες και αποθήκευση"sv, // el
+        "海图和存储"sv, // zh
+        "نقشه‌ها و فضای ذخیره‌سازی"sv, // fa
+        "Карте и складиште"sv, // sr
+        "Mapy a úložiště"sv, // cs
+        "Hărți și stocare"sv, // ro
+        "Térképek és tárhely"sv, // hu
+    },
+    {
+        "Charts changed. Go back and reload the catalogue."sv, // en
+        "Cartas modificadas. Recarga el catálogo."sv, // es
+        "Cartes modifiées. Revenez au catalogue et rechargez-le."sv, // fr
+        "Карты изменились. Вернитесь и обновите каталог."sv, // ru
+        "Karten geändert. Katalog neu laden."sv, // de
+        "As cartas mudaram. Volte e recarregue o catálogo."sv, // pt
+        "Carte modificate. Torna indietro e ricarica il catalogo."sv, // it
+        "Kaarten gewijzigd. Ga terug en herlaad de catalogus."sv, // nl
+        "Kartene er endret. Gå tilbake og last katalogen på nytt."sv, // nb
+        "Sjökorten har ändrats. Gå tillbaka och läs in katalogen igen."sv, // sv
+        "Kartat muuttuivat. Palaa ja päivitä luettelo."sv, // fi
+        "海図が変わりました。戻ってカタログを再読み込みしてください。"sv, // ja
+        "해도가 변경되었습니다. 돌아가서 목록을 다시 불러오세요."sv, // ko
+        "Mapy się zmieniły. Wróć i odśwież katalog."sv, // pl
+        "Карти змінено. Поверніться й оновіть каталог."sv, // uk
+        "Haritalar değişti. Geri dönüp kataloğu yenileyin."sv, // tr
+        "تغيرت الخرائط. ارجع وحدّث الفهرس."sv, // ar
+        "Οι χάρτες άλλαξαν. Επιστρέψτε και ανανεώστε τον κατάλογο."sv, // el
+        "海图已更改。请返回并刷新目录。"sv, // zh
+        "نقشه‌ها تغییر کردند. برگردید و فهرست را تازه کنید."sv, // fa
+        "Карте су измењене. Вратите се и освежите каталог."sv, // sr
+        "Mapy se změnily. Vraťte se a obnovte katalog."sv, // cs
+        "Hărțile s-au schimbat. Reveniți și reîncărcați catalogul."sv, // ro
+        "A térképek változtak. Lépjen vissza és frissítse a katalógust."sv, // hu
+    },
+    {
+        "Charts changed. Retry to review them again."sv, // en
+        "Las cartas cambiaron. Vuelve a revisarlas."sv, // es
+        "Cartes modifiées. Réessayez pour les revoir."sv, // fr
+        "Карты изменились. Повторите проверку."sv, // ru
+        "Karten geändert. Erneut prüfen."sv, // de
+        "As cartas mudaram. Tente novamente para conferir."sv, // pt
+        "Carte modificate. Riprova per ricontrollarle."sv, // it
+        "Kaarten gewijzigd. Probeer opnieuw om ze te bekijken."sv, // nl
+        "Kartene er endret. Prøv igjen for å se dem."sv, // nb
+        "Sjökorten har ändrats. Försök igen för att se dem."sv, // sv
+        "Kartat muuttuivat. Tarkista ne uudelleen."sv, // fi
+        "海図が変わりました。もう一度確認してください。"sv, // ja
+        "해도가 변경되었습니다. 다시 확인하세요."sv, // ko
+        "Mapy się zmieniły. Sprawdź je ponownie."sv, // pl
+        "Карти змінено. Перевірте їх ще раз."sv, // uk
+        "Haritalar değişti. Yeniden kontrol edin."sv, // tr
+        "تغيرت الخرائط. راجعها من جديد."sv, // ar
+        "Οι χάρτες άλλαξαν. Ελέγξτε τους ξανά."sv, // el
+        "海图已更改。请重试并检查。"sv, // zh
+        "نقشه‌ها تغییر کردند. دوباره بررسی کنید."sv, // fa
+        "Карте су измењене. Проверите их поново."sv, // sr
+        "Mapy se změnily. Zkontrolujte je znovu."sv, // cs
+        "Hărțile s-au schimbat. Verificați-le din nou."sv, // ro
+        "A térképek változtak. Ellenőrizze újra."sv, // hu
+    },
+    {
+        "Charts near this location"sv, // en
+        "Cartas de esta zona"sv, // es
+        "Cartes à proximité"sv, // fr
+        "Карты поблизости"sv, // ru
+        "Karten in der Nähe"sv, // de
+        "Cartas próximas"sv, // pt
+        "Carte nelle vicinanze"sv, // it
+        "Kaarten in de buurt"sv, // nl
+        "Kart i nærheten"sv, // nb
+        "Sjökort i närheten"sv, // sv
+        "Lähialueen kartat"sv, // fi
+        "周辺の海図"sv, // ja
+        "주변 해도"sv, // ko
+        "Mapy w pobliżu"sv, // pl
+        "Карти поблизу"sv, // uk
+        "Yakındaki haritalar"sv, // tr
+        "خرائط قريبة"sv, // ar
+        "Κοντινοί χάρτες"sv, // el
+        "附近的海图"sv, // zh
+        "نقشه‌های نزدیک"sv, // fa
+        "Карте у близини"sv, // sr
+        "Mapy v okolí"sv, // cs
+        "Hărți în apropiere"sv, // ro
+        "Közeli térképek"sv, // hu
+    },
+    {
         "Charts off"sv, // en
         "Cartas desactivadas"sv, // es
         "Cartes désactivées"sv, // fr
@@ -1300,6 +2158,292 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Mapy vypnuty"sv, // cs
         "Hărți oprite"sv, // ro
         "Térképek ki"sv, // hu
+    },
+    {
+        "Check the connection and chart folder, then retry."sv, // en
+        "Revisa la conexión y la carpeta."sv, // es
+        "Vérifiez la connexion et le dossier des cartes, puis réessayez."sv, // fr
+        "Проверьте связь и папку с картами и повторите попытку."sv, // ru
+        "Verbindung und Ordner prüfen."sv, // de
+        "Verifique a conexão e a pasta de cartas e tente de novo."sv, // pt
+        "Controlla connessione e cartella delle carte, poi riprova."sv, // it
+        "Controleer de verbinding en de kaartmap en probeer opnieuw."sv, // nl
+        "Sjekk forbindelsen og kartmappen og prøv igjen."sv, // nb
+        "Kontrollera anslutningen och sjökortsmappen och försök igen."sv, // sv
+        "Tarkista yhteys ja karttakansio ja yritä uudelleen."sv, // fi
+        "接続と海図フォルダーを確認して再試行してください。"sv, // ja
+        "연결과 해도 폴더를 확인하고 다시 시도하세요."sv, // ko
+        "Sprawdź połączenie i folder map, a następnie spróbuj ponownie."sv, // pl
+        "Перевірте з’єднання й теку карт і повторіть."sv, // uk
+        "Bağlantıyı ve harita klasörünü kontrol edip tekrar deneyin."sv, // tr
+        "تحقق من الاتصال ومجلد الخرائط ثم أعد المحاولة."sv, // ar
+        "Ελέγξτε τη σύνδεση και τον φάκελο χαρτών και δοκιμάστε ξανά."sv, // el
+        "请检查连接和海图文件夹后重试。"sv, // zh
+        "اتصال و پوشه نقشه را بررسی و دوباره تلاش کنید."sv, // fa
+        "Проверите везу и фасциклу карата и покушајте поново."sv, // sr
+        "Zkontrolujte připojení a složku map a zkuste to znovu."sv, // cs
+        "Verificați conexiunea și dosarul hărților și reîncercați."sv, // ro
+        "Ellenőrizze a kapcsolatot és a térképmappát, majd próbálja újra."sv, // hu
+    },
+    {
+        "Check the value"sv, // en
+        "Revisa el valor"sv, // es
+        "Vérifiez la valeur"sv, // fr
+        "Проверьте значение"sv, // ru
+        "Wert prüfen"sv, // de
+        "Confira o valor"sv, // pt
+        "Controlla il valore"sv, // it
+        "Controleer de waarde"sv, // nl
+        "Sjekk verdien"sv, // nb
+        "Kontrollera värdet"sv, // sv
+        "Tarkista arvo"sv, // fi
+        "値を確認してください"sv, // ja
+        "값을 확인하세요"sv, // ko
+        "Sprawdź wartość"sv, // pl
+        "Перевірте значення"sv, // uk
+        "Değeri kontrol edin"sv, // tr
+        "تحقق من القيمة"sv, // ar
+        "Ελέγξτε την τιμή"sv, // el
+        "请检查数值"sv, // zh
+        "مقدار را بررسی کنید"sv, // fa
+        "Проверите вредност"sv, // sr
+        "Zkontrolujte hodnotu"sv, // cs
+        "Verificați valoarea"sv, // ro
+        "Ellenőrizze az értéket"sv, // hu
+    },
+    {
+        "Check your charts"sv, // en
+        "Revisa tus cartas"sv, // es
+        "Vérifiez vos cartes"sv, // fr
+        "Проверьте карты"sv, // ru
+        "Karten prüfen"sv, // de
+        "Confira suas cartas"sv, // pt
+        "Controlla le carte"sv, // it
+        "Controleer uw kaarten"sv, // nl
+        "Sjekk kartene"sv, // nb
+        "Kontrollera sjökorten"sv, // sv
+        "Tarkista kartat"sv, // fi
+        "海図を確認"sv, // ja
+        "해도 확인"sv, // ko
+        "Sprawdź mapy"sv, // pl
+        "Перевірте карти"sv, // uk
+        "Haritalarınızı kontrol edin"sv, // tr
+        "تحقق من خرائطك"sv, // ar
+        "Ελέγξτε τους χάρτες σας"sv, // el
+        "检查海图"sv, // zh
+        "نقشه‌ها را بررسی کنید"sv, // fa
+        "Проверите карте"sv, // sr
+        "Zkontrolujte mapy"sv, // cs
+        "Verificați hărțile"sv, // ro
+        "Ellenőrizze a térképeket"sv, // hu
+    },
+    {
+        "Checking saved files"sv, // en
+        "Revisando archivos"sv, // es
+        "Contrôle des fichiers"sv, // fr
+        "Проверка файлов"sv, // ru
+        "Dateien prüfen"sv, // de
+        "A verificar ficheiros"sv, // pt
+        "Controllo file"sv, // it
+        "Bestanden controleren"sv, // nl
+        "Sjekker filer"sv, // nb
+        "Kontrollerar filer"sv, // sv
+        "Tarkistetaan tiedostoja"sv, // fi
+        "保存ファイルを確認中"sv, // ja
+        "저장된 파일 확인 중"sv, // ko
+        "Sprawdzanie plików"sv, // pl
+        "Перевірка файлів"sv, // uk
+        "Dosyalar denetleniyor"sv, // tr
+        "فحص الملفات المحفوظة"sv, // ar
+        "Έλεγχος αρχείων"sv, // el
+        "正在检查已保存的文件"sv, // zh
+        "بررسی فایل‌ها"sv, // fa
+        "Провера датотека"sv, // sr
+        "Kontrola souborů"sv, // cs
+        "Verificare fișiere"sv, // ro
+        "Fájlok ellenőrzése"sv, // hu
+    },
+    {
+        "Checking storage"sv, // en
+        "Comprobando espacio"sv, // es
+        "Vérification de l’espace"sv, // fr
+        "Проверка места"sv, // ru
+        "Speicher prüfen"sv, // de
+        "A verificar espaço"sv, // pt
+        "Controllo spazio"sv, // it
+        "Opslag controleren"sv, // nl
+        "Sjekker plass"sv, // nb
+        "Kontrollerar utrymme"sv, // sv
+        "Tarkistetaan tilaa"sv, // fi
+        "空き容量を確認中"sv, // ja
+        "저장 공간 확인 중"sv, // ko
+        "Sprawdzanie miejsca"sv, // pl
+        "Перевірка місця"sv, // uk
+        "Alan denetleniyor"sv, // tr
+        "فحص مساحة التخزين"sv, // ar
+        "Έλεγχος χώρου"sv, // el
+        "正在检查存储空间"sv, // zh
+        "بررسی فضای ذخیره‌سازی"sv, // fa
+        "Провера простора"sv, // sr
+        "Kontrola místa"sv, // cs
+        "Verificare spațiu"sv, // ro
+        "Tárhely ellenőrzése"sv, // hu
+    },
+    {
+        "Checking world basemap"sv, // en
+        "Verificando el mapa mundial"sv, // es
+        "Vérification du fond de carte"sv, // fr
+        "Проверка карты мира"sv, // ru
+        "Weltkarte prüfen"sv, // de
+        "A verificar o mapa mundial"sv, // pt
+        "Verifica carta mondiale"sv, // it
+        "Wereldkaart controleren"sv, // nl
+        "Sjekker verdenskart"sv, // nb
+        "Kontrollerar världskartan"sv, // sv
+        "Tarkistetaan maailmankarttaa"sv, // fi
+        "世界地図を確認中"sv, // ja
+        "세계 지도 확인 중"sv, // ko
+        "Sprawdzanie mapy świata"sv, // pl
+        "Перевірка карти світу"sv, // uk
+        "Dünya haritası denetleniyor"sv, // tr
+        "فحص خريطة العالم"sv, // ar
+        "Έλεγχος παγκόσμιου χάρτη"sv, // el
+        "正在检查世界底图"sv, // zh
+        "بررسی نقشه جهان"sv, // fa
+        "Провера карте света"sv, // sr
+        "Kontrola mapy světa"sv, // cs
+        "Verificare hartă mondială"sv, // ro
+        "Világtérkép ellenőrzése"sv, // hu
+    },
+    {
+        "Choose a folder"sv, // en
+        "Elige una carpeta"sv, // es
+        "Choisir un dossier"sv, // fr
+        "Выберите папку"sv, // ru
+        "Ordner auswählen"sv, // de
+        "Escolher uma pasta"sv, // pt
+        "Scegli cartella"sv, // it
+        "Kies een map"sv, // nl
+        "Velg mappe"sv, // nb
+        "Välj mapp"sv, // sv
+        "Valitse kansio"sv, // fi
+        "フォルダーを選択"sv, // ja
+        "폴더 선택"sv, // ko
+        "Wybierz folder"sv, // pl
+        "Виберіть теку"sv, // uk
+        "Klasör seç"sv, // tr
+        "اختر مجلدًا"sv, // ar
+        "Επιλογή φακέλου"sv, // el
+        "选择文件夹"sv, // zh
+        "انتخاب پوشه"sv, // fa
+        "Изабери фасциклу"sv, // sr
+        "Vybrat složku"sv, // cs
+        "Alege dosarul"sv, // ro
+        "Mappa kiválasztása"sv, // hu
+    },
+    {
+        "Choose a starting view"sv, // en
+        "Elige la vista inicial"sv, // es
+        "Choisir la vue initiale"sv, // fr
+        "Выберите начальный вид"sv, // ru
+        "Startansicht wählen"sv, // de
+        "Escolher vista inicial"sv, // pt
+        "Scegli vista iniziale"sv, // it
+        "Beginweergave kiezen"sv, // nl
+        "Velg startvisning"sv, // nb
+        "Välj startvy"sv, // sv
+        "Valitse aloitusnäkymä"sv, // fi
+        "起動時の表示を選択"sv, // ja
+        "시작 화면 선택"sv, // ko
+        "Wybierz widok początkowy"sv, // pl
+        "Виберіть початковий вигляд"sv, // uk
+        "Başlangıç görünümünü seç"sv, // tr
+        "اختر العرض الأولي"sv, // ar
+        "Επιλογή αρχικής προβολής"sv, // el
+        "选择启动视图"sv, // zh
+        "انتخاب نمای آغازین"sv, // fa
+        "Избор почетног приказа"sv, // sr
+        "Vyberte úvodní pohled"sv, // cs
+        "Alege vederea inițială"sv, // ro
+        "Kezdőnézet kiválasztása"sv, // hu
+    },
+    {
+        "Choose another folder"sv, // en
+        "Elegir otra carpeta"sv, // es
+        "Choisir un autre dossier"sv, // fr
+        "Выбрать другую папку"sv, // ru
+        "Anderen Ordner wählen"sv, // de
+        "Escolher outra pasta"sv, // pt
+        "Scegli un’altra cartella"sv, // it
+        "Andere map kiezen"sv, // nl
+        "Velg en annen mappe"sv, // nb
+        "Välj en annan mapp"sv, // sv
+        "Valitse toinen kansio"sv, // fi
+        "別のフォルダーを選択"sv, // ja
+        "다른 폴더 선택"sv, // ko
+        "Wybierz inny folder"sv, // pl
+        "Вибрати іншу теку"sv, // uk
+        "Başka klasör seç"sv, // tr
+        "اختر مجلدًا آخر"sv, // ar
+        "Επιλογή άλλου φακέλου"sv, // el
+        "选择其他文件夹"sv, // zh
+        "انتخاب پوشه دیگر"sv, // fa
+        "Изабери другу фасциклу"sv, // sr
+        "Vybrat jinou složku"sv, // cs
+        "Alege alt dosar"sv, // ro
+        "Másik mappa választása"sv, // hu
+    },
+    {
+        "Choose chart regions"sv, // en
+        "Elegir regiones"sv, // es
+        "Choisir les zones"sv, // fr
+        "Выберите районы плавания"sv, // ru
+        "Regionen auswählen"sv, // de
+        "Escolher regiões"sv, // pt
+        "Scegli le zone"sv, // it
+        "Kaartgebieden kiezen"sv, // nl
+        "Velg kartområder"sv, // nb
+        "Välj sjökortsområden"sv, // sv
+        "Valitse kartta-alueet"sv, // fi
+        "海域を選択"sv, // ja
+        "해역 선택"sv, // ko
+        "Wybierz akweny"sv, // pl
+        "Виберіть райони плавання"sv, // uk
+        "Harita bölgelerini seç"sv, // tr
+        "اختر مناطق الخرائط"sv, // ar
+        "Επιλογή περιοχών"sv, // el
+        "选择海区"sv, // zh
+        "انتخاب مناطق نقشه"sv, // fa
+        "Изабери подручја"sv, // sr
+        "Vybrat oblasti map"sv, // cs
+        "Alege regiunile"sv, // ro
+        "Térképrégiók kiválasztása"sv, // hu
+    },
+    {
+        "Choose files with the world basemap."sv, // en
+        "Elige archivos con el mapa mundial."sv, // es
+        "Choisissez les fichiers du fond mondial."sv, // fr
+        "Выберите файлы с картой мира."sv, // ru
+        "Dateien mit Weltkarte auswählen."sv, // de
+        "Escolha arquivos com o mapa mundial."sv, // pt
+        "Scegli i file con la carta base mondiale."sv, // it
+        "Kies bestanden met de wereldkaart."sv, // nl
+        "Velg filer med verdenskartet."sv, // nb
+        "Välj filer med världskartan."sv, // sv
+        "Valitse maailmankartan tiedostot."sv, // fi
+        "世界基本図のファイルを選択してください。"sv, // ja
+        "세계 기본 지도 파일을 선택하세요."sv, // ko
+        "Wybierz pliki z mapą świata."sv, // pl
+        "Виберіть файли з картою світу."sv, // uk
+        "Dünya haritası dosyalarını seçin."sv, // tr
+        "اختر ملفات خريطة العالم."sv, // ar
+        "Επιλέξτε αρχεία με τον παγκόσμιο χάρτη."sv, // el
+        "选择包含世界底图的文件。"sv, // zh
+        "فایل‌های نقشه جهان را انتخاب کنید."sv, // fa
+        "Изаберите датотеке са картом света."sv, // sr
+        "Vyberte soubory s mapou světa."sv, // cs
+        "Alegeți fișierele cu harta lumii."sv, // ro
+        "Válassza ki a világtérkép fájljait."sv, // hu
     },
     {
         "Clear"sv, // en
@@ -1354,6 +2498,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Bezár"sv, // hu
     },
     {
+        "Coastlines"sv, // en
+        "Costas"sv, // es
+        "Traits de côte"sv, // fr
+        "Береговые линии"sv, // ru
+        "Küstenlinien"sv, // de
+        "Linhas de costa"sv, // pt
+        "Linee di costa"sv, // it
+        "Kustlijnen"sv, // nl
+        "Kystlinjer"sv, // nb
+        "Kustlinjer"sv, // sv
+        "Rantaviivat"sv, // fi
+        "海岸線"sv, // ja
+        "해안선"sv, // ko
+        "Linie brzegowe"sv, // pl
+        "Берегові лінії"sv, // uk
+        "Kıyı çizgileri"sv, // tr
+        "السواحل"sv, // ar
+        "Ακτογραμμές"sv, // el
+        "海岸线"sv, // zh
+        "خطوط ساحلی"sv, // fa
+        "Обалске линије"sv, // sr
+        "Pobřežní čáry"sv, // cs
+        "Linii de coastă"sv, // ro
+        "Partvonalak"sv, // hu
+    },
+    {
         "Colors"sv, // en
         "Colores"sv, // es
         "Couleurs"sv, // fr
@@ -1380,6 +2550,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Színek"sv, // hu
     },
     {
+        "Commercial vessel"sv, // en
+        "Buque mercante"sv, // es
+        "Navire de commerce"sv, // fr
+        "Торговое судно"sv, // ru
+        "Handelsschiff"sv, // de
+        "Navio mercante"sv, // pt
+        "Nave mercantile"sv, // it
+        "Handelsschip"sv, // nl
+        "Handelsfartøy"sv, // nb
+        "Handelsfartyg"sv, // sv
+        "Kauppa-alus"sv, // fi
+        "商船"sv, // ja
+        "상선"sv, // ko
+        "Statek handlowy"sv, // pl
+        "Торговельне судно"sv, // uk
+        "Ticaret gemisi"sv, // tr
+        "سفينة تجارية"sv, // ar
+        "Εμπορικό"sv, // el
+        "商船"sv, // zh
+        "کشتی تجاری"sv, // fa
+        "Трговачки брод"sv, // sr
+        "Obchodní loď"sv, // cs
+        "Navă comercială"sv, // ro
+        "Kereskedelmi hajó"sv, // hu
+    },
+    {
         "Compass"sv, // en
         "Compás"sv, // es
         "Compas"sv, // fr
@@ -1404,6 +2600,84 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Kompas"sv, // cs
         "Busolă"sv, // ro
         "Iránytű"sv, // hu
+    },
+    {
+        "Confirm external antenna"sv, // en
+        "Confirmar antena exterior"sv, // es
+        "Confirmer l’antenne extérieure"sv, // fr
+        "Подтвердить внешнюю антенну"sv, // ru
+        "Externe Antenne bestätigen"sv, // de
+        "Confirmar antena externa"sv, // pt
+        "Conferma antenna esterna"sv, // it
+        "Externe antenne bevestigen"sv, // nl
+        "Bekreft ekstern antenne"sv, // nb
+        "Bekräfta extern antenn"sv, // sv
+        "Vahvista ulkoinen antenni"sv, // fi
+        "外部アンテナを確認"sv, // ja
+        "외부 안테나 확인"sv, // ko
+        "Potwierdź antenę zewnętrzną"sv, // pl
+        "Підтвердити зовнішню антену"sv, // uk
+        "Harici anteni onayla"sv, // tr
+        "تأكيد الهوائي الخارجي"sv, // ar
+        "Επιβεβαίωση εξωτερικής κεραίας"sv, // el
+        "确认外置天线"sv, // zh
+        "تأیید آنتن خارجی"sv, // fa
+        "Потврди спољну антену"sv, // sr
+        "Potvrdit vnější anténu"sv, // cs
+        "Confirmă antena externă"sv, // ro
+        "Külső antenna megerősítése"sv, // hu
+    },
+    {
+        "Confirm removal"sv, // en
+        "Confirmar eliminación"sv, // es
+        "Confirmer la suppression"sv, // fr
+        "Подтвердите удаление"sv, // ru
+        "Entfernen bestätigen"sv, // de
+        "Confirmar remoção"sv, // pt
+        "Conferma rimozione"sv, // it
+        "Verwijderen bevestigen"sv, // nl
+        "Bekreft fjerning"sv, // nb
+        "Bekräfta borttagning"sv, // sv
+        "Vahvista poisto"sv, // fi
+        "削除の確認"sv, // ja
+        "삭제 확인"sv, // ko
+        "Potwierdź usunięcie"sv, // pl
+        "Підтвердьте видалення"sv, // uk
+        "Kaldırmayı onayla"sv, // tr
+        "تأكيد الإزالة"sv, // ar
+        "Επιβεβαίωση αφαίρεσης"sv, // el
+        "确认移除"sv, // zh
+        "تأیید حذف"sv, // fa
+        "Потврди уклањање"sv, // sr
+        "Potvrdit odebrání"sv, // cs
+        "Confirmă eliminarea"sv, // ro
+        "Eltávolítás megerősítése"sv, // hu
+    },
+    {
+        "Connection failed. Reconnect and retry."sv, // en
+        "Sin conexión. Conéctate y reintenta."sv, // es
+        "Connexion impossible. Reconnectez-vous et réessayez."sv, // fr
+        "Нет связи. Подключитесь и повторите попытку."sv, // ru
+        "Verbindung prüfen und erneut versuchen."sv, // de
+        "Sem conexão. Reconecte e tente de novo."sv, // pt
+        "Connessione assente. Riconnettiti e riprova."sv, // it
+        "Geen verbinding. Maak opnieuw verbinding en probeer opnieuw."sv, // nl
+        "Ingen forbindelse. Koble til og prøv igjen."sv, // nb
+        "Ingen anslutning. Anslut och försök igen."sv, // sv
+        "Yhteysvirhe. Yhdistä ja yritä uudelleen."sv, // fi
+        "接続できません。再接続して再試行してください。"sv, // ja
+        "연결 실패. 다시 연결하고 재시도하세요."sv, // ko
+        "Brak połączenia. Połącz się i spróbuj ponownie."sv, // pl
+        "Немає зв’язку. Під’єднайтеся й повторіть."sv, // uk
+        "Bağlantı yok. Bağlanıp tekrar deneyin."sv, // tr
+        "فشل الاتصال. أعد الاتصال وحاول ثانية."sv, // ar
+        "Χωρίς σύνδεση. Συνδεθείτε και δοκιμάστε ξανά."sv, // el
+        "连接失败。请重新连接后重试。"sv, // zh
+        "اتصال برقرار نشد. دوباره وصل شوید و تلاش کنید."sv, // fa
+        "Нема везе. Повежите се и покушајте поново."sv, // sr
+        "Chyba připojení. Připojte se a zkuste to znovu."sv, // cs
+        "Conexiune eșuată. Reconectați-vă și reîncercați."sv, // ro
+        "Nincs kapcsolat. Csatlakozzon és próbálja újra."sv, // hu
     },
     {
         "Constant heading"sv, // en
@@ -1484,6 +2758,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Koordináta-háló"sv, // hu
     },
     {
+        "Could not open these charts. Check the folder."sv, // en
+        "No se pueden abrir. Revisa la carpeta."sv, // es
+        "Cartes illisibles. Vérifiez le dossier."sv, // fr
+        "Не удалось открыть карты. Проверьте папку."sv, // ru
+        "Karten nicht lesbar. Ordner prüfen."sv, // de
+        "Falha ao abrir cartas. Verifique a pasta."sv, // pt
+        "Impossibile aprire le carte. Controlla la cartella."sv, // it
+        "Kan kaarten niet openen. Controleer de map."sv, // nl
+        "Kan ikke åpne kartene. Sjekk mappen."sv, // nb
+        "Kan inte öppna sjökorten. Kontrollera mappen."sv, // sv
+        "Karttoja ei voi avata. Tarkista kansio."sv, // fi
+        "海図を開けません。フォルダーを確認してください。"sv, // ja
+        "해도를 열 수 없습니다. 폴더를 확인하세요."sv, // ko
+        "Nie można otworzyć map. Sprawdź folder."sv, // pl
+        "Не вдалося відкрити карти. Перевірте теку."sv, // uk
+        "Haritalar açılamadı. Klasörü kontrol edin."sv, // tr
+        "تعذر فتح الخرائط. تحقق من المجلد."sv, // ar
+        "Αδυναμία ανοίγματος χαρτών. Ελέγξτε τον φάκελο."sv, // el
+        "无法打开海图。请检查文件夹。"sv, // zh
+        "نقشه باز نشد. پوشه را بررسی کنید."sv, // fa
+        "Карте се не отварају. Проверите фасциклу."sv, // sr
+        "Mapy nelze otevřít. Zkontrolujte složku."sv, // cs
+        "Hărțile nu se deschid. Verificați dosarul."sv, // ro
+        "A térképek nem nyithatók meg. Ellenőrizze a mappát."sv, // hu
+    },
+    {
+        "Country or region"sv, // en
+        "País o región"sv, // es
+        "Pays ou région"sv, // fr
+        "Страна или регион"sv, // ru
+        "Land oder Region"sv, // de
+        "País ou região"sv, // pt
+        "Paese o regione"sv, // it
+        "Land of regio"sv, // nl
+        "Land eller område"sv, // nb
+        "Land eller område"sv, // sv
+        "Maa tai alue"sv, // fi
+        "国または地域"sv, // ja
+        "국가 또는 지역"sv, // ko
+        "Kraj lub region"sv, // pl
+        "Країна або регіон"sv, // uk
+        "Ülke veya bölge"sv, // tr
+        "البلد أو المنطقة"sv, // ar
+        "Χώρα ή περιοχή"sv, // el
+        "国家或地区"sv, // zh
+        "کشور یا منطقه"sv, // fa
+        "Држава или област"sv, // sr
+        "Země nebo oblast"sv, // cs
+        "Țară sau regiune"sv, // ro
+        "Ország vagy régió"sv, // hu
+    },
+    {
         "Coverage"sv, // en
         "Cobertura"sv, // es
         "Couverture"sv, // fr
@@ -1508,6 +2834,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Pokrytí"sv, // cs
         "Acoperire"sv, // ro
         "Lefedettség"sv, // hu
+    },
+    {
+        "Cruising speed"sv, // en
+        "Velocidad de crucero"sv, // es
+        "Vitesse de croisière"sv, // fr
+        "Крейсерская скорость"sv, // ru
+        "Reisegeschwindigkeit"sv, // de
+        "Velocidade de cruzeiro"sv, // pt
+        "Velocità di crociera"sv, // it
+        "Kruissnelheid"sv, // nl
+        "Marsjfart"sv, // nb
+        "Marschfart"sv, // sv
+        "Matkanopeus"sv, // fi
+        "巡航速度"sv, // ja
+        "순항 속도"sv, // ko
+        "Prędkość podróżna"sv, // pl
+        "Крейсерська швидкість"sv, // uk
+        "Seyir hızı"sv, // tr
+        "سرعة الإبحار"sv, // ar
+        "Ταχύτητα ταξιδιού"sv, // el
+        "巡航速度"sv, // zh
+        "سرعت گشت"sv, // fa
+        "Брзина крстарења"sv, // sr
+        "Cestovní rychlost"sv, // cs
+        "Viteză de croazieră"sv, // ro
+        "Utazósebesség"sv, // hu
     },
     {
         "Current stations"sv, // en
@@ -1536,6 +2888,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Áramlásmérő állomások"sv, // hu
     },
     {
+        "Current view"sv, // en
+        "Vista actual"sv, // es
+        "Vue actuelle"sv, // fr
+        "Область экрана"sv, // ru
+        "Aktuelle Ansicht"sv, // de
+        "Vista atual"sv, // pt
+        "Vista attuale"sv, // it
+        "Huidige weergave"sv, // nl
+        "Gjeldende visning"sv, // nb
+        "Aktuell vy"sv, // sv
+        "Nykyinen näkymä"sv, // fi
+        "現在の表示"sv, // ja
+        "현재 화면"sv, // ko
+        "Bieżący widok"sv, // pl
+        "Область екрана"sv, // uk
+        "Geçerli görünüm"sv, // tr
+        "العرض الحالي"sv, // ar
+        "Τρέχουσα προβολή"sv, // el
+        "当前视图"sv, // zh
+        "نمای فعلی"sv, // fa
+        "Тренутни приказ"sv, // sr
+        "Aktuální pohled"sv, // cs
+        "Vedere curentă"sv, // ro
+        "Jelenlegi nézet"sv, // hu
+    },
+    {
         "Cursor"sv, // en
         "Cursor"sv, // es
         "Curseur"sv, // fr
@@ -1562,6 +2940,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Kurzor"sv, // hu
     },
     {
+        "Custom"sv, // en
+        "Personalizado"sv, // es
+        "Personnalisé"sv, // fr
+        "Настроить"sv, // ru
+        "Benutzerdefiniert"sv, // de
+        "Personalizado"sv, // pt
+        "Personalizzato"sv, // it
+        "Aangepast"sv, // nl
+        "Egendefinert"sv, // nb
+        "Anpassat"sv, // sv
+        "Mukautettu"sv, // fi
+        "カスタム"sv, // ja
+        "사용자 지정"sv, // ko
+        "Własne"sv, // pl
+        "Власні"sv, // uk
+        "Özel"sv, // tr
+        "مخصص"sv, // ar
+        "Προσαρμογή"sv, // el
+        "自定义"sv, // zh
+        "سفارشی"sv, // fa
+        "Прилагођено"sv, // sr
+        "Vlastní"sv, // cs
+        "Personalizat"sv, // ro
+        "Egyéni"sv, // hu
+    },
+    {
+        "Damaged data. Retry to check the files again."sv, // en
+        "Datos dañados. Reintenta la verificación."sv, // es
+        "Données endommagées. Réessayez pour vérifier les fichiers."sv, // fr
+        "Данные повреждены. Повторите проверку файлов."sv, // ru
+        "Dateien beschädigt. Erneut prüfen."sv, // de
+        "Dados danificados. Tente verificar os arquivos novamente."sv, // pt
+        "Dati danneggiati. Riprova a verificare i file."sv, // it
+        "Beschadigde gegevens. Controleer de bestanden opnieuw."sv, // nl
+        "Skadede data. Sjekk filene på nytt."sv, // nb
+        "Skadade data. Kontrollera filerna igen."sv, // sv
+        "Vioittuneita tietoja. Tarkista tiedostot uudelleen."sv, // fi
+        "データが破損しています。再試行してファイルを確認してください。"sv, // ja
+        "데이터 손상. 파일을 다시 확인하세요."sv, // ko
+        "Uszkodzone dane. Ponownie sprawdź pliki."sv, // pl
+        "Дані пошкоджено. Повторіть перевірку файлів."sv, // uk
+        "Veriler bozuk. Dosyaları tekrar kontrol edin."sv, // tr
+        "البيانات تالفة. أعد فحص الملفات."sv, // ar
+        "Βλάβη δεδομένων. Ελέγξτε ξανά τα αρχεία."sv, // el
+        "数据损坏。请重新检查文件。"sv, // zh
+        "داده‌ها خراب است. فایل‌ها را دوباره بررسی کنید."sv, // fa
+        "Подаци су оштећени. Поново проверите датотеке."sv, // sr
+        "Poškozená data. Znovu zkontrolujte soubory."sv, // cs
+        "Date deteriorate. Verificați din nou fișierele."sv, // ro
+        "Sérült adatok. Ellenőrizze újra a fájlokat."sv, // hu
+    },
+    {
         "Day"sv, // en
         "Día"sv, // es
         "Jour"sv, // fr
@@ -1586,6 +3016,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Den"sv, // cs
         "Zi"sv, // ro
         "Nappal"sv, // hu
+    },
+    {
+        "Default folder"sv, // en
+        "Carpeta predeterminada"sv, // es
+        "Dossier par défaut"sv, // fr
+        "Папка по умолчанию"sv, // ru
+        "Standardordner"sv, // de
+        "Pasta padrão"sv, // pt
+        "Cartella predefinita"sv, // it
+        "Standaardmap"sv, // nl
+        "Standardmappe"sv, // nb
+        "Standardmapp"sv, // sv
+        "Oletuskansio"sv, // fi
+        "標準フォルダー"sv, // ja
+        "기본 폴더"sv, // ko
+        "Folder domyślny"sv, // pl
+        "Типова тека"sv, // uk
+        "Varsayılan klasör"sv, // tr
+        "المجلد الافتراضي"sv, // ar
+        "Προεπιλεγμένος φάκελος"sv, // el
+        "默认文件夹"sv, // zh
+        "پوشه پیش‌فرض"sv, // fa
+        "Подразумевана фасцикла"sv, // sr
+        "Výchozí složka"sv, // cs
+        "Dosar implicit"sv, // ro
+        "Alapértelmezett mappa"sv, // hu
+    },
+    {
+        "Depth"sv, // en
+        "Profundidad"sv, // es
+        "Profondeur"sv, // fr
+        "Глубина"sv, // ru
+        "Tiefe"sv, // de
+        "Profundidade"sv, // pt
+        "Profondità"sv, // it
+        "Diepte"sv, // nl
+        "Dybde"sv, // nb
+        "Djup"sv, // sv
+        "Syvyys"sv, // fi
+        "水深"sv, // ja
+        "수심"sv, // ko
+        "Głębokość"sv, // pl
+        "Глибина"sv, // uk
+        "Derinlik"sv, // tr
+        "العمق"sv, // ar
+        "Βάθος"sv, // el
+        "水深"sv, // zh
+        "عمق"sv, // fa
+        "Дубина"sv, // sr
+        "Hloubka"sv, // cs
+        "Adâncime"sv, // ro
+        "Mélység"sv, // hu
     },
     {
         "Depth soundings"sv, // en
@@ -1692,6 +3174,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Részletesség"sv, // hu
     },
     {
+        "Detailed charts are unavailable for this area."sv, // en
+        "No hay cartas detalladas de esta zona."sv, // es
+        "Pas de cartes détaillées pour cette zone."sv, // fr
+        "Нет подробных карт этого района."sv, // ru
+        "Keine Detailkarten für dieses Gebiet."sv, // de
+        "Sem cartas detalhadas desta área."sv, // pt
+        "Nessuna carta dettagliata per questa zona."sv, // it
+        "Geen detailkaarten voor dit gebied."sv, // nl
+        "Ingen detaljerte kart for dette området."sv, // nb
+        "Inga detaljerade sjökort för området."sv, // sv
+        "Alueelta ei ole tarkkoja karttoja."sv, // fi
+        "この海域の詳細な海図はありません。"sv, // ja
+        "이 지역의 상세 해도가 없습니다."sv, // ko
+        "Brak dokładnych map tego obszaru."sv, // pl
+        "Немає докладних карт цієї місцевості."sv, // uk
+        "Bölgenin ayrıntılı haritası yok."sv, // tr
+        "لا خرائط تفصيلية لهذه المنطقة."sv, // ar
+        "Δεν υπάρχουν λεπτομερείς χάρτες εδώ."sv, // el
+        "此区域没有详细海图。"sv, // zh
+        "نقشه دقیق این منطقه موجود نیست."sv, // fa
+        "Нема детаљних карата за ово подручје."sv, // sr
+        "Pro tuto oblast nejsou podrobné mapy."sv, // cs
+        "Nu există hărți detaliate pentru zonă."sv, // ro
+        "Nincs részletes térkép erről a területről."sv, // hu
+    },
+    {
         "Details"sv, // en
         "Detalles"sv, // es
         "Détails"sv, // fr
@@ -1718,6 +3226,214 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Részletek"sv, // hu
     },
     {
+        "Dimensions"sv, // en
+        "Dimensiones"sv, // es
+        "Dimensions"sv, // fr
+        "Размеры"sv, // ru
+        "Abmessungen"sv, // de
+        "Dimensões"sv, // pt
+        "Dimensioni"sv, // it
+        "Afmetingen"sv, // nl
+        "Mål"sv, // nb
+        "Mått"sv, // sv
+        "Mitat"sv, // fi
+        "寸法"sv, // ja
+        "치수"sv, // ko
+        "Wymiary"sv, // pl
+        "Розміри"sv, // uk
+        "Boyutlar"sv, // tr
+        "الأبعاد"sv, // ar
+        "Διαστάσεις"sv, // el
+        "尺寸"sv, // zh
+        "ابعاد"sv, // fa
+        "Димензије"sv, // sr
+        "Rozměry"sv, // cs
+        "Dimensiuni"sv, // ro
+        "Méretek"sv, // hu
+    },
+    {
+        "Distance"sv, // en
+        "Distancia"sv, // es
+        "Distance"sv, // fr
+        "Расстояние"sv, // ru
+        "Entfernung"sv, // de
+        "Distância"sv, // pt
+        "Distanza"sv, // it
+        "Afstand"sv, // nl
+        "Avstand"sv, // nb
+        "Avstånd"sv, // sv
+        "Etäisyys"sv, // fi
+        "距離"sv, // ja
+        "거리"sv, // ko
+        "Odległość"sv, // pl
+        "Відстань"sv, // uk
+        "Mesafe"sv, // tr
+        "المسافة"sv, // ar
+        "Απόσταση"sv, // el
+        "距离"sv, // zh
+        "فاصله"sv, // fa
+        "Удаљеност"sv, // sr
+        "Vzdálenost"sv, // cs
+        "Distanță"sv, // ro
+        "Távolság"sv, // hu
+    },
+    {
+        "Download"sv, // en
+        "Descarga"sv, // es
+        "Téléchargement"sv, // fr
+        "Загрузка"sv, // ru
+        "Download"sv, // de
+        "Download"sv, // pt
+        "Download"sv, // it
+        "Downloaden"sv, // nl
+        "Nedlasting"sv, // nb
+        "Nedladdning"sv, // sv
+        "Lataus"sv, // fi
+        "ダウンロード"sv, // ja
+        "다운로드"sv, // ko
+        "Pobieranie"sv, // pl
+        "Завантаження"sv, // uk
+        "İndirme"sv, // tr
+        "التنزيل"sv, // ar
+        "Λήψη"sv, // el
+        "下载"sv, // zh
+        "دریافت"sv, // fa
+        "Преузимање"sv, // sr
+        "Stažení"sv, // cs
+        "Descărcare"sv, // ro
+        "Letöltés"sv, // hu
+    },
+    {
+        "Download details"sv, // en
+        "Detalles de descarga"sv, // es
+        "Détails du téléchargement"sv, // fr
+        "Сведения о загрузке"sv, // ru
+        "Download-Details"sv, // de
+        "Detalhes do download"sv, // pt
+        "Dettagli download"sv, // it
+        "Downloadgegevens"sv, // nl
+        "Nedlastingsdetaljer"sv, // nb
+        "Nedladdningsdetaljer"sv, // sv
+        "Latauksen tiedot"sv, // fi
+        "ダウンロードの詳細"sv, // ja
+        "다운로드 세부 정보"sv, // ko
+        "Szczegóły pobierania"sv, // pl
+        "Подробиці завантаження"sv, // uk
+        "İndirme ayrıntıları"sv, // tr
+        "تفاصيل التنزيل"sv, // ar
+        "Στοιχεία λήψης"sv, // el
+        "下载详情"sv, // zh
+        "جزئیات دریافت"sv, // fa
+        "Детаљи преузимања"sv, // sr
+        "Podrobnosti stahování"sv, // cs
+        "Detalii descărcare"sv, // ro
+        "Letöltés részletei"sv, // hu
+    },
+    {
+        "Download packs for offline use"sv, // en
+        "Descargar paquetes para usar sin conexión"sv, // es
+        "Télécharger les cartes hors ligne"sv, // fr
+        "Скачать карты для работы без сети"sv, // ru
+        "Pakete zur Offline-Nutzung herunterladen"sv, // de
+        "Descarregar para uso sem ligação"sv, // pt
+        "Scarica per l’uso senza rete"sv, // it
+        "Kaarten voor offline gebruik ophalen"sv, // nl
+        "Last ned kart for frakoblet bruk"sv, // nb
+        "Hämta kartor för bruk utan nät"sv, // sv
+        "Lataa kartat käyttöön ilman verkkoa"sv, // fi
+        "オフライン用にダウンロード"sv, // ja
+        "오프라인용 패키지 다운로드"sv, // ko
+        "Pobierz mapy do pracy bez sieci"sv, // pl
+        "Завантажити для роботи без мережі"sv, // uk
+        "Çevrimdışı kullanım için indir"sv, // tr
+        "نزّل الحزم للاستخدام دون اتصال"sv, // ar
+        "Λήψη για χρήση χωρίς σύνδεση"sv, // el
+        "下载供离线使用的海图包"sv, // zh
+        "دانلود برای استفاده آفلاین"sv, // fa
+        "Преузми карте за рад ван мреже"sv, // sr
+        "Stáhnout pro použití bez sítě"sv, // cs
+        "Descarcă pentru utilizare fără rețea"sv, // ro
+        "Letöltés hálózat nélküli használathoz"sv, // hu
+    },
+    {
+        "Downloaded"sv, // en
+        "Descargado"sv, // es
+        "Téléchargé"sv, // fr
+        "Загружено"sv, // ru
+        "Heruntergeladen"sv, // de
+        "Transferido"sv, // pt
+        "Scaricato"sv, // it
+        "Gedownload"sv, // nl
+        "Lastet ned"sv, // nb
+        "Hämtat"sv, // sv
+        "Ladattu"sv, // fi
+        "ダウンロード済み"sv, // ja
+        "다운로드 완료"sv, // ko
+        "Pobrano"sv, // pl
+        "Завантажено"sv, // uk
+        "İndirildi"sv, // tr
+        "تم التنزيل"sv, // ar
+        "Η λήψη ολοκληρώθηκε"sv, // el
+        "已下载"sv, // zh
+        "دانلود شد"sv, // fa
+        "Преузето"sv, // sr
+        "Staženo"sv, // cs
+        "Descărcat"sv, // ro
+        "Letöltve"sv, // hu
+    },
+    {
+        "Downloading"sv, // en
+        "Descargando"sv, // es
+        "Téléchargement"sv, // fr
+        "Загрузка"sv, // ru
+        "Wird geladen"sv, // de
+        "A transferir"sv, // pt
+        "Scaricamento"sv, // it
+        "Downloaden"sv, // nl
+        "Laster ned"sv, // nb
+        "Hämtar"sv, // sv
+        "Ladataan"sv, // fi
+        "ダウンロード中"sv, // ja
+        "다운로드 중"sv, // ko
+        "Pobieranie"sv, // pl
+        "Завантаження"sv, // uk
+        "İndiriliyor"sv, // tr
+        "جارٍ التنزيل"sv, // ar
+        "Λήψη"sv, // el
+        "下载中"sv, // zh
+        "در حال دانلود"sv, // fa
+        "Преузимање"sv, // sr
+        "Stahování"sv, // cs
+        "Descărcare"sv, // ro
+        "Letöltés"sv, // hu
+    },
+    {
+        "Downloading charts"sv, // en
+        "Descargando cartas"sv, // es
+        "Téléchargement des cartes"sv, // fr
+        "Загрузка карт"sv, // ru
+        "Karten herunterladen"sv, // de
+        "A transferir cartas"sv, // pt
+        "Scaricamento carte"sv, // it
+        "Kaarten downloaden"sv, // nl
+        "Laster ned kart"sv, // nb
+        "Hämtar kartor"sv, // sv
+        "Ladataan karttoja"sv, // fi
+        "海図をダウンロード中"sv, // ja
+        "해도 다운로드 중"sv, // ko
+        "Pobieranie map"sv, // pl
+        "Завантаження карт"sv, // uk
+        "Haritalar indiriliyor"sv, // tr
+        "تنزيل الخرائط"sv, // ar
+        "Λήψη χαρτών"sv, // el
+        "正在下载海图"sv, // zh
+        "دانلود نقشه‌ها"sv, // fa
+        "Преузимање карата"sv, // sr
+        "Stahování map"sv, // cs
+        "Descărcare hărți"sv, // ro
+        "Térképek letöltése"sv, // hu
+    },
+    {
         "Draft"sv, // en
         "Borrador"sv, // es
         "Ébauche"sv, // fr
@@ -1742,6 +3458,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Návrh"sv, // cs
         "Schiță"sv, // ro
         "Vázlat"sv, // hu
+    },
+    {
+        "Drag the marker or enter distances."sv, // en
+        "Arrastra el marcador o introduce las distancias."sv, // es
+        "Déplacez le repère ou saisissez les distances."sv, // fr
+        "Переместите метку или задайте расстояния."sv, // ru
+        "Markierung ziehen oder Abstände eingeben."sv, // de
+        "Arraste o marcador ou indique as distâncias."sv, // pt
+        "Sposta il punto o indica le distanze."sv, // it
+        "Sleep de stip of voer afstanden in."sv, // nl
+        "Dra merket eller angi avstander."sv, // nb
+        "Dra markören eller ange avstånd."sv, // sv
+        "Siirrä merkkiä tai anna etäisyydet."sv, // fi
+        "マーカーを動かすか距離を入力します。"sv, // ja
+        "표시를 끌거나 거리를 입력하세요."sv, // ko
+        "Przesuń znacznik lub podaj odległości."sv, // pl
+        "Перетягніть мітку або вкажіть відстані."sv, // uk
+        "İşareti sürükleyin veya mesafeleri girin."sv, // tr
+        "اسحب العلامة أو أدخل المسافات."sv, // ar
+        "Σύρετε το σημείο ή δώστε αποστάσεις."sv, // el
+        "拖动标记或输入距离。"sv, // zh
+        "نشانگر را بکشید یا فاصله‌ها را وارد کنید."sv, // fa
+        "Померите ознаку или унесите растојања."sv, // sr
+        "Posuňte značku nebo zadejte vzdálenosti."sv, // cs
+        "Mutați marcajul sau introduceți distanțele."sv, // ro
+        "Húzza a jelölőt vagy adja meg a távolságokat."sv, // hu
     },
     {
         "Dusk"sv, // en
@@ -1874,6 +3616,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Érvényes"sv, // hu
     },
     {
+        "Elevation"sv, // en
+        "Elevación"sv, // es
+        "Hauteur"sv, // fr
+        "Высота"sv, // ru
+        "Höhe"sv, // de
+        "Altura"sv, // pt
+        "Altezza"sv, // it
+        "Hoogte"sv, // nl
+        "Høyde"sv, // nb
+        "Höjd"sv, // sv
+        "Korkeus"sv, // fi
+        "高さ"sv, // ja
+        "높이"sv, // ko
+        "Wysokość"sv, // pl
+        "Висота"sv, // uk
+        "Yükseklik"sv, // tr
+        "الارتفاع"sv, // ar
+        "Ύψος"sv, // el
+        "高度"sv, // zh
+        "ارتفاع"sv, // fa
+        "Висина"sv, // sr
+        "Výška"sv, // cs
+        "Înălțime"sv, // ro
+        "Magasság"sv, // hu
+    },
+    {
         "End"sv, // en
         "Terminar"sv, // es
         "Terminer"sv, // fr
@@ -1926,6 +3694,110 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Befejezi és törli a jelet?"sv, // hu
     },
     {
+        "Enter both coordinates"sv, // en
+        "Introduce las dos coordenadas"sv, // es
+        "Saisissez les deux coordonnées"sv, // fr
+        "Введите обе координаты"sv, // ru
+        "Beide Koordinaten eingeben"sv, // de
+        "Insira as duas coordenadas"sv, // pt
+        "Inserisci entrambe le coordinate"sv, // it
+        "Voer beide coördinaten in"sv, // nl
+        "Oppgi begge koordinatene"sv, // nb
+        "Ange båda koordinaterna"sv, // sv
+        "Anna molemmat koordinaatit"sv, // fi
+        "緯度と経度を入力してください"sv, // ja
+        "위도와 경도를 모두 입력하세요"sv, // ko
+        "Wpisz obie współrzędne"sv, // pl
+        "Введіть обидві координати"sv, // uk
+        "İki koordinatı da girin"sv, // tr
+        "أدخل الإحداثيين"sv, // ar
+        "Εισαγάγετε και τις δύο συντεταγμένες"sv, // el
+        "请输入经度和纬度"sv, // zh
+        "هر دو مختصات را وارد کنید"sv, // fa
+        "Унесите обе координате"sv, // sr
+        "Zadejte obě souřadnice"sv, // cs
+        "Introduceți ambele coordonate"sv, // ro
+        "Adja meg mindkét koordinátát"sv, // hu
+    },
+    {
+        "Enter both distances or select Position unknown"sv, // en
+        "Indica ambas distancias o elige Posición desconocida"sv, // es
+        "Indiquez les distances ou choisissez Position inconnue."sv, // fr
+        "Укажите оба расстояния или выберите «Позиция неизвестна»."sv, // ru
+        "Beide Abstände eingeben oder Position unbekannt wählen"sv, // de
+        "Indique as distâncias ou escolha Posição desconhecida."sv, // pt
+        "Indica le distanze o scegli Posizione ignota."sv, // it
+        "Vul beide afstanden in of kies Positie onbekend."sv, // nl
+        "Angi avstandene eller velg Ukjent posisjon."sv, // nb
+        "Ange avstånden eller välj Okänd position."sv, // sv
+        "Anna etäisyydet tai valitse Sijainti tuntematon."sv, // fi
+        "両方の距離を入力するか位置不明を選択してください。"sv, // ja
+        "두 거리를 입력하거나 위치 모름을 선택하세요."sv, // ko
+        "Podaj odległości lub wybierz Nieznana pozycja."sv, // pl
+        "Вкажіть відстані або виберіть «Позиція невідома»."sv, // uk
+        "Mesafeleri girin veya Konum bilinmiyor seçin."sv, // tr
+        "أدخل المسافتين أو اختر الموقع مجهول."sv, // ar
+        "Δώστε αποστάσεις ή επιλέξτε Άγνωστη θέση."sv, // el
+        "请输入两个距离或选择位置未知。"sv, // zh
+        "هر دو فاصله را وارد کنید یا موقعیت نامعلوم را بزنید."sv, // fa
+        "Унесите растојања или изаберите Непознат положај."sv, // sr
+        "Zadejte vzdálenosti nebo zvolte Poloha neznámá."sv, // cs
+        "Introduceți distanțele sau alegeți Poziție necunoscută."sv, // ro
+        "Adja meg a távolságokat vagy válassza az Ismeretlen hely lehetőséget."sv, // hu
+    },
+    {
+        "Enter length and beam first"sv, // en
+        "Indica primero la eslora y la manga"sv, // es
+        "Indiquez la longueur et la largeur."sv, // fr
+        "Сначала укажите длину и ширину."sv, // ru
+        "Zuerst Länge und Breite eingeben"sv, // de
+        "Indique comprimento e boca."sv, // pt
+        "Indica lunghezza e larghezza."sv, // it
+        "Vul lengte en breedte in."sv, // nl
+        "Angi lengde og bredde først."sv, // nb
+        "Ange längd och bredd först."sv, // sv
+        "Anna ensin pituus ja leveys."sv, // fi
+        "先に全長と船幅を入力してください。"sv, // ja
+        "먼저 길이와 폭을 입력하세요."sv, // ko
+        "Podaj długość i szerokość."sv, // pl
+        "Спочатку вкажіть довжину й ширину."sv, // uk
+        "Önce boy ve eni girin."sv, // tr
+        "أدخل الطول والعرض أولًا."sv, // ar
+        "Δώστε πρώτα μήκος και πλάτος."sv, // el
+        "请先输入船长和船宽。"sv, // zh
+        "ابتدا طول و عرض را وارد کنید."sv, // fa
+        "Прво унесите дужину и ширину."sv, // sr
+        "Zadejte délku a šířku."sv, // cs
+        "Introduceți lungimea și lățimea."sv, // ro
+        "Adja meg a hosszt és a szélességet."sv, // hu
+    },
+    {
+        "Europe"sv, // en
+        "Europa"sv, // es
+        "Europe"sv, // fr
+        "Европа"sv, // ru
+        "Europa"sv, // de
+        "Europa"sv, // pt
+        "Europa"sv, // it
+        "Europa"sv, // nl
+        "Europa"sv, // nb
+        "Europa"sv, // sv
+        "Eurooppa"sv, // fi
+        "ヨーロッパ"sv, // ja
+        "유럽"sv, // ko
+        "Europa"sv, // pl
+        "Європа"sv, // uk
+        "Avrupa"sv, // tr
+        "أوروبا"sv, // ar
+        "Ευρώπη"sv, // el
+        "欧洲"sv, // zh
+        "اروپا"sv, // fa
+        "Европа"sv, // sr
+        "Evropa"sv, // cs
+        "Europa"sv, // ro
+        "Európa"sv, // hu
+    },
+    {
         "Exit"sv, // en
         "Salir"sv, // es
         "Quitter"sv, // fr
@@ -1950,6 +3822,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Ukončit"sv, // cs
         "Ieșire"sv, // ro
         "Kilépés"sv, // hu
+    },
+    {
+        "External drives"sv, // en
+        "Unidades externas"sv, // es
+        "Disques externes"sv, // fr
+        "Внешние диски"sv, // ru
+        "Externe Laufwerke"sv, // de
+        "Discos externos"sv, // pt
+        "Unità esterne"sv, // it
+        "Externe schijven"sv, // nl
+        "Eksterne disker"sv, // nb
+        "Externa enheter"sv, // sv
+        "Ulkoiset asemat"sv, // fi
+        "外付けドライブ"sv, // ja
+        "외장 드라이브"sv, // ko
+        "Dyski zewnętrzne"sv, // pl
+        "Зовнішні диски"sv, // uk
+        "Harici sürücüler"sv, // tr
+        "أقراص خارجية"sv, // ar
+        "Εξωτερικοί δίσκοι"sv, // el
+        "外接硬盘"sv, // zh
+        "درایوهای خارجی"sv, // fa
+        "Спољни дискови"sv, // sr
+        "Externí disky"sv, // cs
+        "Unități externe"sv, // ro
+        "Külső meghajtók"sv, // hu
     },
     {
         "FATHOMS"sv, // en
@@ -2004,6 +3902,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "LÁB"sv, // hu
     },
     {
+        "Failed"sv, // en
+        "Error"sv, // es
+        "Échec"sv, // fr
+        "Ошибка"sv, // ru
+        "Fehlgeschlagen"sv, // de
+        "Falha"sv, // pt
+        "Errore"sv, // it
+        "Mislukt"sv, // nl
+        "Mislyktes"sv, // nb
+        "Misslyckades"sv, // sv
+        "Epäonnistui"sv, // fi
+        "失敗"sv, // ja
+        "실패"sv, // ko
+        "Błąd"sv, // pl
+        "Помилка"sv, // uk
+        "Başarısız"sv, // tr
+        "فشل"sv, // ar
+        "Αποτυχία"sv, // el
+        "失败"sv, // zh
+        "ناموفق"sv, // fa
+        "Неуспешно"sv, // sr
+        "Chyba"sv, // cs
+        "Eșec"sv, // ro
+        "Sikertelen"sv, // hu
+    },
+    {
+        "File import"sv, // en
+        "Importar archivos"sv, // es
+        "Import de fichiers"sv, // fr
+        "Импорт файлов"sv, // ru
+        "Dateiimport"sv, // de
+        "Importação de arquivos"sv, // pt
+        "Importazione file"sv, // it
+        "Bestanden importeren"sv, // nl
+        "Filimport"sv, // nb
+        "Filimport"sv, // sv
+        "Tiedostojen tuonti"sv, // fi
+        "ファイルの読み込み"sv, // ja
+        "파일 가져오기"sv, // ko
+        "Import plików"sv, // pl
+        "Імпорт файлів"sv, // uk
+        "Dosya aktarımı"sv, // tr
+        "استيراد الملفات"sv, // ar
+        "Εισαγωγή αρχείων"sv, // el
+        "文件导入"sv, // zh
+        "ورود فایل‌ها"sv, // fa
+        "Увоз датотека"sv, // sr
+        "Import souborů"sv, // cs
+        "Import de fișiere"sv, // ro
+        "Fájlimport"sv, // hu
+    },
+    {
         "Filtered"sv, // en
         "Filtrado"sv, // es
         "Filtré"sv, // fr
@@ -2056,6 +4006,84 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "A szűrés letiltja az összetett térképképeket"sv, // hu
     },
     {
+        "Find available chart packs"sv, // en
+        "Buscar cartas disponibles"sv, // es
+        "Chercher des cartes disponibles"sv, // fr
+        "Найти доступные карты"sv, // ru
+        "Verfügbare Karten suchen"sv, // de
+        "Buscar cartas disponíveis"sv, // pt
+        "Cerca carte disponibili"sv, // it
+        "Beschikbare kaarten zoeken"sv, // nl
+        "Finn tilgjengelige kart"sv, // nb
+        "Sök tillgängliga sjökort"sv, // sv
+        "Etsi saatavilla olevia karttoja"sv, // fi
+        "利用可能な海図を探す"sv, // ja
+        "사용 가능한 해도 찾기"sv, // ko
+        "Znajdź dostępne mapy"sv, // pl
+        "Знайти доступні карти"sv, // uk
+        "Mevcut haritaları bul"sv, // tr
+        "البحث عن الخرائط المتاحة"sv, // ar
+        "Αναζήτηση διαθέσιμων χαρτών"sv, // el
+        "查找可用海图"sv, // zh
+        "یافتن نقشه‌های موجود"sv, // fa
+        "Нађи доступне карте"sv, // sr
+        "Najít dostupné mapy"sv, // cs
+        "Caută hărți disponibile"sv, // ro
+        "Elérhető térképek keresése"sv, // hu
+    },
+    {
+        "Find charts on this device"sv, // en
+        "Buscar cartas en este dispositivo"sv, // es
+        "Rechercher des cartes sur cet appareil"sv, // fr
+        "Найти карты на устройстве"sv, // ru
+        "Karten auf diesem Gerät suchen"sv, // de
+        "Buscar cartas neste dispositivo"sv, // pt
+        "Cerca carte sul dispositivo"sv, // it
+        "Kaarten zoeken op dit apparaat"sv, // nl
+        "Finn kart på enheten"sv, // nb
+        "Sök sjökort på enheten"sv, // sv
+        "Etsi karttoja laitteelta"sv, // fi
+        "この端末で海図を探す"sv, // ja
+        "이 기기에서 해도 찾기"sv, // ko
+        "Znajdź mapy na urządzeniu"sv, // pl
+        "Знайти карти на пристрої"sv, // uk
+        "Bu cihazda harita ara"sv, // tr
+        "ابحث عن خرائط على الجهاز"sv, // ar
+        "Εύρεση χαρτών στη συσκευή"sv, // el
+        "在此设备上查找海图"sv, // zh
+        "یافتن نقشه در این دستگاه"sv, // fa
+        "Пронађи карте на уређају"sv, // sr
+        "Najít mapy v zařízení"sv, // cs
+        "Caută hărți pe dispozitiv"sv, // ro
+        "Térképek keresése az eszközön"sv, // hu
+    },
+    {
+        "Fishing vessel"sv, // en
+        "Pesquero"sv, // es
+        "Bateau de pêche"sv, // fr
+        "Рыболовное судно"sv, // ru
+        "Fischerboot"sv, // de
+        "Barco de pesca"sv, // pt
+        "Peschereccio"sv, // it
+        "Vissersboot"sv, // nl
+        "Fiskebåt"sv, // nb
+        "Fiskebåt"sv, // sv
+        "Kalastusalus"sv, // fi
+        "漁船"sv, // ja
+        "어선"sv, // ko
+        "Kuter rybacki"sv, // pl
+        "Рибальське судно"sv, // uk
+        "Balıkçı teknesi"sv, // tr
+        "قارب صيد"sv, // ar
+        "Αλιευτικό"sv, // el
+        "渔船"sv, // zh
+        "قایق ماهیگیری"sv, // fa
+        "Рибарски чамац"sv, // sr
+        "Rybářská loď"sv, // cs
+        "Barcă de pescuit"sv, // ro
+        "Halászhajó"sv, // hu
+    },
+    {
         "Follow vessel"sv, // en
         "Seguir barco"sv, // es
         "Suivre le bateau"sv, // fr
@@ -2080,6 +4108,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Sledovat plavidlo"sv, // cs
         "Urmărește nava"sv, // ro
         "Hajó követése"sv, // hu
+    },
+    {
+        "Forward"sv, // en
+        "Proa"sv, // es
+        "Avant"sv, // fr
+        "К носу"sv, // ru
+        "Vorne"sv, // de
+        "À vante"sv, // pt
+        "Verso prua"sv, // it
+        "Vooruit"sv, // nl
+        "Forover"sv, // nb
+        "Förut"sv, // sv
+        "Keulaan"sv, // fi
+        "前方"sv, // ja
+        "앞쪽"sv, // ko
+        "Ku dziobowi"sv, // pl
+        "До носа"sv, // uk
+        "Başa"sv, // tr
+        "للأمام"sv, // ar
+        "Προς πλώρη"sv, // el
+        "向前"sv, // zh
+        "به جلو"sv, // fa
+        "Ка прамцу"sv, // sr
+        "K přídi"sv, // cs
+        "Spre prova"sv, // ro
+        "Előre"sv, // hu
     },
     {
         "Full"sv, // en
@@ -2158,6 +4212,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Celá obrazovka"sv, // cs
         "Ecran complet"sv, // ro
         "Teljes képernyő"sv, // hu
+    },
+    {
+        "GPS antenna"sv, // en
+        "Antena GPS"sv, // es
+        "Antenne GPS"sv, // fr
+        "Антенна GPS"sv, // ru
+        "GPS-Antenne"sv, // de
+        "Antena GPS"sv, // pt
+        "Antenna GPS"sv, // it
+        "GPS-antenne"sv, // nl
+        "GPS-antenne"sv, // nb
+        "GPS-antenn"sv, // sv
+        "GPS-antenni"sv, // fi
+        "GPS アンテナ"sv, // ja
+        "GPS 안테나"sv, // ko
+        "Antena GPS"sv, // pl
+        "Антена GPS"sv, // uk
+        "GPS anteni"sv, // tr
+        "هوائي GPS"sv, // ar
+        "Κεραία GPS"sv, // el
+        "GPS 天线"sv, // zh
+        "آنتن GPS"sv, // fa
+        "GPS антена"sv, // sr
+        "Anténa GPS"sv, // cs
+        "Antena GPS"sv, // ro
+        "GPS-antenna"sv, // hu
     },
     {
         "GPS status"sv, // en
@@ -2394,6 +4474,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Dagály"sv, // hu
     },
     {
+        "Hold for details"sv, // en
+        "Mantén para ver detalles"sv, // es
+        "Appui long pour les détails"sv, // fr
+        "Удерживайте для подробностей"sv, // ru
+        "Für Details halten"sv, // de
+        "Segure para ver detalhes"sv, // pt
+        "Tieni premuto per i dettagli"sv, // it
+        "Houd ingedrukt voor details"sv, // nl
+        "Hold inne for detaljer"sv, // nb
+        "Håll inne för detaljer"sv, // sv
+        "Näytä tiedot painamalla pitkään"sv, // fi
+        "長押しで詳細を表示"sv, // ja
+        "길게 눌러 세부 정보 보기"sv, // ko
+        "Przytrzymaj, aby zobaczyć szczegóły"sv, // pl
+        "Утримуйте для подробиць"sv, // uk
+        "Ayrıntılar için basılı tutun"sv, // tr
+        "اضغط مطولًا للتفاصيل"sv, // ar
+        "Κρατήστε για λεπτομέρειες"sv, // el
+        "长按查看详情"sv, // zh
+        "برای جزئیات نگه دارید"sv, // fa
+        "Задржите за детаље"sv, // sr
+        "Podržením zobrazíte podrobnosti"sv, // cs
+        "Țineți apăsat pentru detalii"sv, // ro
+        "Tartsa nyomva a részletekért"sv, // hu
+    },
+    {
         "Hold for options"sv, // en
         "Mantenga pulsado para ver opciones"sv, // es
         "Appui long pour les options"sv, // fr
@@ -2446,6 +4552,136 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Tartsa nyomva vagy kattintson jobb gombbal a beállításokhoz"sv, // hu
     },
     {
+        "Home folder"sv, // en
+        "Carpeta personal"sv, // es
+        "Dossier personnel"sv, // fr
+        "Домашняя папка"sv, // ru
+        "Persönlicher Ordner"sv, // de
+        "Pasta pessoal"sv, // pt
+        "Cartella personale"sv, // it
+        "Persoonlijke map"sv, // nl
+        "Hjemmemappe"sv, // nb
+        "Hemmapp"sv, // sv
+        "Kotikansio"sv, // fi
+        "ホームフォルダー"sv, // ja
+        "홈 폴더"sv, // ko
+        "Folder domowy"sv, // pl
+        "Домашня тека"sv, // uk
+        "Ana klasör"sv, // tr
+        "المجلد الرئيسي"sv, // ar
+        "Προσωπικός φάκελος"sv, // el
+        "主文件夹"sv, // zh
+        "پوشه خانگی"sv, // fa
+        "Лична фасцикла"sv, // sr
+        "Domovská složka"sv, // cs
+        "Dosar personal"sv, // ro
+        "Saját mappa"sv, // hu
+    },
+    {
+        "Home port"sv, // en
+        "Puerto base"sv, // es
+        "Port d’attache"sv, // fr
+        "Порт приписки"sv, // ru
+        "Heimathafen"sv, // de
+        "Porto de origem"sv, // pt
+        "Porto di base"sv, // it
+        "Thuishaven"sv, // nl
+        "Hjemmehavn"sv, // nb
+        "Hemmahamn"sv, // sv
+        "Kotisatama"sv, // fi
+        "母港"sv, // ja
+        "모항"sv, // ko
+        "Port macierzysty"sv, // pl
+        "Порт приписки"sv, // uk
+        "Bağlama limanı"sv, // tr
+        "ميناء الانطلاق"sv, // ar
+        "Λιμένας βάσης"sv, // el
+        "母港"sv, // zh
+        "بندر مبدأ"sv, // fa
+        "Матична лука"sv, // sr
+        "Domovský přístav"sv, // cs
+        "Port de bază"sv, // ro
+        "Honos kikötő"sv, // hu
+    },
+    {
+        "Hull"sv, // en
+        "Casco"sv, // es
+        "Coque"sv, // fr
+        "Корпус"sv, // ru
+        "Rumpf"sv, // de
+        "Casco"sv, // pt
+        "Scafo"sv, // it
+        "Romp"sv, // nl
+        "Skrog"sv, // nb
+        "Skrov"sv, // sv
+        "Runko"sv, // fi
+        "船体"sv, // ja
+        "선체"sv, // ko
+        "Kadłub"sv, // pl
+        "Корпус"sv, // uk
+        "Gövde"sv, // tr
+        "الهيكل"sv, // ar
+        "Γάστρα"sv, // el
+        "船体"sv, // zh
+        "بدنه"sv, // fa
+        "Труп"sv, // sr
+        "Trup"sv, // cs
+        "Cocă"sv, // ro
+        "Hajótest"sv, // hu
+    },
+    {
+        "I accept the NOAA ENC terms"sv, // en
+        "Acepto las condiciones de NOAA ENC"sv, // es
+        "J’accepte les conditions NOAA ENC"sv, // fr
+        "Принимаю условия NOAA ENC"sv, // ru
+        "Ich akzeptiere die NOAA-ENC-Bedingungen"sv, // de
+        "Aceito os termos NOAA ENC"sv, // pt
+        "Accetto le condizioni NOAA ENC"sv, // it
+        "Ik aanvaard de NOAA ENC-voorwaarden"sv, // nl
+        "Jeg godtar NOAA ENC-vilkårene"sv, // nb
+        "Jag godkänner NOAA:s ENC-villkor"sv, // sv
+        "Hyväksyn NOAA ENC -ehdot"sv, // fi
+        "NOAA ENCの規約に同意します"sv, // ja
+        "NOAA ENC 약관에 동의합니다"sv, // ko
+        "Akceptuję warunki NOAA ENC"sv, // pl
+        "Приймаю умови NOAA ENC"sv, // uk
+        "NOAA ENC koşullarını kabul ediyorum"sv, // tr
+        "أوافق على شروط NOAA ENC"sv, // ar
+        "Δέχομαι τους όρους NOAA ENC"sv, // el
+        "我接受 NOAA ENC 条款"sv, // zh
+        "شرایط NOAA ENC را می‌پذیرم"sv, // fa
+        "Прихватам услове NOAA ENC"sv, // sr
+        "Souhlasím s podmínkami NOAA ENC"sv, // cs
+        "Accept condițiile NOAA ENC"sv, // ro
+        "Elfogadom a NOAA ENC feltételeit"sv, // hu
+    },
+    {
+        "Import from files"sv, // en
+        "Importar archivos"sv, // es
+        "Importer des fichiers"sv, // fr
+        "Импорт из файлов"sv, // ru
+        "Dateien importieren"sv, // de
+        "Importar arquivos"sv, // pt
+        "Importa da file"sv, // it
+        "Uit bestanden importeren"sv, // nl
+        "Importer fra filer"sv, // nb
+        "Importera från filer"sv, // sv
+        "Tuo tiedostoista"sv, // fi
+        "ファイルから読み込む"sv, // ja
+        "파일에서 가져오기"sv, // ko
+        "Importuj z plików"sv, // pl
+        "Імпортувати з файлів"sv, // uk
+        "Dosyadan içe aktar"sv, // tr
+        "استيراد من ملفات"sv, // ar
+        "Εισαγωγή από αρχεία"sv, // el
+        "从文件导入"sv, // zh
+        "ورود از فایل"sv, // fa
+        "Увези из датотека"sv, // sr
+        "Importovat ze souborů"sv, // cs
+        "Importă din fișiere"sv, // ro
+        "Importálás fájlból"sv, // hu
+    },
+    {
         "In view"sv, // en
         "En vista"sv, // es
         "Affiché"sv, // fr
@@ -2472,6 +4708,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Látható"sv, // hu
     },
     {
+        "Include 3D relief"sv, // en
+        "Incluir relieve 3D"sv, // es
+        "Inclure le relief 3D"sv, // fr
+        "Добавлять рельеф 3D"sv, // ru
+        "3D-Relief hinzufügen"sv, // de
+        "Incluir relevo 3D"sv, // pt
+        "Includi rilievo 3D"sv, // it
+        "3D-reliëf toevoegen"sv, // nl
+        "Ta med 3D-relieff"sv, // nb
+        "Ta med 3D-relief"sv, // sv
+        "Sisällytä 3D-maasto"sv, // fi
+        "3D地形を含める"sv, // ja
+        "3D 지형 포함"sv, // ko
+        "Dołącz rzeźbę 3D"sv, // pl
+        "Додавати рельєф 3D"sv, // uk
+        "3B yer şekillerini ekle"sv, // tr
+        "تضمين التضاريس ثلاثية الأبعاد"sv, // ar
+        "Προσθήκη ανάγλυφου 3D"sv, // el
+        "包含三维地形"sv, // zh
+        "افزودن ناهمواری‌های سه‌بعدی"sv, // fa
+        "Додај 3Д рељеф"sv, // sr
+        "Přidat 3D reliéf"sv, // cs
+        "Include relieful 3D"sv, // ro
+        "3D domborzat hozzáadása"sv, // hu
+    },
+    {
         "Initial"sv, // en
         "Inicial"sv, // es
         "Initial"sv, // fr
@@ -2496,6 +4758,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Počáteční"sv, // cs
         "Inițial"sv, // ro
         "Kezdő"sv, // hu
+    },
+    {
+        "Inland vessel"sv, // en
+        "Barco fluvial"sv, // es
+        "Bateau fluvial"sv, // fr
+        "Речное судно"sv, // ru
+        "Binnenschiff"sv, // de
+        "Barco fluvial"sv, // pt
+        "Imbarcazione fluviale"sv, // it
+        "Binnenvaartschip"sv, // nl
+        "Elvebåt"sv, // nb
+        "Flodbåt"sv, // sv
+        "Jokialus"sv, // fi
+        "河川船"sv, // ja
+        "내륙 수로선"sv, // ko
+        "Statek śródlądowy"sv, // pl
+        "Річкове судно"sv, // uk
+        "İç su teknesi"sv, // tr
+        "قارب نهري"sv, // ar
+        "Ποταμόπλοιο"sv, // el
+        "内河船"sv, // zh
+        "قایق رودخانه‌ای"sv, // fa
+        "Речни брод"sv, // sr
+        "Říční loď"sv, // cs
+        "Navă fluvială"sv, // ro
+        "Folyami hajó"sv, // hu
     },
     {
         "Inland water"sv, // en
@@ -2576,6 +4864,318 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Vizsgálat…"sv, // hu
     },
     {
+        "Install"sv, // en
+        "Instalar"sv, // es
+        "Installer"sv, // fr
+        "Установить"sv, // ru
+        "Installieren"sv, // de
+        "Instalar"sv, // pt
+        "Installa"sv, // it
+        "Installeren"sv, // nl
+        "Installer"sv, // nb
+        "Installera"sv, // sv
+        "Asenna"sv, // fi
+        "インストール"sv, // ja
+        "설치"sv, // ko
+        "Instaluj"sv, // pl
+        "Встановити"sv, // uk
+        "Kur"sv, // tr
+        "تثبيت"sv, // ar
+        "Εγκατάσταση"sv, // el
+        "安装"sv, // zh
+        "نصب"sv, // fa
+        "Инсталирај"sv, // sr
+        "Instalovat"sv, // cs
+        "Instalare"sv, // ro
+        "Telepítés"sv, // hu
+    },
+    {
+        "Installation details"sv, // en
+        "Detalles de instalación"sv, // es
+        "Détails de l’installation"sv, // fr
+        "Сведения об установке"sv, // ru
+        "Installationsdetails"sv, // de
+        "Detalhes da instalação"sv, // pt
+        "Dettagli installazione"sv, // it
+        "Installatiegegevens"sv, // nl
+        "Installasjonsdetaljer"sv, // nb
+        "Installationsdetaljer"sv, // sv
+        "Asennuksen tiedot"sv, // fi
+        "インストールの詳細"sv, // ja
+        "설치 세부 정보"sv, // ko
+        "Szczegóły instalacji"sv, // pl
+        "Подробиці встановлення"sv, // uk
+        "Kurulum ayrıntıları"sv, // tr
+        "تفاصيل التثبيت"sv, // ar
+        "Στοιχεία εγκατάστασης"sv, // el
+        "安装详情"sv, // zh
+        "جزئیات نصب"sv, // fa
+        "Детаљи инсталације"sv, // sr
+        "Podrobnosti instalace"sv, // cs
+        "Detalii instalare"sv, // ro
+        "Telepítés részletei"sv, // hu
+    },
+    {
+        "Installation review"sv, // en
+        "Revisar instalación"sv, // es
+        "Avant l’installation"sv, // fr
+        "Перед установкой"sv, // ru
+        "Installation prüfen"sv, // de
+        "Revisar instalação"sv, // pt
+        "Riepilogo installazione"sv, // it
+        "Installatieoverzicht"sv, // nl
+        "Se over installasjonen"sv, // nb
+        "Granska installationen"sv, // sv
+        "Asennuksen yhteenveto"sv, // fi
+        "インストール内容の確認"sv, // ja
+        "설치 내용 확인"sv, // ko
+        "Podsumowanie instalacji"sv, // pl
+        "Перед установленням"sv, // uk
+        "Kurulum özeti"sv, // tr
+        "مراجعة التثبيت"sv, // ar
+        "Έλεγχος εγκατάστασης"sv, // el
+        "确认安装内容"sv, // zh
+        "بازبینی نصب"sv, // fa
+        "Преглед инсталације"sv, // sr
+        "Přehled instalace"sv, // cs
+        "Verifică instalarea"sv, // ro
+        "Telepítés áttekintése"sv, // hu
+    },
+    {
+        "Installation stopped. Check storage and retry."sv, // en
+        "Instalación detenida. Revisa el disco."sv, // es
+        "Installation arrêtée. Vérifiez le disque et réessayez."sv, // fr
+        "Установка остановлена. Проверьте диск и повторите."sv, // ru
+        "Installation gestoppt. Speicher prüfen."sv, // de
+        "Instalação parada. Verifique o disco e tente de novo."sv, // pt
+        "Installazione interrotta. Controlla il disco e riprova."sv, // it
+        "Installatie gestopt. Controleer de schijf en probeer opnieuw."sv, // nl
+        "Installasjonen stoppet. Sjekk disken og prøv igjen."sv, // nb
+        "Installationen stoppades. Kontrollera disken och försök igen."sv, // sv
+        "Asennus pysähtyi. Tarkista asema ja yritä uudelleen."sv, // fi
+        "インストール停止。保存先を確認して再試行してください。"sv, // ja
+        "설치 중단. 저장소를 확인하고 다시 시도하세요."sv, // ko
+        "Instalacja zatrzymana. Sprawdź dysk i spróbuj ponownie."sv, // pl
+        "Встановлення зупинено. Перевірте диск і повторіть."sv, // uk
+        "Kurulum durdu. Diski kontrol edip tekrar deneyin."sv, // tr
+        "توقف التثبيت. افحص القرص وحاول ثانية."sv, // ar
+        "Η εγκατάσταση σταμάτησε. Ελέγξτε τον δίσκο και δοκιμάστε ξανά."sv, // el
+        "安装已停止。请检查存储设备并重试。"sv, // zh
+        "نصب متوقف شد. دیسک را بررسی و دوباره تلاش کنید."sv, // fa
+        "Инсталација заустављена. Проверите диск и покушајте поново."sv, // sr
+        "Instalace zastavena. Zkontrolujte disk a zkuste to znovu."sv, // cs
+        "Instalare oprită. Verificați discul și reîncercați."sv, // ro
+        "A telepítés leállt. Ellenőrizze a meghajtót és próbálja újra."sv, // hu
+    },
+    {
+        "Installed"sv, // en
+        "Instalado"sv, // es
+        "Installé"sv, // fr
+        "Установлено"sv, // ru
+        "Installiert"sv, // de
+        "Instalado"sv, // pt
+        "Installato"sv, // it
+        "Geïnstalleerd"sv, // nl
+        "Installert"sv, // nb
+        "Installerat"sv, // sv
+        "Asennettu"sv, // fi
+        "インストール済み"sv, // ja
+        "설치됨"sv, // ko
+        "Zainstalowano"sv, // pl
+        "Встановлено"sv, // uk
+        "Kuruldu"sv, // tr
+        "مثبّت"sv, // ar
+        "Εγκαταστάθηκε"sv, // el
+        "已安装"sv, // zh
+        "نصب شد"sv, // fa
+        "Инсталирано"sv, // sr
+        "Nainstalováno"sv, // cs
+        "Instalat"sv, // ro
+        "Telepítve"sv, // hu
+    },
+    {
+        "Installing"sv, // en
+        "Instalando"sv, // es
+        "Installation"sv, // fr
+        "Установка"sv, // ru
+        "Installation"sv, // de
+        "A instalar"sv, // pt
+        "Installazione"sv, // it
+        "Installeren"sv, // nl
+        "Installerer"sv, // nb
+        "Installerar"sv, // sv
+        "Asennetaan"sv, // fi
+        "インストール中"sv, // ja
+        "설치 중"sv, // ko
+        "Instalowanie"sv, // pl
+        "Встановлення"sv, // uk
+        "Kuruluyor"sv, // tr
+        "جارٍ التثبيت"sv, // ar
+        "Εγκατάσταση"sv, // el
+        "安装中"sv, // zh
+        "در حال نصب"sv, // fa
+        "Инсталирање"sv, // sr
+        "Instalace"sv, // cs
+        "Instalare"sv, // ro
+        "Telepítés"sv, // hu
+    },
+    {
+        "Installing chart data"sv, // en
+        "Instalando cartas"sv, // es
+        "Installation des cartes"sv, // fr
+        "Установка карт"sv, // ru
+        "Kartendaten installieren"sv, // de
+        "Instalação das cartas"sv, // pt
+        "Installazione delle carte"sv, // it
+        "Kaarten installeren"sv, // nl
+        "Installerer kart"sv, // nb
+        "Installerar sjökort"sv, // sv
+        "Karttojen asennus"sv, // fi
+        "海図のインストール"sv, // ja
+        "해도 설치"sv, // ko
+        "Instalowanie map"sv, // pl
+        "Встановлення карт"sv, // uk
+        "Haritalar yükleniyor"sv, // tr
+        "تثبيت الخرائط"sv, // ar
+        "Εγκατάσταση χαρτών"sv, // el
+        "正在安装海图"sv, // zh
+        "نصب نقشه‌ها"sv, // fa
+        "Инсталација карата"sv, // sr
+        "Instalace map"sv, // cs
+        "Instalarea hărților"sv, // ro
+        "Térképek telepítése"sv, // hu
+    },
+    {
+        "Installing charts"sv, // en
+        "Instalando cartas"sv, // es
+        "Installation des cartes"sv, // fr
+        "Установка карт"sv, // ru
+        "Karten installieren"sv, // de
+        "A instalar cartas"sv, // pt
+        "Installazione carte"sv, // it
+        "Kaarten installeren"sv, // nl
+        "Installerer kart"sv, // nb
+        "Installerar kartor"sv, // sv
+        "Asennetaan karttoja"sv, // fi
+        "海図をインストール中"sv, // ja
+        "해도 설치 중"sv, // ko
+        "Instalowanie map"sv, // pl
+        "Встановлення карт"sv, // uk
+        "Haritalar kuruluyor"sv, // tr
+        "تثبيت الخرائط"sv, // ar
+        "Εγκατάσταση χαρτών"sv, // el
+        "正在安装海图"sv, // zh
+        "نصب نقشه‌ها"sv, // fa
+        "Инсталирање карата"sv, // sr
+        "Instalace map"sv, // cs
+        "Instalare hărți"sv, // ro
+        "Térképek telepítése"sv, // hu
+    },
+    {
+        "Insufficient space"sv, // en
+        "Espacio insuficiente"sv, // es
+        "Espace insuffisant"sv, // fr
+        "Мало места"sv, // ru
+        "Nicht genug Platz"sv, // de
+        "Espaço insuficiente"sv, // pt
+        "Spazio insufficiente"sv, // it
+        "Te weinig ruimte"sv, // nl
+        "For lite plass"sv, // nb
+        "För lite utrymme"sv, // sv
+        "Tila ei riitä"sv, // fi
+        "空き容量不足"sv, // ja
+        "공간 부족"sv, // ko
+        "Za mało miejsca"sv, // pl
+        "Бракує місця"sv, // uk
+        "Yetersiz alan"sv, // tr
+        "المساحة غير كافية"sv, // ar
+        "Ανεπαρκής χώρος"sv, // el
+        "空间不足"sv, // zh
+        "فضای ناکافی"sv, // fa
+        "Недовољно места"sv, // sr
+        "Nedostatek místa"sv, // cs
+        "Spațiu insuficient"sv, // ro
+        "Nincs elég hely"sv, // hu
+    },
+    {
+        "Japan"sv, // en
+        "Japón"sv, // es
+        "Japon"sv, // fr
+        "Япония"sv, // ru
+        "Japan"sv, // de
+        "Japão"sv, // pt
+        "Giappone"sv, // it
+        "Japan"sv, // nl
+        "Japan"sv, // nb
+        "Japan"sv, // sv
+        "Japani"sv, // fi
+        "日本"sv, // ja
+        "일본"sv, // ko
+        "Japonia"sv, // pl
+        "Японія"sv, // uk
+        "Japonya"sv, // tr
+        "اليابان"sv, // ar
+        "Ιαπωνία"sv, // el
+        "日本"sv, // zh
+        "ژاپن"sv, // fa
+        "Јапан"sv, // sr
+        "Japonsko"sv, // cs
+        "Japonia"sv, // ro
+        "Japán"sv, // hu
+    },
+    {
+        "Japan and surrounding waters"sv, // en
+        "Japón y aguas próximas"sv, // es
+        "Japon et eaux voisines"sv, // fr
+        "Япония и прилегающие воды"sv, // ru
+        "Japan und umliegende Gewässer"sv, // de
+        "Japão e águas próximas"sv, // pt
+        "Giappone e acque circostanti"sv, // it
+        "Japan en omliggende wateren"sv, // nl
+        "Japan og farvannene rundt"sv, // nb
+        "Japan med omgivande vatten"sv, // sv
+        "Japani ja lähivedet"sv, // fi
+        "日本周辺海域"sv, // ja
+        "일본 및 주변 해역"sv, // ko
+        "Japonia i przyległe wody"sv, // pl
+        "Японія та прилеглі води"sv, // uk
+        "Japonya ve çevre suları"sv, // tr
+        "اليابان والمياه المحيطة"sv, // ar
+        "Ιαπωνία και γύρω ύδατα"sv, // el
+        "日本及周边海域"sv, // zh
+        "ژاپن و آب‌های اطراف"sv, // fa
+        "Јапан и околне воде"sv, // sr
+        "Japonsko a okolní vody"sv, // cs
+        "Japonia și apele din jur"sv, // ro
+        "Japán és környező vizei"sv, // hu
+    },
+    {
+        "Keep installing"sv, // en
+        "Continuar la instalación"sv, // es
+        "Continuer l’installation"sv, // fr
+        "Продолжить установку"sv, // ru
+        "Weiter installieren"sv, // de
+        "Continuar a instalar"sv, // pt
+        "Continua a installare"sv, // it
+        "Doorgaan met installeren"sv, // nl
+        "Fortsett installasjonen"sv, // nb
+        "Fortsätt installera"sv, // sv
+        "Jatka asennusta"sv, // fi
+        "インストールを続行"sv, // ja
+        "설치 계속"sv, // ko
+        "Kontynuuj instalację"sv, // pl
+        "Продовжити встановлення"sv, // uk
+        "Kuruluma devam et"sv, // tr
+        "متابعة التثبيت"sv, // ar
+        "Συνέχεια εγκατάστασης"sv, // el
+        "继续安装"sv, // zh
+        "ادامه نصب"sv, // fa
+        "Настави инсталацију"sv, // sr
+        "Pokračovat v instalaci"sv, // cs
+        "Continuă instalarea"sv, // ro
+        "Telepítés folytatása"sv, // hu
+    },
+    {
         "Land exaggeration"sv, // en
         "Exageración terrestre"sv, // es
         "Exagération terrestre"sv, // fr
@@ -2626,6 +5226,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Reliéf pevniny"sv, // cs
         "Relief terestru"sv, // ro
         "Szárazföld"sv, // hu
+    },
+    {
+        "Language"sv, // en
+        "Idioma"sv, // es
+        "Langue"sv, // fr
+        "Язык"sv, // ru
+        "Sprache"sv, // de
+        "Idioma"sv, // pt
+        "Lingua"sv, // it
+        "Taal"sv, // nl
+        "Språk"sv, // nb
+        "Språk"sv, // sv
+        "Kieli"sv, // fi
+        "言語"sv, // ja
+        "언어"sv, // ko
+        "Język"sv, // pl
+        "Мова"sv, // uk
+        "Dil"sv, // tr
+        "اللغة"sv, // ar
+        "Γλώσσα"sv, // el
+        "语言"sv, // zh
+        "زبان"sv, // fa
+        "Језик"sv, // sr
+        "Jazyk"sv, // cs
+        "Limba"sv, // ro
+        "Nyelv"sv, // hu
     },
     {
         "Last GPS position"sv, // en
@@ -2704,6 +5330,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Skryté vrstvy"sv, // cs
         "Straturi ascunse"sv, // ro
         "Rejtett rétegek"sv, // hu
+    },
+    {
+        "Leave unknown values blank."sv, // en
+        "Deja en blanco lo que no sepas."sv, // es
+        "Laissez vides les champs inconnus."sv, // fr
+        "Оставьте неизвестные поля пустыми."sv, // ru
+        "Unbekannte Werte frei lassen."sv, // de
+        "Deixe em branco o que não souber."sv, // pt
+        "Lascia vuoti i dati sconosciuti."sv, // it
+        "Laat onbekende waarden leeg."sv, // nl
+        "La ukjente felt stå tomme."sv, // nb
+        "Lämna okända värden tomma."sv, // sv
+        "Jätä tuntemattomat arvot tyhjiksi."sv, // fi
+        "不明な項目は空欄にしてください。"sv, // ja
+        "모르는 값은 비워 두세요."sv, // ko
+        "Nieznane pola zostaw puste."sv, // pl
+        "Залиште невідомі поля порожніми."sv, // uk
+        "Bilmediğiniz alanları boş bırakın."sv, // tr
+        "اترك القيم المجهولة فارغة."sv, // ar
+        "Αφήστε κενές τις άγνωστες τιμές."sv, // el
+        "不确定的数值请留空。"sv, // zh
+        "مقادیر نامعلوم را خالی بگذارید."sv, // fa
+        "Непозната поља оставите празна."sv, // sr
+        "Neznámé údaje nechte prázdné."sv, // cs
+        "Lăsați libere câmpurile necunoscute."sv, // ro
+        "Az ismeretlen értékeket hagyja üresen."sv, // hu
+    },
+    {
+        "Length"sv, // en
+        "Eslora"sv, // es
+        "Longueur"sv, // fr
+        "Длина"sv, // ru
+        "Länge"sv, // de
+        "Comprimento"sv, // pt
+        "Lunghezza"sv, // it
+        "Lengte"sv, // nl
+        "Lengde"sv, // nb
+        "Längd"sv, // sv
+        "Pituus"sv, // fi
+        "全長"sv, // ja
+        "길이"sv, // ko
+        "Długość"sv, // pl
+        "Довжина"sv, // uk
+        "Boy"sv, // tr
+        "الطول"sv, // ar
+        "Μήκος"sv, // el
+        "船长"sv, // zh
+        "طول"sv, // fa
+        "Дужина"sv, // sr
+        "Délka"sv, // cs
+        "Lungime"sv, // ro
+        "Hossz"sv, // hu
     },
     {
         "Light azimuth"sv, // en
@@ -3044,6 +5722,84 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Ember a vízben"sv, // hu
     },
     {
+        "Maritime fathoms"sv, // en
+        "Brazas"sv, // es
+        "Brasses"sv, // fr
+        "Морские сажени"sv, // ru
+        "Nautisch in Faden"sv, // de
+        "Braças"sv, // pt
+        "Braccia"sv, // it
+        "Vadems"sv, // nl
+        "Favner"sv, // nb
+        "Famnar"sv, // sv
+        "Sylejä"sv, // fi
+        "ファゾム"sv, // ja
+        "패덤"sv, // ko
+        "Sążnie"sv, // pl
+        "Морські сажні"sv, // uk
+        "Kulaç"sv, // tr
+        "قامات بحرية"sv, // ar
+        "Οργιές"sv, // el
+        "英寻"sv, // zh
+        "فاتوم"sv, // fa
+        "Хвати"sv, // sr
+        "Sáhy"sv, // cs
+        "Brațe"sv, // ro
+        "Öl"sv, // hu
+    },
+    {
+        "Maritime imperial"sv, // en
+        "Imperial náutico"sv, // es
+        "Impérial marin"sv, // fr
+        "Морские британские"sv, // ru
+        "Nautisch imperial"sv, // de
+        "Imperial náutico"sv, // pt
+        "Imperiale nautico"sv, // it
+        "Nautisch Engels"sv, // nl
+        "Nautisk britisk"sv, // nb
+        "Nautiskt brittiskt"sv, // sv
+        "Merikulku, jalat"sv, // fi
+        "海用ヤード・ポンド法"sv, // ja
+        "해상 야드파운드법"sv, // ko
+        "Morskie brytyjskie"sv, // pl
+        "Морські британські"sv, // uk
+        "Denizcilik İngiliz"sv, // tr
+        "بحري بريطاني"sv, // ar
+        "Ναυτικές αγγλικές"sv, // el
+        "航海英制"sv, // zh
+        "دریایی انگلیسی"sv, // fa
+        "Наутичке британске"sv, // sr
+        "Námořní britské"sv, // cs
+        "Nautice imperiale"sv, // ro
+        "Hajózási angolszász"sv, // hu
+    },
+    {
+        "Maritime metric"sv, // en
+        "Métrico náutico"sv, // es
+        "Métrique marin"sv, // fr
+        "Морские метрические"sv, // ru
+        "Nautisch metrisch"sv, // de
+        "Métrico náutico"sv, // pt
+        "Metrico nautico"sv, // it
+        "Nautisch metrisch"sv, // nl
+        "Nautisk metrisk"sv, // nb
+        "Nautiskt metriskt"sv, // sv
+        "Merikulku, metrit"sv, // fi
+        "海用メートル法"sv, // ja
+        "해상 미터법"sv, // ko
+        "Morskie metryczne"sv, // pl
+        "Морські метричні"sv, // uk
+        "Denizcilik metrik"sv, // tr
+        "بحري متري"sv, // ar
+        "Ναυτικές μετρικές"sv, // el
+        "航海公制"sv, // zh
+        "دریایی متریک"sv, // fa
+        "Наутичке метричке"sv, // sr
+        "Námořní metrické"sv, // cs
+        "Nautice metrice"sv, // ro
+        "Hajózási metrikus"sv, // hu
+    },
+    {
         "Measure distance"sv, // en
         "Medir distancia"sv, // es
         "Mesurer la distance"sv, // fr
@@ -3122,6 +5878,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Menü"sv, // hu
     },
     {
+        "Midship"sv, // en
+        "Centro"sv, // es
+        "Milieu"sv, // fr
+        "Мидель"sv, // ru
+        "Mitte"sv, // de
+        "Meia-nau"sv, // pt
+        "Centro"sv, // it
+        "Midscheeps"sv, // nl
+        "Midtskips"sv, // nb
+        "Midskepps"sv, // sv
+        "Keskikohta"sv, // fi
+        "船体中央"sv, // ja
+        "선체 중앙"sv, // ko
+        "Śródokręcie"sv, // pl
+        "Мідель"sv, // uk
+        "Orta"sv, // tr
+        "الوسط"sv, // ar
+        "Μέσο"sv, // el
+        "船中"sv, // zh
+        "میانه"sv, // fa
+        "Средина"sv, // sr
+        "Střed"sv, // cs
+        "Centru"sv, // ro
+        "Közép"sv, // hu
+    },
+    {
         "More"sv, // en
         "Más"sv, // es
         "Suite"sv, // fr
@@ -3148,6 +5930,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Tovább"sv, // hu
     },
     {
+        "Motor yacht"sv, // en
+        "Yate a motor"sv, // es
+        "Yacht à moteur"sv, // fr
+        "Моторная яхта"sv, // ru
+        "Motoryacht"sv, // de
+        "Iate a motor"sv, // pt
+        "Yacht a motore"sv, // it
+        "Motorjacht"sv, // nl
+        "Motoryacht"sv, // nb
+        "Motoryacht"sv, // sv
+        "Moottorijahti"sv, // fi
+        "モーターヨット"sv, // ja
+        "모터 요트"sv, // ko
+        "Jacht motorowy"sv, // pl
+        "Моторна яхта"sv, // uk
+        "Motor yat"sv, // tr
+        "يخت بمحرك"sv, // ar
+        "Θαλαμηγός"sv, // el
+        "机动游艇"sv, // zh
+        "کشتی تفریحی موتوری"sv, // fa
+        "Моторна јахта"sv, // sr
+        "Motorová jachta"sv, // cs
+        "Iaht cu motor"sv, // ro
+        "Motoros jacht"sv, // hu
+    },
+    {
+        "Motorboat"sv, // en
+        "Lancha a motor"sv, // es
+        "Bateau à moteur"sv, // fr
+        "Катер"sv, // ru
+        "Motorboot"sv, // de
+        "Lancha"sv, // pt
+        "Motoscafo"sv, // it
+        "Motorboot"sv, // nl
+        "Motorbåt"sv, // nb
+        "Motorbåt"sv, // sv
+        "Moottorivene"sv, // fi
+        "モーターボート"sv, // ja
+        "모터보트"sv, // ko
+        "Motorówka"sv, // pl
+        "Катер"sv, // uk
+        "Motorlu tekne"sv, // tr
+        "قارب بمحرك"sv, // ar
+        "Μηχανοκίνητο"sv, // el
+        "摩托艇"sv, // zh
+        "قایق موتوری"sv, // fa
+        "Моторни чамац"sv, // sr
+        "Motorový člun"sv, // cs
+        "Barcă cu motor"sv, // ro
+        "Motorcsónak"sv, // hu
+    },
+    {
         "Move mark"sv, // en
         "Mover marca"sv, // es
         "Déplacer"sv, // fr
@@ -3172,6 +6006,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Přesunout"sv, // cs
         "Mută marcajul"sv, // ro
         "Áthelyezés"sv, // hu
+    },
+    {
+        "My boat"sv, // en
+        "Mi barco"sv, // es
+        "Mon bateau"sv, // fr
+        "Моё судно"sv, // ru
+        "Mein Boot"sv, // de
+        "Meu barco"sv, // pt
+        "La mia barca"sv, // it
+        "Mijn boot"sv, // nl
+        "Min båt"sv, // nb
+        "Min båt"sv, // sv
+        "Veneeni"sv, // fi
+        "自船"sv, // ja
+        "내 선박"sv, // ko
+        "Moja łódź"sv, // pl
+        "Моє судно"sv, // uk
+        "Teknem"sv, // tr
+        "قاربي"sv, // ar
+        "Το σκάφος μου"sv, // el
+        "我的船舶"sv, // zh
+        "قایق من"sv, // fa
+        "Мој брод"sv, // sr
+        "Moje loď"sv, // cs
+        "Barca mea"sv, // ro
+        "Hajóm"sv, // hu
     },
     {
         "NOAA online tiles"sv, // en
@@ -3250,6 +6110,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Nejbližší pevnina"sv, // cs
         "Cel mai apropiat uscat"sv, // ro
         "Legközelebbi part"sv, // hu
+    },
+    {
+        "Network"sv, // en
+        "Red"sv, // es
+        "Réseau"sv, // fr
+        "Сеть"sv, // ru
+        "Netzwerk"sv, // de
+        "Rede"sv, // pt
+        "Rete"sv, // it
+        "Netwerk"sv, // nl
+        "Nettverk"sv, // nb
+        "Nätverk"sv, // sv
+        "Verkko"sv, // fi
+        "ネットワーク"sv, // ja
+        "네트워크"sv, // ko
+        "Sieć"sv, // pl
+        "Мережа"sv, // uk
+        "Ağ"sv, // tr
+        "الشبكة"sv, // ar
+        "Δίκτυο"sv, // el
+        "网络"sv, // zh
+        "شبکه"sv, // fa
+        "Мрежа"sv, // sr
+        "Síť"sv, // cs
+        "Rețea"sv, // ro
+        "Hálózat"sv, // hu
+    },
+    {
+        "Next"sv, // en
+        "Siguiente"sv, // es
+        "Suivant"sv, // fr
+        "Далее"sv, // ru
+        "Weiter"sv, // de
+        "Seguinte"sv, // pt
+        "Avanti"sv, // it
+        "Volgende"sv, // nl
+        "Neste"sv, // nb
+        "Nästa"sv, // sv
+        "Seuraava"sv, // fi
+        "次へ"sv, // ja
+        "다음"sv, // ko
+        "Dalej"sv, // pl
+        "Далі"sv, // uk
+        "İleri"sv, // tr
+        "التالي"sv, // ar
+        "Επόμενο"sv, // el
+        "下一步"sv, // zh
+        "بعدی"sv, // fa
+        "Даље"sv, // sr
+        "Další"sv, // cs
+        "Înainte"sv, // ro
+        "Tovább"sv, // hu
     },
     {
         "Next object"sv, // en
@@ -3356,6 +6268,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Nincsenek rétegek"sv, // hu
     },
     {
+        "No charts here"sv, // en
+        "No hay cartas en esta zona"sv, // es
+        "Aucune carte ici"sv, // fr
+        "Здесь нет карт"sv, // ru
+        "Keine Karten hier"sv, // de
+        "Sem cartas aqui"sv, // pt
+        "Nessuna carta qui"sv, // it
+        "Hier zijn geen kaarten"sv, // nl
+        "Ingen kart her"sv, // nb
+        "Inga sjökort här"sv, // sv
+        "Ei karttoja tässä"sv, // fi
+        "この地点に海図はありません"sv, // ja
+        "이곳에 해도가 없습니다"sv, // ko
+        "Brak map tutaj"sv, // pl
+        "Тут немає карт"sv, // uk
+        "Burada harita yok"sv, // tr
+        "لا خرائط هنا"sv, // ar
+        "Δεν υπάρχουν χάρτες εδώ"sv, // el
+        "此处没有海图"sv, // zh
+        "اینجا نقشه‌ای نیست"sv, // fa
+        "Овде нема карата"sv, // sr
+        "Zde nejsou mapy"sv, // cs
+        "Nu sunt hărți aici"sv, // ro
+        "Itt nincs térkép"sv, // hu
+    },
+    {
+        "No charts in this folder"sv, // en
+        "No hay cartas en esta carpeta"sv, // es
+        "Aucune carte ici"sv, // fr
+        "В этой папке нет карт"sv, // ru
+        "Keine Karten in diesem Ordner"sv, // de
+        "Sem cartas nesta pasta"sv, // pt
+        "Nessuna carta qui"sv, // it
+        "Geen kaarten in deze map"sv, // nl
+        "Ingen kart i mappen"sv, // nb
+        "Inga sjökort i mappen"sv, // sv
+        "Kansiossa ei ole karttoja"sv, // fi
+        "このフォルダーに海図はありません"sv, // ja
+        "이 폴더에 해도가 없습니다"sv, // ko
+        "Brak map w folderze"sv, // pl
+        "У цій теці немає карт"sv, // uk
+        "Klasörde harita yok"sv, // tr
+        "لا خرائط في هذا المجلد"sv, // ar
+        "Δεν υπάρχουν χάρτες εδώ"sv, // el
+        "此文件夹中没有海图"sv, // zh
+        "نقشه‌ای در این پوشه نیست"sv, // fa
+        "Нема карата у фасцикли"sv, // sr
+        "Ve složce nejsou mapy"sv, // cs
+        "Nu sunt hărți în dosar"sv, // ro
+        "A mappában nincs térkép"sv, // hu
+    },
+    {
         "No contour"sv, // en
         "Sin isóbata"sv, // es
         "Sans isobathe"sv, // fr
@@ -3380,6 +6344,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Bez izobaty"sv, // cs
         "Fără izobată"sv, // ro
         "Nincs mélységvonal"sv, // hu
+    },
+    {
+        "No detailed nautical charts installed."sv, // en
+        "No hay cartas náuticas detalladas instaladas."sv, // es
+        "Aucune carte marine détaillée installée."sv, // fr
+        "Подробные морские карты не установлены."sv, // ru
+        "Keine detaillierten Seekarten installiert."sv, // de
+        "Nenhuma carta náutica detalhada instalada."sv, // pt
+        "Nessuna carta nautica dettagliata installata."sv, // it
+        "Geen gedetailleerde zeekaarten geïnstalleerd."sv, // nl
+        "Ingen detaljerte sjøkart installert."sv, // nb
+        "Inga detaljerade sjökort installerade."sv, // sv
+        "Tarkkoja merikarttoja ei ole asennettu."sv, // fi
+        "詳細な海図は未導入です。"sv, // ja
+        "설치된 상세 해도가 없습니다."sv, // ko
+        "Brak szczegółowych map morskich."sv, // pl
+        "Детальні морські карти не встановлено."sv, // uk
+        "Ayrıntılı deniz haritası yüklü değil."sv, // tr
+        "لا توجد خرائط بحرية مفصلة مثبتة."sv, // ar
+        "Δεν υπάρχουν λεπτομερείς ναυτικοί χάρτες."sv, // el
+        "尚未安装详细海图。"sv, // zh
+        "نقشه دریایی دقیق نصب نشده است."sv, // fa
+        "Нема детаљних наутичких карата."sv, // sr
+        "Podrobné námořní mapy nejsou nainstalovány."sv, // cs
+        "Nu sunt instalate hărți nautice detaliate."sv, // ro
+        "Nincs részletes hajózási térkép telepítve."sv, // hu
+    },
+    {
+        "No matching products"sv, // en
+        "No hay cartas coincidentes"sv, // es
+        "Aucun résultat"sv, // fr
+        "Ничего не найдено"sv, // ru
+        "Keine passenden Karten"sv, // de
+        "Nenhum resultado"sv, // pt
+        "Nessun risultato"sv, // it
+        "Geen resultaten"sv, // nl
+        "Ingen treff"sv, // nb
+        "Inga träffar"sv, // sv
+        "Ei tuloksia"sv, // fi
+        "該当する海図がありません"sv, // ja
+        "검색 결과 없음"sv, // ko
+        "Brak wyników"sv, // pl
+        "Нічого не знайдено"sv, // uk
+        "Sonuç bulunamadı"sv, // tr
+        "لا نتائج مطابقة"sv, // ar
+        "Κανένα αποτέλεσμα"sv, // el
+        "未找到匹配的海图"sv, // zh
+        "نتیجه‌ای یافت نشد"sv, // fa
+        "Нема резултата"sv, // sr
+        "Žádné výsledky"sv, // cs
+        "Niciun rezultat"sv, // ro
+        "Nincs találat"sv, // hu
     },
     {
         "No prepared stations in view"sv, // en
@@ -3408,6 +6424,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Nincs előkészített állomás a nézetben"sv, // hu
     },
     {
+        "No regions available"sv, // en
+        "No hay regiones disponibles"sv, // es
+        "Aucune zone disponible"sv, // fr
+        "Нет доступных районов"sv, // ru
+        "Keine Regionen verfügbar"sv, // de
+        "Nenhuma região disponível"sv, // pt
+        "Nessuna zona disponibile"sv, // it
+        "Geen gebieden beschikbaar"sv, // nl
+        "Ingen områder tilgjengelige"sv, // nb
+        "Inga områden tillgängliga"sv, // sv
+        "Ei alueita saatavilla"sv, // fi
+        "選べる海域がありません"sv, // ja
+        "사용 가능한 해역 없음"sv, // ko
+        "Brak dostępnych obszarów"sv, // pl
+        "Немає доступних районів"sv, // uk
+        "Kullanılabilir bölge yok"sv, // tr
+        "لا مناطق متاحة"sv, // ar
+        "Δεν υπάρχουν περιοχές"sv, // el
+        "没有可用区域"sv, // zh
+        "منطقه‌ای در دسترس نیست"sv, // fa
+        "Нема доступних подручја"sv, // sr
+        "Žádné dostupné oblasti"sv, // cs
+        "Nu sunt regiuni disponibile"sv, // ro
+        "Nincs elérhető régió"sv, // hu
+    },
+    {
+        "North America"sv, // en
+        "Norteamérica"sv, // es
+        "Amérique du Nord"sv, // fr
+        "Северная Америка"sv, // ru
+        "Nordamerika"sv, // de
+        "América do Norte"sv, // pt
+        "America del Nord"sv, // it
+        "Noord-Amerika"sv, // nl
+        "Nord-Amerika"sv, // nb
+        "Nordamerika"sv, // sv
+        "Pohjois-Amerikka"sv, // fi
+        "北米"sv, // ja
+        "북아메리카"sv, // ko
+        "Ameryka Północna"sv, // pl
+        "Північна Америка"sv, // uk
+        "Kuzey Amerika"sv, // tr
+        "أمريكا الشمالية"sv, // ar
+        "Βόρεια Αμερική"sv, // el
+        "北美洲"sv, // zh
+        "آمریکای شمالی"sv, // fa
+        "Северна Америка"sv, // sr
+        "Severní Amerika"sv, // cs
+        "America de Nord"sv, // ro
+        "Észak-Amerika"sv, // hu
+    },
+    {
         "North up"sv, // en
         "Norte arriba"sv, // es
         "Nord en haut"sv, // fr
@@ -3432,6 +6500,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Sever nahoře"sv, // cs
         "Nordul sus"sv, // ro
         "Észak felül"sv, // hu
+    },
+    {
+        "Not enough space. Remove packs or change drive."sv, // en
+        "Falta espacio. Quita cartas o cambia de disco."sv, // es
+        "Espace insuffisant. Retirez des cartes ou changez de disque."sv, // fr
+        "Мало места. Уберите карты или смените диск."sv, // ru
+        "Zu wenig Platz. Auswahl verkleinern."sv, // de
+        "Pouco espaço. Remova cartas ou troque de disco."sv, // pt
+        "Spazio insufficiente. Rimuovi carte o cambia disco."sv, // it
+        "Te weinig ruimte. Verwijder kaarten of wissel van schijf."sv, // nl
+        "Lite plass. Fjern kart eller bytt disk."sv, // nb
+        "Ont om plats. Ta bort sjökort eller byt disk."sv, // sv
+        "Tila ei riitä. Poista karttoja tai vaihda asemaa."sv, // fi
+        "容量不足です。海図を減らすか保存先を変更してください。"sv, // ja
+        "공간이 부족합니다. 해도를 빼거나 드라이브를 바꾸세요."sv, // ko
+        "Za mało miejsca. Usuń mapy lub zmień dysk."sv, // pl
+        "Бракує місця. Вилучіть карти або змініть диск."sv, // uk
+        "Alan yetersiz. Harita kaldırın veya diski değiştirin."sv, // tr
+        "المساحة غير كافية. أزل خرائط أو غيّر القرص."sv, // ar
+        "Λίγος χώρος. Αφαιρέστε χάρτες ή αλλάξτε δίσκο."sv, // el
+        "空间不足。请减少海图或更换磁盘。"sv, // zh
+        "فضا کم است. نقشه‌ها را کم یا دیسک را عوض کنید."sv, // fa
+        "Мало места. Уклоните карте или промените диск."sv, // sr
+        "Málo místa. Odeberte mapy nebo změňte disk."sv, // cs
+        "Spațiu insuficient. Eliminați hărți sau schimbați discul."sv, // ro
+        "Kevés hely. Töröljön térképeket vagy váltson meghajtót."sv, // hu
     },
     {
         "Notice"sv, // en
@@ -3486,6 +6580,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Ki"sv, // hu
     },
     {
+        "Offline"sv, // en
+        "Sin conexión"sv, // es
+        "Hors ligne"sv, // fr
+        "Без сети"sv, // ru
+        "Offline"sv, // de
+        "Sem ligação"sv, // pt
+        "Non in linea"sv, // it
+        "Offline"sv, // nl
+        "Frakoblet"sv, // nb
+        "Frånkopplad"sv, // sv
+        "Ei verkkoa"sv, // fi
+        "オフライン"sv, // ja
+        "오프라인"sv, // ko
+        "Bez sieci"sv, // pl
+        "Без мережі"sv, // uk
+        "Çevrimdışı"sv, // tr
+        "دون اتصال"sv, // ar
+        "Εκτός σύνδεσης"sv, // el
+        "离线"sv, // zh
+        "آفلاین"sv, // fa
+        "Ван мреже"sv, // sr
+        "Bez připojení"sv, // cs
+        "Deconectat"sv, // ro
+        "Kapcsolat nélkül"sv, // hu
+    },
+    {
+        "Offline for this session"sv, // en
+        "Sin conexión en esta sesión"sv, // es
+        "Session hors ligne"sv, // fr
+        "Сеанс без сети"sv, // ru
+        "Diese Sitzung ist offline"sv, // de
+        "Sessão sem ligação"sv, // pt
+        "Sessione senza rete"sv, // it
+        "Deze sessie offline"sv, // nl
+        "Frakoblet i økten"sv, // nb
+        "Frånkopplad denna gång"sv, // sv
+        "Istunto ilman verkkoa"sv, // fi
+        "今回はオフライン"sv, // ja
+        "이번 세션은 오프라인"sv, // ko
+        "Sesja bez sieci"sv, // pl
+        "Сеанс без мережі"sv, // uk
+        "Bu oturum çevrimdışı"sv, // tr
+        "دون اتصال لهذه الجلسة"sv, // ar
+        "Συνεδρία χωρίς σύνδεση"sv, // el
+        "本次离线"sv, // zh
+        "این نشست آفلاین"sv, // fa
+        "Сесија ван мреже"sv, // sr
+        "Nyní bez připojení"sv, // cs
+        "Sesiune fără rețea"sv, // ro
+        "Most kapcsolat nélkül"sv, // hu
+    },
+    {
         "On"sv, // en
         "Activado"sv, // es
         "Activé"sv, // fr
@@ -3510,6 +6656,84 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Zapnuto"sv, // cs
         "Pornit"sv, // ro
         "Be"sv, // hu
+    },
+    {
+        "On disk"sv, // en
+        "En disco"sv, // es
+        "Sur disque"sv, // fr
+        "На диске"sv, // ru
+        "Auf dem Datenträger"sv, // de
+        "No disco"sv, // pt
+        "Su disco"sv, // it
+        "Op schijf"sv, // nl
+        "På disk"sv, // nb
+        "På disk"sv, // sv
+        "Levyllä"sv, // fi
+        "ディスク使用量"sv, // ja
+        "디스크 사용량"sv, // ko
+        "Na dysku"sv, // pl
+        "На диску"sv, // uk
+        "Diskte"sv, // tr
+        "على القرص"sv, // ar
+        "Στον δίσκο"sv, // el
+        "磁盘占用"sv, // zh
+        "روی دیسک"sv, // fa
+        "На диску"sv, // sr
+        "Na disku"sv, // cs
+        "Pe disc"sv, // ro
+        "Lemezen"sv, // hu
+    },
+    {
+        "Online"sv, // en
+        "En línea"sv, // es
+        "En ligne"sv, // fr
+        "В сети"sv, // ru
+        "Online"sv, // de
+        "Com ligação"sv, // pt
+        "In linea"sv, // it
+        "Online"sv, // nl
+        "Tilkoblet"sv, // nb
+        "Ansluten"sv, // sv
+        "Verkossa"sv, // fi
+        "オンライン"sv, // ja
+        "온라인"sv, // ko
+        "W sieci"sv, // pl
+        "У мережі"sv, // uk
+        "Çevrimiçi"sv, // tr
+        "متصل"sv, // ar
+        "Σε σύνδεση"sv, // el
+        "在线"sv, // zh
+        "آنلاین"sv, // fa
+        "На мрежи"sv, // sr
+        "Připojeno"sv, // cs
+        "Conectat"sv, // ro
+        "Kapcsolódva"sv, // hu
+    },
+    {
+        "Online for this session"sv, // en
+        "Con conexión en esta sesión"sv, // es
+        "Session en ligne"sv, // fr
+        "Сеанс в сети"sv, // ru
+        "Diese Sitzung ist online"sv, // de
+        "Sessão com ligação"sv, // pt
+        "Sessione in linea"sv, // it
+        "Deze sessie online"sv, // nl
+        "Tilkoblet i økten"sv, // nb
+        "Ansluten denna gång"sv, // sv
+        "Istunto verkossa"sv, // fi
+        "今回はオンライン"sv, // ja
+        "이번 세션은 온라인"sv, // ko
+        "Sesja w sieci"sv, // pl
+        "Сеанс у мережі"sv, // uk
+        "Bu oturum çevrimiçi"sv, // tr
+        "متصل لهذه الجلسة"sv, // ar
+        "Συνεδρία με σύνδεση"sv, // el
+        "本次在线"sv, // zh
+        "این نشست آنلاین"sv, // fa
+        "Сесија на мрежи"sv, // sr
+        "Nyní připojeno"sv, // cs
+        "Sesiune conectată"sv, // ro
+        "Most kapcsolódva"sv, // hu
     },
     {
         "Only"sv, // en
@@ -3562,6 +6786,136 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Původní list"sv, // cs
         "Foaia originală"sv, // ro
         "Eredeti lap"sv, // hu
+    },
+    {
+        "Other"sv, // en
+        "Otro"sv, // es
+        "Autre"sv, // fr
+        "Другое"sv, // ru
+        "Sonstiges"sv, // de
+        "Outro"sv, // pt
+        "Altro"sv, // it
+        "Overig"sv, // nl
+        "Annet"sv, // nb
+        "Annat"sv, // sv
+        "Muu"sv, // fi
+        "その他"sv, // ja
+        "기타"sv, // ko
+        "Inny"sv, // pl
+        "Інше"sv, // uk
+        "Diğer"sv, // tr
+        "أخرى"sv, // ar
+        "Άλλο"sv, // el
+        "其他"sv, // zh
+        "سایر"sv, // fa
+        "Остало"sv, // sr
+        "Jiné"sv, // cs
+        "Altele"sv, // ro
+        "Egyéb"sv, // hu
+    },
+    {
+        "Other folders"sv, // en
+        "Otras carpetas"sv, // es
+        "Autres dossiers"sv, // fr
+        "Другие папки"sv, // ru
+        "Andere Ordner"sv, // de
+        "Outras pastas"sv, // pt
+        "Altre cartelle"sv, // it
+        "Andere mappen"sv, // nl
+        "Andre mapper"sv, // nb
+        "Andra mappar"sv, // sv
+        "Muut kansiot"sv, // fi
+        "他のフォルダー"sv, // ja
+        "다른 폴더"sv, // ko
+        "Inne foldery"sv, // pl
+        "Інші теки"sv, // uk
+        "Diğer klasörler"sv, // tr
+        "مجلدات أخرى"sv, // ar
+        "Άλλοι φάκελοι"sv, // el
+        "其他文件夹"sv, // zh
+        "پوشه‌های دیگر"sv, // fa
+        "Остале фасцикле"sv, // sr
+        "Další složky"sv, // cs
+        "Alte dosare"sv, // ro
+        "Más mappák"sv, // hu
+    },
+    {
+        "Outside hull"sv, // en
+        "Fuera del casco"sv, // es
+        "Hors coque"sv, // fr
+        "Вне корпуса"sv, // ru
+        "Außerhalb des Rumpfs"sv, // de
+        "Fora do casco"sv, // pt
+        "Fuori scafo"sv, // it
+        "Buiten de romp"sv, // nl
+        "Utenfor skroget"sv, // nb
+        "Utanför skrovet"sv, // sv
+        "Rungon ulkopuolella"sv, // fi
+        "船体の外"sv, // ja
+        "선체 외부"sv, // ko
+        "Poza kadłubem"sv, // pl
+        "Поза корпусом"sv, // uk
+        "Gövde dışında"sv, // tr
+        "خارج الهيكل"sv, // ar
+        "Εκτός γάστρας"sv, // el
+        "船体外"sv, // zh
+        "خارج از بدنه"sv, // fa
+        "Ван трупа"sv, // sr
+        "Mimo trup"sv, // cs
+        "În afara cocii"sv, // ro
+        "A hajótesten kívül"sv, // hu
+    },
+    {
+        "Outside vessel dimensions"sv, // en
+        "Fuera de los límites del barco"sv, // es
+        "Hors des limites du bateau"sv, // fr
+        "За пределами судна"sv, // ru
+        "Außerhalb des Boots"sv, // de
+        "Fora da embarcação"sv, // pt
+        "Fuori dalla barca"sv, // it
+        "Buiten de boot"sv, // nl
+        "Utenfor båten"sv, // nb
+        "Utanför båten"sv, // sv
+        "Veneen ulkopuolella"sv, // fi
+        "船の寸法外"sv, // ja
+        "선박 범위 밖"sv, // ko
+        "Poza obrysem łodzi"sv, // pl
+        "За межами судна"sv, // uk
+        "Tekne dışında"sv, // tr
+        "خارج حدود القارب"sv, // ar
+        "Εκτός σκάφους"sv, // el
+        "超出船舶尺寸"sv, // zh
+        "خارج از ابعاد قایق"sv, // fa
+        "Ван пловила"sv, // sr
+        "Mimo rozměry lodi"sv, // cs
+        "În afara bărcii"sv, // ro
+        "A hajón kívül"sv, // hu
+    },
+    {
+        "Overhead clearance"sv, // en
+        "Margen superior"sv, // es
+        "Marge en hauteur"sv, // fr
+        "Запас по высоте"sv, // ru
+        "Abstand nach oben"sv, // de
+        "Folga superior"sv, // pt
+        "Margine in altezza"sv, // it
+        "Hoogtemarge"sv, // nl
+        "Høydeklaring"sv, // nb
+        "Höjdmarginal"sv, // sv
+        "Korkeusvara"sv, // fi
+        "上方余裕"sv, // ja
+        "상부 여유"sv, // ko
+        "Zapas wysokości"sv, // pl
+        "Запас висоти"sv, // uk
+        "Yükseklik payı"sv, // tr
+        "الخلوص العلوي"sv, // ar
+        "Περιθώριο ύψους"sv, // el
+        "上方净空余量"sv, // zh
+        "فاصله بالاسری"sv, // fa
+        "Висинска резерва"sv, // sr
+        "Výšková rezerva"sv, // cs
+        "Marjă de înălțime"sv, // ro
+        "Magassági tartalék"sv, // hu
     },
     {
         "Overlay"sv, // en
@@ -3668,6 +7022,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Saját hajó"sv, // hu
     },
     {
+        "Packs only"sv, // en
+        "Solo paquetes"sv, // es
+        "Packs seuls"sv, // fr
+        "Только пакеты"sv, // ru
+        "Nur Pakete"sv, // de
+        "Só pacotes"sv, // pt
+        "Solo pacchetti"sv, // it
+        "Alleen pakketten"sv, // nl
+        "Kun pakker"sv, // nb
+        "Bara paket"sv, // sv
+        "Vain paketit"sv, // fi
+        "パックのみ"sv, // ja
+        "패키지만"sv, // ko
+        "Tylko pakiety"sv, // pl
+        "Лише пакети"sv, // uk
+        "Yalnızca paketler"sv, // tr
+        "الحزم فقط"sv, // ar
+        "Μόνο πακέτα"sv, // el
+        "仅下载包"sv, // zh
+        "فقط بسته‌ها"sv, // fa
+        "Само пакети"sv, // sr
+        "Jen balíčky"sv, // cs
+        "Doar pachete"sv, // ro
+        "Csak csomagok"sv, // hu
+    },
+    {
+        "Packs only for this session"sv, // en
+        "Solo paquetes en esta sesión"sv, // es
+        "Packs seuls pour cette session"sv, // fr
+        "В этом сеансе только пакеты"sv, // ru
+        "Nur Pakete in dieser Sitzung"sv, // de
+        "Só pacotes nesta sessão"sv, // pt
+        "Solo pacchetti per la sessione"sv, // it
+        "Deze sessie alleen pakketten"sv, // nl
+        "Kun pakker i økten"sv, // nb
+        "Bara paket denna gång"sv, // sv
+        "Vain paketit tässä istunnossa"sv, // fi
+        "今回はパックのみ"sv, // ja
+        "이번 세션은 패키지만"sv, // ko
+        "Tylko pakiety w tej sesji"sv, // pl
+        "У цьому сеансі лише пакети"sv, // uk
+        "Bu oturumda yalnızca paketler"sv, // tr
+        "الحزم فقط لهذه الجلسة"sv, // ar
+        "Μόνο πακέτα για αυτή τη συνεδρία"sv, // el
+        "本次仅下载包"sv, // zh
+        "فقط بسته‌ها در این نشست"sv, // fa
+        "Само пакети у овој сесији"sv, // sr
+        "Nyní jen balíčky"sv, // cs
+        "Doar pachete în această sesiune"sv, // ro
+        "Most csak csomagok"sv, // hu
+    },
+    {
         "Pan the chart to place an object under the center cursor"sv, // en
         "Desplace la carta para centrar un objeto bajo el cursor"sv, // es
         "Déplacer la carte pour placer un objet sous le curseur central"sv, // fr
@@ -3692,6 +7098,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Posuňte mapu tak, aby byl objekt pod středovým kurzorem"sv, // cs
         "Deplasați harta pentru a plasa un obiect sub cursorul central"sv, // ro
         "Mozgassa a térképet, hogy az elem a középső kurzor alá kerüljön"sv, // hu
+    },
+    {
+        "Paused"sv, // en
+        "En pausa"sv, // es
+        "En pause"sv, // fr
+        "Пауза"sv, // ru
+        "Pausiert"sv, // de
+        "Em pausa"sv, // pt
+        "In pausa"sv, // it
+        "Gepauzeerd"sv, // nl
+        "På pause"sv, // nb
+        "Pausat"sv, // sv
+        "Tauolla"sv, // fi
+        "一時停止中"sv, // ja
+        "일시 중지됨"sv, // ko
+        "Wstrzymano"sv, // pl
+        "Призупинено"sv, // uk
+        "Duraklatıldı"sv, // tr
+        "متوقف مؤقتًا"sv, // ar
+        "Σε παύση"sv, // el
+        "已暂停"sv, // zh
+        "متوقف موقت"sv, // fa
+        "Паузирано"sv, // sr
+        "Pozastaveno"sv, // cs
+        "În pauză"sv, // ro
+        "Szünetel"sv, // hu
+    },
+    {
+        "Peak temporary space"sv, // en
+        "Espacio temporal máximo"sv, // es
+        "Espace temporaire maximal"sv, // fr
+        "Временное место на диске"sv, // ru
+        "Maximaler Zwischenbedarf"sv, // de
+        "Espaço temporário máximo"sv, // pt
+        "Spazio temporaneo massimo"sv, // it
+        "Maximale tijdelijke ruimte"sv, // nl
+        "Maks midlertidig plass"sv, // nb
+        "Maximalt tillfälligt utrymme"sv, // sv
+        "Tilapäistilan enimmäistarve"sv, // fi
+        "一時領域の最大容量"sv, // ja
+        "최대 임시 공간"sv, // ko
+        "Maks. miejsce tymczasowe"sv, // pl
+        "Максимум тимчасового місця"sv, // uk
+        "En fazla geçici alan"sv, // tr
+        "أقصى مساحة مؤقتة"sv, // ar
+        "Μέγιστος προσωρινός χώρος"sv, // el
+        "最大临时空间"sv, // zh
+        "حداکثر فضای موقت"sv, // fa
+        "Највише привременог простора"sv, // sr
+        "Maximální dočasné místo"sv, // cs
+        "Spațiu temporar maxim"sv, // ro
+        "Maximális ideiglenes tárhely"sv, // hu
     },
     {
         "Peru raster"sv, // en
@@ -3746,6 +7204,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Válasszon másik térképet vagy állítsa vissza"sv, // hu
     },
     {
+        "Port"sv, // en
+        "Babor"sv, // es
+        "Bâbord"sv, // fr
+        "Левый борт"sv, // ru
+        "Backbord"sv, // de
+        "Bombordo"sv, // pt
+        "Sinistra"sv, // it
+        "Bakboord"sv, // nl
+        "Babord"sv, // nb
+        "Babord"sv, // sv
+        "Paapuuri"sv, // fi
+        "左舷"sv, // ja
+        "좌현"sv, // ko
+        "Lewa burta"sv, // pl
+        "Лівий борт"sv, // uk
+        "İskele"sv, // tr
+        "الميسرة"sv, // ar
+        "Αριστερά"sv, // el
+        "左舷"sv, // zh
+        "سمت چپ"sv, // fa
+        "Леви бок"sv, // sr
+        "Levobok"sv, // cs
+        "Babord"sv, // ro
+        "Bal oldal"sv, // hu
+    },
+    {
         "Position unavailable"sv, // en
         "Posición no disponible"sv, // es
         "Position indisponible"sv, // fr
@@ -3772,6 +7256,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Pozíció nem érhető el"sv, // hu
     },
     {
+        "Position unknown"sv, // en
+        "Posición desconocida"sv, // es
+        "Position inconnue"sv, // fr
+        "Позиция неизвестна"sv, // ru
+        "Position unbekannt"sv, // de
+        "Posição desconhecida"sv, // pt
+        "Posizione ignota"sv, // it
+        "Positie onbekend"sv, // nl
+        "Ukjent posisjon"sv, // nb
+        "Okänd position"sv, // sv
+        "Sijainti tuntematon"sv, // fi
+        "位置不明"sv, // ja
+        "위치 모름"sv, // ko
+        "Nieznana pozycja"sv, // pl
+        "Позиція невідома"sv, // uk
+        "Konum bilinmiyor"sv, // tr
+        "الموقع مجهول"sv, // ar
+        "Άγνωστη θέση"sv, // el
+        "位置未知"sv, // zh
+        "موقعیت نامعلوم"sv, // fa
+        "Непознат положај"sv, // sr
+        "Poloha neznámá"sv, // cs
+        "Poziție necunoscută"sv, // ro
+        "Ismeretlen hely"sv, // hu
+    },
+    {
         "Prediction"sv, // en
         "Predicción"sv, // es
         "Prévision"sv, // fr
@@ -3796,6 +7306,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Předpověď"sv, // cs
         "Predicție"sv, // ro
         "Előrejelzés"sv, // hu
+    },
+    {
+        "Preparing chart symbols"sv, // en
+        "Preparando símbolos"sv, // es
+        "Préparation des symboles"sv, // fr
+        "Подготовка знаков"sv, // ru
+        "Symbole vorbereiten"sv, // de
+        "A preparar símbolos"sv, // pt
+        "Preparazione simboli"sv, // it
+        "Symbolen voorbereiden"sv, // nl
+        "Klargjør symboler"sv, // nb
+        "Förbereder symboler"sv, // sv
+        "Valmistellaan symboleja"sv, // fi
+        "海図記号を準備中"sv, // ja
+        "해도 기호 준비 중"sv, // ko
+        "Przygotowanie symboli"sv, // pl
+        "Підготовка символів"sv, // uk
+        "Simgeler hazırlanıyor"sv, // tr
+        "تجهيز رموز الخرائط"sv, // ar
+        "Προετοιμασία συμβόλων"sv, // el
+        "正在准备海图符号"sv, // zh
+        "آماده‌سازی نمادها"sv, // fa
+        "Припрема симбола"sv, // sr
+        "Příprava symbolů"sv, // cs
+        "Pregătire simboluri"sv, // ro
+        "Jelek előkészítése"sv, // hu
+    },
+    {
+        "Preparing charts"sv, // en
+        "Preparando cartas"sv, // es
+        "Préparation des cartes"sv, // fr
+        "Подготовка карт"sv, // ru
+        "Karten vorbereiten"sv, // de
+        "A preparar cartas"sv, // pt
+        "Preparazione carte"sv, // it
+        "Kaarten voorbereiden"sv, // nl
+        "Klargjør kart"sv, // nb
+        "Förbereder kartor"sv, // sv
+        "Valmistellaan karttoja"sv, // fi
+        "海図の準備中"sv, // ja
+        "해도 준비 중"sv, // ko
+        "Przygotowanie map"sv, // pl
+        "Підготовка карт"sv, // uk
+        "Haritalar hazırlanıyor"sv, // tr
+        "تجهيز الخرائط"sv, // ar
+        "Προετοιμασία χαρτών"sv, // el
+        "正在准备海图"sv, // zh
+        "آماده‌سازی نقشه‌ها"sv, // fa
+        "Припрема карата"sv, // sr
+        "Příprava map"sv, // cs
+        "Pregătire hărți"sv, // ro
+        "Térképek előkészítése"sv, // hu
     },
     {
         "Preparing charts in the background"sv, // en
@@ -3850,6 +7412,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Szolgáltatók"sv, // hu
     },
     {
+        "Published"sv, // en
+        "Publicado"sv, // es
+        "Publié"sv, // fr
+        "Дата выпуска"sv, // ru
+        "Veröffentlicht"sv, // de
+        "Publicação"sv, // pt
+        "Pubblicazione"sv, // it
+        "Gepubliceerd"sv, // nl
+        "Publisert"sv, // nb
+        "Publicerat"sv, // sv
+        "Julkaistu"sv, // fi
+        "公開日"sv, // ja
+        "발행일"sv, // ko
+        "Opublikowano"sv, // pl
+        "Опубліковано"sv, // uk
+        "Yayın tarihi"sv, // tr
+        "تاريخ النشر"sv, // ar
+        "Δημοσίευση"sv, // el
+        "发布日期"sv, // zh
+        "تاریخ انتشار"sv, // fa
+        "Објављено"sv, // sr
+        "Vydáno"sv, // cs
+        "Publicare"sv, // ro
+        "Kiadás"sv, // hu
+    },
+    {
+        "Queued"sv, // en
+        "En cola"sv, // es
+        "En attente"sv, // fr
+        "В очереди"sv, // ru
+        "In der Warteschlange"sv, // de
+        "Na fila"sv, // pt
+        "In coda"sv, // it
+        "In de wachtrij"sv, // nl
+        "I kø"sv, // nb
+        "I kö"sv, // sv
+        "Jonossa"sv, // fi
+        "順番待ち"sv, // ja
+        "대기 중"sv, // ko
+        "W kolejce"sv, // pl
+        "У черзі"sv, // uk
+        "Sırada"sv, // tr
+        "في قائمة الانتظار"sv, // ar
+        "Σε αναμονή"sv, // el
+        "排队中"sv, // zh
+        "در صف"sv, // fa
+        "На чекању"sv, // sr
+        "Ve frontě"sv, // cs
+        "În coadă"sv, // ro
+        "Sorban áll"sv, // hu
+    },
+    {
         "Quilt"sv, // en
         "Mosaico"sv, // es
         "Mosaïque"sv, // fr
@@ -3900,6 +7514,136 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Rastr"sv, // cs
         "Raster"sv, // ro
         "Raszter"sv, // hu
+    },
+    {
+        "Raster charts"sv, // en
+        "Cartas ráster"sv, // es
+        "Cartes raster"sv, // fr
+        "Растровые карты"sv, // ru
+        "Rasterkarten"sv, // de
+        "Cartas raster"sv, // pt
+        "Carte raster"sv, // it
+        "Rasterkaarten"sv, // nl
+        "Rasterkart"sv, // nb
+        "Rastersjökort"sv, // sv
+        "Rasterikartat"sv, // fi
+        "ラスター海図"sv, // ja
+        "래스터 해도"sv, // ko
+        "Mapy rastrowe"sv, // pl
+        "Растрові карти"sv, // uk
+        "Raster haritalar"sv, // tr
+        "خرائط نقطية"sv, // ar
+        "Ψηφιδωτοί χάρτες"sv, // el
+        "栅格海图"sv, // zh
+        "نقشه‌های شطرنجی"sv, // fa
+        "Растерске карте"sv, // sr
+        "Rastrové mapy"sv, // cs
+        "Hărți raster"sv, // ro
+        "Raszteres térképek"sv, // hu
+    },
+    {
+        "Read NOAA terms"sv, // en
+        "Leer las condiciones de NOAA"sv, // es
+        "Lire les conditions NOAA"sv, // fr
+        "Условия NOAA"sv, // ru
+        "NOAA-Bedingungen lesen"sv, // de
+        "Ler termos da NOAA"sv, // pt
+        "Leggi le condizioni NOAA"sv, // it
+        "NOAA-voorwaarden lezen"sv, // nl
+        "Les NOAA-vilkår"sv, // nb
+        "Läs NOAA:s villkor"sv, // sv
+        "Lue NOAA:n ehdot"sv, // fi
+        "NOAAの規約を読む"sv, // ja
+        "NOAA 약관 읽기"sv, // ko
+        "Czytaj warunki NOAA"sv, // pl
+        "Умови NOAA"sv, // uk
+        "NOAA koşullarını oku"sv, // tr
+        "اقرأ شروط NOAA"sv, // ar
+        "Διαβάστε τους όρους NOAA"sv, // el
+        "阅读 NOAA 条款"sv, // zh
+        "مطالعه شرایط NOAA"sv, // fa
+        "Прочитајте услове NOAA"sv, // sr
+        "Přečíst podmínky NOAA"sv, // cs
+        "Citește condițiile NOAA"sv, // ro
+        "NOAA feltételek"sv, // hu
+    },
+    {
+        "Ready to install"sv, // en
+        "Listo para instalar"sv, // es
+        "Prêt à installer"sv, // fr
+        "Готово к установке"sv, // ru
+        "Bereit zur Installation"sv, // de
+        "Pronto a instalar"sv, // pt
+        "Pronto per l’installazione"sv, // it
+        "Klaar voor installatie"sv, // nl
+        "Klar til installasjon"sv, // nb
+        "Klar att installera"sv, // sv
+        "Valmis asennettavaksi"sv, // fi
+        "インストール準備完了"sv, // ja
+        "설치 준비 완료"sv, // ko
+        "Gotowe do instalacji"sv, // pl
+        "Готово до встановлення"sv, // uk
+        "Kuruluma hazır"sv, // tr
+        "جاهز للتثبيت"sv, // ar
+        "Έτοιμο για εγκατάσταση"sv, // el
+        "可以安装"sv, // zh
+        "آماده نصب"sv, // fa
+        "Спремно за инсталацију"sv, // sr
+        "Připraveno k instalaci"sv, // cs
+        "Gata de instalare"sv, // ro
+        "Telepítésre kész"sv, // hu
+    },
+    {
+        "Reconnect and check storage"sv, // en
+        "Reconectar y comprobar el disco"sv, // es
+        "Reconnecter et vérifier le disque"sv, // fr
+        "Подключить и проверить диск"sv, // ru
+        "Speicher erneut prüfen"sv, // de
+        "Reconectar e verificar o disco"sv, // pt
+        "Ricollega e verifica il disco"sv, // it
+        "Schijf opnieuw aansluiten en controleren"sv, // nl
+        "Koble til og sjekk disken"sv, // nb
+        "Anslut och kontrollera disken"sv, // sv
+        "Liitä ja tarkista asema"sv, // fi
+        "再接続して保存先を確認"sv, // ja
+        "다시 연결하여 저장소 확인"sv, // ko
+        "Podłącz i sprawdź dysk"sv, // pl
+        "Під’єднати й перевірити диск"sv, // uk
+        "Yeniden bağla ve diski denetle"sv, // tr
+        "أعد التوصيل وافحص القرص"sv, // ar
+        "Επανασύνδεση και έλεγχος δίσκου"sv, // el
+        "重新连接并检查存储设备"sv, // zh
+        "اتصال دوباره و بررسی دیسک"sv, // fa
+        "Повежи и провери диск"sv, // sr
+        "Připojit a zkontrolovat disk"sv, // cs
+        "Reconectează și verifică discul"sv, // ro
+        "Újracsatlakozás és ellenőrzés"sv, // hu
+    },
+    {
+        "Reconnect storage or choose a folder"sv, // en
+        "Conecta el disco o elige otra carpeta"sv, // es
+        "Reconnectez le disque ou choisissez un dossier"sv, // fr
+        "Подключите диск или выберите папку"sv, // ru
+        "Speicher verbinden oder Ordner wählen"sv, // de
+        "Reconecte o disco ou escolha uma pasta"sv, // pt
+        "Ricollega il disco o scegli una cartella"sv, // it
+        "Sluit de schijf weer aan of kies een map"sv, // nl
+        "Koble til disken igjen eller velg mappe"sv, // nb
+        "Anslut disken igen eller välj mapp"sv, // sv
+        "Liitä asema uudelleen tai valitse kansio"sv, // fi
+        "ドライブを再接続するかフォルダーを選択"sv, // ja
+        "저장소를 다시 연결하거나 폴더 선택"sv, // ko
+        "Podłącz dysk ponownie lub wybierz folder"sv, // pl
+        "Під’єднайте диск або виберіть теку"sv, // uk
+        "Diski yeniden bağlayın veya klasör seçin"sv, // tr
+        "أعد توصيل القرص أو اختر مجلدًا"sv, // ar
+        "Συνδέστε ξανά τον δίσκο ή επιλέξτε φάκελο"sv, // el
+        "重新连接存储设备或选择文件夹"sv, // zh
+        "دیسک را دوباره وصل یا پوشه‌ای انتخاب کنید"sv, // fa
+        "Поново повежите диск или изаберите фасциклу"sv, // sr
+        "Připojte znovu disk nebo vyberte složku"sv, // cs
+        "Reconectați discul sau alegeți un dosar"sv, // ro
+        "Csatlakoztassa újra a meghajtót vagy válasszon mappát"sv, // hu
     },
     {
         "Reduced"sv, // en
@@ -3954,6 +7698,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Hivatkozás"sv, // hu
     },
     {
+        "Relative to hull"sv, // en
+        "Desde el casco"sv, // es
+        "Depuis la coque"sv, // fr
+        "От корпуса"sv, // ru
+        "Vom Rumpf"sv, // de
+        "Do casco"sv, // pt
+        "Dallo scafo"sv, // it
+        "Vanaf de romp"sv, // nl
+        "Fra skroget"sv, // nb
+        "Från skrovet"sv, // sv
+        "Rungosta"sv, // fi
+        "船体から"sv, // ja
+        "선체 기준"sv, // ko
+        "Od kadłuba"sv, // pl
+        "Від корпусу"sv, // uk
+        "Gövdeden"sv, // tr
+        "من الهيكل"sv, // ar
+        "Από τη γάστρα"sv, // el
+        "相对船体"sv, // zh
+        "از بدنه"sv, // fa
+        "Од трупа"sv, // sr
+        "Od trupu"sv, // cs
+        "Față de cocă"sv, // ro
+        "Hajótesttől"sv, // hu
+    },
+    {
+        "Relative to midship"sv, // en
+        "Desde el centro"sv, // es
+        "Depuis le milieu"sv, // fr
+        "От миделя"sv, // ru
+        "Von der Schiffsmitte"sv, // de
+        "De meia-nau"sv, // pt
+        "Dal centro"sv, // it
+        "Vanaf midscheeps"sv, // nl
+        "Fra midtskips"sv, // nb
+        "Från midskepps"sv, // sv
+        "Keskeltä"sv, // fi
+        "中央から"sv, // ja
+        "중앙 기준"sv, // ko
+        "Od środka"sv, // pl
+        "Від міделя"sv, // uk
+        "Ortadan"sv, // tr
+        "من الوسط"sv, // ar
+        "Από το μέσο"sv, // el
+        "相对船中"sv, // zh
+        "از میانه"sv, // fa
+        "Од средине"sv, // sr
+        "Od středu"sv, // cs
+        "Față de centru"sv, // ro
+        "Középtől"sv, // hu
+    },
+    {
         "Relief"sv, // en
         "Relieve"sv, // es
         "Relief"sv, // fr
@@ -4006,6 +7802,188 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Domborzat nem érhető el"sv, // hu
     },
     {
+        "Remove"sv, // en
+        "Eliminar"sv, // es
+        "Supprimer"sv, // fr
+        "Удалить"sv, // ru
+        "Entfernen"sv, // de
+        "Remover"sv, // pt
+        "Rimuovi"sv, // it
+        "Verwijderen"sv, // nl
+        "Fjern"sv, // nb
+        "Ta bort"sv, // sv
+        "Poista"sv, // fi
+        "削除"sv, // ja
+        "삭제"sv, // ko
+        "Usuń"sv, // pl
+        "Видалити"sv, // uk
+        "Kaldır"sv, // tr
+        "إزالة"sv, // ar
+        "Αφαίρεση"sv, // el
+        "移除"sv, // zh
+        "حذف"sv, // fa
+        "Уклони"sv, // sr
+        "Odebrat"sv, // cs
+        "Elimină"sv, // ro
+        "Eltávolítás"sv, // hu
+    },
+    {
+        "Remove basemap and reinstall?"sv, // en
+        "¿Quitar y reinstalar el mapa mundial?"sv, // es
+        "Supprimer et réinstaller le fond mondial ?"sv, // fr
+        "Удалить и переустановить карту мира?"sv, // ru
+        "Weltkarte neu installieren?"sv, // de
+        "Remover e reinstalar o mapa mundial?"sv, // pt
+        "Eliminare e reinstallare la carta base?"sv, // it
+        "Wereldkaart wissen en opnieuw installeren?"sv, // nl
+        "Fjerne og installere verdenskartet på nytt?"sv, // nb
+        "Ta bort och installera om världskartan?"sv, // sv
+        "Poistetaanko maailmankartta ja asennetaanko se uudelleen?"sv, // fi
+        "基本図を削除して再インストールしますか？"sv, // ja
+        "기본 지도를 삭제하고 다시 설치할까요?"sv, // ko
+        "Usunąć mapę świata i zainstalować ponownie?"sv, // pl
+        "Видалити й перевстановити карту світу?"sv, // uk
+        "Dünya haritası kaldırılıp yeniden kurulsun mu?"sv, // tr
+        "إزالة خريطة العالم وإعادة تثبيتها؟"sv, // ar
+        "Αφαίρεση και επανεγκατάσταση του χάρτη;"sv, // el
+        "移除并重新安装底图吗？"sv, // zh
+        "نقشه جهان حذف و دوباره نصب شود؟"sv, // fa
+        "Уклонити и поново инсталирати карту света?"sv, // sr
+        "Odebrat a znovu nainstalovat mapu světa?"sv, // cs
+        "Eliminați și reinstalați harta lumii?"sv, // ro
+        "Eltávolítja és újratelepíti a világtérképet?"sv, // hu
+    },
+    {
+        "Remove damaged basemap…"sv, // en
+        "Quitar el mapa dañado…"sv, // es
+        "Supprimer le fond endommagé…"sv, // fr
+        "Удалить повреждённую карту мира…"sv, // ru
+        "Defekte Weltkarte entfernen…"sv, // de
+        "Remover mapa danificado…"sv, // pt
+        "Elimina carta base danneggiata…"sv, // it
+        "Beschadigde wereldkaart wissen…"sv, // nl
+        "Fjern skadet verdenskart…"sv, // nb
+        "Ta bort skadad världskarta…"sv, // sv
+        "Poista vioittunut maailmankartta…"sv, // fi
+        "破損した基本図を削除…"sv, // ja
+        "손상된 기본 지도 삭제…"sv, // ko
+        "Usuń uszkodzoną mapę świata…"sv, // pl
+        "Видалити пошкоджену карту світу…"sv, // uk
+        "Bozuk dünya haritasını kaldır…"sv, // tr
+        "إزالة الخريطة التالفة…"sv, // ar
+        "Αφαίρεση κατεστραμμένου χάρτη…"sv, // el
+        "移除损坏的底图…"sv, // zh
+        "حذف نقشه آسیب‌دیده…"sv, // fa
+        "Уклони оштећену карту света…"sv, // sr
+        "Odebrat poškozenou mapu světa…"sv, // cs
+        "Elimină harta deteriorată…"sv, // ro
+        "Sérült világtérkép eltávolítása…"sv, // hu
+    },
+    {
+        "Remove from cart"sv, // en
+        "Quitar de la cesta"sv, // es
+        "Retirer du panier"sv, // fr
+        "Убрать из корзины"sv, // ru
+        "Entfernen"sv, // de
+        "Remover do carrinho"sv, // pt
+        "Togli dal carrello"sv, // it
+        "Uit winkelwagen"sv, // nl
+        "Fjern fra kurven"sv, // nb
+        "Ta bort ur varukorgen"sv, // sv
+        "Poista korista"sv, // fi
+        "カートから削除"sv, // ja
+        "장바구니에서 빼기"sv, // ko
+        "Usuń z koszyka"sv, // pl
+        "Прибрати з кошика"sv, // uk
+        "Sepetten çıkar"sv, // tr
+        "أزل من السلة"sv, // ar
+        "Αφαίρεση από καλάθι"sv, // el
+        "从购物车移除"sv, // zh
+        "حذف از سبد"sv, // fa
+        "Уклони из корпе"sv, // sr
+        "Odebrat z košíku"sv, // cs
+        "Scoate din coș"sv, // ro
+        "Eltávolítás"sv, // hu
+    },
+    {
+        "Remove unavailable charts or reload the catalogue"sv, // en
+        "Quita las cartas no disponibles o recarga el catálogo"sv, // es
+        "Retirez les cartes indisponibles ou rechargez le catalogue"sv, // fr
+        "Уберите недоступные карты или обновите каталог"sv, // ru
+        "Nicht verfügbare Karten entfernen oder Katalog neu laden"sv, // de
+        "Remova cartas indisponíveis ou recarregue o catálogo"sv, // pt
+        "Rimuovi le carte non disponibili o ricarica il catalogo"sv, // it
+        "Verwijder ontbrekende kaarten of herlaad de catalogus"sv, // nl
+        "Fjern utilgjengelige kart eller last katalogen på nytt"sv, // nb
+        "Ta bort otillgängliga sjökort eller läs in katalogen igen"sv, // sv
+        "Poista puuttuvat kartat tai lataa luettelo uudelleen"sv, // fi
+        "利用できない海図を削除するかカタログを再読み込み"sv, // ja
+        "사용할 수 없는 해도를 빼거나 목록을 다시 불러오세요"sv, // ko
+        "Usuń niedostępne mapy lub odśwież katalog"sv, // pl
+        "Вилучіть недоступні карти або оновіть каталог"sv, // uk
+        "Eksik haritaları kaldırın veya kataloğu yenileyin"sv, // tr
+        "أزل الخرائط غير المتاحة أو حدّث الفهرس"sv, // ar
+        "Αφαιρέστε μη διαθέσιμους χάρτες ή ανανεώστε τον κατάλογο"sv, // el
+        "移除不可用海图或刷新目录"sv, // zh
+        "نقشه‌های ناموجود را حذف یا فهرست را تازه کنید"sv, // fa
+        "Уклоните недоступне карте или освежите каталог"sv, // sr
+        "Odeberte nedostupné mapy nebo obnovte katalog"sv, // cs
+        "Eliminați hărțile indisponibile sau reîncărcați catalogul"sv, // ro
+        "Távolítsa el a hiányzó térképeket vagy frissítse a katalógust"sv, // hu
+    },
+    {
+        "Remove world basemap"sv, // en
+        "Quitar el mapa mundial"sv, // es
+        "Supprimer le fond mondial"sv, // fr
+        "Удалить карту мира"sv, // ru
+        "Weltkarte entfernen"sv, // de
+        "Remover mapa mundial"sv, // pt
+        "Elimina carta base mondiale"sv, // it
+        "Wereldkaart wissen"sv, // nl
+        "Fjern verdenskartet"sv, // nb
+        "Ta bort världskartan"sv, // sv
+        "Poista maailmankartta"sv, // fi
+        "世界基本図を削除"sv, // ja
+        "세계 기본 지도 삭제"sv, // ko
+        "Usuń mapę świata"sv, // pl
+        "Видалити карту світу"sv, // uk
+        "Dünya haritasını kaldır"sv, // tr
+        "إزالة خريطة العالم"sv, // ar
+        "Αφαίρεση παγκόσμιου χάρτη"sv, // el
+        "移除世界底图"sv, // zh
+        "حذف نقشه جهان"sv, // fa
+        "Уклони карту света"sv, // sr
+        "Odebrat mapu světa"sv, // cs
+        "Elimină harta lumii"sv, // ro
+        "Világtérkép eltávolítása"sv, // hu
+    },
+    {
+        "Repair installation"sv, // en
+        "Reparar instalación"sv, // es
+        "Réparer l’installation"sv, // fr
+        "Восстановить установку"sv, // ru
+        "Installation reparieren"sv, // de
+        "Reparar instalação"sv, // pt
+        "Ripara installazione"sv, // it
+        "Installatie herstellen"sv, // nl
+        "Reparer installasjonen"sv, // nb
+        "Reparera installationen"sv, // sv
+        "Korjaa asennus"sv, // fi
+        "インストールを修復"sv, // ja
+        "설치 복구"sv, // ko
+        "Napraw instalację"sv, // pl
+        "Відновити встановлення"sv, // uk
+        "Kurulumu onar"sv, // tr
+        "إصلاح التثبيت"sv, // ar
+        "Επιδιόρθωση εγκατάστασης"sv, // el
+        "修复安装"sv, // zh
+        "ترمیم نصب"sv, // fa
+        "Поправи инсталацију"sv, // sr
+        "Opravit instalaci"sv, // cs
+        "Repară instalarea"sv, // ro
+        "Telepítés javítása"sv, // hu
+    },
+    {
         "Replaced"sv, // en
         "Sustituida"sv, // es
         "Remplacée"sv, // fr
@@ -4015,7 +7993,7 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Sostituita"sv, // it
         "Vervangen"sv, // nl
         "Erstattet"sv, // nb
-        "Ersatt"sv, // 
+        "Ersatt"sv, // sv
         "Korvattu"sv, // fi
         "置換済み"sv, // ja
         "대체됨"sv, // ko
@@ -4058,6 +8036,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Kért"sv, // hu
     },
     {
+        "Required"sv, // en
+        "Obligatorio"sv, // es
+        "Requis"sv, // fr
+        "Обязательно"sv, // ru
+        "Erforderlich"sv, // de
+        "Obrigatório"sv, // pt
+        "Obbligatorio"sv, // it
+        "Vereist"sv, // nl
+        "Påkrevd"sv, // nb
+        "Krävs"sv, // sv
+        "Pakollinen"sv, // fi
+        "必須"sv, // ja
+        "필수"sv, // ko
+        "Wymagane"sv, // pl
+        "Обов’язково"sv, // uk
+        "Gerekli"sv, // tr
+        "مطلوب"sv, // ar
+        "Απαραίτητο"sv, // el
+        "必需"sv, // zh
+        "ضروری"sv, // fa
+        "Обавезно"sv, // sr
+        "Povinné"sv, // cs
+        "Obligatoriu"sv, // ro
+        "Kötelező"sv, // hu
+    },
+    {
         "Reset"sv, // en
         "Reiniciar"sv, // es
         "Réinit."sv, // fr
@@ -4084,6 +8088,162 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Alaphelyzet"sv, // hu
     },
     {
+        "Reset to center"sv, // en
+        "Centrar"sv, // es
+        "Recentrer"sv, // fr
+        "В центр"sv, // ru
+        "Zentrieren"sv, // de
+        "Centrar"sv, // pt
+        "Ricentra"sv, // it
+        "Centreren"sv, // nl
+        "Sentrer"sv, // nb
+        "Centrera"sv, // sv
+        "Keskitä"sv, // fi
+        "中央に戻す"sv, // ja
+        "중앙으로"sv, // ko
+        "Wyśrodkuj"sv, // pl
+        "У центр"sv, // uk
+        "Ortala"sv, // tr
+        "توسيط"sv, // ar
+        "Στο κέντρο"sv, // el
+        "回到中心"sv, // zh
+        "مرکز"sv, // fa
+        "Центрирај"sv, // sr
+        "Na střed"sv, // cs
+        "Centrează"sv, // ro
+        "Középre"sv, // hu
+    },
+    {
+        "Retry"sv, // en
+        "Reintentar"sv, // es
+        "Réessayer"sv, // fr
+        "Повторить"sv, // ru
+        "Erneut versuchen"sv, // de
+        "Tentar novamente"sv, // pt
+        "Riprova"sv, // it
+        "Opnieuw"sv, // nl
+        "Prøv igjen"sv, // nb
+        "Försök igen"sv, // sv
+        "Yritä uudelleen"sv, // fi
+        "再試行"sv, // ja
+        "다시 시도"sv, // ko
+        "Ponów"sv, // pl
+        "Повторити"sv, // uk
+        "Yeniden dene"sv, // tr
+        "إعادة المحاولة"sv, // ar
+        "Επανάληψη"sv, // el
+        "重试"sv, // zh
+        "تلاش مجدد"sv, // fa
+        "Покушај поново"sv, // sr
+        "Zkusit znovu"sv, // cs
+        "Reîncercare"sv, // ro
+        "Újra"sv, // hu
+    },
+    {
+        "Retrying download"sv, // en
+        "Reintentando descarga"sv, // es
+        "Nouvel essai"sv, // fr
+        "Повтор загрузки"sv, // ru
+        "Erneuter Download"sv, // de
+        "A tentar novamente"sv, // pt
+        "Nuovo tentativo"sv, // it
+        "Opnieuw downloaden"sv, // nl
+        "Prøver på nytt"sv, // nb
+        "Försöker igen"sv, // sv
+        "Yritetään uudelleen"sv, // fi
+        "再ダウンロード中"sv, // ja
+        "다운로드 재시도 중"sv, // ko
+        "Ponowne pobieranie"sv, // pl
+        "Повтор завантаження"sv, // uk
+        "Yeniden indiriliyor"sv, // tr
+        "إعادة محاولة التنزيل"sv, // ar
+        "Νέα προσπάθεια λήψης"sv, // el
+        "正在重试下载"sv, // zh
+        "تلاش دوباره برای دانلود"sv, // fa
+        "Нови покушај"sv, // sr
+        "Nový pokus o stažení"sv, // cs
+        "Se reîncearcă descărcarea"sv, // ro
+        "Új letöltési kísérlet"sv, // hu
+    },
+    {
+        "Review"sv, // en
+        "Revisar"sv, // es
+        "Vérifier"sv, // fr
+        "Проверка"sv, // ru
+        "Prüfen"sv, // de
+        "Rever"sv, // pt
+        "Rivedi"sv, // it
+        "Controle"sv, // nl
+        "Sjekk"sv, // nb
+        "Granska"sv, // sv
+        "Tarkista"sv, // fi
+        "確認"sv, // ja
+        "검토"sv, // ko
+        "Sprawdź"sv, // pl
+        "Перевірити"sv, // uk
+        "Gözden geçir"sv, // tr
+        "مراجعة"sv, // ar
+        "Έλεγχος"sv, // el
+        "检查"sv, // zh
+        "بازبینی"sv, // fa
+        "Преглед"sv, // sr
+        "Kontrola"sv, // cs
+        "Revizuire"sv, // ro
+        "Áttekintés"sv, // hu
+    },
+    {
+        "Review and finish"sv, // en
+        "Revisar y finalizar"sv, // es
+        "Vérifier et terminer"sv, // fr
+        "Проверка настроек"sv, // ru
+        "Prüfen und abschließen"sv, // de
+        "Rever e concluir"sv, // pt
+        "Verifica e termina"sv, // it
+        "Controleren en afronden"sv, // nl
+        "Se gjennom og fullfør"sv, // nb
+        "Granska och slutför"sv, // sv
+        "Tarkista ja viimeistele"sv, // fi
+        "確認して完了"sv, // ja
+        "확인 및 완료"sv, // ko
+        "Sprawdź i zakończ"sv, // pl
+        "Перевірка налаштувань"sv, // uk
+        "Gözden geçir ve bitir"sv, // tr
+        "المراجعة والإنهاء"sv, // ar
+        "Έλεγχος και ολοκλήρωση"sv, // el
+        "检查并完成"sv, // zh
+        "بررسی و پایان"sv, // fa
+        "Преглед и завршетак"sv, // sr
+        "Kontrola a dokončení"sv, // cs
+        "Verificare și finalizare"sv, // ro
+        "Ellenőrzés és befejezés"sv, // hu
+    },
+    {
+        "Review cart"sv, // en
+        "Ver cesta"sv, // es
+        "Voir le panier"sv, // fr
+        "Проверить корзину"sv, // ru
+        "Auswahl prüfen"sv, // de
+        "Rever carrinho"sv, // pt
+        "Vedi carrello"sv, // it
+        "Winkelwagen bekijken"sv, // nl
+        "Se handlekurven"sv, // nb
+        "Visa varukorg"sv, // sv
+        "Tarkista kori"sv, // fi
+        "カートを確認"sv, // ja
+        "장바구니 확인"sv, // ko
+        "Sprawdź koszyk"sv, // pl
+        "Перевірити кошик"sv, // uk
+        "Sepeti incele"sv, // tr
+        "مراجعة السلة"sv, // ar
+        "Έλεγχος καλαθιού"sv, // el
+        "查看购物车"sv, // zh
+        "بررسی سبد"sv, // fa
+        "Преглед корпе"sv, // sr
+        "Zkontrolovat košík"sv, // cs
+        "Verifică coșul"sv, // ro
+        "Kosár áttekintése"sv, // hu
+    },
+    {
         "Rotation"sv, // en
         "Rotación"sv, // es
         "Rotation"sv, // fr
@@ -4108,6 +8268,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Otočení"sv, // cs
         "Rotire"sv, // ro
         "Forgatás"sv, // hu
+    },
+    {
+        "Routing settings"sv, // en
+        "Ajustes de ruta"sv, // es
+        "Réglages de route"sv, // fr
+        "Настройки маршрута"sv, // ru
+        "Routeneinstellungen"sv, // de
+        "Opções de rota"sv, // pt
+        "Opzioni di rotta"sv, // it
+        "Route-instellingen"sv, // nl
+        "Ruteinnstillinger"sv, // nb
+        "Ruttinställningar"sv, // sv
+        "Reittiasetukset"sv, // fi
+        "航路設定"sv, // ja
+        "항로 설정"sv, // ko
+        "Ustawienia trasy"sv, // pl
+        "Налаштування маршруту"sv, // uk
+        "Rota ayarları"sv, // tr
+        "إعدادات المسار"sv, // ar
+        "Ρυθμίσεις πορείας"sv, // el
+        "航线设置"sv, // zh
+        "تنظیمات مسیر"sv, // fa
+        "Подешавања руте"sv, // sr
+        "Nastavení trasy"sv, // cs
+        "Setări rută"sv, // ro
+        "Útvonalbeállítások"sv, // hu
     },
     {
         "S-101 portrayal missing"sv, // en
@@ -4240,6 +8426,110 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Biztonsági mélység"sv, // hu
     },
     {
+        "Sailing yacht"sv, // en
+        "Velero"sv, // es
+        "Voilier"sv, // fr
+        "Парусная яхта"sv, // ru
+        "Segelyacht"sv, // de
+        "Veleiro"sv, // pt
+        "Barca a vela"sv, // it
+        "Zeiljacht"sv, // nl
+        "Seilbåt"sv, // nb
+        "Segelbåt"sv, // sv
+        "Purjevene"sv, // fi
+        "ヨット"sv, // ja
+        "세일링 요트"sv, // ko
+        "Jacht żaglowy"sv, // pl
+        "Вітрильна яхта"sv, // uk
+        "Yelkenli"sv, // tr
+        "يخت شراعي"sv, // ar
+        "Ιστιοπλοϊκό"sv, // el
+        "帆船"sv, // zh
+        "قایق بادبانی"sv, // fa
+        "Једрилица"sv, // sr
+        "Plachetnice"sv, // cs
+        "Velier"sv, // ro
+        "Vitorlás"sv, // hu
+    },
+    {
+        "Save"sv, // en
+        "Guardar"sv, // es
+        "Enregistrer"sv, // fr
+        "Сохранить"sv, // ru
+        "Speichern"sv, // de
+        "Guardar"sv, // pt
+        "Salva"sv, // it
+        "Opslaan"sv, // nl
+        "Lagre"sv, // nb
+        "Spara"sv, // sv
+        "Tallenna"sv, // fi
+        "保存"sv, // ja
+        "저장"sv, // ko
+        "Zapisz"sv, // pl
+        "Зберегти"sv, // uk
+        "Kaydet"sv, // tr
+        "حفظ"sv, // ar
+        "Αποθήκευση"sv, // el
+        "保存"sv, // zh
+        "ذخیره"sv, // fa
+        "Сачувај"sv, // sr
+        "Uložit"sv, // cs
+        "Salvează"sv, // ro
+        "Mentés"sv, // hu
+    },
+    {
+        "Saved network mode"sv, // en
+        "Modo de red guardado"sv, // es
+        "Mode réseau enregistré"sv, // fr
+        "Сохранённый режим сети"sv, // ru
+        "Gespeicherter Netzwerkmodus"sv, // de
+        "Modo de rede guardado"sv, // pt
+        "Modalità di rete salvata"sv, // it
+        "Opgeslagen netwerkmodus"sv, // nl
+        "Lagret nettverksmodus"sv, // nb
+        "Sparat nätverksläge"sv, // sv
+        "Tallennettu verkkotila"sv, // fi
+        "保存した接続モード"sv, // ja
+        "저장된 연결 모드"sv, // ko
+        "Zapisany tryb sieci"sv, // pl
+        "Збережений режим мережі"sv, // uk
+        "Kayıtlı ağ modu"sv, // tr
+        "وضع الشبكة المحفوظ"sv, // ar
+        "Αποθηκευμένη λειτουργία"sv, // el
+        "已保存的网络模式"sv, // zh
+        "حالت ذخیره‌شده شبکه"sv, // fa
+        "Сачуван режим мреже"sv, // sr
+        "Uložený režim sítě"sv, // cs
+        "Mod de rețea salvat"sv, // ro
+        "Mentett hálózati mód"sv, // hu
+    },
+    {
+        "Saving to disk"sv, // en
+        "Guardando en disco"sv, // es
+        "Enregistrement"sv, // fr
+        "Запись на диск"sv, // ru
+        "Speichern"sv, // de
+        "A guardar no disco"sv, // pt
+        "Salvataggio su disco"sv, // it
+        "Opslaan op schijf"sv, // nl
+        "Lagrer på disk"sv, // nb
+        "Sparar på disk"sv, // sv
+        "Tallennetaan levylle"sv, // fi
+        "ディスクに保存中"sv, // ja
+        "디스크에 저장 중"sv, // ko
+        "Zapis na dysku"sv, // pl
+        "Запис на диск"sv, // uk
+        "Diske yazılıyor"sv, // tr
+        "حفظ على القرص"sv, // ar
+        "Αποθήκευση στον δίσκο"sv, // el
+        "正在写入磁盘"sv, // zh
+        "ذخیره روی دیسک"sv, // fa
+        "Упис на диск"sv, // sr
+        "Ukládání na disk"sv, // cs
+        "Salvare pe disc"sv, // ro
+        "Lemezre mentés"sv, // hu
+    },
+    {
         "Scale"sv, // en
         "Escala"sv, // es
         "Échelle"sv, // fr
@@ -4342,6 +8632,162 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Reliéf dna"sv, // cs
         "Relief submarin"sv, // ro
         "Tengerfenék"sv, // hu
+    },
+    {
+        "Search"sv, // en
+        "Buscar"sv, // es
+        "Rechercher"sv, // fr
+        "Поиск"sv, // ru
+        "Suchen"sv, // de
+        "Pesquisar"sv, // pt
+        "Cerca"sv, // it
+        "Zoeken"sv, // nl
+        "Søk"sv, // nb
+        "Sök"sv, // sv
+        "Hae"sv, // fi
+        "検索"sv, // ja
+        "검색"sv, // ko
+        "Szukaj"sv, // pl
+        "Пошук"sv, // uk
+        "Ara"sv, // tr
+        "بحث"sv, // ar
+        "Αναζήτηση"sv, // el
+        "搜索"sv, // zh
+        "جستجو"sv, // fa
+        "Претрага"sv, // sr
+        "Hledat"sv, // cs
+        "Caută"sv, // ro
+        "Keresés"sv, // hu
+    },
+    {
+        "Select on map"sv, // en
+        "Elegir en el mapa"sv, // es
+        "Choisir sur la carte"sv, // fr
+        "Выбрать на карте"sv, // ru
+        "Auf Karte wählen"sv, // de
+        "Selecionar no mapa"sv, // pt
+        "Scegli sulla mappa"sv, // it
+        "Op kaart kiezen"sv, // nl
+        "Velg på kartet"sv, // nb
+        "Välj på kartan"sv, // sv
+        "Valitse kartalta"sv, // fi
+        "地図で選択"sv, // ja
+        "지도에서 선택"sv, // ko
+        "Wybierz na mapie"sv, // pl
+        "Вибрати на карті"sv, // uk
+        "Haritadan seç"sv, // tr
+        "اختر على الخريطة"sv, // ar
+        "Επιλογή στον χάρτη"sv, // el
+        "在地图上选择"sv, // zh
+        "انتخاب روی نقشه"sv, // fa
+        "Изабери на карти"sv, // sr
+        "Vybrat na mapě"sv, // cs
+        "Alege pe hartă"sv, // ro
+        "Kiválasztás a térképen"sv, // hu
+    },
+    {
+        "Selected charts"sv, // en
+        "Cartas seleccionadas"sv, // es
+        "Cartes choisies"sv, // fr
+        "Выбранные карты"sv, // ru
+        "Gewählte Karten"sv, // de
+        "Cartas selecionadas"sv, // pt
+        "Carte selezionate"sv, // it
+        "Gekozen kaarten"sv, // nl
+        "Valgte kart"sv, // nb
+        "Valda sjökort"sv, // sv
+        "Valitut kartat"sv, // fi
+        "選択した海図"sv, // ja
+        "선택한 해도"sv, // ko
+        "Wybrane mapy"sv, // pl
+        "Вибрані карти"sv, // uk
+        "Seçili haritalar"sv, // tr
+        "الخرائط المحددة"sv, // ar
+        "Επιλεγμένοι χάρτες"sv, // el
+        "已选海图"sv, // zh
+        "نقشه‌های انتخابی"sv, // fa
+        "Изабране карте"sv, // sr
+        "Vybrané mapy"sv, // cs
+        "Hărți selectate"sv, // ro
+        "Kiválasztott térképek"sv, // hu
+    },
+    {
+        "Set up BBN Chartplotter for your boat."sv, // en
+        "Configura BBN Chartplotter para tu barco."sv, // es
+        "Configurez BBN Chartplotter pour votre bateau."sv, // fr
+        "Настройте BBN Chartplotter для своего судна."sv, // ru
+        "BBN Chartplotter für dein Boot einrichten."sv, // de
+        "Configure o BBN Chartplotter para o seu barco."sv, // pt
+        "Configura BBN Chartplotter per la tua barca."sv, // it
+        "Stel BBN Chartplotter in voor uw boot."sv, // nl
+        "Tilpass BBN Chartplotter til båten din."sv, // nb
+        "Ställ in BBN Chartplotter för din båt."sv, // sv
+        "Määritä BBN Chartplotter veneellesi."sv, // fi
+        "船に合わせてBBN Chartplotterを設定します。"sv, // ja
+        "선박에 맞게 BBN Chartplotter를 설정하세요."sv, // ko
+        "Skonfiguruj BBN Chartplotter dla swojej łodzi."sv, // pl
+        "Налаштуйте BBN Chartplotter для свого судна."sv, // uk
+        "BBN Chartplotter’ı teknenize göre ayarlayın."sv, // tr
+        "اضبط BBN Chartplotter لقاربك."sv, // ar
+        "Ρυθμίστε το BBN Chartplotter για το σκάφος σας."sv, // el
+        "为您的船只设置 BBN Chartplotter。"sv, // zh
+        "BBN Chartplotter را برای قایق خود تنظیم کنید."sv, // fa
+        "Подесите BBN Chartplotter за своје пловило."sv, // sr
+        "Nastavte BBN Chartplotter pro svou loď."sv, // cs
+        "Configurați BBN Chartplotter pentru barcă."sv, // ro
+        "Állítsa be a BBN Chartplottert a hajójához."sv, // hu
+    },
+    {
+        "Settings"sv, // en
+        "Ajustes"sv, // es
+        "Réglages"sv, // fr
+        "Настройки"sv, // ru
+        "Einstellungen"sv, // de
+        "Definições"sv, // pt
+        "Impostazioni"sv, // it
+        "Instellingen"sv, // nl
+        "Innstillinger"sv, // nb
+        "Inställningar"sv, // sv
+        "Asetukset"sv, // fi
+        "設定"sv, // ja
+        "설정"sv, // ko
+        "Ustawienia"sv, // pl
+        "Налаштування"sv, // uk
+        "Ayarlar"sv, // tr
+        "الإعدادات"sv, // ar
+        "Ρυθμίσεις"sv, // el
+        "设置"sv, // zh
+        "تنظیمات"sv, // fa
+        "Подешавања"sv, // sr
+        "Nastavení"sv, // cs
+        "Setări"sv, // ro
+        "Beállítások"sv, // hu
+    },
+    {
+        "Setup Wizard"sv, // en
+        "Asistente de configuración"sv, // es
+        "Assistant de configuration"sv, // fr
+        "Мастер настройки"sv, // ru
+        "Einrichtungsassistent"sv, // de
+        "Assistente de configuração"sv, // pt
+        "Configurazione guidata"sv, // it
+        "Instelhulp"sv, // nl
+        "Oppsettveiviser"sv, // nb
+        "Inställningsguide"sv, // sv
+        "Ohjattu asennus"sv, // fi
+        "初期設定"sv, // ja
+        "설정 마법사"sv, // ko
+        "Kreator ustawień"sv, // pl
+        "Майстер налаштування"sv, // uk
+        "Kurulum sihirbazı"sv, // tr
+        "معالج الإعداد"sv, // ar
+        "Οδηγός ρύθμισης"sv, // el
+        "设置向导"sv, // zh
+        "راهنمای راه‌اندازی"sv, // fa
+        "Водич за подешавање"sv, // sr
+        "Průvodce nastavením"sv, // cs
+        "Asistent de configurare"sv, // ro
+        "Beállítási varázsló"sv, // hu
     },
     {
         "Shaded"sv, // en
@@ -4474,6 +8920,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Mindet mutat"sv, // hu
     },
     {
+        "Show hidden folders"sv, // en
+        "Mostrar carpetas ocultas"sv, // es
+        "Afficher les dossiers cachés"sv, // fr
+        "Показать скрытые папки"sv, // ru
+        "Versteckte Ordner zeigen"sv, // de
+        "Mostrar pastas ocultas"sv, // pt
+        "Mostra cartelle nascoste"sv, // it
+        "Verborgen mappen tonen"sv, // nl
+        "Vis skjulte mapper"sv, // nb
+        "Visa dolda mappar"sv, // sv
+        "Näytä piilokansiot"sv, // fi
+        "隠しフォルダーを表示"sv, // ja
+        "숨김 폴더 표시"sv, // ko
+        "Pokaż ukryte foldery"sv, // pl
+        "Показати приховані теки"sv, // uk
+        "Gizli klasörleri göster"sv, // tr
+        "إظهار المجلدات المخفية"sv, // ar
+        "Εμφάνιση κρυφών φακέλων"sv, // el
+        "显示隐藏文件夹"sv, // zh
+        "نمایش پوشه‌های پنهان"sv, // fa
+        "Прикажи скривене фасцикле"sv, // sr
+        "Zobrazit skryté složky"sv, // cs
+        "Arată dosarele ascunse"sv, // ro
+        "Rejtett mappák megjelenítése"sv, // hu
+    },
+    {
         "Shown"sv, // en
         "Visible"sv, // es
         "Visible"sv, // fr
@@ -4524,6 +8996,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Zjednodušené značky. Online spusťte:"sv, // cs
         "Simboluri simplificate. Online, rulați:"sv, // ro
         "Egyszerűsített jelek. Online futtassa:"sv, // hu
+    },
+    {
+        "Skip to charts"sv, // en
+        "Ir a las cartas"sv, // es
+        "Voir les cartes"sv, // fr
+        "К картам"sv, // ru
+        "Direkt zu Karten"sv, // de
+        "Ir para cartas"sv, // pt
+        "Vai alle carte"sv, // it
+        "Naar kaarten"sv, // nl
+        "Til kart"sv, // nb
+        "Till kartor"sv, // sv
+        "Karttoihin"sv, // fi
+        "海図へ"sv, // ja
+        "해도로"sv, // ko
+        "Do map"sv, // pl
+        "До карт"sv, // uk
+        "Haritalar"sv, // tr
+        "إلى الخرائط"sv, // ar
+        "Στους χάρτες"sv, // el
+        "前往海图"sv, // zh
+        "نقشه‌ها"sv, // fa
+        "На карте"sv, // sr
+        "Na mapy"sv, // cs
+        "La hărți"sv, // ro
+        "Térképek"sv, // hu
     },
     {
         "Some charts could not be loaded"sv, // en
@@ -4578,6 +9076,84 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Mélységegységek"sv, // hu
     },
     {
+        "South America"sv, // en
+        "Sudamérica"sv, // es
+        "Amérique du Sud"sv, // fr
+        "Южная Америка"sv, // ru
+        "Südamerika"sv, // de
+        "América do Sul"sv, // pt
+        "America del Sud"sv, // it
+        "Zuid-Amerika"sv, // nl
+        "Sør-Amerika"sv, // nb
+        "Sydamerika"sv, // sv
+        "Etelä-Amerikka"sv, // fi
+        "南米"sv, // ja
+        "남아메리카"sv, // ko
+        "Ameryka Południowa"sv, // pl
+        "Південна Америка"sv, // uk
+        "Güney Amerika"sv, // tr
+        "أمريكا الجنوبية"sv, // ar
+        "Νότια Αμερική"sv, // el
+        "南美洲"sv, // zh
+        "آمریکای جنوبی"sv, // fa
+        "Јужна Америка"sv, // sr
+        "Jižní Amerika"sv, // cs
+        "America de Sud"sv, // ro
+        "Dél-Amerika"sv, // hu
+    },
+    {
+        "Space"sv, // en
+        "Espacio"sv, // es
+        "Espace"sv, // fr
+        "Пробел"sv, // ru
+        "Leerzeichen"sv, // de
+        "Espaço"sv, // pt
+        "Spazio"sv, // it
+        "Spatie"sv, // nl
+        "Mellomrom"sv, // nb
+        "Mellanslag"sv, // sv
+        "Väli"sv, // fi
+        "空白"sv, // ja
+        "공백"sv, // ko
+        "Spacja"sv, // pl
+        "Пробіл"sv, // uk
+        "Boşluk"sv, // tr
+        "مسافة"sv, // ar
+        "Κενό"sv, // el
+        "空格"sv, // zh
+        "فاصله"sv, // fa
+        "Размак"sv, // sr
+        "Mezera"sv, // cs
+        "Spațiu"sv, // ro
+        "Szóköz"sv, // hu
+    },
+    {
+        "Speed"sv, // en
+        "Velocidad"sv, // es
+        "Vitesse"sv, // fr
+        "Скорость"sv, // ru
+        "Geschwindigkeit"sv, // de
+        "Velocidade"sv, // pt
+        "Velocità"sv, // it
+        "Snelheid"sv, // nl
+        "Fart"sv, // nb
+        "Fart"sv, // sv
+        "Nopeus"sv, // fi
+        "速度"sv, // ja
+        "속도"sv, // ko
+        "Prędkość"sv, // pl
+        "Швидкість"sv, // uk
+        "Hız"sv, // tr
+        "السرعة"sv, // ar
+        "Ταχύτητα"sv, // el
+        "速度"sv, // zh
+        "سرعت"sv, // fa
+        "Брзина"sv, // sr
+        "Rychlost"sv, // cs
+        "Viteză"sv, // ro
+        "Sebesség"sv, // hu
+    },
+    {
         "Standard"sv, // en
         "Estándar"sv, // es
         "Standard"sv, // fr
@@ -4630,6 +9206,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Normál tengeri térkép"sv, // hu
     },
     {
+        "Starboard"sv, // en
+        "Estribor"sv, // es
+        "Tribord"sv, // fr
+        "Правый борт"sv, // ru
+        "Steuerbord"sv, // de
+        "Estibordo"sv, // pt
+        "Dritta"sv, // it
+        "Stuurboord"sv, // nl
+        "Styrbord"sv, // nb
+        "Styrbord"sv, // sv
+        "Tyyrpuuri"sv, // fi
+        "右舷"sv, // ja
+        "우현"sv, // ko
+        "Prawa burta"sv, // pl
+        "Правий борт"sv, // uk
+        "Sancak"sv, // tr
+        "الميمنة"sv, // ar
+        "Δεξιά"sv, // el
+        "右舷"sv, // zh
+        "سمت راست"sv, // fa
+        "Десни бок"sv, // sr
+        "Pravobok"sv, // cs
+        "Tribord"sv, // ro
+        "Jobb oldal"sv, // hu
+    },
+    {
+        "Start Chartplotter"sv, // en
+        "Iniciar Chartplotter"sv, // es
+        "Démarrer"sv, // fr
+        "Запустить"sv, // ru
+        "Chartplotter starten"sv, // de
+        "Iniciar"sv, // pt
+        "Avvia"sv, // it
+        "Starten"sv, // nl
+        "Start"sv, // nb
+        "Starta"sv, // sv
+        "Käynnistä"sv, // fi
+        "開始"sv, // ja
+        "시작"sv, // ko
+        "Uruchom"sv, // pl
+        "Запустити"sv, // uk
+        "Başlat"sv, // tr
+        "بدء التشغيل"sv, // ar
+        "Έναρξη"sv, // el
+        "启动"sv, // zh
+        "شروع"sv, // fa
+        "Покрени"sv, // sr
+        "Spustit"sv, // cs
+        "Pornește"sv, // ro
+        "Indítás"sv, // hu
+    },
+    {
         "Starting view"sv, // en
         "Vista inicial"sv, // es
         "Vue de départ"sv, // fr
@@ -4654,6 +9282,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Výchozí pohled"sv, // cs
         "Vedere inițială"sv, // ro
         "Kezdő nézet"sv, // hu
+    },
+    {
+        "Starts automatically"sv, // en
+        "Inicio automático"sv, // es
+        "Démarrage automatique"sv, // fr
+        "Автозапуск"sv, // ru
+        "Startet automatisch"sv, // de
+        "Início automático"sv, // pt
+        "Avvio automatico"sv, // it
+        "Start automatisch"sv, // nl
+        "Starter automatisk"sv, // nb
+        "Startar automatiskt"sv, // sv
+        "Alkaa automaattisesti"sv, // fi
+        "自動で開始します"sv, // ja
+        "자동으로 시작"sv, // ko
+        "Start automatyczny"sv, // pl
+        "Автоматичний запуск"sv, // uk
+        "Otomatik başlar"sv, // tr
+        "يبدأ تلقائيًا"sv, // ar
+        "Αυτόματη έναρξη"sv, // el
+        "将自动开始"sv, // zh
+        "شروع خودکار"sv, // fa
+        "Аутоматски почетак"sv, // sr
+        "Spustí se automaticky"sv, // cs
+        "Pornire automată"sv, // ro
+        "Automatikusan indul"sv, // hu
     },
     {
         "Stations pending"sv, // en
@@ -4734,6 +9388,240 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Állapotsor"sv, // hu
     },
     {
+        "Stern"sv, // en
+        "Popa"sv, // es
+        "Poupe"sv, // fr
+        "Корма"sv, // ru
+        "Heck"sv, // de
+        "Popa"sv, // pt
+        "Poppa"sv, // it
+        "Hek"sv, // nl
+        "Hekk"sv, // nb
+        "Akter"sv, // sv
+        "Perä"sv, // fi
+        "船尾"sv, // ja
+        "선미"sv, // ko
+        "Rufa"sv, // pl
+        "Корма"sv, // uk
+        "Kıç"sv, // tr
+        "مؤخرة"sv, // ar
+        "Πρύμνη"sv, // el
+        "船尾"sv, // zh
+        "پاشنه"sv, // fa
+        "Крма"sv, // sr
+        "Záď"sv, // cs
+        "Pupa"sv, // ro
+        "Tat"sv, // hu
+    },
+    {
+        "Stop and go back"sv, // en
+        "Detener y volver"sv, // es
+        "Arrêter et revenir"sv, // fr
+        "Остановить и вернуться"sv, // ru
+        "Stoppen und zurück"sv, // de
+        "Parar e voltar"sv, // pt
+        "Interrompi e torna"sv, // it
+        "Stoppen en terug"sv, // nl
+        "Stopp og gå tilbake"sv, // nb
+        "Stoppa och gå tillbaka"sv, // sv
+        "Pysäytä ja palaa"sv, // fi
+        "中止して戻る"sv, // ja
+        "중지하고 돌아가기"sv, // ko
+        "Zatrzymaj i wróć"sv, // pl
+        "Зупинити й повернутися"sv, // uk
+        "Durdur ve geri dön"sv, // tr
+        "إيقاف والعودة"sv, // ar
+        "Διακοπή και επιστροφή"sv, // el
+        "停止并返回"sv, // zh
+        "توقف و بازگشت"sv, // fa
+        "Заустави и врати се"sv, // sr
+        "Zastavit a vrátit se"sv, // cs
+        "Oprește și revino"sv, // ro
+        "Leállítás és visszalépés"sv, // hu
+    },
+    {
+        "Stop installation?"sv, // en
+        "¿Detener la instalación?"sv, // es
+        "Arrêter l’installation ?"sv, // fr
+        "Остановить установку?"sv, // ru
+        "Installation stoppen?"sv, // de
+        "Parar a instalação?"sv, // pt
+        "Interrompere l’installazione?"sv, // it
+        "Installatie stoppen?"sv, // nl
+        "Stoppe installasjonen?"sv, // nb
+        "Stoppa installationen?"sv, // sv
+        "Keskeytetäänkö asennus?"sv, // fi
+        "インストールを中止しますか？"sv, // ja
+        "설치를 중지할까요?"sv, // ko
+        "Przerwać instalację?"sv, // pl
+        "Зупинити встановлення?"sv, // uk
+        "Kurulum durdurulsun mu?"sv, // tr
+        "إيقاف التثبيت؟"sv, // ar
+        "Διακοπή εγκατάστασης;"sv, // el
+        "停止安装？"sv, // zh
+        "نصب متوقف شود؟"sv, // fa
+        "Зауставити инсталацију?"sv, // sr
+        "Zastavit instalaci?"sv, // cs
+        "Opriți instalarea?"sv, // ro
+        "Leállítja a telepítést?"sv, // hu
+    },
+    {
+        "Stopped"sv, // en
+        "Detenido"sv, // es
+        "Arrêté"sv, // fr
+        "Остановлено"sv, // ru
+        "Gestoppt"sv, // de
+        "Parado"sv, // pt
+        "Interrotto"sv, // it
+        "Gestopt"sv, // nl
+        "Stoppet"sv, // nb
+        "Stoppad"sv, // sv
+        "Pysäytetty"sv, // fi
+        "停止しました"sv, // ja
+        "중지됨"sv, // ko
+        "Zatrzymano"sv, // pl
+        "Зупинено"sv, // uk
+        "Durduruldu"sv, // tr
+        "متوقف"sv, // ar
+        "Διακόπηκε"sv, // el
+        "已停止"sv, // zh
+        "متوقف شد"sv, // fa
+        "Заустављено"sv, // sr
+        "Zastaveno"sv, // cs
+        "Oprit"sv, // ro
+        "Leállítva"sv, // hu
+    },
+    {
+        "Stopping…"sv, // en
+        "Deteniendo…"sv, // es
+        "Arrêt en cours…"sv, // fr
+        "Остановка…"sv, // ru
+        "Wird gestoppt…"sv, // de
+        "A parar…"sv, // pt
+        "Arresto…"sv, // it
+        "Stoppen…"sv, // nl
+        "Stopper…"sv, // nb
+        "Stoppar…"sv, // sv
+        "Pysäytetään…"sv, // fi
+        "停止中…"sv, // ja
+        "중지 중…"sv, // ko
+        "Zatrzymywanie…"sv, // pl
+        "Зупинка…"sv, // uk
+        "Durduruluyor…"sv, // tr
+        "جارٍ الإيقاف…"sv, // ar
+        "Διακοπή…"sv, // el
+        "正在停止…"sv, // zh
+        "در حال توقف…"sv, // fa
+        "Заустављање…"sv, // sr
+        "Zastavování…"sv, // cs
+        "Se oprește…"sv, // ro
+        "Leállítás…"sv, // hu
+    },
+    {
+        "Storage"sv, // en
+        "Almacenamiento"sv, // es
+        "Stockage"sv, // fr
+        "Хранилище"sv, // ru
+        "Speicher"sv, // de
+        "Armazenamento"sv, // pt
+        "Archiviazione"sv, // it
+        "Opslag"sv, // nl
+        "Lagring"sv, // nb
+        "Lagring"sv, // sv
+        "Tallennustila"sv, // fi
+        "保存先"sv, // ja
+        "저장소"sv, // ko
+        "Pamięć"sv, // pl
+        "Сховище"sv, // uk
+        "Depolama"sv, // tr
+        "التخزين"sv, // ar
+        "Αποθήκευση"sv, // el
+        "存储"sv, // zh
+        "فضای ذخیره‌سازی"sv, // fa
+        "Меморија"sv, // sr
+        "Úložiště"sv, // cs
+        "Stocare"sv, // ro
+        "Tárhely"sv, // hu
+    },
+    {
+        "Storage full. Free space or choose another drive."sv, // en
+        "Disco lleno. Libera espacio o cambia de disco."sv, // es
+        "Disque plein. Libérez de l’espace ou changez de disque."sv, // fr
+        "Диск заполнен. Освободите место или смените диск."sv, // ru
+        "Speicher voll. Platz schaffen."sv, // de
+        "Disco cheio. Libere espaço ou troque de disco."sv, // pt
+        "Disco pieno. Libera spazio o cambia disco."sv, // it
+        "Schijf vol. Maak ruimte vrij of kies een andere schijf."sv, // nl
+        "Disken er full. Frigjør plass eller bytt disk."sv, // nb
+        "Disken är full. Frigör utrymme eller byt disk."sv, // sv
+        "Asema täynnä. Vapauta tilaa tai vaihda asemaa."sv, // fi
+        "空き容量を増やすか保存先を変更してください。"sv, // ja
+        "디스크가 찼습니다. 공간을 확보하거나 드라이브를 바꾸세요."sv, // ko
+        "Dysk pełny. Zwolnij miejsce lub zmień dysk."sv, // pl
+        "Диск заповнено. Звільніть місце або змініть диск."sv, // uk
+        "Disk dolu. Yer açın veya diski değiştirin."sv, // tr
+        "القرص ممتلئ. أفرغ مساحة أو غيّر القرص."sv, // ar
+        "Γεμάτος δίσκος. Ελευθερώστε χώρο ή αλλάξτε δίσκο."sv, // el
+        "磁盘已满。请释放空间或更换磁盘。"sv, // zh
+        "دیسک پر است. فضا آزاد کنید یا دیسک را عوض کنید."sv, // fa
+        "Диск је пун. Ослободите место или промените диск."sv, // sr
+        "Disk je plný. Uvolněte místo nebo zvolte jiný disk."sv, // cs
+        "Discul este plin. Eliberați spațiu sau schimbați discul."sv, // ro
+        "Megtelt a lemez. Szabadítson fel helyet vagy váltson meghajtót."sv, // hu
+    },
+    {
+        "System"sv, // en
+        "Sistema"sv, // es
+        "Système"sv, // fr
+        "Системный"sv, // ru
+        "System"sv, // de
+        "Sistema"sv, // pt
+        "Sistema"sv, // it
+        "Systeem"sv, // nl
+        "System"sv, // nb
+        "System"sv, // sv
+        "Järjestelmä"sv, // fi
+        "システム"sv, // ja
+        "시스템"sv, // ko
+        "Systemowy"sv, // pl
+        "Системна"sv, // uk
+        "Sistem"sv, // tr
+        "النظام"sv, // ar
+        "Σύστημα"sv, // el
+        "系统默认"sv, // zh
+        "سیستم"sv, // fa
+        "Системски"sv, // sr
+        "Systémový"sv, // cs
+        "Sistem"sv, // ro
+        "Rendszer"sv, // hu
+    },
+    {
+        "Tap a region to filter charts"sv, // en
+        "Toca una región para ver sus cartas"sv, // es
+        "Touchez une zone pour filtrer"sv, // fr
+        "Нажмите на район для отбора карт"sv, // ru
+        "Zum Filtern Region antippen"sv, // de
+        "Toque numa região para filtrar"sv, // pt
+        "Tocca una zona per filtrare"sv, // it
+        "Tik op een gebied om te filteren"sv, // nl
+        "Trykk på et område for å filtrere"sv, // nb
+        "Tryck på ett område för att filtrera"sv, // sv
+        "Rajaa karttoja napauttamalla aluetta"sv, // fi
+        "海域をタップして海図を絞り込む"sv, // ja
+        "해역을 눌러 해도 필터링"sv, // ko
+        "Dotknij obszaru, aby filtrować"sv, // pl
+        "Натисніть район для відбору карт"sv, // uk
+        "Süzmek için bölgeye dokunun"sv, // tr
+        "اضغط على منطقة لتصفية الخرائط"sv, // ar
+        "Πατήστε περιοχή για φιλτράρισμα"sv, // el
+        "轻触区域筛选海图"sv, // zh
+        "برای فیلتر کردن، منطقه را لمس کنید"sv, // fa
+        "Додирни подручје за избор карата"sv, // sr
+        "Klepnutím na oblast filtrujete mapy"sv, // cs
+        "Atinge o regiune pentru filtrare"sv, // ro
+        "Szűréshez koppintson egy területre"sv, // hu
+    },
+    {
         "Tap the chart to set the mark"sv, // en
         "Toque la carta para situar la marca"sv, // es
         "Touchez la carte pour placer la marque"sv, // fr
@@ -4758,6 +9646,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Klepnutím na mapu umístěte značku"sv, // cs
         "Atingeți harta pentru a pune marcajul"sv, // ro
         "Koppintson a térképre a jelöléshez"sv, // hu
+    },
+    {
+        "Temperature"sv, // en
+        "Temperatura"sv, // es
+        "Température"sv, // fr
+        "Температура"sv, // ru
+        "Temperatur"sv, // de
+        "Temperatura"sv, // pt
+        "Temperatura"sv, // it
+        "Temperatuur"sv, // nl
+        "Temperatur"sv, // nb
+        "Temperatur"sv, // sv
+        "Lämpötila"sv, // fi
+        "温度"sv, // ja
+        "온도"sv, // ko
+        "Temperatura"sv, // pl
+        "Температура"sv, // uk
+        "Sıcaklık"sv, // tr
+        "الحرارة"sv, // ar
+        "Θερμοκρασία"sv, // el
+        "温度"sv, // zh
+        "دما"sv, // fa
+        "Температура"sv, // sr
+        "Teplota"sv, // cs
+        "Temperatură"sv, // ro
+        "Hőmérséklet"sv, // hu
     },
     {
         "Terrain follows tilt"sv, // en
@@ -4864,6 +9778,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Árapályállomások"sv, // hu
     },
     {
+        "Tides and currents"sv, // en
+        "Mareas y corrientes"sv, // es
+        "Marées et courants"sv, // fr
+        "Приливы и течения"sv, // ru
+        "Gezeiten und Strömungen"sv, // de
+        "Marés e correntes"sv, // pt
+        "Maree e correnti"sv, // it
+        "Getijden en stromingen"sv, // nl
+        "Tidevann og strøm"sv, // nb
+        "Tidvatten och strömmar"sv, // sv
+        "Vuorovedet ja virtaukset"sv, // fi
+        "潮汐と潮流"sv, // ja
+        "조석과 조류"sv, // ko
+        "Pływy i prądy"sv, // pl
+        "Припливи й течії"sv, // uk
+        "Gelgitler ve akıntılar"sv, // tr
+        "المد والجزر والتيارات"sv, // ar
+        "Παλίρροιες και ρεύματα"sv, // el
+        "潮汐和海流"sv, // zh
+        "جزر و مد و جریان‌ها"sv, // fa
+        "Плима, осека и струје"sv, // sr
+        "Příliv a proudy"sv, // cs
+        "Maree și curenți"sv, // ro
+        "Árapály és áramlatok"sv, // hu
+    },
+    {
         "Tilt"sv, // en
         "Inclinación"sv, // es
         "Inclinaison"sv, // fr
@@ -4914,6 +9854,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Celkem"sv, // cs
         "Total"sv, // ro
         "Összesen"sv, // hu
+    },
+    {
+        "Type"sv, // en
+        "Tipo"sv, // es
+        "Type"sv, // fr
+        "Тип"sv, // ru
+        "Typ"sv, // de
+        "Tipo"sv, // pt
+        "Tipo"sv, // it
+        "Type"sv, // nl
+        "Type"sv, // nb
+        "Typ"sv, // sv
+        "Tyyppi"sv, // fi
+        "種類"sv, // ja
+        "종류"sv, // ko
+        "Typ"sv, // pl
+        "Тип"sv, // uk
+        "Tür"sv, // tr
+        "النوع"sv, // ar
+        "Τύπος"sv, // el
+        "类型"sv, // zh
+        "نوع"sv, // fa
+        "Тип"sv, // sr
+        "Typ"sv, // cs
+        "Tip"sv, // ro
+        "Típus"sv, // hu
     },
     {
         "UNITS UNKNOWN"sv, // en
@@ -4994,6 +9960,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Nem elérhető"sv, // hu
     },
     {
+        "Under-keel clearance"sv, // en
+        "Margen bajo la quilla"sv, // es
+        "Marge sous la quille"sv, // fr
+        "Запас под килем"sv, // ru
+        "Abstand unter Kiel"sv, // de
+        "Folga sob a quilha"sv, // pt
+        "Margine sotto chiglia"sv, // it
+        "Ruimte onder de kiel"sv, // nl
+        "Klaring under kjølen"sv, // nb
+        "Marginal under köl"sv, // sv
+        "Kölivara"sv, // fi
+        "船底余裕"sv, // ja
+        "선저 여유"sv, // ko
+        "Zapas pod kilem"sv, // pl
+        "Запас під кілем"sv, // uk
+        "Omurga altı payı"sv, // tr
+        "خلوص أسفل العارضة"sv, // ar
+        "Περιθώριο καρίνας"sv, // el
+        "富余水深"sv, // zh
+        "فاصله زیر کیل"sv, // fa
+        "Размак испод кобилице"sv, // sr
+        "Rezerva pod kýlem"sv, // cs
+        "Marjă sub chilă"sv, // ro
+        "Tőkesúly alatti tér"sv, // hu
+    },
+    {
         "Undo"sv, // en
         "Deshacer"sv, // es
         "Annuler"sv, // fr
@@ -5018,6 +10010,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Zpět"sv, // cs
         "Anulează"sv, // ro
         "Visszavonás"sv, // hu
+    },
+    {
+        "Units"sv, // en
+        "Unidades"sv, // es
+        "Unités"sv, // fr
+        "Единицы"sv, // ru
+        "Einheiten"sv, // de
+        "Unidades"sv, // pt
+        "Unità"sv, // it
+        "Eenheden"sv, // nl
+        "Enheter"sv, // nb
+        "Enheter"sv, // sv
+        "Yksiköt"sv, // fi
+        "単位"sv, // ja
+        "단위"sv, // ko
+        "Jednostki"sv, // pl
+        "Одиниці"sv, // uk
+        "Birimler"sv, // tr
+        "الوحدات"sv, // ar
+        "Μονάδες"sv, // el
+        "单位"sv, // zh
+        "واحدها"sv, // fa
+        "Јединице"sv, // sr
+        "Jednotky"sv, // cs
+        "Unități"sv, // ro
+        "Egységek"sv, // hu
     },
     {
         "Unknown elevation"sv, // en
@@ -5046,6 +10064,84 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Ismeretlen magasság"sv, // hu
     },
     {
+        "Unpacking"sv, // en
+        "Descomprimiendo"sv, // es
+        "Décompression"sv, // fr
+        "Распаковка"sv, // ru
+        "Entpacken"sv, // de
+        "A descomprimir"sv, // pt
+        "Decompressione"sv, // it
+        "Uitpakken"sv, // nl
+        "Pakker ut"sv, // nb
+        "Packar upp"sv, // sv
+        "Puretaan"sv, // fi
+        "展開中"sv, // ja
+        "압축 해제 중"sv, // ko
+        "Rozpakowywanie"sv, // pl
+        "Розпакування"sv, // uk
+        "Arşiv açılıyor"sv, // tr
+        "فك الضغط"sv, // ar
+        "Αποσυμπίεση"sv, // el
+        "正在解压"sv, // zh
+        "باز کردن بسته"sv, // fa
+        "Распакивање"sv, // sr
+        "Rozbalování"sv, // cs
+        "Dezarhivare"sv, // ro
+        "Kicsomagolás"sv, // hu
+    },
+    {
+        "Up one folder"sv, // en
+        "Subir una carpeta"sv, // es
+        "Dossier parent"sv, // fr
+        "На уровень выше"sv, // ru
+        "Eine Ebene höher"sv, // de
+        "Pasta superior"sv, // pt
+        "Cartella superiore"sv, // it
+        "Map omhoog"sv, // nl
+        "Ett nivå opp"sv, // nb
+        "En nivå upp"sv, // sv
+        "Taso ylöspäin"sv, // fi
+        "一つ上へ"sv, // ja
+        "상위 폴더"sv, // ko
+        "Poziom wyżej"sv, // pl
+        "На рівень вище"sv, // uk
+        "Üst klasör"sv, // tr
+        "مجلد أعلى"sv, // ar
+        "Ένα επίπεδο πάνω"sv, // el
+        "上一级"sv, // zh
+        "یک سطح بالاتر"sv, // fa
+        "Ниво изнад"sv, // sr
+        "O úroveň výš"sv, // cs
+        "Un nivel mai sus"sv, // ro
+        "Egy szinttel feljebb"sv, // hu
+    },
+    {
+        "Update"sv, // en
+        "Actualizar"sv, // es
+        "Mise à jour"sv, // fr
+        "Обновить"sv, // ru
+        "Aktualisieren"sv, // de
+        "Atualizar"sv, // pt
+        "Aggiorna"sv, // it
+        "Bijwerken"sv, // nl
+        "Oppdater"sv, // nb
+        "Uppdatera"sv, // sv
+        "Päivitä"sv, // fi
+        "更新"sv, // ja
+        "업데이트"sv, // ko
+        "Aktualizuj"sv, // pl
+        "Оновити"sv, // uk
+        "Güncelle"sv, // tr
+        "تحديث"sv, // ar
+        "Ενημέρωση"sv, // el
+        "更新"sv, // zh
+        "به‌روزرسانی"sv, // fa
+        "Ажурирај"sv, // sr
+        "Aktualizovat"sv, // cs
+        "Actualizează"sv, // ro
+        "Frissítés"sv, // hu
+    },
+    {
         "Updating view coverage"sv, // en
         "Actualizando cobertura"sv, // es
         "Mise à jour de la couverture"sv, // fr
@@ -5070,6 +10166,84 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Aktualizace pokrytí"sv, // cs
         "Actualizare acoperire"sv, // ro
         "Lefedettség frissítése"sv, // hu
+    },
+    {
+        "Use installed charts only"sv, // en
+        "Usar solo cartas instaladas"sv, // es
+        "Utiliser les cartes installées"sv, // fr
+        "Только установленные карты"sv, // ru
+        "Nur installierte Karten verwenden"sv, // de
+        "Usar apenas cartas instaladas"sv, // pt
+        "Usa solo le carte installate"sv, // it
+        "Alleen geïnstalleerde kaarten"sv, // nl
+        "Bruk bare installerte kart"sv, // nb
+        "Använd bara installerade kartor"sv, // sv
+        "Käytä vain asennettuja karttoja"sv, // fi
+        "インストール済みの海図のみ"sv, // ja
+        "설치된 해도만 사용"sv, // ko
+        "Tylko zainstalowane mapy"sv, // pl
+        "Лише встановлені карти"sv, // uk
+        "Yalnızca kurulu haritaları kullan"sv, // tr
+        "استخدم الخرائط المثبتة فقط"sv, // ar
+        "Μόνο εγκατεστημένοι χάρτες"sv, // el
+        "仅使用已安装的海图"sv, // zh
+        "فقط نقشه‌های نصب‌شده"sv, // fa
+        "Само инсталиране карте"sv, // sr
+        "Jen nainstalované mapy"sv, // cs
+        "Doar hărțile instalate"sv, // ro
+        "Csak telepített térképek"sv, // hu
+    },
+    {
+        "Use this folder"sv, // en
+        "Usar esta carpeta"sv, // es
+        "Utiliser ce dossier"sv, // fr
+        "Выбрать эту папку"sv, // ru
+        "Diesen Ordner verwenden"sv, // de
+        "Usar esta pasta"sv, // pt
+        "Usa questa cartella"sv, // it
+        "Deze map gebruiken"sv, // nl
+        "Bruk denne mappen"sv, // nb
+        "Använd mappen"sv, // sv
+        "Käytä tätä kansiota"sv, // fi
+        "このフォルダーを使用"sv, // ja
+        "이 폴더 사용"sv, // ko
+        "Użyj tego folderu"sv, // pl
+        "Вибрати цю теку"sv, // uk
+        "Bu klasörü kullan"sv, // tr
+        "استخدم هذا المجلد"sv, // ar
+        "Χρήση φακέλου"sv, // el
+        "使用此文件夹"sv, // zh
+        "استفاده از این پوشه"sv, // fa
+        "Користи ову фасциклу"sv, // sr
+        "Použít tuto složku"sv, // cs
+        "Folosește acest dosar"sv, // ro
+        "Mappa használata"sv, // hu
+    },
+    {
+        "Validating"sv, // en
+        "Validando"sv, // es
+        "Validation"sv, // fr
+        "Проверка данных"sv, // ru
+        "Daten prüfen"sv, // de
+        "A validar"sv, // pt
+        "Convalida"sv, // it
+        "Gegevens controleren"sv, // nl
+        "Validerer"sv, // nb
+        "Validerar"sv, // sv
+        "Vahvistetaan"sv, // fi
+        "データ検証中"sv, // ja
+        "검증 중"sv, // ko
+        "Sprawdzanie danych"sv, // pl
+        "Перевірка даних"sv, // uk
+        "Doğrulanıyor"sv, // tr
+        "فحص البيانات"sv, // ar
+        "Έλεγχος δεδομένων"sv, // el
+        "正在验证数据"sv, // zh
+        "اعتبارسنجی"sv, // fa
+        "Потврда података"sv, // sr
+        "Kontrola dat"sv, // cs
+        "Validare"sv, // ro
+        "Adatok ellenőrzése"sv, // hu
     },
     {
         "Vector"sv, // en
@@ -5098,6 +10272,136 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Vektor"sv, // hu
     },
     {
+        "Vector charts"sv, // en
+        "Cartas vectoriales"sv, // es
+        "Cartes vectorielles"sv, // fr
+        "Векторные карты"sv, // ru
+        "Vektorkarten"sv, // de
+        "Cartas vetoriais"sv, // pt
+        "Carte vettoriali"sv, // it
+        "Vectorkaarten"sv, // nl
+        "Vektorkart"sv, // nb
+        "Vektorsjökort"sv, // sv
+        "Vektorikartat"sv, // fi
+        "ベクター海図"sv, // ja
+        "벡터 해도"sv, // ko
+        "Mapy wektorowe"sv, // pl
+        "Векторні карти"sv, // uk
+        "Vektör haritalar"sv, // tr
+        "خرائط متجهة"sv, // ar
+        "Διανυσματικοί χάρτες"sv, // el
+        "矢量海图"sv, // zh
+        "نقشه‌های برداری"sv, // fa
+        "Векторске карте"sv, // sr
+        "Vektorové mapy"sv, // cs
+        "Hărți vectoriale"sv, // ro
+        "Vektoros térképek"sv, // hu
+    },
+    {
+        "Verified"sv, // en
+        "Verificado"sv, // es
+        "Vérifié"sv, // fr
+        "Проверено"sv, // ru
+        "Geprüft"sv, // de
+        "Verificado"sv, // pt
+        "Verificato"sv, // it
+        "Gecontroleerd"sv, // nl
+        "Kontrollert"sv, // nb
+        "Kontrollerad"sv, // sv
+        "Tarkistettu"sv, // fi
+        "確認済み"sv, // ja
+        "확인 완료"sv, // ko
+        "Sprawdzono"sv, // pl
+        "Перевірено"sv, // uk
+        "Doğrulandı"sv, // tr
+        "تم التحقق"sv, // ar
+        "Επαληθεύτηκε"sv, // el
+        "已验证"sv, // zh
+        "بررسی شد"sv, // fa
+        "Проверено"sv, // sr
+        "Ověřeno"sv, // cs
+        "Verificat"sv, // ro
+        "Ellenőrizve"sv, // hu
+    },
+    {
+        "Verify basemap and continue"sv, // en
+        "Verificar mapa y seguir"sv, // es
+        "Vérifier le fond et continuer"sv, // fr
+        "Проверить карту мира и продолжить"sv, // ru
+        "Karte prüfen und weiter"sv, // de
+        "Verificar mapa e continuar"sv, // pt
+        "Verifica carta base e continua"sv, // it
+        "Wereldkaart controleren en doorgaan"sv, // nl
+        "Sjekk verdenskartet og fortsett"sv, // nb
+        "Kontrollera världskartan och fortsätt"sv, // sv
+        "Tarkista maailmankartta ja jatka"sv, // fi
+        "基本図を確認して続行"sv, // ja
+        "기본 지도 확인 후 계속"sv, // ko
+        "Sprawdź mapę świata i kontynuuj"sv, // pl
+        "Перевірити карту світу й далі"sv, // uk
+        "Haritayı doğrula ve devam et"sv, // tr
+        "تحقق من الخريطة وتابع"sv, // ar
+        "Έλεγχος χάρτη και συνέχεια"sv, // el
+        "验证底图并继续"sv, // zh
+        "بررسی نقشه و ادامه"sv, // fa
+        "Провери карту света и настави"sv, // sr
+        "Ověřit mapu světa a pokračovat"sv, // cs
+        "Verifică harta și continuă"sv, // ro
+        "Világtérkép ellenőrzése és tovább"sv, // hu
+    },
+    {
+        "Verify installation"sv, // en
+        "Verificar instalación"sv, // es
+        "Vérifier l’installation"sv, // fr
+        "Проверить установку"sv, // ru
+        "Installation prüfen"sv, // de
+        "Verificar instalação"sv, // pt
+        "Verifica installazione"sv, // it
+        "Installatie controleren"sv, // nl
+        "Sjekk installasjonen"sv, // nb
+        "Kontrollera installationen"sv, // sv
+        "Tarkista asennus"sv, // fi
+        "インストールを確認"sv, // ja
+        "설치 확인"sv, // ko
+        "Sprawdź instalację"sv, // pl
+        "Перевірити встановлення"sv, // uk
+        "Kurulumu doğrula"sv, // tr
+        "تحقق من التثبيت"sv, // ar
+        "Έλεγχος εγκατάστασης"sv, // el
+        "验证安装"sv, // zh
+        "بررسی نصب"sv, // fa
+        "Провери инсталацију"sv, // sr
+        "Ověřit instalaci"sv, // cs
+        "Verifică instalarea"sv, // ro
+        "Telepítés ellenőrzése"sv, // hu
+    },
+    {
+        "Verifying"sv, // en
+        "Verificando"sv, // es
+        "Vérification"sv, // fr
+        "Проверка"sv, // ru
+        "Überprüfung"sv, // de
+        "A verificar"sv, // pt
+        "Verifica"sv, // it
+        "Controleren"sv, // nl
+        "Kontrollerer"sv, // nb
+        "Verifierar"sv, // sv
+        "Tarkistetaan"sv, // fi
+        "確認中"sv, // ja
+        "확인 중"sv, // ko
+        "Weryfikacja"sv, // pl
+        "Перевірка"sv, // uk
+        "Kontrol ediliyor"sv, // tr
+        "جارٍ التحقق"sv, // ar
+        "Επαλήθευση"sv, // el
+        "正在校验"sv, // zh
+        "در حال بررسی"sv, // fa
+        "Провера"sv, // sr
+        "Ověřování"sv, // cs
+        "Verificare"sv, // ro
+        "Ellenőrzés"sv, // hu
+    },
+    {
         "Vessel outline"sv, // en
         "Contorno del barco"sv, // es
         "Contour du bateau"sv, // fr
@@ -5124,6 +10428,214 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Hajó körvonala"sv, // hu
     },
     {
+        "Waiting for basemap"sv, // en
+        "Esperando mapa mundial"sv, // es
+        "Attente du fond de carte"sv, // fr
+        "Ждём карту мира"sv, // ru
+        "Wartet auf Weltkarte"sv, // de
+        "A aguardar o mapa mundial"sv, // pt
+        "Attesa della carta mondiale"sv, // it
+        "Wacht op wereldkaart"sv, // nl
+        "Venter på verdenskart"sv, // nb
+        "Väntar på världskartan"sv, // sv
+        "Odottaa maailmankarttaa"sv, // fi
+        "世界地図を待機中"sv, // ja
+        "세계 지도 대기 중"sv, // ko
+        "Czeka na mapę świata"sv, // pl
+        "Очікування карти світу"sv, // uk
+        "Dünya haritası bekleniyor"sv, // tr
+        "بانتظار خريطة العالم"sv, // ar
+        "Αναμονή παγκόσμιου χάρτη"sv, // el
+        "等待世界底图"sv, // zh
+        "منتظر نقشه جهان"sv, // fa
+        "Чека карту света"sv, // sr
+        "Čeká na mapu světa"sv, // cs
+        "Așteaptă harta lumii"sv, // ro
+        "A világtérképre vár"sv, // hu
+    },
+    {
+        "Waiting for data"sv, // en
+        "Esperando datos"sv, // es
+        "Attente des données"sv, // fr
+        "Ожидание данных"sv, // ru
+        "Wartet auf Daten"sv, // de
+        "A aguardar dados"sv, // pt
+        "In attesa di dati"sv, // it
+        "Wacht op gegevens"sv, // nl
+        "Venter på data"sv, // nb
+        "Väntar på data"sv, // sv
+        "Odotetaan tietoja"sv, // fi
+        "データ受信待ち"sv, // ja
+        "데이터 대기 중"sv, // ko
+        "Czeka na dane"sv, // pl
+        "Очікування даних"sv, // uk
+        "Veri bekleniyor"sv, // tr
+        "بانتظار البيانات"sv, // ar
+        "Αναμονή δεδομένων"sv, // el
+        "等待数据"sv, // zh
+        "منتظر داده‌ها"sv, // fa
+        "Чека податке"sv, // sr
+        "Čeká na data"sv, // cs
+        "Așteaptă date"sv, // ro
+        "Adatokra vár"sv, // hu
+    },
+    {
+        "Waiting for installer"sv, // en
+        "Espera de instalación"sv, // es
+        "Installation en cours"sv, // fr
+        "Ждём установки"sv, // ru
+        "Wartet auf Installation"sv, // de
+        "A aguardar instalação"sv, // pt
+        "Attesa installazione"sv, // it
+        "Wacht op installatie"sv, // nl
+        "Venter på installasjon"sv, // nb
+        "Väntar på installation"sv, // sv
+        "Odottaa asennusta"sv, // fi
+        "他のインストールを待機中"sv, // ja
+        "설치 대기 중"sv, // ko
+        "Czeka na instalację"sv, // pl
+        "Очікування встановлення"sv, // uk
+        "Kurulum bekleniyor"sv, // tr
+        "بانتظار التثبيت"sv, // ar
+        "Αναμονή εγκατάστασης"sv, // el
+        "等待安装"sv, // zh
+        "منتظر نصب"sv, // fa
+        "Чека инсталацију"sv, // sr
+        "Čeká na instalaci"sv, // cs
+        "Așteaptă instalarea"sv, // ro
+        "Telepítésre vár"sv, // hu
+    },
+    {
+        "Waiting for world 3D"sv, // en
+        "Esperando relieve 3D"sv, // es
+        "Attente du relief mondial"sv, // fr
+        "Ждём рельеф мира"sv, // ru
+        "Wartet auf Weltrelief"sv, // de
+        "A aguardar o relevo mundial"sv, // pt
+        "Attesa del rilievo mondiale"sv, // it
+        "Wacht op wereldreliëf"sv, // nl
+        "Venter på globalt relieff"sv, // nb
+        "Väntar på global relief"sv, // sv
+        "Odottaa maailman 3D-karttaa"sv, // fi
+        "世界の3D地形を待機中"sv, // ja
+        "세계 3D 지형 대기 중"sv, // ko
+        "Czeka na relief świata"sv, // pl
+        "Очікування рельєфу світу"sv, // uk
+        "Dünya rölyefi bekleniyor"sv, // tr
+        "بانتظار التضاريس العالمية"sv, // ar
+        "Αναμονή παγκόσμιου αναγλύφου"sv, // el
+        "等待全球三维地形"sv, // zh
+        "منتظر پستی و بلندی جهان"sv, // fa
+        "Чека рељеф света"sv, // sr
+        "Čeká na světový reliéf"sv, // cs
+        "Așteaptă relieful global"sv, // ro
+        "A világ domborzatára vár"sv, // hu
+    },
+    {
+        "Welcome"sv, // en
+        "Inicio"sv, // es
+        "Accueil"sv, // fr
+        "Начало"sv, // ru
+        "Start"sv, // de
+        "Início"sv, // pt
+        "Inizio"sv, // it
+        "Welkom"sv, // nl
+        "Velkommen"sv, // nb
+        "Välkommen"sv, // sv
+        "Alku"sv, // fi
+        "開始"sv, // ja
+        "시작"sv, // ko
+        "Początek"sv, // pl
+        "Початок"sv, // uk
+        "Başlangıç"sv, // tr
+        "البداية"sv, // ar
+        "Αρχή"sv, // el
+        "欢迎"sv, // zh
+        "آغاز"sv, // fa
+        "Почетак"sv, // sr
+        "Začátek"sv, // cs
+        "Început"sv, // ro
+        "Kezdés"sv, // hu
+    },
+    {
+        "Welcome aboard"sv, // en
+        "Bienvenido a bordo"sv, // es
+        "Bienvenue à bord"sv, // fr
+        "Добро пожаловать!"sv, // ru
+        "Willkommen an Bord"sv, // de
+        "Bem-vindo a bordo"sv, // pt
+        "Benvenuto a bordo"sv, // it
+        "Welkom aan boord"sv, // nl
+        "Velkommen om bord"sv, // nb
+        "Välkommen ombord"sv, // sv
+        "Tervetuloa alukselle"sv, // fi
+        "ようこそ"sv, // ja
+        "승선을 환영합니다"sv, // ko
+        "Witamy na pokładzie"sv, // pl
+        "Вітаємо на борту"sv, // uk
+        "Hoş geldiniz"sv, // tr
+        "أهلًا بك على متن القارب"sv, // ar
+        "Καλώς ορίσατε"sv, // el
+        "欢迎登船"sv, // zh
+        "خوش آمدید"sv, // fa
+        "Добро дошли на брод"sv, // sr
+        "Vítejte na palubě"sv, // cs
+        "Bun venit la bord"sv, // ro
+        "Üdv a fedélzeten"sv, // hu
+    },
+    {
+        "Welcome to BBN Chartplotter"sv, // en
+        "Bienvenido a BBN Chartplotter"sv, // es
+        "Bienvenue dans BBN Chartplotter"sv, // fr
+        "Добро пожаловать в BBN Chartplotter"sv, // ru
+        "Willkommen bei BBN Chartplotter"sv, // de
+        "Bem-vindo ao BBN Chartplotter"sv, // pt
+        "Benvenuto in BBN Chartplotter"sv, // it
+        "Welkom bij BBN Chartplotter"sv, // nl
+        "Velkommen til BBN Chartplotter"sv, // nb
+        "Välkommen till BBN Chartplotter"sv, // sv
+        "Tervetuloa BBN Chartplotteriin"sv, // fi
+        "BBN Chartplotter へようこそ"sv, // ja
+        "BBN Chartplotter에 오신 것을 환영합니다"sv, // ko
+        "Witamy w BBN Chartplotter"sv, // pl
+        "Вітаємо в BBN Chartplotter"sv, // uk
+        "BBN Chartplotter’a hoş geldiniz"sv, // tr
+        "مرحبًا بك في BBN Chartplotter"sv, // ar
+        "Καλώς ήρθατε στο BBN Chartplotter"sv, // el
+        "欢迎使用 BBN Chartplotter"sv, // zh
+        "به BBN Chartplotter خوش آمدید"sv, // fa
+        "Добро дошли у BBN Chartplotter"sv, // sr
+        "Vítejte v BBN Chartplotter"sv, // cs
+        "Bun venit în BBN Chartplotter"sv, // ro
+        "Üdvözli a BBN Chartplotter"sv, // hu
+    },
+    {
+        "Working…"sv, // en
+        "En curso…"sv, // es
+        "En cours…"sv, // fr
+        "Обработка…"sv, // ru
+        "In Arbeit…"sv, // de
+        "A processar…"sv, // pt
+        "In corso…"sv, // it
+        "Bezig…"sv, // nl
+        "Jobber…"sv, // nb
+        "Arbetar…"sv, // sv
+        "Käsitellään…"sv, // fi
+        "処理中…"sv, // ja
+        "작업 중…"sv, // ko
+        "Przetwarzanie…"sv, // pl
+        "Обробка…"sv, // uk
+        "İşleniyor…"sv, // tr
+        "جارٍ العمل…"sv, // ar
+        "Επεξεργασία…"sv, // el
+        "处理中…"sv, // zh
+        "در حال انجام…"sv, // fa
+        "Обрада…"sv, // sr
+        "Pracuji…"sv, // cs
+        "Se lucrează…"sv, // ro
+        "Folyamatban…"sv, // hu
+    },
+    {
         "World"sv, // en
         "Mundo"sv, // es
         "Monde"sv, // fr
@@ -5148,6 +10660,84 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Svět"sv, // cs
         "Lume"sv, // ro
         "Világ"sv, // hu
+    },
+    {
+        "World 3D relief"sv, // en
+        "Relieve 3D mundial"sv, // es
+        "Relief mondial 3D"sv, // fr
+        "Рельеф мира в 3D"sv, // ru
+        "Weltweites 3D-Relief"sv, // de
+        "Relevo mundial 3D"sv, // pt
+        "Rilievo mondiale 3D"sv, // it
+        "Wereldreliëf in 3D"sv, // nl
+        "Verdensrelieff i 3D"sv, // nb
+        "Världsrelief i 3D"sv, // sv
+        "Maailman 3D-maasto"sv, // fi
+        "世界の3D地形"sv, // ja
+        "세계 3D 지형"sv, // ko
+        "Rzeźba świata 3D"sv, // pl
+        "Рельєф світу в 3D"sv, // uk
+        "Dünya 3B yer şekilleri"sv, // tr
+        "تضاريس العالم ثلاثية الأبعاد"sv, // ar
+        "Παγκόσμιο ανάγλυφο 3D"sv, // el
+        "全球三维地形"sv, // zh
+        "ناهمواری‌های سه‌بعدی جهان"sv, // fa
+        "Рељеф света у 3Д"sv, // sr
+        "3D reliéf světa"sv, // cs
+        "Relief mondial 3D"sv, // ro
+        "A világ 3D-s domborzata"sv, // hu
+    },
+    {
+        "World basemap"sv, // en
+        "Mapa mundial"sv, // es
+        "Fond de carte mondial"sv, // fr
+        "Карта мира"sv, // ru
+        "Weltkarte"sv, // de
+        "Mapa mundial"sv, // pt
+        "Carta mondiale"sv, // it
+        "Wereldkaart"sv, // nl
+        "Verdenskart"sv, // nb
+        "Världskarta"sv, // sv
+        "Maailmankartta"sv, // fi
+        "世界地図"sv, // ja
+        "세계 지도"sv, // ko
+        "Mapa świata"sv, // pl
+        "Карта світу"sv, // uk
+        "Dünya haritası"sv, // tr
+        "خريطة العالم"sv, // ar
+        "Παγκόσμιος χάρτης"sv, // el
+        "世界底图"sv, // zh
+        "نقشه جهان"sv, // fa
+        "Карта света"sv, // sr
+        "Mapa světa"sv, // cs
+        "Harta lumii"sv, // ro
+        "Világtérkép"sv, // hu
+    },
+    {
+        "World basemap required"sv, // en
+        "Se necesita el mapa mundial"sv, // es
+        "Fond de carte mondial requis"sv, // fr
+        "Нужна базовая карта мира"sv, // ru
+        "Weltkarte erforderlich"sv, // de
+        "É necessário o mapa mundial"sv, // pt
+        "Serve la carta base mondiale"sv, // it
+        "Wereldkaart vereist"sv, // nl
+        "Verdenskart kreves"sv, // nb
+        "Världskarta krävs"sv, // sv
+        "Maailmankartta tarvitaan"sv, // fi
+        "世界基本図が必要です"sv, // ja
+        "세계 기본 지도가 필요합니다"sv, // ko
+        "Wymagana mapa świata"sv, // pl
+        "Потрібна базова карта світу"sv, // uk
+        "Dünya haritası gerekli"sv, // tr
+        "خريطة العالم الأساسية مطلوبة"sv, // ar
+        "Απαιτείται παγκόσμιος χάρτης"sv, // el
+        "需要世界底图"sv, // zh
+        "نقشه پایه جهان لازم است"sv, // fa
+        "Потребна је карта света"sv, // sr
+        "Je nutná mapa světa"sv, // cs
+        "Este necesară harta lumii"sv, // ro
+        "Világtérkép szükséges"sv, // hu
     },
     {
         "World overview"sv, // en
@@ -5202,6 +10792,136 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Vázlatos világdomborzat"sv, // hu
     },
     {
+        "Your cart"sv, // en
+        "Tu cesta"sv, // es
+        "Votre panier"sv, // fr
+        "Ваша корзина"sv, // ru
+        "Deine Auswahl"sv, // de
+        "Seu carrinho"sv, // pt
+        "Il tuo carrello"sv, // it
+        "Uw winkelwagen"sv, // nl
+        "Din handlekurv"sv, // nb
+        "Din varukorg"sv, // sv
+        "Ostoskorisi"sv, // fi
+        "カート"sv, // ja
+        "장바구니"sv, // ko
+        "Twój koszyk"sv, // pl
+        "Ваш кошик"sv, // uk
+        "Sepetiniz"sv, // tr
+        "سلتك"sv, // ar
+        "Το καλάθι σας"sv, // el
+        "购物车"sv, // zh
+        "سبد شما"sv, // fa
+        "Ваша корпа"sv, // sr
+        "Váš košík"sv, // cs
+        "Coșul dvs."sv, // ro
+        "Az Ön kosara"sv, // hu
+    },
+    {
+        "fathoms"sv, // en
+        "brazas"sv, // es
+        "brasses"sv, // fr
+        "сажени"sv, // ru
+        "Faden"sv, // de
+        "braças"sv, // pt
+        "braccia"sv, // it
+        "vadems"sv, // nl
+        "favner"sv, // nb
+        "famnar"sv, // sv
+        "syltä"sv, // fi
+        "ファゾム"sv, // ja
+        "패덤"sv, // ko
+        "sążnie"sv, // pl
+        "сажні"sv, // uk
+        "kulaç"sv, // tr
+        "قامات"sv, // ar
+        "οργιές"sv, // el
+        "英寻"sv, // zh
+        "فاتوم"sv, // fa
+        "хвати"sv, // sr
+        "sáhy"sv, // cs
+        "brațe"sv, // ro
+        "öl"sv, // hu
+    },
+    {
+        "latitude"sv, // en
+        "latitud"sv, // es
+        "latitude"sv, // fr
+        "широта"sv, // ru
+        "Breitengrad"sv, // de
+        "latitude"sv, // pt
+        "latitudine"sv, // it
+        "breedtegraad"sv, // nl
+        "breddegrad"sv, // nb
+        "latitud"sv, // sv
+        "leveysaste"sv, // fi
+        "緯度"sv, // ja
+        "위도"sv, // ko
+        "szerokość"sv, // pl
+        "широта"sv, // uk
+        "enlem"sv, // tr
+        "خط العرض"sv, // ar
+        "πλάτος"sv, // el
+        "纬度"sv, // zh
+        "عرض جغرافیایی"sv, // fa
+        "ширина"sv, // sr
+        "šířka"sv, // cs
+        "latitudine"sv, // ro
+        "szélesség"sv, // hu
+    },
+    {
+        "longitude"sv, // en
+        "longitud"sv, // es
+        "longitude"sv, // fr
+        "долгота"sv, // ru
+        "Längengrad"sv, // de
+        "longitude"sv, // pt
+        "longitudine"sv, // it
+        "lengtegraad"sv, // nl
+        "lengdegrad"sv, // nb
+        "longitud"sv, // sv
+        "pituusaste"sv, // fi
+        "経度"sv, // ja
+        "경도"sv, // ko
+        "długość"sv, // pl
+        "довгота"sv, // uk
+        "boylam"sv, // tr
+        "خط الطول"sv, // ar
+        "μήκος"sv, // el
+        "经度"sv, // zh
+        "طول جغرافیایی"sv, // fa
+        "дужина"sv, // sr
+        "délka"sv, // cs
+        "longitudine"sv, // ro
+        "hosszúság"sv, // hu
+    },
+    {
+        "tides"sv, // en
+        "mareas"sv, // es
+        "marées"sv, // fr
+        "приливы"sv, // ru
+        "Gezeiten"sv, // de
+        "marés"sv, // pt
+        "maree"sv, // it
+        "getijden"sv, // nl
+        "tidevann"sv, // nb
+        "tidvatten"sv, // sv
+        "vuorovedet"sv, // fi
+        "潮汐"sv, // ja
+        "조석"sv, // ko
+        "pływy"sv, // pl
+        "припливи"sv, // uk
+        "gelgitler"sv, // tr
+        "المد والجزر"sv, // ar
+        "παλίρροιες"sv, // el
+        "潮汐"sv, // zh
+        "جزر و مد"sv, // fa
+        "плима и осека"sv, // sr
+        "příliv"sv, // cs
+        "maree"sv, // ro
+        "árapály"sv, // hu
+    },
+    {
         "unknown"sv, // en
         "desconocido"sv, // es
         "inconnu"sv, // fr
@@ -5226,5 +10946,109 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "neznámé"sv, // cs
         "necunoscut"sv, // ro
         "ismeretlen"sv, // hu
+    },
+    {
+        "{} active   ·   {} queued   ·   {}/s"sv, // en
+        "{} activas   ·   {} en cola   ·   {}/s"sv, // es
+        "{} en cours   ·   {} en attente   ·   {}/s"sv, // fr
+        "Активны {}   ·   В очереди {}   ·   {}/с"sv, // ru
+        "{} aktiv   ·   {} wartend   ·   {}/s"sv, // de
+        "{} ativos   ·   {} na fila   ·   {}/s"sv, // pt
+        "{} in corso   ·   {} in attesa   ·   {}/s"sv, // it
+        "{} actief   ·   {} in wachtrij   ·   {}/s"sv, // nl
+        "{} aktive   ·   {} i kø   ·   {}/s"sv, // nb
+        "{} aktiva   ·   {} i kö   ·   {}/s"sv, // sv
+        "{} käynnissä   ·   {} jonossa   ·   {}/s"sv, // fi
+        "実行中 {}   ·   待機中 {}   ·   {}/秒"sv, // ja
+        "진행 중 {}   ·   대기 중 {}   ·   {}/초"sv, // ko
+        "Aktywne {}   ·   W kolejce {}   ·   {}/s"sv, // pl
+        "Активні {}   ·   У черзі {}   ·   {}/с"sv, // uk
+        "{} etkin   ·   {} sırada   ·   {}/sn"sv, // tr
+        "قيد التنفيذ {}   ·   بالانتظار {}   ·   {}/ث"sv, // ar
+        "Ενεργά {}   ·   Σε αναμονή {}   ·   {}/δευτ."sv, // el
+        "进行中 {}   ·   排队中 {}   ·   {}/秒"sv, // zh
+        "فعال {}   ·   در صف {}   ·   {}/ث"sv, // fa
+        "Активно {}   ·   На чекању {}   ·   {}/с"sv, // sr
+        "Aktivní {}   ·   Ve frontě {}   ·   {}/s"sv, // cs
+        "{} active   ·   {} în așteptare   ·   {}/s"sv, // ro
+        "{} aktív   ·   {} várakozik   ·   {}/mp"sv, // hu
+    },
+    {
+        "{} of 6"sv, // en
+        "{} de 6"sv, // es
+        "{} sur 6"sv, // fr
+        "{} из 6"sv, // ru
+        "{} von 6"sv, // de
+        "{} de 6"sv, // pt
+        "{} di 6"sv, // it
+        "{} van 6"sv, // nl
+        "{} av 6"sv, // nb
+        "{} av 6"sv, // sv
+        "{} / 6"sv, // fi
+        "{} / 6"sv, // ja
+        "{} / 6"sv, // ko
+        "{} z 6"sv, // pl
+        "{} з 6"sv, // uk
+        "{} / 6"sv, // tr
+        "{} من 6"sv, // ar
+        "{} από 6"sv, // el
+        "{} / 6"sv, // zh
+        "{} از 6"sv, // fa
+        "{} од 6"sv, // sr
+        "{} z 6"sv, // cs
+        "{} din 6"sv, // ro
+        "{} / 6"sv, // hu
+    },
+    {
+        "{} of {} installed"sv, // en
+        "Instalados {} de {}"sv, // es
+        "{} sur {} installés"sv, // fr
+        "Установлено {} из {}"sv, // ru
+        "{} von {} installiert"sv, // de
+        "{} de {} instalados"sv, // pt
+        "Installati {} di {}"sv, // it
+        "{} van {} geïnstalleerd"sv, // nl
+        "{} av {} installert"sv, // nb
+        "{} av {} installerade"sv, // sv
+        "Asennettu {} / {}"sv, // fi
+        "インストール済み {} / {}"sv, // ja
+        "설치 완료 {} / {}"sv, // ko
+        "Zainstalowano {} z {}"sv, // pl
+        "Встановлено {} з {}"sv, // uk
+        "Kurulan {} / {}"sv, // tr
+        "تم تثبيت {} من {}"sv, // ar
+        "Εγκαταστάθηκαν {} από {}"sv, // el
+        "已安装 {} / {}"sv, // zh
+        "{} از {} نصب شد"sv, // fa
+        "Инсталирано {} од {}"sv, // sr
+        "Nainstalováno {} z {}"sv, // cs
+        "Instalate {} din {}"sv, // ro
+        "Telepítve {} / {}"sv, // hu
+    },
+    {
+        "✓   NOAA terms accepted"sv, // en
+        "✓   Condiciones de NOAA aceptadas"sv, // es
+        "✓   Conditions NOAA acceptées"sv, // fr
+        "✓   Условия NOAA приняты"sv, // ru
+        "✓   NOAA-Bedingungen akzeptiert"sv, // de
+        "✓   Termos da NOAA aceitos"sv, // pt
+        "✓   Condizioni NOAA accettate"sv, // it
+        "✓   NOAA-voorwaarden aanvaard"sv, // nl
+        "✓   NOAA-vilkår godtatt"sv, // nb
+        "✓   NOAA:s villkor godkända"sv, // sv
+        "✓   NOAA:n ehdot hyväksytty"sv, // fi
+        "✓   NOAAの規約に同意済み"sv, // ja
+        "✓   NOAA 약관 동의 완료"sv, // ko
+        "✓   Zaakceptowano warunki NOAA"sv, // pl
+        "✓   Умови NOAA прийнято"sv, // uk
+        "✓   NOAA koşulları kabul edildi"sv, // tr
+        "✓   تم قبول شروط NOAA"sv, // ar
+        "✓   Αποδοχή όρων NOAA"sv, // el
+        "✓   已接受 NOAA 条款"sv, // zh
+        "✓   شرایط NOAA پذیرفته شد"sv, // fa
+        "✓   Услови NOAA су прихваћени"sv, // sr
+        "✓   Podmínky NOAA přijaty"sv, // cs
+        "✓   Condițiile NOAA acceptate"sv, // ro
+        "✓   NOAA feltételek elfogadva"sv, // hu
     },
 };

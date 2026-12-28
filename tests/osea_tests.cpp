@@ -1223,6 +1223,26 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             setPackRoot({});
             require(shown == std::vector{layered.completeVersion()}, "Installed pack was not shown online");
             require(!fs::exists(packages), "Installed chart was downloaded again");
+
+            // The standalone viewer reuses preparation threads created before
+            // its engine. A pack installed through the running chart belongs
+            // only to that engine. There is no separate raw archive to read.
+            WorkerPool existingPool(2, online.resources);
+            {
+                PackScope viewer(std::make_shared<pack_roots_detail::Registry>());
+                setPackRoot(root);
+                // Also run the online cache check on a transfer thread.
+                for (auto [offline, refresh] : {std::pair{true, false}, {false, false}, {false, true}}) {
+                    online.offline = offline;
+                    online.refreshCachedCells = refresh;
+                    shown.clear();
+                    streamCharts(online, [&](Chart chart) { shown.push_back(chart.sourcePackageVersion); },
+                                 {}, {}, &existingPool);
+                    require(shown == std::vector{layered.completeVersion()}, "Live installation was not visible");
+                    require(!fs::exists(packages), "Worker tried to extract the original OSEA archive");
+                }
+            }
+            require(chartPackRoots().empty(), "Viewer packs escaped into another session");
         }
 
         // A broader chart that cannot be opened leaves a gap on the screen.

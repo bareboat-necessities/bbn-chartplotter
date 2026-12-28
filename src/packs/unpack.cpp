@@ -133,7 +133,7 @@ public:
         : root_(root), index_(root / ".bbn-index", std::ios::binary), bytes_(bytes), files_(files) {
         index_.exceptions(std::ios::failbit | std::ios::badbit);
     }
-    void accept(std::string_view input, std::atomic_uint64_t& written) {
+    void accept(std::string_view input, std::uint64_t& written) {
         while (!input.empty()) {
             if (phase_ == Phase::body) {
                 const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(remaining_, input.size()));
@@ -218,9 +218,11 @@ void VolumeCache::advance(std::size_t size) {
     // A download creates its file with the first bytes.
     if (file_ < 0) file_ = platform::open(path_, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (file_ < 0) return;
+    // Revisit the previous window once for pages still under writeback.
+    // Rescanning the entire prefix on every advance is quadratic on large volumes.
+    const auto start = dropped_ > writebackStep ? dropped_ - writebackStep : 0;
     dropped_ = position_ - tail_;
-    // Start at zero again for pages that were still being written last time.
-    platform::dropCache(file_, 0, dropped_);
+    platform::dropCache(file_, start, dropped_ - start);
 }
 
 std::shared_ptr<Unpacker::Block> Unpacker::allocate(std::size_t capacity) {
@@ -253,10 +255,11 @@ void Unpacker::Queue::close() {
     changed_.notify_all();
 }
 
-Unpacker::Unpacker(fs::path root, std::uint64_t bytes, std::uint64_t files, std::stop_token stop)
+Unpacker::Unpacker(fs::path root, std::uint64_t bytes, std::uint64_t files, std::stop_token stop,
+                   std::function<void(std::uint64_t)> progress)
     : root_(std::move(root)), bytes_(bytes), files_(files), canceled_(stop),
       relay_(stop, [this] { halt_.request_stop(); }),
-      compressed_(compressedBlocks), hashing_(decodedBlocks), writing_(decodedBlocks) {
+      compressed_(compressedBlocks), hashing_(decodedBlocks), writing_(decodedBlocks), progress_(std::move(progress)) {
     try {
         start([this] { decode(); });
         start([this] { hash(); });
@@ -329,7 +332,11 @@ void Unpacker::hash() {
 void Unpacker::write() {
     RecordWriter records(root_, bytes_, files_);
     const auto stop = halt_.get_token();
-    while (const auto block = writing_.pop(stop)) records.accept({block->data.get(), block->size}, written_);
+    std::uint64_t written{};
+    while (const auto block = writing_.pop(stop)) {
+        records.accept({block->data.get(), block->size}, written);
+        progress_(written);
+    }
     if (!stop.stop_requested()) records.finish();
 }
 

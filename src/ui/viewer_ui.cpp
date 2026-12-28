@@ -78,8 +78,7 @@ void ViewerUi::uncoverChart(Interaction& interaction) {
     SDL_Event escape{};
     escape.type = SDL_KEYDOWN;
     escape.key.keysym.sym = SDLK_ESCAPE;
-    // The chart packs go back one page at a time.
-    for (int page = 0; packs_.open() && page < 4; ++page) packs_.handle(escape, interaction.viewport());
+    packs_.hide();
     if (layerMenu_.open()) layerMenu_.handle(escape);
     touch_.handle(escape);
     statusBar_.handle(escape);
@@ -573,9 +572,9 @@ void ViewerUi::draw(UiFrame frame, const bbn::chart::StackSummary& plan) {
             fix == navigation::Fix::enhanced || fix == navigation::Fix::degraded)) {
         boat = GeoPoint{p->longitude, p->latitude};
     }
-    const bool covered = piano_.centerChart(frame.view.center) != nullptr;
-    if (covered) dismissed_ = false;
-    if (canSuggestPacks() && !frame.batchMode && !frame.worldOverview && !covered &&
+    if (piano_.centerChart(frame.view.center)) dismissed_ = false;
+    if (canSuggestPacks() && !frame.batchMode && !frame.worldOverview && !frame.official &&
+        !frame.coveragePending && plan.pending.empty() && piano_.missingCoverage(frame.view.center) &&
         frame.logical.x >= 400 && frame.logical.y >= 320 && layers_.display.showsNautical()) {
         auto x=frame.logical.x/2, a=std::min(234.,x-8), y=frame.logical.y-statusHeight()-110;
         hintArea_=Bounds{x-a,y,x+a,y+56};
@@ -589,7 +588,6 @@ void ViewerUi::draw(UiFrame frame, const bbn::chart::StackSummary& plan) {
         hintArea_.reset();
         renderer_.applyUiBatch(hint_.clear());
     }
-    packs_.setTouch(touchActive());
     packs_.draw(renderer_, frame.logical, frame.palette, frame.view, boat);
 }
 

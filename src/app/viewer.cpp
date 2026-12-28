@@ -237,7 +237,7 @@ struct ViewerState {
     }
 
     void dispatch(const SDL_Event& event) {
-        if (!options.batchMode && event.type==SDL_KEYDOWN && event.key.keysym.sym==SDLK_F6) {
+        if (!options.batchMode && !ui.menuOpen() && event.type==SDL_KEYDOWN && event.key.keysym.sym==SDLK_F6) {
             settings=true;
             running=false;
             return;
@@ -352,6 +352,8 @@ struct ViewerState {
             if (planner.pending()) wait=std::min(50,wait.value_or(50));
             else if (planner.reviewing()) wait=std::min(1000,wait.value_or(1000));
 #endif
+            if (visible && ui.packsWaiting())
+                wait = std::min(wait.value_or(200), 200);
             if (clock)
                 wait = std::min(wait.value_or(4000), int(clock->count()));
             if (wait) {
@@ -376,6 +378,7 @@ struct ViewerState {
             pumpEvents();
             if (!running)
                 break;
+            dirty |= ui.pollPacks();
             dirty |= ui.updateInspection();
             if (!options.batchMode)
                 dirty |= ui.tick(interaction, feed, moved);
@@ -573,6 +576,7 @@ bool show(bbn::chart::sdl::SessionPlan plan, navigation::NavigationState* feed,
     if (!options.batchMode)
         state.restoreManOverboard();
     if(profile){
+        ui.setAutoRelief(profile->data.at("setup").value("autoRelief", false));
         auto vessel=profile->vessel();
         interaction.engine().navigation().setVessel(vessel).value();
         ui.vessel.state.lengthMetres=vessel.lengthMeters;
