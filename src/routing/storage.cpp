@@ -70,6 +70,14 @@ sqlite::Connection navigation(const StorageOptions &options) {
         distance_nm REAL,bearing REAL,speed_knots REAL,arrival_utc INTEGER,
         charted REAL,available REAL,ukc REAL,overhead REAL,width REAL,
         PRIMARY KEY(name,alternative,ordinal)) WITHOUT ROWID;
+      PRAGMA foreign_keys=ON;
+      CREATE TABLE IF NOT EXISTS drafts(name TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS draft_points(
+        draft TEXT REFERENCES drafts(name) ON UPDATE CASCADE ON DELETE CASCADE,
+        ordinal INTEGER,id INTEGER,lat REAL,lon REAL,name TEXT,symbol TEXT,mark TEXT,
+        radius REAL,generated INTEGER,stop INTEGER,PRIMARY KEY(draft,ordinal)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS mark_style(
+        name TEXT PRIMARY KEY REFERENCES waypoints_v1(name) ON DELETE CASCADE,symbol TEXT,radius REAL,stop INTEGER);
       CREATE TABLE IF NOT EXISTS routes_v1(name TEXT PRIMARY KEY,gpx TEXT NOT NULL);
     )");
     // Backfill pre-selection installations without choosing a vessel for the operator.
@@ -221,6 +229,153 @@ Result<std::vector<std::string>> Routing::profiles() const try {
 } catch (const std::exception &e) {
     return storageError(e);
 }
+Result<void> Routing::saveDraft(const RouteDraft& draft, bool overwrite) const try {
+    RouteEditor editor;
+    if (!named(draft.name) || !editor.apply(draft)) return Error{ErrorCode::invalidArgument,"Invalid draft"};
+    auto db=navigation(engine.options().snapshot().storage);
+    sqlite::execute(db.get(),"BEGIN IMMEDIATE");
+    sqlite::Statement add(db.get(),overwrite ? "INSERT OR IGNORE INTO drafts VALUES(?)" : "INSERT INTO drafts VALUES(?)");
+    add.bind(1,draft.name);
+    add.run();
+    sqlite::Statement remove(db.get(), "DELETE FROM draft_points WHERE draft=?");
+    remove.bind(1, draft.name);
+    remove.run();
+    sqlite::Statement insert(db.get(), "INSERT INTO draft_points VALUES(?,?,?,?,?,?,?,?,?,?,?)");
+    int ordinal = 0;
+    for (const auto &p : editor.draft().points) {
+        insert.bind(1, draft.name);
+        insert.bind(2, ordinal++);
+        insert.bind(3, p.id);
+        insert.bind(4, p.position.latitude);
+        insert.bind(5, p.position.longitude);
+        insert.bind(6, p.name);
+        insert.bind(7, p.symbol);
+        insert.bind(8, p.mark);
+        insert.bind(9, p.arrivalRadiusMeters);
+        insert.bind(10, p.generated);
+        insert.bind(11, p.stop);
+        insert.run();
+        insert.reset();
+    }
+    sqlite::execute(db.get(), "COMMIT");
+    return {};
+} catch (const std::exception &e) {
+    return storageError(e);
+}
+
+Result<RouteDraft> Routing::draft(std::string_view name) const try {
+    auto db = navigation(engine.options().snapshot().storage);
+    sqlite::Statement query(db.get(), R"(SELECT ordinal,id,lat,lon,p.name,symbol,mark,radius,generated,stop
+        FROM drafts d LEFT JOIN draft_points p ON d.name=p.draft WHERE d.name=? ORDER BY ordinal)");
+    query.bind(1, name);
+    if (!query.row())
+        return Error{ErrorCode::unavailable, "Unknown draft"};
+    RouteDraft result{std::string(name), {}};
+    do {
+        if (sqlite3_column_type(query.get(), 0) == SQLITE_NULL)
+            break;
+        if (query.integer(0) != static_cast<int>(result.points.size()) || result.points.size() == 2048)
+            return Error{ErrorCode::corruptData, "Invalid draft order"};
+        result.points.push_back({{query.real(2), query.real(3)},
+                                 static_cast<std::uint64_t>(query.integer(1)),
+                                 query.text(4),
+                                 query.text(5),
+                                 query.text(6),
+                                 query.real(7),
+                                 bool(query.integer(8)),
+                                 bool(query.integer(9))});
+    } while (query.row());
+    RouteEditor check;
+    if (!check.apply(result) || check.draft() != result)
+        return Error{ErrorCode::corruptData, "Invalid draft"};
+    return result;
+} catch (const std::exception &e) {
+    return storageError(e);
+}
+Result<std::vector<std::string>> Routing::drafts() const try {
+    auto db = navigation(engine.options().snapshot().storage);
+    sqlite::Statement q(db.get(), "SELECT name FROM drafts ORDER BY name");
+    std::vector<std::string> result;
+    while (q.row())
+        result.push_back(q.text(0));
+    return result;
+} catch (const std::exception &e) {
+    return storageError(e);
+}
+Result<void> Routing::renameDraft(std::string_view name, std::string_view next) const try {
+    if (!named(next))
+        return Error{ErrorCode::invalidArgument, "Name required"};
+    auto db = navigation(engine.options().snapshot().storage);
+    sqlite::Statement q(db.get(), "UPDATE drafts SET name=? WHERE name=?");
+    q.bind(1, next);
+    q.bind(2, name);
+    q.run();
+    if (!sqlite3_changes(db.get()))
+        return Error{ErrorCode::unavailable, "Unknown draft"};
+    return {};
+} catch (const std::exception &e) {
+    return storageError(e);
+}
+Result<void> Routing::duplicateDraft(std::string_view name, std::string_view next) const {
+    auto copy = draft(name);
+    if (!copy)
+        return copy.error();
+    copy.value().name = next;
+    return saveDraft(copy.value());
+}
+Result<void> Routing::deleteDraft(std::string_view name) const try {
+    auto db = navigation(engine.options().snapshot().storage);
+    sqlite::Statement q(db.get(), "DELETE FROM drafts WHERE name=?");
+    q.bind(1, name);
+    q.run();
+    return {};
+} catch (const std::exception &e) {
+    return storageError(e);
+}
+Result<std::vector<RoutePoint>> Routing::marks() const try {
+    auto db = navigation(engine.options().snapshot().storage);
+    sqlite::Statement q(db.get(), "SELECT latitude,longitude,name,symbol,coalesce(radius,25),stop FROM waypoints_v1 "
+                                  "LEFT JOIN mark_style USING(name) ORDER BY name");
+    std::vector<RoutePoint> result;
+    while (q.row())
+        result.push_back(
+            {{q.real(0), q.real(1)}, 0, q.text(2), q.text(3), q.text(2), q.real(4), false, bool(q.integer(5))});
+    return result;
+} catch (const std::exception &e) {
+    return storageError(e);
+}
+Result<void> Routing::deleteMark(std::string_view name) const try {
+    auto db = navigation(engine.options().snapshot().storage);
+    sqlite::Statement q(db.get(), "DELETE FROM waypoints_v1 WHERE name=?");
+    q.bind(1, name);
+    q.run();
+    return {};
+} catch (const std::exception &e) {
+    return storageError(e);
+}
+Result<void> Routing::saveMark(const RoutePoint &p) const try {
+    RouteEditor check;
+    if (!named(p.name) || !check.apply({"", {p}}))
+        return Error{ErrorCode::invalidArgument, "Invalid mark"};
+    auto db = navigation(engine.options().snapshot().storage);
+    sqlite::execute(db.get(), "BEGIN IMMEDIATE");
+    sqlite::Statement q(db.get(), "INSERT OR REPLACE INTO waypoints_v1 VALUES(?,?,?)");
+    q.bind(1, p.name);
+    q.bind(2, p.position.latitude);
+    q.bind(3, p.position.longitude);
+    q.run();
+    sqlite::Statement style(db.get(), "INSERT OR REPLACE INTO mark_style VALUES(?,?,?,?)");
+    style.bind(1, p.name);
+    style.bind(2, p.symbol);
+    style.bind(3, p.arrivalRadiusMeters);
+    style.bind(4, p.stop);
+    style.run();
+    sqlite::execute(db.get(), "COMMIT");
+    return {};
+} catch (const std::exception &e) {
+    return storageError(e);
+}
+
 Result<void> Routing::saveWaypoint(std::string_view name, GeoPosition point) const try {
     if (!named(name) || !(std::abs(point.latitude) <= 90 && std::abs(point.longitude) <= 180))
         return Error{ErrorCode::invalidArgument, "Invalid waypoint"};

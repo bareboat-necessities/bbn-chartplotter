@@ -273,10 +273,38 @@ struct RouteSurvey {
     std::vector<RouteIssue> issues;
     std::vector<OverviewReplacement> overviewReplacements;
 };
+struct RoutePoint {
+    GeoPosition position;
+    std::uint64_t id{};
+    std::string name{}, symbol{}, mark{};
+    double arrivalRadiusMeters{25};
+    bool generated{}, stop{};
+    bool operator==(const RoutePoint&) const = default;
+};
+struct RouteDraft {
+    std::string name;
+    std::vector<RoutePoint> points;
+    bool operator==(const RouteDraft&) const = default;
+};
+struct GpxDocument {
+    RouteDraft route;
+    std::vector<RoutePoint> marks;
+};
+Result<GpxDocument> readGpx(std::string_view);
+std::string writeGpx(const GpxDocument&);
+
 class RouteEditor {
 public:
     using Points = std::vector<GeoPosition>;
-    const Points &points() const { return current; }
+    const Points &points() const { return coordinates; }
+    const RouteDraft &draft() const { return current; }
+    Result<void> apply(RouteDraft);
+    Result<void> move(std::size_t, GeoPosition);
+    Result<void> reorder(std::size_t from, std::size_t to);
+    Result<RouteDraft> splitDraft(std::size_t);
+    Result<void> append(const RouteDraft&);
+    // Replace unpinned bends only. Required points must match in order.
+    Result<void> accept(std::span<const GeoPosition>, std::optional<std::size_t> leg = {});
     Result<void> replace(Points);
     Result<void> insert(std::size_t, GeoPosition);
     Result<void> erase(std::size_t);
@@ -287,8 +315,11 @@ public:
     bool redo();
 
 private:
-    Points current;
-    std::vector<Points> past, future;
+    void refresh();
+    Points coordinates;
+    RouteDraft current;
+    std::vector<RouteDraft> past, future;
+    std::uint64_t nextId{1};
 };
 struct SavedPassage {
     std::vector<GeoPosition> points;
@@ -303,6 +334,15 @@ public:
     Result<QueryTask<RouteSurvey>> requiredData(RoutingRequest) const;
     RoutingTask reachableArea(GeoPosition, RoutingProfile, double rangeNauticalMiles = 1,
                               unsigned directions = 16) const;
+    Result<void> saveDraft(const RouteDraft&, bool overwrite = false) const;
+    Result<RouteDraft> draft(std::string_view) const;
+    Result<std::vector<std::string>> drafts() const;
+    Result<void> renameDraft(std::string_view, std::string_view) const;
+    Result<void> duplicateDraft(std::string_view, std::string_view) const;
+    Result<void> deleteDraft(std::string_view) const;
+    Result<std::vector<RoutePoint>> marks() const;
+    Result<void> saveMark(const RoutePoint&) const;
+    Result<void> deleteMark(std::string_view) const;
     Result<void> saveWaypoint(std::string_view, GeoPosition) const;
     Result<GeoPosition> waypoint(std::string_view) const;
     Result<std::vector<std::string>> profiles() const;

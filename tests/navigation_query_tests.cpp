@@ -1219,6 +1219,30 @@ void testRouting(const std::filesystem::path& path) {
     require(editor.points().front()==points.back() && editor.undo() && editor.redo() && editor.undo(),"Edit history");
     editor.erase(1).value();
     require(editor.points()==points && !editor.redo() && !editor.insert(3,{0.,0.}),"Invalid edit allowed");
+    {
+        auto& store=engine->routing();
+        api::RouteDraft draft{"Göta & <A>", {{points.front(),1,"港","anchor","berth"},
+            {{0,0},2,"bend",{}, {},15,true}, {points.back(),3,"End"}}};
+        editor.apply(draft).value();
+        editor.move(1,{0,.001}).value();
+        require(!editor.draft().points[1].generated && editor.undo() && editor.draft()==draft,"Pin/undo metadata");
+        auto remainder=editor.splitDraft(1).value();
+        editor.append(remainder).value();
+        require(editor.draft()==draft,"Split lost metadata");
+        store.saveDraft(draft).value();
+        require(!store.saveDraft(draft) && store.draft(draft.name).value()==draft,"Draft collision or data loss");
+        store.duplicateDraft(draft.name,"Copy").value();
+        store.renameDraft("Copy","Another").value();
+        require(store.draft("Another").value().points==draft.points,"Rename lost keys");
+        store.deleteDraft("Another").value();
+        require(!store.draft("Another") && store.drafts().value().size()==1,"Draft deletion");
+        store.saveDraft({"Empty",{}}).value();
+        require(store.draft("Empty").value().points.empty(),"Empty draft lost");
+        store.saveMark(draft.points.front()).value();
+        auto gpx=api::readGpx(api::writeGpx({draft,store.marks().value()})).value();
+        require(gpx.marks.size()==2 && gpx.route.name==draft.name && gpx.route.points[0].name=="港" &&
+            !gpx.route.points[1].generated,"GPX names, standalone marks or fresh pins");
+    }
     engine->processEvents();
     OGRLineString deck;
     deck.addPoint(0,-.0002);
