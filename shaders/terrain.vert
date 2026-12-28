@@ -39,6 +39,7 @@ const float lodMorphStart = 0.75;
 layout(location = 0) out vec3 slopeNormal;
 layout(location = 1) out float elevation;
 layout(location = 2) out float shoreline;
+layout(location = 3) out vec4 surfacePosition;
 
 vec4 sampleAt(sampler2D tile, ivec2 grid) {
     return round(texelFetch(tile, grid + ivec2(1), 0) * 255.0);
@@ -76,6 +77,7 @@ struct SurfaceSample {
     float projected;
     float elevation;
     float shoreline;
+    float chartEdge;
 };
 
 SurfaceSample surfaceAt(sampler2D tile, ivec2 grid, float northing) {
@@ -85,15 +87,21 @@ SurfaceSample surfaceAt(sampler2D tile, ivec2 grid, float northing) {
     // heightfields. Explicit material always controls the sign, including
     // land below zero and water or drying areas above zero.
     float shorelineValue = z;
-    if (packed.z == 1.0) shorelineValue = max(abs(z), 1.0);
-    if (packed.z == 2.0 || packed.z == 3.0) shorelineValue = -abs(z);
-    return SurfaceSample(projectedHeight(z, mercatorScale(northing)), z, shorelineValue);
+    float material = mod(packed.z, 4.0);
+    float distance = floor(packed.z / 4.0) / 40.0;
+    if (material == 1.0) shorelineValue = max(abs(z), 1.0);
+    if (material >= 2.0) shorelineValue = -abs(z);
+    // Near a charted polygon use its signed distance, independent of the
+    // depth on the wet side. Match terrainShoreline in renderer_overlays.
+    if (distance > 0.0) shorelineValue = material == 1.0 ? distance : -distance;
+    return SurfaceSample(projectedHeight(z, mercatorScale(northing)), z, shorelineValue, float(distance > 0.0));
 }
 
 SurfaceSample blendSurface(SurfaceSample from, SurfaceSample to, float factor) {
     return SurfaceSample(mix(from.projected, to.projected, factor),
                          mix(from.elevation, to.elevation, factor),
-                         mix(from.shoreline, to.shoreline, factor));
+                         mix(from.shoreline, to.shoreline, factor),
+                         mix(from.chartEdge, to.chartEdge, factor));
 }
 
 float elevationAt(sampler2D tile, ivec2 grid, float fallback) {
@@ -230,7 +238,8 @@ SurfaceKnot startupKnot(ivec2 grid, int intervals, float morph, uint zoom) {
     float c = 1.0 - a - b;
     return SurfaceKnot(SurfaceSample(a * ne.sampleValue.projected + b * sw.sampleValue.projected + c * third.sampleValue.projected,
                                      a * ne.sampleValue.elevation + b * sw.sampleValue.elevation + c * third.sampleValue.elevation,
-                                     a * ne.sampleValue.shoreline + b * sw.sampleValue.shoreline + c * third.sampleValue.shoreline),
+                                     a * ne.sampleValue.shoreline + b * sw.sampleValue.shoreline + c * third.sampleValue.shoreline,
+                                     a * ne.sampleValue.chartEdge + b * sw.sampleValue.chartEdge + c * third.sampleValue.chartEdge),
                        a * ne.normal + b * sw.normal + c * third.normal);
 }
 
@@ -276,6 +285,7 @@ void main() {
     float depth = 0.5 + (distance * view.sine - height * view.cosine) * view.depthScale;
     gl_Position = vec4(projected * view.worldToClip, depth, 1.0);
 
+    surfacePosition = vec4(offset, sampleValue.projected, sampleValue.chartEdge);
     elevation = sampleValue.elevation;
     shoreline = sampleValue.shoreline;
 }

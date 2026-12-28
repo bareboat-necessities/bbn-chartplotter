@@ -185,9 +185,11 @@ in the one-knot halos. Each axis uses a monotonized central slope limiter.
 It sets the slope to zero at a local extremum and caps its magnitude at
 twice the smaller one-sided slope. A flat interval beside a step of at most
 one metre uses the centered derivative to keep gentle slopes visible.
-A newly resolved
-drop on the far side of a ridge therefore cannot reverse the normal on its
-near slope. This also applies to lake beds above the vertical datum.
+This also applies to lake beds above the vertical datum. A steep face
+between two flat runs can have zero slope at both ends. In 3D the fragment
+shader uses the displaced triangle to light that face where its slope and
+the interpolated normal disagree. At charted banks the gradient of the
+signed distance helps orient the lighting along the polygon edge.
 Source transitions interpolate displaced heights and
 gradients together. Distance morphs ease into both endpoints, and their normals
 account for the changing blend and contraction of odd vertices.
@@ -357,11 +359,12 @@ source fingerprints and sounding references in
 `normalized-terrain-v3/depths.sqlite`. The worldwide 3D base has no paired
 charts. A regional pack works offline even when no vector meshes are visible.
 
-Workers query the spatial index at levels 12 through 17. Above level 12 they
+Workers query the spatial index at levels 12 through 18. Above level 12 they
 can subdivide the installed terrain triangles and sample the original chart
 geometry on the finer grid. This preserves nearby soundings that would merge
-on the roughly 300 m projected grid at level 12. The grid spacing at level 17
-is about 9.6 projected metres. Actual detail depends on survey coverage.
+on the roughly 300 m projected grid at level 12. The grid spacing halves from
+9.6 projected metres at level 17 to 4.8 at level 18. Both levels use the
+same observation search radius. Actual detail depends on survey coverage.
 
 Soundings and contours constrain the estimate within charted depth areas.
 Subdividing a regional tile preserves its source labels but cannot recover
@@ -370,12 +373,26 @@ observations can refine that interpolated surface regardless of provider.
 Directly sampled regional bathymetry and active ENC estimates keep priority.
 
 At each display knot the shallowest compatible sounding assigned to that
-knot takes precedence over the weighted average. The search for other knots
-stops across land, unsurveyed areas and depth bands incompatible with the
-candidate. A charted land polygon can close a submerged part of the
+knot takes precedence. At other knots a local plane fits up to 16 nearby
+soundings and contour samples using inverse squared distance weights. This
+is a first-degree [moving least squares](https://doi.org/10.1090/S0025-5718-98-00974-0)
+fit with a small slope penalty for samples lined up along a contour.
+The search rejects observations across land, unsurveyed areas and
+incompatible depth bands. Fewer than three visible samples or a degenerate
+fit give a weighted mean. The result stays inside the contributors' depth
+range and the chart's depth band.
+
+A charted land polygon can close a submerged part of the
 interpolated surface at the local water plane. This preserves islands and
 pier footprints even in a finer chart with no additional depth survey.
-It supplies no above-water structure height.
+It supplies no above-water structure height. Within 1.5 grid intervals of
+the original polygon edges, the display tile records the nearest distance
+in fortieths of an interval. The upper six bits of the material byte carry
+this value. The land/water classification supplies the sign. Interpolating
+that distance keeps the material boundary independent of the depth beside
+the bank. The CPU overlay and the Vulkan renderer use the same rule.
+Zero in the distance field retains the DEM's elevation-based crossing.
+A feature between all grid knots can still be missed.
 
 Without nearby observations, a range up to 10 m wide can supply a midpoint
 on a global grid or land DEM. Existing water depths within the range retain
@@ -402,7 +419,7 @@ At CDLOD levels 12 and above, workers read active NOAA S-57 approach,
 harbor and berthing generations from the local feature index. Only metre
 observations in cells with a consistent sounding datum of MLLW qualify.
 Water masks normally refine to level 15. These cells allow refinement to
-level 17 (9.6 projected metres per interval) when the camera requires it.
+level 18 (4.8 projected metres per interval) when the camera requires it.
 
 The sampling window includes the halo and the full observation search
 radius. The interpolator uses SOUNDG and DEPCNT inside compatible DEPARE

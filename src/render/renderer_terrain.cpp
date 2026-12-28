@@ -58,7 +58,7 @@ bool terrainUsesParentGrid(const TerrainDraw& draw, TerrainLodCamera eye) {
 
 bool sameTerrainSurface(const HeightTile& a, const HeightTile& b) {
     return a.elevations == b.elevations && a.residualCentimetres == b.residualCentimetres &&
-           a.classification == b.classification;
+           a.classification == b.classification && a.shoreDistances == b.shoreDistances;
 }
 
 // Compare the canonical overlap, including one sample on either side of
@@ -76,7 +76,8 @@ bool terrainBoundaryMatches(const HeightTile& tile, const HeightTile& next, int 
         for (int x = x0; x <= x1; ++x) {
             const auto a = HeightTile::sampleIndex(x, y);
             const auto b = HeightTile::sampleIndex(x - shiftX, y - shiftY);
-            if (tile.displayElevation(a) != next.displayElevation(b) || tile.classification[a] != next.classification[b]) {
+            if (tile.displayElevation(a) != next.displayElevation(b) || tile.classification[a] != next.classification[b] ||
+                tile.shoreDistance(a) != next.shoreDistance(b)) {
                 return false;
             }
         }
@@ -527,16 +528,17 @@ std::unique_ptr<Texture> Renderer::Impl::createTerrainTexture(const HeightTile& 
         std::memcpy(terrainIndices_.mapped, indices.data(), sizeof(indices));
     }
     auto* next = texture->staging.mapped;
-    const auto packSample = [&next](std::int16_t elevation, TerrainSurface surface, int residual) {
+    const auto packSample = [&next](std::int16_t elevation, TerrainSurface surface, int residual, unsigned distance) {
         const auto code = static_cast<std::uint16_t>(static_cast<int>(elevation) + 32768);
         *next++ = static_cast<std::byte>(code & 255);
         *next++ = static_cast<std::byte>(code >> 8);
-        *next++ = static_cast<std::byte>(surface);
+        // Two material bits leave six bits for distance to charted land.
+        *next++ = static_cast<std::byte>(static_cast<unsigned>(surface) | (distance << 2));
         *next++ = static_cast<std::byte>(128 + residual);
     };
     for (std::size_t i = 0; i < tile.elevations.size(); ++i) {
         packSample(tile.elevations[i], tile.classification[i],
-                   tile.residualCentimetres.empty() ? 0 : tile.residualCentimetres[i]);
+                   tile.residualCentimetres.empty() ? 0 : tile.residualCentimetres[i], tile.shoreDistance(i));
     }
     return texture;
 }

@@ -62,6 +62,30 @@ bool acceptsChartDepth(const HeightTile& tile, std::size_t source, bool observed
     return coarseSource(source < tile.contributions.size() ? tile.contributions[source].source : tile.provenance.source);
 }
 
+// Keep land-edge geometry independent of depth availability. Only apply it
+// where the final material agrees with this chart, including the water knots
+// just outside an island for which no sounding was available.
+struct ChartShore {
+    std::array<std::int8_t, HeightTile::side * HeightTile::side> distances{};
+
+    void record(std::size_t i, const harbor::ChartedWaterDepth& water) {
+        distances[i] = static_cast<std::int8_t>(water.land ? water.shoreDistance : -water.shoreDistance);
+    }
+
+    void apply(const HeightTile& tile, std::shared_ptr<HeightTile>& result) const {
+        for (std::size_t i = 0; i < distances.size(); ++i) {
+            const int d = distances[i];
+            if (!d || !acceptsChartDepth(tile, tile.sampleSource(i), true)) continue;
+            const auto& current = result ? *result : tile;
+            if (current.classification[i] != (d > 0 ? TerrainSurface::land : TerrainSurface::water) ||
+                current.shoreDistance(i) == std::abs(d)) continue;
+            if (!result) result = std::make_shared<HeightTile>(tile);
+            if (result->shoreDistances.empty()) result->shoreDistances.resize(distances.size());
+            result->shoreDistances[i] = static_cast<std::uint8_t>(std::abs(d));
+        }
+    }
+};
+
 // Kept by the active generation, never written to the worldwide or regional DEM cache.
 struct Observations {
     ResourceReservation reservation;
@@ -259,6 +283,7 @@ void ChartSurface::applyDepths(const HeightTile& tile, Bounds area, const Mask& 
     const double step = std::ldexp(worldWidth / HeightTile::intervals, -tile.id.zoom);
     struct Estimate { const Chart* source{}; double z{}; TerrainSurface surface{TerrainSurface::water}; };
     std::array<Estimate, HeightTile::side * HeightTile::side> estimates{};
+    ChartShore shore;
     for (const auto& cell : cells_) {
         if (!cell.depth) continue;
         const auto local = localArea(area, cell.bounds);
@@ -272,6 +297,7 @@ void ChartSurface::applyDepths(const HeightTile& tile, Bounds area, const Mask& 
                     const auto depth = water.observation;
                     const Point point{local.west + i % HeightTile::side * step, local.north - i / HeightTile::side * step};
                     if (!cell.bounds.intersects({point.x, point.y, point.x, point.y})) return;
+                    shore.record(i, water);
                     // The last covering cell owns this knot, including unsurveyed gaps.
                     estimates[i] = {};
                     const bool land = mask[i] == Surface::land || (mask[i] == Surface::unknown &&
@@ -323,6 +349,7 @@ void ChartSurface::applyDepths(const HeightTile& tile, Bounds area, const Mask& 
         ++changed;
         water += surface == TerrainSurface::water;
     }
+    shore.apply(tile, result);
     if (changed) {
         result->provenance.source = tile.provenance.source.text() + " / NOAA ENC";
         result->provenance.datumStatus = TerrainDatumStatus::approximate;
@@ -371,12 +398,12 @@ std::optional<double> lakeReference(std::string_view name, std::optional<double>
 // Replay only records intersecting this tile and its interpolation margin.
 // The query sorts integer keys, leaving large WKB blobs out of the sorter.
 void readDepthWindow(sqlite3* db, const HeightTile& tile, std::span<PackedEstimate> estimates,
-                     std::stop_token stop) {
+                     ChartShore& shore, std::stop_token stop) {
     const auto nw = terrainTileSample(tile.id,-1,-1);
     const auto se = terrainTileSample(tile.id,HeightTile::intervals+1,HeightTile::intervals+1);
     const Bounds knots{nw.x,se.y,se.x,nw.y};
     const auto step = std::ldexp(worldWidth / HeightTile::intervals,-tile.id.zoom);
-    const auto margin = 600 + 2 * step;
+    const auto margin = harbor::chartedWaterRadius(step) + 2 * step;
     const Bounds window{knots.west-margin,knots.south-margin,knots.east+margin,knots.north+margin};
     const auto lo = toGeographic({window.west,window.south});
     const auto hi = toGeographic({window.east,window.north});
@@ -442,6 +469,7 @@ void readDepthWindow(sqlite3* db, const HeightTile& tile, std::span<PackedEstima
             std::ranges::sort(data.points,{},&Observation::x);
             harbor::sampleChartedWater(knots,step,data.polygons,data.points,
                 [&](std::size_t i, harbor::ChartedWaterDepth water) {
+                    shore.record(i, water);
                     auto depth = water.observation;
                     using Evidence = PackedEstimate::Evidence;
                     source.evidence = depth ? Evidence::observation : Evidence::range;
@@ -497,7 +525,8 @@ std::shared_ptr<const HeightTile> applyChartDepths(const std::filesystem::path& 
     auto db = sqlite::open(reinterpret_cast<const char*>(path.c_str()),SQLITE_OPEN_READONLY);
     sqlite::execute(db.get(),"PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA cache_size=-256");
     std::vector<PackedEstimate> estimates(tile->elevations.size());
-    readDepthWindow(db.get(),*tile,estimates,stop);
+    ChartShore shore;
+    readDepthWindow(db.get(),*tile,estimates,shore,stop);
     if (stop.stop_requested()) return {};
     std::shared_ptr<HeightTile> output;
     for (std::size_t i=0;i<estimates.size();++i) {
@@ -526,7 +555,9 @@ std::shared_ptr<const HeightTile> applyChartDepths(const std::filesystem::path& 
         output->classification[i]=sample.evidence == PackedEstimate::Evidence::land ?
             TerrainSurface::land : TerrainSurface::water;
     }
-    if (!output) return tile;
+    const bool changedDepths = bool(output);
+    shore.apply(*tile, output);
+    if (!changedDepths) return output ? output : tile;
     output->provenance.source=tile->provenance.source.text()+" / chart depths";
     output->provenance.datumStatus=TerrainDatumStatus::approximate;
     output->provenance.uncertaintyMetres=-1;

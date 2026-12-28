@@ -174,7 +174,7 @@ void testLiveDepths(const fs::path& root) {
                 "-179.9961 .0004,-179.9963 .0004,-179.9963 -.0004))"),
         feature("osea:DepthArea", "channel", inlet, {{"osea:datum",std::string("MSL")},
                 {"DRVAL1",1.},{"DRVAL2",20.}}),
-        // The shoal and deeper sounding share a grid point at both close zooms.
+        // The shoal and deeper sounding share a grid point at all three close zooms.
         feature("osea:Sounding", "shoal", "MULTIPOINT Z ((-179.997062 0 2.35),(-179.99708 0 13),(-179.99690 0 14))",
                 {{"osea:datum",std::string("MSL")}})
     };
@@ -247,13 +247,22 @@ void testLiveDepths(const fs::path& root) {
     const auto pacificGrid = refinePackedTerrain(*relief,edge->id);
     require(applyChartDepths(packed,pacificGrid)->elevations[index(6,0)] == -9,
             "A subdivided regional grid hid an OSEA sounding");
-    for (auto id : {edge->id, TerrainTileId{17,1,65536}}) {
+    require(ChartSurface::depthZoom >= 18, "The finest charted grid cannot be selected");
+    for (auto id : {edge->id, TerrainTileId{17,1,65536}, TerrainTileId{18,2,131072}}) {
         const auto harborBed = applyChartDepths(packed,refinePackedTerrain(*relief,id));
-        const auto i = index(id.zoom == 16 ? 17 : 2,0);
+        const auto column = [id](int x) { return (x << (id.zoom - 16)) % HeightTile::intervals; };
+        const auto i = index(column(17),0);
         require(std::abs(harborBed->displayElevation(i) + 2.35) < 1e-6 &&
                 harborBed->contributions.at(harborBed->sampleSource(i)).generation == std::string(64,'d') &&
-                harborBed->displayElevation(index(id.zoom == 16 ? 18 : 4,0)) == -14,
+                harborBed->displayElevation(index(column(18),0)) == -14,
                 "Zooming lost the B5 shoal, averaged it into deeper water or spread it to the next sounding");
+        if (id.zoom == 18) {
+            // The pier starts 0.216 intervals east of knot 22 on this tile.
+            require(harborBed->classification[index(22,0)] == TerrainSurface::water &&
+                    harborBed->classification[index(23,0)] == TerrainSurface::land &&
+                    harborBed->shoreDistance(index(22,0)) == 9 && harborBed->shoreDistance(index(23,0)) == 31,
+                    "The fine grid lost the charted pier edge between samples");
+        }
     }
     {
         auto db = sqlite::open(packed.string().c_str(),SQLITE_OPEN_READWRITE);
@@ -263,6 +272,19 @@ void testLiveDepths(const fs::path& root) {
         require(landOnly->classification[index(22,0)] == TerrainSurface::land &&
                 landOnly->displayElevation(index(22,0)) == 0 && landOnly->displayElevation(index(17,0)) == -9,
                 "A B5 land-only overlay lost a pier or hid the lower band's nearby sounding");
+
+        // A tile with the right land/water samples already needs the same
+        // edge as its neighbour, even when the chart changes no heights.
+        sqlite::execute(db.get(),"DELETE FROM shapes WHERE cell IN "
+                        "(SELECT id FROM cells WHERE name='openseamap:B3WEST')");
+        auto matching = std::make_shared<HeightTile>(*refinePackedTerrain(*relief,{18,2,131072}));
+        const auto original = applyChartDepths(packed,matching);
+        matching->classification = original->classification;
+        matching->elevations = original->elevations;
+        const auto outlined = applyChartDepths(packed,matching);
+        require(outlined->elevations == matching->elevations && outlined->contributions == matching->contributions &&
+                outlined->shoreDistance(index(22,0)) == 9 && outlined->shoreDistance(index(23,0)) == 31,
+                "A matching terrain tile dropped the charted shoreline or changed its source");
     }
 
     auto slopes = std::make_shared<HeightTile>(*base);
@@ -358,6 +380,42 @@ void testOccludedSoundings(const fs::path& path) {
     require(near && std::abs(*near - 7) < 1e-6 && far == 9, "Water interpolation crossed a charted shoal");
 }
 
+void testBankInterpolation() {
+    const auto water = feature("DEPARE", "water", "POLYGON ((0 0,400 0,400 400,0 400,0 0))").geometry;
+    using Polygon = harbor::WaterPolygon;
+    const Bounds bounds{0,0,400,400};
+    const std::array polygons{
+        Polygon{Polygon::Kind::coverage,bounds,{water,{},{}}},
+        Polygon{Polygon::Kind::depth,bounds,{water,0,12}}};
+    // An irregularly sampled bank rises 15 cm per metre toward the west
+    // and 5 cm per metre toward the south. It is 4 m deep at (100,100).
+    const std::array samples{
+        harbor::ChartedWaterSample{96,96,3.2,true}, harbor::ChartedWaterSample{96,104,3.6,true},
+        harbor::ChartedWaterSample{112,92,5.4,true}, harbor::ChartedWaterSample{112,108,6.2,true}};
+    std::optional<double> center, beyond;
+    harbor::sampleChartedWater({98,66,166,134},2,polygons,samples,
+        [&](std::size_t i, harbor::ChartedWaterDepth depth) {
+            if (i == HeightTile::sampleIndex(0,16)) center = depth.observation;
+            if (i == HeightTile::sampleIndex(16,16)) beyond = depth.observation;
+            require(!depth.observation || (*depth.observation >= 3.2 && *depth.observation <= 6.2),
+                    "Slope extrapolation invented an obstruction or a channel");
+        },{});
+    require(center && std::abs(*center - 4) < .04 && beyond && *beyond <= 6.2,
+            "Unevenly spaced soundings flattened the sloping bank");
+
+    // The same remote observation must remain visible when the grid
+    // interval halves, but not beyond the physical search radius.
+    const double step = worldWidth / (HeightTile::intervals * (1 << 18));
+    const std::array remote{harbor::ChartedWaterSample{280,100,5,true}};
+    std::optional<double> near, far;
+    harbor::sampleChartedWater({100 - 17 * step,100 - 17 * step,100 + 17 * step,100 + 17 * step},step,
+        polygons,remote,[&](std::size_t i, harbor::ChartedWaterDepth depth) {
+            if (i == HeightTile::sampleIndex(16,16)) near = depth.observation;
+            if (i == HeightTile::sampleIndex(0,16)) far = depth.observation;
+        },{});
+    require(near && std::abs(*near - 5) < 1e-6 && !far, "Fine grid changed observation support");
+}
+
 void testRasterScanlines(const fs::path& directory) {
     const auto coverage = feature("DEPARE", "water", "POLYGON ((0 0,200 0,200 200,0 200,0 0))").geometry;
     const std::array areas{harbor::ChartedWaterArea{coverage, 2, 8, false}};
@@ -421,6 +479,7 @@ int main() {
         Workspace root;
         testLiveDepths(root.path);
         testOccludedSoundings(root.path / "occluded.tif");
+        testBankInterpolation();
         testRasterScanlines(root.path);
         testSmallSpatialQuery(root.path / "small-spatial.sqlite");
         std::cout << "Normalized relief tests passed\n";

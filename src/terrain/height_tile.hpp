@@ -156,6 +156,13 @@ struct HeightTile {
     // fourth byte of a terrain texel carries it through to the renderer.
     std::vector<std::int8_t> residualCentimetres;
 
+    // Unsigned distance from charted land edges in 1/40 grid intervals.
+    // Zero means use elevation for the shoreline, as on a regular DEM.
+    std::vector<std::uint8_t> shoreDistances;
+    std::uint8_t shoreDistance(std::size_t i) const {
+        return shoreDistances.empty() ? 0 : shoreDistances[i];
+    }
+
     double displayElevation(std::size_t i) const {
         return elevations[i] + (residualCentimetres.empty() ? 0.0 : residualCentimetres[i] * 0.01);
     }

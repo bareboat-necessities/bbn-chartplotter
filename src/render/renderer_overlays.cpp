@@ -52,7 +52,11 @@ double overlayTerrainMorph(const OverlayTerrainPatch& patch, const std::array<st
     }
 }
 
-double terrainShoreline(TerrainSurface material, double elevation) {
+double terrainShoreline(const HeightTile& tile, std::size_t i, double elevation) {
+    const auto material = tile.classification[i];
+    if (const auto distance = tile.shoreDistance(i)) {
+        return (material == TerrainSurface::land ? distance : -distance) / 40.0;
+    }
     if (material == TerrainSurface::land) return std::max(std::abs(elevation), 1.0);
     if (material == TerrainSurface::water || material == TerrainSurface::drying) return -std::abs(elevation);
     return elevation;
@@ -75,12 +79,12 @@ std::optional<double> sampleOverlayTerrain(const OverlayTerrainPatch& patch, Poi
     const auto surface = [&](const HeightTile& tile, const HeightTile* previous, std::size_t index, double northing) {
         const auto z = tile.displayElevation(index);
         auto height = projection.height(z, northing);
-        auto shoreline = terrainShoreline(tile.classification[index], z);
+        auto shoreline = terrainShoreline(tile, index, z);
         if (previous) {
             const auto oldElevation = previous->displayElevation(index);
             const auto factor = static_cast<double>(patch.replacementPhase) / 65535.0;
             height = std::lerp(projection.height(oldElevation, northing), height, factor);
-            shoreline = std::lerp(terrainShoreline(previous->classification[index], oldElevation), shoreline, factor);
+            shoreline = std::lerp(terrainShoreline(*previous, index, oldElevation), shoreline, factor);
         }
         return std::pair{height, shoreline};
     };

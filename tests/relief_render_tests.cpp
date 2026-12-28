@@ -3298,6 +3298,22 @@ void testGpuHeightTiles(SDL_Window* window) {
     const auto chartedShoreline = settledTerrain(renderer, view);
     expect(!landAt(chartedShoreline, width * 3 / 5) && landAt(chartedShoreline, width * 9 / 10),
            "Explicit drying and land material must take precedence over the sign of height");
+
+    // A polygon edge one quarter of a cell from the wet knot must not
+    // migrate with changes in the charted depth next to the same pier.
+    for (int depth : {2, 30}) {
+        auto pier = std::make_shared<HeightTile>(*coast);
+        pier->shoreDistances.resize(pier->elevations.size());
+        for (std::size_t i = 0; i < pier->elevations.size(); ++i) {
+            const bool land = pier->classification[i] == TerrainSurface::land;
+            pier->elevations[i] = land ? 0 : -depth;
+            pier->shoreDistances[i] = land ? 30 : 10;
+        }
+        renderer.setTerrainTiles({pier});
+        const auto edge = settledTerrain(renderer, view);
+        expect(!landAt(edge, width * 23 / 100) && landAt(edge, width * 27 / 100),
+               "The charted shoreline moved with water depth");
+    }
 }
 
 void testLakeBedLighting(SDL_Window* window) {
@@ -3517,18 +3533,22 @@ void testHarborStepLighting(SDL_Window* window) {
     }
     // The fractional cases have identical integer elevation grids. Zoom
     // in and turn the camera to check the same bank from either side.
-    for (double rise : {-1., 1., -.4, .4}) {
+    for (double rise : {-1., 1., -8., 8., -.4, .4}) {
+        // Both rims of a tall wall have a flat neighbour. The wall still
+        // needs directional light while the two horizontal runs stay flat.
+        view.relief.depthExaggeration = std::abs(rise) > 1 ? 40 : 12;
+        const int base = rise < -1 ? -1 : -9;
         const bool fractional = std::abs(rise) < 1;
         if (fractional) {
             view.rotation = rise > 0 ? 35 : -120;
             view.tilt = rise > 0 ? 72 : 54;
             view.metersPerPixel = step / 78;
         }
-        auto bed = uniformHeightTile(-9, TerrainSurface::water);
+        auto bed = uniformHeightTile(base, TerrainSurface::water);
         bed->id = id;
         for (int y = -1; y <= HeightTile::intervals + 1; ++y) {
             for (int x = 17; x <= HeightTile::intervals + 1; ++x) {
-                bed->setDisplayElevation(HeightTile::sampleIndex(x, y), -9 + rise);
+                bed->setDisplayElevation(HeightTile::sampleIndex(x, y), base + rise);
             }
         }
         tiles.push_back(bed);
@@ -3546,8 +3566,8 @@ void testHarborStepLighting(SDL_Window* window) {
             expect(p.x >= 0 && p.x < width && p.y >= 0 && p.y < height, "Harbor sample outside frame");
             return (static_cast<int>(p.y) * width + static_cast<int>(p.x)) * 4 + 2;
         };
-        const auto bank = pixel(.5, -9 + rise / 2);
-        const auto flat = pixel(-1.3, -9);
+        const auto bank = pixel(.5, base + rise / 2);
+        const auto flat = pixel(-1.3, base);
         expect((rise > 0 ? 1 : -1) * (west.rgba[bank] - east.rgba[bank]) > (fractional ? 1 : 5),
                "A harbor slope lost directional shading at whole or fractional metres");
         expect(std::abs(west.rgba[flat] - east.rgba[flat]) <= 2, "A level harbor bed acquired false shading");

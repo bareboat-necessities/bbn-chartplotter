@@ -22,7 +22,7 @@ public:
     using Owner = std::shared_ptr<const Chart>;
     using Surface = SymbolAtlas::Surface;
     static constexpr int firstZoom = 9;
-    static constexpr int depthZoom = 17;
+    static constexpr int depthZoom = 18;
 
     ChartSurface() = default;
     explicit ChartSurface(std::span<const Owner> charts, const std::shared_ptr<ResourceManager>& resources = {},
@@ -33,7 +33,7 @@ public:
         int zoom = 0;
         for (const auto& cell : cells_) {
             if (!cell.bounds.intersects(localArea(area, cell.bounds))) continue;
-            // Projected spacing of 38 m for water masks and 9.6 m for harbour depths.
+            // Projected spacing of 38 m for water masks and 4.8 m for harbour depths.
             if (cell.depth) return depthZoom;
             zoom = 15;
         }

@@ -580,6 +580,7 @@ private:
                         }
                         if (reservation) {
                             auto dynamicBytes = tile->sampleSources.capacity() + tile->residualCentimetres.capacity() +
+                                tile->shoreDistances.capacity() +
                                 tile->contributions.capacity() * sizeof(TerrainSourceContribution) +
                                 tile->provenance.source.storageBytes() + tile->provenance.version.storageBytes() +
                                 tile->provenance.datum.storageBytes();

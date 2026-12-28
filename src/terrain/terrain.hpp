@@ -45,7 +45,11 @@ struct WaterPolygon {
 struct ChartedWaterDepth {
     std::optional<double> observation, shallow, deep;
     bool land{};
+    std::uint8_t shoreDistance{};
 };
+
+// The spatial query, mask padding and observation search share this radius.
+double chartedWaterRadius(double step);
 
 // Visit covered CDLOD knots, including the halo.
 void sampleChartedWater(chart::Bounds knots, double step, std::span<const WaterPolygon> polygons,
