@@ -407,7 +407,7 @@ void terrain(const Path& cache, const Path& runs) {
             if (!complete) throw std::runtime_error("Incomplete regional source coverage");
             if (composed) tile.heights = std::move(composed);
         }
-        tile.samples.emplace(*tile.heights);
+        tile.samples.emplace(*tile.heights,TerrainLayout::pack);
     };
     std::deque<std::shared_ptr<Band>> bands;
     // The scheduler refuses work beyond a fixed queue. A band of a wide region
@@ -428,7 +428,7 @@ void terrain(const Path& cache, const Path& runs) {
         std::vector<TerrainCacheEntry> entries;
         entries.reserve(band->tiles.size());
         for (const auto& tile : band->tiles) {
-            entries.push_back({"bbn-pack-v5", *tile.heights, {.prepared = true}, &*tile.samples});
+            entries.push_back({terrainPackGeneration, *tile.heights, {.prepared = true}, &*tile.samples});
         }
         if (output.writeBatch(entries) != entries.size()) throw std::runtime_error("Terrain pack write failed");
         pending -= band->tiles.size();

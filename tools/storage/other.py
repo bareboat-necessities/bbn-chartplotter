@@ -43,7 +43,7 @@ def main():
         item['area'] = dict(files=len(files), bytes=sum(p.stat().st_size for p in files), chunks=counts[0],
                             digest_bytes=counts[1], positions=counts[2])
         report[group] = item
-    report['terrain'] = ancillary(args.terrain / 'normalized-terrain-v3/world.sqlite3', 'terrain_tiles',
+    report['terrain'] = ancillary(args.terrain / 'normalized-terrain-v5/world.sqlite3', 'terrain_tiles',
                                   'generation source version datum')
     report['catalog'] = ancillary(args.terrain / 'relief-v1/source-catalog.sqlite3', 'source_catalog',
                                   'source datum path identity')

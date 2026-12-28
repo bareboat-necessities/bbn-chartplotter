@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "terrain/pack_grid.hpp"
 #include "terrain/terrain_store.hpp"
 #include "charts/pack_roots.hpp"
 #include "terrain/pack_index.hpp"
@@ -106,6 +107,26 @@ int count(const fs::path& file, const char* command) {
     const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> query(raw, sqlite3_finalize);
     expect(prepared == SQLITE_OK && sqlite3_step(query.get()) == SQLITE_ROW, "Could not count SQLite fixture rows");
     return sqlite3_column_int(query.get(), 0);
+}
+
+void compactGrid() {
+    auto input = tile({0,0,0});
+    input.elevations[0] = 32767;
+    input.elevations[1] = HeightTile::noData;
+    input.elevations[2] = -32767;
+    input.elevations[3] = 32767;
+    input.classification[pack_grid::count-1] = TerrainSurface::drying;
+    std::array<std::uint8_t,pack_grid::size> bytes{};
+    pack_grid::encode(input,bytes);
+    HeightTile result;
+    expect(pack_grid::decode(bytes,result) && result.elevations==input.elevations &&
+           result.classification==input.classification,"Terrain grid changed a sample or class");
+    expect(!pack_grid::decode(std::span(bytes).subspan(1),result),"Truncated grid accepted");
+    bytes.back() |= 0x80;
+    expect(!pack_grid::decode(bytes,result),"Nonzero grid padding accepted");
+    bytes.front() = 0;
+    bytes.back() = 0;
+    expect(!pack_grid::decode(bytes,result),"Unknown terrain encoding accepted");
 }
 
 void packRelocation(const FixtureDirectory& fixture) {
@@ -637,6 +658,7 @@ int main(int argc, char** argv) {
         compactAttribution();
         sharedCoordinates();
         const FixtureDirectory fixture;
+        compactGrid();
         packRelocation(fixture);
         reopenAndRepair(fixture);
         boundedStore(fixture);

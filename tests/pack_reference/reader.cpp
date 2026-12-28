@@ -1,6 +1,7 @@
 // The reference pack is transferred as an artifact. This binary deliberately
 // has no feature writer, mesh compiler, or downloader for source charts.
 #include "charts/cache.hpp"
+#include "terrain/pack_grid.hpp"
 #include "hydro/packed_harmonics.hpp"
 #include "charts/pack_roots.hpp"
 #include "packs/manager.hpp"
@@ -88,8 +89,13 @@ void inspectSupport(const fs::path& directory) {
         " AND zoom=0 AND x=0 AND y=0 AND source='fixture' AND error=13.75");
     expect(terrain.row(), "Missing terrain root");
     const auto samples = decode(terrain,0);
-    expect(samples.size()>=3+35*35*3 && samples[3+35*3]==0 && samples[4+35*3]==128 &&
-           samples[5+36*3]==2 && samples[5+37*3]==3 && samples[5+38*3]==1, "Terrain halo or class mismatch");
+    chart::HeightTile tile;
+    expect(samples.size()>=3+chart::pack_grid::size &&
+           chart::pack_grid::decode(std::span(samples).subspan(3,chart::pack_grid::size),tile) &&
+           tile.elevations[35]==chart::HeightTile::noData &&
+           tile.classification[36]==chart::TerrainSurface::water &&
+           tile.classification[37]==chart::TerrainSurface::drying &&
+           tile.classification[38]==chart::TerrainSurface::land, "Terrain halo or class mismatch");
 
     sqlite::Statement children(heights.get(),
         "SELECT x,y,samples FROM terrain_tiles WHERE generation='bbn-pack-v5' AND zoom=1 ORDER BY y,x");

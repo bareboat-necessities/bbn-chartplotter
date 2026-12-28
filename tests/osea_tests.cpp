@@ -526,7 +526,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
         }
         {
             PackScope viewer(std::make_shared<pack_roots_detail::Registry>());
-            const auto root = regional / "packs/osea-australia-east/v3";
+            const auto root = regional / "packs/osea-australia-east/edition-5";
             const auto published = oseaCataloguePath(root, OseaRegion::australia);
             fs::create_directories(published.parent_path());
             std::ofstream(published) << sample;
@@ -2080,3 +2080,4 @@ int main(int argc, char** argv) {
     }
     fs::remove_all(pattern);
 }
+

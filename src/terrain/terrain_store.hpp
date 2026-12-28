@@ -49,12 +49,16 @@ struct TerrainCacheWrite {
 
 // The compressed samples of one tile. Encoding is most of the cost of a write
 // and needs no store, so a producer can do it on its own threads.
+enum class TerrainLayout { cache, pack };
+inline constexpr std::string_view terrainPackGeneration = "bbn-pack-v5";
+
 class TerrainSamples {
 public:
-    explicit TerrainSamples(const HeightTile& tile);
+    explicit TerrainSamples(const HeightTile& tile, TerrainLayout layout = TerrainLayout::cache);
 
 private:
     friend class TerrainStore;
+    TerrainLayout layout_;
     std::vector<std::uint8_t> bytes_;
 };
 

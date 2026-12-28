@@ -6,6 +6,7 @@
 #include "terrain/terrain_store.hpp"
 #include "charts/pack_roots.hpp"
 #include "terrain/pack_index.hpp"
+#include "terrain/pack_grid.hpp"
 #include <mutex>
 #include <shared_mutex>
 
@@ -44,6 +45,12 @@ constexpr std::size_t certificateFixedPayloadSize =
     2 + 7 * sizeof(std::uint64_t) + 3 * sizeof(std::uint32_t) + sizeof(std::uint16_t);
 constexpr std::size_t sampleCount = HeightTile::side * HeightTile::side;
 constexpr std::size_t basePayloadSize = 3 + sampleCount * 3;
+constexpr std::size_t gridEnd(TerrainLayout layout) {
+    return layout == TerrainLayout::pack ? 3 + pack_grid::size : basePayloadSize;
+}
+constexpr TerrainLayout layoutFor(std::string_view generation) {
+    return generation == terrainPackGeneration ? TerrainLayout::pack : TerrainLayout::cache;
+}
 constexpr std::size_t maximumPayloadSize = basePayloadSize + sampleCount +
     HeightTile::maximumContributors * (3 * (2 + maximumMetadataBytes) + 11);
 using Database = sqlite::Connection;
@@ -426,13 +433,15 @@ private:
     std::span<const std::uint8_t> bytes_;
 };
 
-void packSamples(const HeightTile& tile, std::vector<std::uint8_t>& bytes) {
-    bytes.resize(basePayloadSize);
-    bytes.reserve(basePayloadSize + tile.sampleSources.size());
+void packSamples(const HeightTile& tile, std::vector<std::uint8_t>& bytes, TerrainLayout layout) {
+    bytes.resize(gridEnd(layout));
+    bytes.reserve(gridEnd(layout) + tile.sampleSources.size());
     bytes[0] = static_cast<std::uint8_t>(tile.landRefinement);
     bytes[1] = static_cast<std::uint8_t>(tile.contributions.size());
     bytes[2] = !tile.sampleSources.empty();
-    for (std::size_t i = 0; i < sampleCount; ++i) {
+    if (layout == TerrainLayout::pack) {
+        pack_grid::encode(tile, std::span(bytes).subspan(3));
+    } else for (std::size_t i = 0; i < sampleCount; ++i) {
         const auto classification = tile.classification[i];
         if (classification > TerrainSurface::drying) {
             throw std::invalid_argument("Invalid normalized terrain surface classification");
@@ -455,7 +464,7 @@ void packSamples(const HeightTile& tile, std::vector<std::uint8_t>& bytes) {
     bytes.insert(bytes.end(), tile.sampleSources.begin(), tile.sampleSources.end());
 }
 
-bool unpackSamples(sqlite3_stmt* statement, HeightTile& tile) {
+bool unpackSamples(sqlite3_stmt* statement, HeightTile& tile, TerrainLayout layout) {
     if (sqlite3_column_type(statement, 8) != SQLITE_BLOB) return false;
     const auto count = sqlite3_column_bytes(statement, 8);
     const auto* data = static_cast<const std::uint8_t*>(sqlite3_column_blob(statement, 8));
@@ -466,7 +475,7 @@ bool unpackSamples(sqlite3_stmt* statement, HeightTile& tile) {
         (data[4] & contentChecksum) == 0) return false;
     const auto encoded = std::span(data, static_cast<std::size_t>(count));
     const auto payloadSize = ZSTD_getFrameContentSize(encoded.data(), encoded.size());
-    if (payloadSize < basePayloadSize || payloadSize > maximumPayloadSize) return false;
+    if (payloadSize < gridEnd(layout) || payloadSize > maximumPayloadSize) return false;
     std::vector<std::uint8_t> bytes;
     try {
         bytes = zstdDecompress(encoded, static_cast<std::size_t>(payloadSize));
@@ -479,7 +488,9 @@ bool unpackSamples(sqlite3_stmt* statement, HeightTile& tile) {
     if (refinement > TerrainLandRefinement::copernicus90 || contributors > HeightTile::maximumContributors ||
         mapped > 1) return false;
     tile.landRefinement = refinement;
-    for (std::size_t i = 0; i < sampleCount; ++i) {
+    if (layout == TerrainLayout::pack) {
+        if (!pack_grid::decode(std::span(bytes).subspan(3,pack_grid::size),tile)) return false;
+    } else for (std::size_t i = 0; i < sampleCount; ++i) {
         const auto begin = 3 + 3 * i;
         const auto height = static_cast<std::uint16_t>(bytes[begin] | (bytes[begin + 1] << 8));
         const auto classification = static_cast<TerrainSurface>(bytes[begin + 2]);
@@ -487,7 +498,7 @@ bool unpackSamples(sqlite3_stmt* statement, HeightTile& tile) {
         tile.elevations[i] = std::bit_cast<std::int16_t>(height);
         tile.classification[i] = classification;
     }
-    PayloadReader reader(std::span<const std::uint8_t>(bytes).subspan(basePayloadSize));
+    PayloadReader reader(std::span<const std::uint8_t>(bytes).subspan(gridEnd(layout)));
     tile.contributions.resize(contributors);
     for (auto& contribution : tile.contributions) {
         std::uint8_t status{};
@@ -503,8 +514,8 @@ bool unpackSamples(sqlite3_stmt* statement, HeightTile& tile) {
     return validContributions(tile);
 }
 
-bool unpackTile(sqlite3_stmt* statement, HeightTile& tile) {
-    return unpackMetadata(statement, tile) && unpackSamples(statement, tile);
+bool unpackTile(sqlite3_stmt* statement, HeightTile& tile, TerrainLayout layout) {
+    return unpackMetadata(statement, tile) && unpackSamples(statement, tile, layout);
 }
 
 constexpr std::array certificateMeasures{
@@ -580,12 +591,12 @@ Compressor sampleCompressor() {
     return result;
 }
 
-std::vector<std::uint8_t> encodeSamples(const HeightTile& tile, ZSTD_CCtx* compressor, std::vector<std::uint8_t>& scratch) {
+std::vector<std::uint8_t> encodeSamples(const HeightTile& tile, ZSTD_CCtx* compressor, std::vector<std::uint8_t>& scratch, TerrainLayout layout) {
     const auto started = terrain_trace::now();
     if (!validMetadata(tile) || !validContributions(tile) || tile.landRefinement > TerrainLandRefinement::copernicus90) {
         throw std::invalid_argument("Invalid normalized terrain tile metadata");
     }
-    packSamples(tile, scratch);
+    packSamples(tile, scratch, layout);
     std::vector<std::uint8_t> samples(ZSTD_compressBound(scratch.size()));
     const auto size = ZSTD_compress2(compressor, samples.data(), samples.size(), scratch.data(), scratch.size());
     if (ZSTD_isError(size)) throw std::runtime_error("Cannot compress normalized terrain tile");
@@ -722,8 +733,12 @@ struct TerrainStore::Impl {
 
     EncodedTile encode(const TerrainCacheEntry& entry) {
         if (!validKey(entry.tile.id, entry.generation)) throw std::invalid_argument("Invalid normalized terrain tile key");
-        if (entry.samples) return {&entry, {}, entry.samples->bytes_};
-        auto samples = encodeSamples(entry.tile, compressor.get(), scratch);
+        const auto layout = layoutFor(entry.generation);
+        if (entry.samples) {
+            if (entry.samples->layout_ != layout) throw std::invalid_argument("Mismatched terrain sample layout");
+            return {&entry, {}, entry.samples->bytes_};
+        }
+        auto samples = encodeSamples(entry.tile, compressor.get(), scratch, layout);
         const std::span<const std::uint8_t> view(samples);
         return {&entry, std::move(samples), view}; // Moving the vector keeps its storage.
     }
@@ -842,10 +857,10 @@ struct TerrainStore::Impl {
     bool writable{};
 };
 
-TerrainSamples::TerrainSamples(const HeightTile& tile) {
+TerrainSamples::TerrainSamples(const HeightTile& tile, TerrainLayout layout) : layout_(layout) {
     thread_local const Compressor compressor = sampleCompressor();
     thread_local std::vector<std::uint8_t> scratch;
-    bytes_ = encodeSamples(tile, compressor.get(), scratch);
+    bytes_ = encodeSamples(tile, compressor.get(), scratch, layout);
 }
 
 TerrainStore::TerrainStore(const std::filesystem::path& path, std::uint64_t maximumBytes)
@@ -871,7 +886,7 @@ std::optional<HeightTile> TerrainStore::read(TerrainTileId id, std::string_view 
         revision = sqlite3_column_int64(query, 10);
         const terrain_trace::Scope decoding("normalized_cache_decode", id);
         NameScope names(impl_->names);
-        valid = unpackTile(query, tile);
+        valid = unpackTile(query, tile, layoutFor(generation));
     }
     if (!valid) {
         impl_->discard(row, revision);
@@ -992,7 +1007,7 @@ std::vector<HeightTile> readPackagedTerrain(const std::filesystem::path& path, s
         HeightTile tile;
         const auto index = static_cast<int>(tiles.size()) - 1;
         const auto expected = index < 0 ? TerrainTileId{} : TerrainTileId{1, index % 2, index / 2};
-        if (index >= 4 || !unpackKey(query.get(), tile.id) || tile.id != expected || !unpackTile(query.get(), tile) ||
+        if (index >= 4 || !unpackKey(query.get(), tile.id) || tile.id != expected || !unpackTile(query.get(), tile, TerrainLayout::cache) ||
             std::ranges::find(tile.elevations, HeightTile::noData) != tile.elevations.end()) return {};
         tiles.push_back(std::move(tile));
     }
@@ -1081,10 +1096,10 @@ static std::shared_ptr<const HeightTile> lookupTerrain(TerrainTileId id, bool* r
         }
         auto* query = pool.front()->query.get();
         const StatementUse use(query);
-        bindKey(use,id,"bbn-pack-v5");
+        bindKey(use,id,terrainPackGeneration);
         auto tile = std::make_shared<HeightTile>();
         tile->id = id;
-        if (use.step() != SQLITE_ROW || !unpackTile(query,*tile))
+        if (use.step() != SQLITE_ROW || !unpackTile(query,*tile,TerrainLayout::pack))
             throw std::runtime_error("Damaged terrain pack tile");
         return tile;
     }
@@ -1155,7 +1170,7 @@ TerrainStoreStatus normalizedTerrainStatus(
         while ((step = sqlite3_step(query.get())) == SQLITE_ROW) {
             HeightTile tile;
             ++status.rows;
-            if (!unpackKey(query.get(), tile.id) || !unpackTile(query.get(), tile)) ++status.invalid;
+            if (!unpackKey(query.get(), tile.id) || !unpackTile(query.get(), tile, TerrainLayout::cache)) ++status.invalid;
         }
         if (step != SQLITE_DONE) databaseError(db.get());
     } else {
