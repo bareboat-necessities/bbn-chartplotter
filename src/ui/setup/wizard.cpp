@@ -920,29 +920,36 @@ struct Wizard : PackControls {
         });
     }
     void terms() {
-        title = "NOAA ENC";
+        title = tr("Read NOAA terms");
         page = 0;
-        auto text = jobs.agreement();
-        sheet = [this, text] {
-            std::istringstream words(text);
-            std::string word, lineText;
-            int max = int((right - left) / 11);
-            while (words >> word) {
-                if (int(lineText.size() + word.size()) > max) {
-                    row(lineText);
-                    lineText.clear();
+        focus = -1;
+        sheet = [this] {
+            // The agreement is prose. Reserve touch-sized rows for the controls.
+            raisedPager = narrow();
+            const double end = bottom - (raisedPager ? 52 : 0);
+            constexpr double pitch = 23;
+            double y = 62;
+            const auto lines = std::max(1, int((end - y - 56) / pitch));
+            // The longest link in the NOAA header occupies 44 columns.
+            const auto lineWidth = std::max(44, int((right - left - 20) / 9));
+            const auto part = widgets::textPage(jobs.agreement(), lineWidth, lines, page);
+            pages = int(part.pages);
+            page = int(part.page);
+            for (const auto &line : part.lines) {
+                if (line.empty()) {
+                    y += 8;
+                    continue;
                 }
-                lineText += word + " ";
+                const bool heading = line == "USER AGREEMENT" ||
+                                     (line.size() > 2 && line[0] >= '1' && line[0] <= '9' && line[1] == '.');
+                text(left + 10, y + pitch / 2, right - left - 20, line, 17, heading ? accent : ink);
+                y += pitch;
             }
-            if (!lineText.empty())
-                row(lineText);
-            row(
-                tr("I accept the NOAA ENC terms"),
-                [this] {
+            if (page + 1 == pages && !jobs.agreement().empty())
+                button({left, end - 48, right, end}, tr("I accept the NOAA ENC terms"), [this] {
                     accepted = true;
                     closeSheet();
-                },
-                true);
+                }, true);
         };
     }
     void toggle(std::string id) {
@@ -2102,7 +2109,7 @@ struct Wizard : PackControls {
                     });
                 break;
             }
-        if (!custom && (!form || step > 2))
+        if (!rows.empty() && !custom && (!form || step > 2))
             list(x, width, columns);
         if (!dashboard && !form) {
             heading(!sheet && step == 3 && remote && !plan && (inCart || detail.empty()) ? tr(titles[3]) : header);

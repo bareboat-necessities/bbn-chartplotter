@@ -20,6 +20,7 @@ namespace {
 using namespace chart;
 std::map<std::string, Point> buttons;
 std::vector<DynamicOverlay> shapes;
+std::vector<OverlayAnnotation> textLines;
 std::atomic_int downloads{}, installs{}, onlineRequests{}, offlineRequests{};
 std::atomic_bool checked{};
 
@@ -89,9 +90,12 @@ struct TestCanvas final : bbn::chart::ScreenCanvas {
 chart::OverlayBatchResult TestCanvas::applyUiBatch(OverlayBatch batch) {
     buttons.clear();
     shapes.clear();
+    textLines.clear();
     for (const auto& d : batch.upsert) {
-        if (auto p = std::get_if<OverlayAnnotation>(&d.geometry)) buttons[p->text] = p->position;
-        else shapes.push_back(d);
+        if (auto p = std::get_if<OverlayAnnotation>(&d.geometry)) {
+            buttons[p->text] = p->position;
+            if (p->leftAligned && p->position.y > 60) textLines.push_back(*p);
+        } else shapes.push_back(d);
     }
     return {};
 }
@@ -254,17 +258,42 @@ void exercise() {
         tap("Read NOAA terms");
         expect(!buttons.contains("I accept the NOAA ENC terms"),"Premature agreement");
     };
-    dropEast();
+    const auto readTerms = [&] {
+        dropEast();
+        expect(buttons.contains("USER AGREEMENT"), "Missing agreement heading");
+        expect(std::ranges::any_of(textLines, [](const auto &line) {
+            return line.text.find(bbn::packs::noaaAgreementUrl) != std::string::npos;
+        }), "Split NOAA agreement link");
+        SDL_Event next{};
+        next.type = SDL_KEYDOWN;
+        next.key.keysym.sym = SDLK_PAGEDOWN;
+        std::string shown;
+        for (int page = 0; page < 100; ++page) {
+            double previous{};
+            for (const auto &line : textLines) {
+                if (previous)
+                    expect(line.position.y - previous >= 18 && line.position.y - previous <= 34,
+                           "Agreement lines overlap or use button spacing");
+                previous = line.position.y;
+                shown += line.text;
+            }
+            if (buttons.contains("I accept the NOAA ENC terms")) break;
+            panel.handle(next, size);
+            draw();
+        }
+        const auto compact = [](std::string text) {
+            std::erase_if(text, [](char c) { return c == ' ' || c == '\n'; });
+            return text;
+        };
+        expect(compact(shown) == compact(std::string(bbn::packs::noaaAgreement)),
+               "Agreement pages lost, duplicated or changed text");
+    };
+    size = {360, 640};
+    readTerms();
     tap("Back");
     expect(installs == 1,"Decline activated NOAA");
-    dropEast();
-    SDL_Event next{};
-    next.type = SDL_KEYDOWN;
-    next.key.keysym.sym = SDLK_PAGEDOWN;
-    for (int i = 0; !buttons.contains("I accept the NOAA ENC terms") && i < 100; ++i) {
-        panel.handle(next, size);
-        draw();
-    }
+    size = {800, 480};
+    readTerms();
     tap("I accept the NOAA ENC terms");
     tap("Install");
     await("Review and finish");
