@@ -3,12 +3,12 @@
 #include "facade/processing/commands.hpp"
 #include "facade/runtime.hpp"
 #include "relief/relief_loader.hpp"
-#include <bbn/chart/adapters/session.hpp>
-#include <bbn/chart/options.hpp>
+#include <chart_api/chart/adapters/session.hpp>
+#include <chart_api/chart/options.hpp>
 #include <stdexcept>
 #include <vector>
 
-namespace api = bbn::chart;
+namespace api = chart_api::chart;
 static_assert(api::StorageOptions::defaultFeatureShards == chart::nativeFeatureShards);
 static_assert(chart::allChartLayers == 2047);
 chart::app::Options parseArgs(std::vector<std::string> args) {

@@ -1,6 +1,6 @@
 #pragma once
-#include <bbn/chart/presentation.hpp>
-#include <bbn/chart/coordinates.hpp>
+#include <chart_api/chart/presentation.hpp>
+#include <chart_api/chart/coordinates.hpp>
 
 #include "../app/setup/pack_process.hpp"
 #include <memory>
@@ -27,7 +27,7 @@ public:
     bool tick();
     bool waiting() const;
     bool handle(const SDL_Event& event, Point size);
-    void draw(bbn::chart::ScreenCanvas& renderer, Point size, ChartPalette palette, const View& view,
+    void draw(chart_api::chart::ScreenCanvas& renderer, Point size, ChartPalette palette, const View& view,
               std::optional<GeoPoint> boat);
 
 private:

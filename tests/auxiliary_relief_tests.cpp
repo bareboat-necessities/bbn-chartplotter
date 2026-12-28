@@ -33,7 +33,7 @@ void check(bool condition, const char* message) {
 class Workspace {
 public:
     Workspace() {
-        auto name = (fs::temp_directory_path() / "bbn-auxiliary-relief-XXXXXX").string();
+        auto name = (fs::temp_directory_path() / "chart_api-auxiliary-relief-XXXXXX").string();
         if (!::mkdtemp(name.data())) throw std::runtime_error("Cannot create the terrain fixture directory");
         path = name;
     }

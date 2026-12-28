@@ -3,7 +3,7 @@
 */
 
 #pragma once
-#include "facade/include/bbn/chart/chart_stack.hpp"
+#include "facade/include/chart_api/chart/chart_stack.hpp"
 
 #include "core/chart.hpp"
 

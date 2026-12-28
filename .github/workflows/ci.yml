@@ -84,7 +84,7 @@ jobs:
 
       - name: Build and run unit tests
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBBN_GDAL_ROOT=/opt/bbn-gdal
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCHART_API_GDAL_ROOT=/opt/chart_api-gdal
           cmake --build build --parallel 4
           ctest --test-dir build --output-on-failure
           shopt -s globstar nullglob
@@ -223,7 +223,7 @@ jobs:
           mkdir -m 700 "$XDG_RUNTIME_DIR"
           export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
           test -r "$VK_DRIVER_FILES"
-          export BBN_TERRAIN_TRACE="$work_dir/terrain-trace.json"
+          export CHART_API_TERRAIN_TRACE="$work_dir/terrain-trace.json"
           timeout 30s xvfb-run -a /usr/bin/chartplotter --offline --basemap-only \
             --view=178,-20,-178,-16 --relief-mode shaded --size 640x400 --profile --frames 2 \
             --cache-dir "$work_dir/cache" --snapshot "$work_dir/offline-relief.png" 2>&1 | tee "$work_dir/vulkan.log"
@@ -297,7 +297,7 @@ jobs:
           grep -Fq 'Cached ENC meshes ready: 4/4' "$work_dir/cm93.log"
           grep -Fq ' 0 rule errors' "$work_dir/cm93.log"
           # The package must not need the GDAL that it was built with.
-          mv /opt/bbn-gdal /opt/bbn-gdal.build
+          mv /opt/chart_api-gdal /opt/chart_api-gdal.build
           # The PDF generator reuses the portrayal atlases the chartplotter prepared.
           /usr/bin/chart-pdf --cell US5BOSCD --cache-dir "$cache" --pdf "$work_dir/US5BOSCD.pdf" 2>&1 | tee "$work_dir/pdf.log"
           grep -Fq 'Portrayal atlas cache hit' "$work_dir/pdf.log"
@@ -383,7 +383,7 @@ jobs:
             printf '%s\n' '--soundings off did not change the displayed chart.'
             exit 1
           fi
-          mv /opt/bbn-gdal.build /opt/bbn-gdal
+          mv /opt/chart_api-gdal.build /opt/chart_api-gdal
           timeout 60s xvfb-run -a -s '-screen 0 1280x800x24 -noreset' \
             build/relief-render-tests "$cache" 2>&1 | tee "$work_dir/vulkan-relief.log"
           if grep -Eq 'Validation Error|VUID-[^ ]+|SYNC-HAZARD' "$work_dir/"*.log; then
@@ -395,7 +395,7 @@ jobs:
 
       - name: Build library only and consume the relocated Debian SDK
         run: |
-          cmake -S . -B build -DBBN_INSTALL_SDK=ON -DBBN_BUILD_CHARTPLOTTER=OFF -DBBN_BUILD_VIEWER_UI=OFF
+          cmake -S . -B build -DCHART_API_INSTALL_SDK=ON -DCHART_API_BUILD_CHARTPLOTTER=OFF -DCHART_API_BUILD_VIEWER_UI=OFF
           cmake --build build --parallel 4
           ctest --test-dir build --output-on-failure -R '^facade'
           python3 tools/package_sdk.py build sdk --revision "$GITHUB_RUN_NUMBER"
@@ -405,12 +405,12 @@ jobs:
             dpkg-deb -x "$package" "$root"
           done
           cd "$root"
-          cmake -S usr/share/bbn-chart-engine/examples -B external -G Ninja \
-            -DCMAKE_PREFIX_PATH="$root/usr" -DBBN_GDAL_ROOT=/opt/bbn-gdal -DCMAKE_BUILD_TYPE=Release
+          cmake -S usr/share/chart_api/examples -B external -G Ninja \
+            -DCMAKE_PREFIX_PATH="$root/usr" -DCHART_API_GDAL_ROOT=/opt/chart_api-gdal -DCMAKE_BUILD_TYPE=Release
           cmake --build external --parallel 4
           external/chart-events/chart-events
           external/navigation-feed/navigation-feed
-          export XDG_RUNTIME_DIR="$root/runtime" SDL_VIDEODRIVER=x11 BBN_DEMO_FRAMES=3
+          export XDG_RUNTIME_DIR="$root/runtime" SDL_VIDEODRIVER=x11 CHART_API_DEMO_FRAMES=3
           mkdir -m 700 "$XDG_RUNTIME_DIR"
           export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
           timeout 45s xvfb-run -a external/offscreen-render/offscreen-render
@@ -430,7 +430,7 @@ jobs:
       - name: Exercise the optional German point survey against offline fixtures
         if: github.event_name == 'pull_request' && matrix.architecture == 'amd64'
         run: |
-          cmake -S . -B build -DBBN_BUILD_CHARTPLOTTER=ON -DBBN_BUILD_VIEWER_UI=ON -DBBN_INSTALL_SDK=OFF -DOSEA_GERMAN_SOUNDINGS=ON
+          cmake -S . -B build -DCHART_API_BUILD_CHARTPLOTTER=ON -DCHART_API_BUILD_VIEWER_UI=ON -DCHART_API_INSTALL_SDK=OFF -DOSEA_GERMAN_SOUNDINGS=ON
           cmake --build build --parallel 4 --target osea-tests
           ctest --test-dir build -R '^osea-tests$' --output-on-failure
 

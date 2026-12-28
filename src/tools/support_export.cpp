@@ -469,7 +469,7 @@ int main(int argc, char** argv) try {
         hydrography(argv[1],std::stoul(argv[3]),false,argv[4]);
         return 0;
     }
-    if (argc != 4) throw std::invalid_argument("bbn-support-export CACHE hydro DAYS | CACHE hydro-snapshot DAYS DIRECTORY | CACHE hydro-pilot 90 | PACKS check-hydro-pilot EMPTY-CACHE | CACHE terrain-plan WINDOWS | CACHE terrain-inputs WINDOWS | CACHE terrain RUNS | INSTALLED chart-depths DATABASE | PACKS check-terrain RUNS");
+    if (argc != 4) throw std::invalid_argument("chart_api-support-export CACHE hydro DAYS | CACHE hydro-snapshot DAYS DIRECTORY | CACHE hydro-pilot 90 | PACKS check-hydro-pilot EMPTY-CACHE | CACHE terrain-plan WINDOWS | CACHE terrain-inputs WINDOWS | CACHE terrain RUNS | INSTALLED chart-depths DATABASE | PACKS check-terrain RUNS");
     const std::string action = argv[2];
     if (action == "hydro") hydrography(argv[1],std::stoul(argv[3]));
     else if (action == "hydro-pilot" && std::string_view(argv[3]) == "90") hydrography(argv[1],90,true);

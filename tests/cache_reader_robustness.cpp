@@ -34,7 +34,7 @@ unsigned readUnsigned(std::string_view text) {
 
 struct FixtureDirectory {
     FixtureDirectory() {
-        auto pattern = (fs::temp_directory_path() / "bbn-cache-robustness-XXXXXX").string();
+        auto pattern = (fs::temp_directory_path() / "chart_api-cache-robustness-XXXXXX").string();
         if (!::mkdtemp(pattern.data())) throw std::runtime_error("Cannot create a temporary cache fixture directory");
         path = std::move(pattern);
     }

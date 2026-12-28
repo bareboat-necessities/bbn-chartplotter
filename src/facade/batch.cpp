@@ -19,7 +19,7 @@
 #include "hydro/hydro.hpp"
 #include "packs/manager.hpp"
 #include "packs/raster.hpp"
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
 #include "charts/feature_store.hpp"
 #endif
 #include "core/navigation.hpp"
@@ -73,28 +73,28 @@
 
 namespace {
 void configurePacks(const std::filesystem::path& root, const std::filesystem::path& cache) {
-    bbn::packs::configure(root, bbn::packs::raster,
+    chart_api::packs::configure(root, chart_api::packs::raster,
                           [cache](const std::filesystem::path& media, bool offline, std::stop_token stop) {
                               // The verified IHO bundle is acquired directly or supplied by the
                               // user beside the USB manifest. All palettes share the same meshes.
                               std::filesystem::path catalogue;
-                              if (!media.empty() && std::filesystem::is_regular_file(media / bbn::packs::portrayalBundleName))
-                                  catalogue = media / bbn::packs::portrayalBundleName;
+                              if (!media.empty() && std::filesystem::is_regular_file(media / chart_api::packs::portrayalBundleName))
+                                  catalogue = media / chart_api::packs::portrayalBundleName;
                               chart::prepareCatalogue(cache, catalogue, offline, stop);
                           });
 }
 } // namespace
 
-void bbn::chart::initializeRuntime() {
+void chart_api::chart::initializeRuntime() {
     ::chart::platform::initializeRuntime();
 }
-bool bbn::chart::interactiveConsole() {
+bool chart_api::chart::interactiveConsole() {
     return ::chart::platform::interactiveConsole();
 }
-int bbn::chart::packCommand(const std::filesystem::path& cache, const std::filesystem::path& root,
+int chart_api::chart::packCommand(const std::filesystem::path& cache, const std::filesystem::path& root,
                             const std::vector<std::string>& args, std::ostream& output, const PackConsole& console) {
     configurePacks(root, cache);
-    return bbn::packs::run(args, output, nullptr, console);
+    return chart_api::packs::run(args, output, nullptr, console);
 }
 namespace chart::app {
 namespace {
@@ -125,7 +125,7 @@ void prepareInstalledView(chart::app::Options& options, chart::ChartProvider pro
 }
 
 } // namespace
-int process(bbn::chart::JobRequest request, Display display, std::stop_token stop,
+int process(chart_api::chart::JobRequest request, Display display, std::stop_token stop,
             const std::function<void(double)>& progress) {
     using namespace cli;
     auto options = resolve(std::move(request));

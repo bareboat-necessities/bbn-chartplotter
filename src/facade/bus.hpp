@@ -1,11 +1,11 @@
 #pragma once
 #include <algorithm>
-#include <bbn/chart/engine.hpp>
+#include <chart_api/chart/engine.hpp>
 #include <condition_variable>
 #include <mutex>
 #include <vector>
 
-namespace bbn::chart {
+namespace chart_api::chart {
 struct Events::Bus {
     struct Slot {
         std::type_index type;
@@ -19,11 +19,11 @@ struct Events::Bus {
                      LayerChanged, OverzoomChanged, CoverageChanged, DepthAvailabilityChanged, PortrayalChanged,
                      OverlayChanged, OverlayUnavailable, OverlayPicked, NavigationChanged, FixChanged, FixLost,
                      FixRestored, OrientationChanged, FollowModeChanged, CursorChanged, ContextUpdated
-#ifndef BBN_CHART_CAMERA_ONLY
+#ifndef CHART_API_CHART_CAMERA_ONLY
                      ,
                      DownloadStarted, DownloadProgress, PreparationProgress
 #endif
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
                      ,
                      FeaturePicked, RouteValidityChanged, RouteNavigationEvent
 #endif
@@ -65,7 +65,7 @@ struct Events::Bus {
                         return;
                     }
             }
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
             // Reserve a FIFO for transitions independent of chart notifications.
             if (std::holds_alternative<RouteNavigationEvent>(event)) {
                 const auto transition = [](const Event& e) { return std::holds_alternative<RouteNavigationEvent>(e); };
@@ -93,7 +93,7 @@ struct Events::Bus {
                         continue;
                     if (id && *chartId(current) != *id)
                         continue;
-#ifndef BBN_CHART_CAMERA_ONLY
+#ifndef CHART_API_CHART_CAMERA_ONLY
                     if (auto dl = std::get_if<DownloadStarted>(&event);
                         dl && std::get<DownloadStarted>(current).id != dl->id)
                         continue;
@@ -147,4 +147,4 @@ struct Events::Bus {
         idle.wait(lock, [&] { return !waking; });
     }
 };
-} // namespace bbn::chart
+} // namespace chart_api::chart

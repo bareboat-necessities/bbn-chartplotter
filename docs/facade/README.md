@@ -1,23 +1,23 @@
 # BBN Chart Engine SDK
 
-The C++20 target `BBN::ChartEngine` supports data-only sessions, configuration, events and asynchronous work. It can build with CMake 3.25 and a C++20 standard library with threads. A library-only build includes the full chart stack. A separate `-DBBN_CAMERA_ONLY=ON` build skips native data dependencies, graphics and SDK installation.
+The C++20 target `CHART_API::ChartEngine` supports data-only sessions, configuration, events and asynchronous work. It can build with CMake 3.25 and a C++20 standard library with threads. A library-only build includes the full chart stack. A separate `-DCHART_API_CAMERA_ONLY=ON` build skips native data dependencies, graphics and SDK installation.
 
 Start with [building and installing](getting-started.md), [architecture](architecture.md), [lifecycle](lifecycle.md) and [migrating a host](migration.md). Use [events](events.md) and [errors](errors.md) to integrate asynchronous operations. See also [storage](storage.md) and [UI integration](ui-integration.md).
 
 ```sh
-cmake -S . -B build-engine -DBBN_BUILD_CHARTPLOTTER=OFF
+cmake -S . -B build-engine -DCHART_API_BUILD_CHARTPLOTTER=OFF
 cmake --build build-engine -j 4
 ctest --test-dir build-engine --output-on-failure
 ```
 
-For a source build use `add_subdirectory` and link `BBN::ChartEngine`. The target supplies the public include path. API version 1 is experimental. Build both sides with compatible compiler and runtime settings.
+For a source build use `add_subdirectory` and link `CHART_API::ChartEngine`. The target supplies the public include path. API version 1 is experimental. Build both sides with compatible compiler and runtime settings.
 
 ```cpp
-#include <bbn/chart/chartplotter.hpp>
+#include <chart_api/chart/chartplotter.hpp>
 #include <iostream>
 
 int main() {
-    namespace api = bbn::chart;
+    namespace api = chart_api::chart;
     auto result = api::Engine::create();
     if (!result) return 1;
     auto engine = std::move(result).value();

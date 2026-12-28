@@ -2,7 +2,7 @@
 #include "sqlite/sqlite.hpp"
 #include "facade/pin.hpp"
 #include "hydro/hydro.hpp"
-#include <bbn/chart/chartplotter.hpp>
+#include <chart_api/chart/chartplotter.hpp>
 /*
   Copyright (c) 2026 Mikhail Grushinskiy
 */
@@ -274,7 +274,7 @@ void testRepeatedCorridorAndLocalDatums(FeatureStore& writer, const FeatureStore
     }
     const auto repeated = queryNavigation(store, query);
     {
-        namespace api = bbn::chart;
+        namespace api = chart_api::chart;
         api::EngineOptions options;
         options.storage.featureDatabase = path;
         options.network.offline = true;
@@ -718,7 +718,7 @@ void testDisplayDepth() {
 
 // Routing uses the public SDK against the same feature database schema.
 void testRoutingPacks(const std::filesystem::path& path) {
-    namespace api = bbn::chart;
+    namespace api = chart_api::chart;
     auto packs=path/"packs";
     std::filesystem::create_directories(packs);
     {
@@ -822,7 +822,7 @@ void testRoutingPacks(const std::filesystem::path& path) {
 }
 
 void testRoutingShards(const std::filesystem::path& directory) {
-    namespace api=bbn::chart;
+    namespace api=chart_api::chart;
     auto path=directory/"features.sqlite";
     {
         FeatureStore writer(path,FeatureStore::Mode::readWrite,{.shards=4});
@@ -875,7 +875,7 @@ void testRoutingShards(const std::filesystem::path& directory) {
 }
 
 void testRoutingStoreIntegrity(const std::filesystem::path& directory) {
-    namespace api=bbn::chart;
+    namespace api=chart_api::chart;
     auto root=directory/"packs"/"noaa-fixture"/"v1";
     std::filesystem::create_directories(root);
     {
@@ -917,7 +917,7 @@ void testRoutingStoreIntegrity(const std::filesystem::path& directory) {
 }
 
 void testOverviewReferral(const std::filesystem::path &path) {
-    namespace api = bbn::chart;
+    namespace api = chart_api::chart;
     FeatureStore writer(path);
     const auto box = rectangle(-.04, -.04, .04, .04);
     auto dataset = [&](bool overview) {
@@ -1070,7 +1070,7 @@ void testOverviewReferral(const std::filesystem::path &path) {
 }
 
 void testRouting(const std::filesystem::path& path) {
-    namespace api = bbn::chart;
+    namespace api = chart_api::chart;
     using enum api::RouteStatus;
     FeatureStore writer(path);
     auto cell = coarseCell();

@@ -10,7 +10,7 @@ Explore electronic navigational charts (ENCs), BSB/KAP raster charts and 3D reli
 
 ## Embed the chart engine
 
-The viewer uses the [BBN Chart Engine C++20 API](docs/facade/README.md). Link `BBN::ChartEngine` for data access or add `BBN::ChartEngineSDL` for an application-owned window. The [custom UI](examples/custom-ui) demonstrates chart inspection, navigation, overlays and Vulkan composition with optional UI Widgets Depot support. See [SDK installation and external builds](docs/facade/getting-started.md) for Debian and Windows.
+The viewer uses the [BBN Chart Engine C++20 API](docs/facade/README.md). Link `CHART_API::ChartEngine` for data access or add `CHART_API::ChartEngineSDL` for an application-owned window. The [custom UI](examples/custom-ui) demonstrates chart inspection, navigation, overlays and Vulkan composition with optional UI Widgets Depot support. See [SDK installation and external builds](docs/facade/getting-started.md) for Debian and Windows.
 
 ## Install and run
 

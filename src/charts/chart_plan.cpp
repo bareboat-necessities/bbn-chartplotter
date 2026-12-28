@@ -1023,8 +1023,8 @@ const Chart* chartAt(std::span<const ActiveChart> charts, Point world) {
 
 } // namespace chart
 
-chart::ActivePlan::operator bbn::chart::StackSummary() const {
-    bbn::chart::StackSummary out;
+chart::ActivePlan::operator chart_api::chart::StackSummary() const {
+    chart_api::chart::StackSummary out;
     out.pending = pending;
     out.charts.reserve(charts.size());
     for (const auto& item : charts) {

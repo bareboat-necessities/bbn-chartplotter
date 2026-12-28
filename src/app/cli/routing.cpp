@@ -1,5 +1,5 @@
-#include <bbn/chart/chartplotter.hpp>
-#include <bbn/chart/radius.hpp>
+#include <chart_api/chart/chartplotter.hpp>
+#include <chart_api/chart/radius.hpp>
 #include <nlohmann/json.hpp>
 #include <charconv>
 #include <fstream>
@@ -7,7 +7,7 @@
 #include <stdexcept>
 
 namespace {
-using namespace bbn::chart;
+using namespace chart_api::chart;
 double number(std::string_view s) {
     double d{};
     auto end = s.data() + s.size();

@@ -3,10 +3,10 @@
 */
 
 #pragma once
-#include <bbn/chart/panels.hpp>
+#include <chart_api/chart/panels.hpp>
 
-#include <bbn/chart/layer_catalogue.hpp>
-#include <bbn/chart/chart_stack.hpp>
+#include <chart_api/chart/layer_catalogue.hpp>
+#include <chart_api/chart/chart_stack.hpp>
 #include "layer_menu.hpp"
 #include "magnification.hpp"
 

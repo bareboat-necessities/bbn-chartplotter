@@ -11,7 +11,7 @@ namespace chart {
 class WorkerPool;
 class ResourceManager;
 } // namespace chart
-namespace bbn::chart::detail {
+namespace chart_api::chart::detail {
 using Clock = std::chrono::steady_clock;
 struct Scene;
 struct Surface {
@@ -24,7 +24,7 @@ struct Surface {
     virtual void update(Scene&) = 0;
     virtual std::vector<OverlayHit> pick(Point, double) = 0;
     virtual OverlayBatchResult apply(Scene&, OverlayBatch) = 0;
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
     virtual PickResult features(Point, double) = 0;
 #endif
     virtual bool present(Scene&, Image*) = 0;
@@ -46,7 +46,7 @@ struct Scene {
     Actions actions{*this};
     Rendering rendering{*this};
     Engine* engine{};
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
 
     std::shared_ptr<QueryState> queryState;
     Queries queries{*this};
@@ -117,4 +117,4 @@ struct Scene {
     void configure(const EngineOptions&, bool initial);
     void push(std::deque<View>&, View);
 };
-} // namespace bbn::chart::detail
+} // namespace chart_api::chart::detail

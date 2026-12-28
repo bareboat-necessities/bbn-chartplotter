@@ -1,12 +1,12 @@
 /* Copyright (c) 2026 Mikhail Grushinskiy */
-#include <bbn/chart/adapters/window_scale.hpp>
+#include <chart_api/chart/adapters/window_scale.hpp>
 #include "arguments.hpp"
-#include <bbn/chart/language.hpp>
+#include <chart_api/chart/language.hpp>
 #include "../../ui/viewer_layers.hpp"
-#include <bbn/chart/radius.hpp>
-#include <bbn/chart/camera.hpp>
-#include <bbn/chart/palette.hpp>
-#include <bbn/chart/magnification.hpp>
+#include <chart_api/chart/radius.hpp>
+#include <chart_api/chart/camera.hpp>
+#include <chart_api/chart/palette.hpp>
+#include <chart_api/chart/magnification.hpp>
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -38,7 +38,7 @@
 
 
 namespace chart::app::cli {
-namespace api = bbn::chart;
+namespace api = chart_api::chart;
 
 
 

@@ -22,7 +22,7 @@
 #include "terrain/terrain_canvas.hpp"
 #include "terrain/terrain_trace.hpp"
 #include "util/png_snapshot.hpp"
-#include <bbn/chart/adapters/session.hpp>
+#include <chart_api/chart/adapters/session.hpp>
 
 #include <SDL_vulkan.h>
 #include <gdal.h>
@@ -69,7 +69,7 @@ double metresPerDrawablePixel(SDL_Window* window, chart::View view, Point logica
     return view.metersPerPixel * std::min(logical.x / width, logical.y / height);
 }
 
-namespace host = bbn::chart::sdl;
+namespace host = chart_api::chart::sdl;
 struct PlanData {
     Options options;
     std::shared_ptr<WorkerPool> preparation;
@@ -80,7 +80,7 @@ struct PlanData {
 };
 struct Canvas final : host::MapSession {
     std::shared_ptr<PlanData> data;
-    bbn::chart::Engine& engine;
+    chart_api::chart::Engine& engine;
     const Options& options = data->options;
     StartupPlan& startup = data->startup;
     SDL_Window* window;
@@ -99,16 +99,16 @@ struct Canvas final : host::MapSession {
     std::optional<TerrainCanvas>& terrain = runtime.terrain;
     std::optional<NoaaViewLoader>& noaa = runtime.raster;
     double symbolScale, automaticScale;
-    Canvas(std::shared_ptr<PlanData> plan, bbn::chart::Engine& owner, SDL_Window* target, ChartRuntime& session,
+    Canvas(std::shared_ptr<PlanData> plan, chart_api::chart::Engine& owner, SDL_Window* target, ChartRuntime& session,
            Renderer& surface, Uint32 event, double symbols, double automatic)
         : data(std::move(plan)), engine(owner), window(target), runtime(session), renderer(surface),
           cacheCoverage(options.sources.cacheDirectory, options.sources.resources, event), symbolScale(symbols),
           automaticScale(automatic) {
-        if (const auto* output = std::getenv("BBN_TERRAIN_FRAME_CAPTURE"); output && *output) {
+        if (const auto* output = std::getenv("CHART_API_TERRAIN_FRAME_CAPTURE"); output && *output) {
             frameCaptureDirectory = output;
             std::filesystem::create_directories(frameCaptureDirectory);
             if (!std::filesystem::is_empty(frameCaptureDirectory)) {
-                throw std::invalid_argument("BBN_TERRAIN_FRAME_CAPTURE requires an empty output directory");
+                throw std::invalid_argument("CHART_API_TERRAIN_FRAME_CAPTURE requires an empty output directory");
             }
         }
 
@@ -946,7 +946,7 @@ struct Canvas final : host::MapSession {
     }
 
     void advance() override {
-        PackScope scope(bbn::chart::detail::Scene::packRegistry(engine.rendering()));
+        PackScope scope(chart_api::chart::detail::Scene::packRegistry(engine.rendering()));
         current.reset();
         if (auto update = loader.take())
             applyLoadUpdate(*update);
@@ -956,7 +956,7 @@ struct Canvas final : host::MapSession {
     }
     bool readyForStations() const override { return transferMayRun(Activity::visible, loader.activity()); }
     bool present() override {
-        PackScope scope(bbn::chart::detail::Scene::packRegistry(engine.rendering()));
+        PackScope scope(chart_api::chart::detail::Scene::packRegistry(engine.rendering()));
         if (!current)
             return false;
         const auto camera = *current;
@@ -993,7 +993,7 @@ struct Canvas final : host::MapSession {
 };
 } // namespace
 
-bbn::chart::sdl::SessionPlan displayPlan(Options input, std::shared_ptr<WorkerPool> workers) {
+chart_api::chart::sdl::SessionPlan displayPlan(Options input, std::shared_ptr<WorkerPool> workers) {
     auto data = std::make_shared<PlanData>(std::move(input), workers);
     auto& options = data->options;
     auto& startup = data->startup;
@@ -1050,10 +1050,10 @@ bbn::chart::sdl::SessionPlan displayPlan(Options input, std::shared_ptr<WorkerPo
         return !data->startup.savedHome && !data->attached &&
                startsOnRasterCharts(data->options, data->startup.sources, data->startup.requestedView, view, size);
     };
-    plan.open = [data](bbn::chart::Engine& engine, SDL_Window* window, double symbols, double automatic) {
+    plan.open = [data](chart_api::chart::Engine& engine, SDL_Window* window, double symbols, double automatic) {
         if (!window || std::exchange(data->attached, true))
             throw std::invalid_argument("Invalid or reused window plan");
-        PackScope scope(bbn::chart::detail::Scene::packRegistry(engine.rendering()));
+        PackScope scope(chart_api::chart::detail::Scene::packRegistry(engine.rendering()));
         auto& startup = data->startup;
         const auto& options = data->options;
         const auto sceneEvent = SDL_RegisterEvents(1);
@@ -1088,7 +1088,7 @@ bbn::chart::sdl::SessionPlan displayPlan(Options input, std::shared_ptr<WorkerPo
     return plan;
 }
 } // namespace chart::app
-namespace bbn::chart::sdl {
+namespace chart_api::chart::sdl {
 SessionPlan plan(const EngineOptions& options) {
     if (auto valid = Options::validate(options); !valid)
         throw std::invalid_argument(valid.error().message);
@@ -1102,9 +1102,9 @@ SessionPlan plan(const EngineOptions& options) {
     result.settings.configuration = options;
     return result;
 }
-} // namespace bbn::chart::sdl
+} // namespace chart_api::chart::sdl
 
-int bbn::chart::sdl::run(JobRequest request, std::function<void(SessionPlan)> display,
+int chart_api::chart::sdl::run(JobRequest request, std::function<void(SessionPlan)> display,
                          std::function<void(const OverlayDemo&)> overlays) {
     const auto navigationDatabase = request.configuration.storage.navigationDatabase;
     return ::chart::app::process(std::move(request), [&](const ::chart::app::Options& options, auto workers) {
@@ -1114,7 +1114,7 @@ int bbn::chart::sdl::run(JobRequest request, std::function<void(SessionPlan)> di
             display(std::move(plan));
             return;
         }
-        bbn::chart::EngineOptions config;
+        chart_api::chart::EngineOptions config;
         config.storage.cacheDirectory = options.sources.cacheDirectory;
         config.resources.gpuCacheMiB = options.rendering.cacheMiB;
         config.resources.gpuMemoryMiB = options.gpuMemoryMiB;

@@ -1,10 +1,10 @@
 #include "internal.hpp"
-#include <bbn/chart/coordinates.hpp>
+#include <chart_api/chart/coordinates.hpp>
 #include <algorithm>
 #include <cmath>
 #include <set>
 
-namespace bbn::chart {
+namespace chart_api::chart {
 namespace {
 bool validPoint(GeoPosition p) { return std::abs(p.latitude) <= 90 && std::abs(p.longitude) <= 180; }
 Error invalidEdit() { return {ErrorCode::invalidArgument, "Invalid waypoint or route edit"}; }
@@ -250,4 +250,4 @@ RoutingTask Routing::reachableArea(GeoPosition start, RoutingProfile profile, do
     });
     return track(std::move(op), data);
 }
-} // namespace bbn::chart
+} // namespace chart_api::chart

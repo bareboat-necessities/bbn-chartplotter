@@ -5,10 +5,10 @@
 #pragma once
 
 #include "core/raster.hpp"
-#include "facade/include/bbn/chart/presentation.hpp"
+#include "facade/include/chart_api/chart/presentation.hpp"
 #include "render/graticule_scene.hpp"
 #include "render/overlays.hpp"
-#include "facade/include/bbn/chart/activity.hpp"
+#include "facade/include/chart_api/chart/activity.hpp"
 
 #include <memory>
 #include <optional>
@@ -16,7 +16,7 @@
 #include <vector>
 
 struct SDL_Window;
-namespace bbn::chart::vulkan {struct Composition;}
+namespace chart_api::chart::vulkan {struct Composition;}
 
 namespace chart {
 
@@ -39,7 +39,7 @@ struct VisibilityFinding {
     double scaleLimit{};
 };
 
-using bbn::chart::VisibilityReport;
+using chart_api::chart::VisibilityReport;
 
 struct RendererOptions {
     // Zero chooses the default sample count when creating the swapchain.
@@ -52,7 +52,7 @@ struct RendererOptions {
     std::shared_ptr<ResourceManager> resources{};
 };
 
-using bbn::chart::GeometryActivity;
+using chart_api::chart::GeometryActivity;
 
 struct RenderResourceCounts {
     std::size_t textures{};
@@ -86,7 +86,7 @@ struct PresentedPick {
     std::shared_ptr<const Chart> rasterChart;
 };
 
-class Renderer : public bbn::chart::Presentation {
+class Renderer : public chart_api::chart::Presentation {
 public:
     explicit Renderer(SDL_Window* window, RendererOptions options = {});
     ~Renderer();
@@ -108,11 +108,11 @@ public:
     void setBasemapPalette(ChartPalette palette);
     // Change visible overlays and sounding numerals without replacing charts.
     void setChartDisplay(ChartDisplay display);
-    void displayLayers(unsigned mask,bool nautical,bbn::chart::Units units,bbn::chart::Density density,
+    void displayLayers(unsigned mask,bool nautical,chart_api::chart::Units units,chart_api::chart::Density density,
                        float symbols,float soundings) override {
         setChartDisplay({mask,static_cast<SoundingUnit>(units),{static_cast<DeclutterMode>(density),symbols,soundings},nautical});
     }
-    void grid(std::optional<bbn::chart::Palette> palette,double inset) override {
+    void grid(std::optional<chart_api::chart::Palette> palette,double inset) override {
         setGraticule(palette ? std::optional{GraticuleStyle{static_cast<ChartPalette>(*palette),inset}} : std::nullopt);
     }
     void setAnnotationLayers(bool chartText, bool lightFigures);
@@ -188,8 +188,8 @@ public:
     [[nodiscard]] std::optional<Raster> takeSnapshot();
     bool draw(View view);
     void resize();
-    void setComposition(const bbn::chart::vulkan::Composition&);
-    void setViewport(std::optional<bbn::chart::Viewport> viewport);
+    void setComposition(const chart_api::chart::vulkan::Composition&);
+    void setViewport(std::optional<chart_api::chart::Viewport> viewport);
     [[nodiscard]] std::string deviceName() const;
 
 private:

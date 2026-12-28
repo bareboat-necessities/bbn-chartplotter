@@ -46,9 +46,9 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           . tools/windows_shell.ps1 $env:CONDA_ENV
           "VCToolsRedistDir=$env:VCToolsRedistDir" >> $env:GITHUB_ENV
-          "BBN_CDB=${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe" >> $env:GITHUB_ENV
+          "CHART_API_CDB=${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe" >> $env:GITHUB_ENV
           cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF `
-            "-DBBN_GDAL_ROOT=${{ steps.gdal.outputs.root }}" "-DOPENSSL_ROOT_DIR=$library" `
+            "-DCHART_API_GDAL_ROOT=${{ steps.gdal.outputs.root }}" "-DOPENSSL_ROOT_DIR=$library" `
             "-DPKG_CONFIG_EXECUTABLE=$library\bin\pkg-config.exe" `
             -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded `
             "-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/DEBUG /OPT:REF /OPT:ICF /INCREMENTAL:NO"
@@ -87,13 +87,13 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           . tools/windows_shell.ps1 $env:CONDA_ENV
-          cmake -S . -B build-win -DBBN_INSTALL_SDK=ON
+          cmake -S . -B build-win -DCHART_API_INSTALL_SDK=ON
           & "$env:CONDA_ENV/python.exe" tools/package_sdk.py build-win sdk --windows-runtime dist/bbn-chartplotter --revision $env:GITHUB_RUN_NUMBER
           $test = Join-Path $env:RUNNER_TEMP 'Relocated SDK'
           Expand-Archive -LiteralPath (Get-ChildItem sdk/*.zip).FullName -DestinationPath $test
-          $root = Join-Path $test 'bbn-chart-engine-sdk'
-          cmake -S "$root/share/bbn-chart-engine/examples" -B external -G Ninja -DCMAKE_BUILD_TYPE=Release `
-            "-DBBNChartEngine_DIR=$root/lib/cmake/BBNChartEngine" "-DBBN_GDAL_ROOT=${{ steps.gdal.outputs.root }}" `
+          $root = Join-Path $test 'chart_api-sdk'
+          cmake -S "$root/share/chart_api/examples" -B external -G Ninja -DCMAKE_BUILD_TYPE=Release `
+            "-Dchart_api_DIR=$root/lib/cmake/chart_api" "-DCHART_API_GDAL_ROOT=${{ steps.gdal.outputs.root }}" `
             "-DOPENSSL_ROOT_DIR=$library" "-DPKG_CONFIG_EXECUTABLE=$library\bin\pkg-config.exe"
           cmake --build external --parallel 4
           $env:PATH = "$root\bin;$env:PATH"
@@ -130,7 +130,7 @@ jobs:
           }
           # PowerShell can launch a GUI-subsystem executable asynchronously.
           # Always wait for the real process exit code, preserving argument paths.
-          function Invoke-Bbn([string] $name, [string[]] $arguments) {
+          function Invoke-ChartApi([string] $name, [string[]] $arguments) {
             $info = [System.Diagnostics.ProcessStartInfo]::new()
             $info.FileName = Join-Path $bin "$name.exe"
             $info.WorkingDirectory = $test
@@ -147,10 +147,10 @@ jobs:
               if ($timedOut) {
                 # A timeout is a test failure. Capture native stacks before
                 # killing the target so a scheduler stall can be diagnosed.
-                if ($env:BBN_CDB -and (Test-Path $env:BBN_CDB)) {
+                if ($env:CHART_API_CDB -and (Test-Path $env:CHART_API_CDB)) {
                   try {
                     $debug = [System.Diagnostics.ProcessStartInfo]::new()
-                    $debug.FileName = $env:BBN_CDB
+                    $debug.FileName = $env:CHART_API_CDB
                     $debug.UseShellExecute = $false
                     $debug.RedirectStandardOutput = $true
                     $debug.RedirectStandardError = $true
@@ -188,15 +188,15 @@ jobs:
             } finally { $process.Dispose() }
           }
           foreach ($name in @('chartplotter', 'chart-pdf', 'chart-query')) {
-            $null = Invoke-Bbn $name @('--help')
+            $null = Invoke-ChartApi $name @('--help')
           }
-          $null = Invoke-Bbn 'windows-bundle-tests' @()
+          $null = Invoke-ChartApi 'windows-bundle-tests' @()
           $s101 = Join-Path $test 'S-101 charts'
-          $null = Invoke-Bbn 'windows-bundle-tests' @('--s101', $s101)
-          $null = Invoke-Bbn 'chart-glyph-tests' @()
-          $null = Invoke-Bbn 'man-overboard-tests' @()
-          $null = Invoke-Bbn 'chartplotter' @('--offline', '--list-chart-providers')
-          $null = Invoke-Bbn 'chart-pdf' @('--offline', '--pdf-layout', 'furniture-reference', '--pdf', "$test/furniture.pdf")
+          $null = Invoke-ChartApi 'windows-bundle-tests' @('--s101', $s101)
+          $null = Invoke-ChartApi 'chart-glyph-tests' @()
+          $null = Invoke-ChartApi 'man-overboard-tests' @()
+          $null = Invoke-ChartApi 'chartplotter' @('--offline', '--list-chart-providers')
+          $null = Invoke-ChartApi 'chart-pdf' @('--offline', '--pdf-layout', 'furniture-reference', '--pdf', "$test/furniture.pdf")
           if (!(Test-Path "$test/furniture.pdf")) { throw "PDF smoke test failed" }
           if ((Get-Item "$test/furniture.pdf").Length -lt 1000) { throw "Empty PDF" }
           foreach ($path in @('share/proj/proj.db', 'share/bbn-chartplotter/gebco-2026-medium.nc', 'share/bbn-chartplotter/gebco-2026-bootstrap.sqlite3', 'share/fonts/DejaVuSans.ttf', 'etc/fonts/fonts.conf', 'share/bbn-chartplotter/101_Feature_Catalogue_2.1.0.xml', 'share/doc/bbn-chartplotter/COPYING.gdal')) {
@@ -210,18 +210,18 @@ jobs:
           $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'BBN fresh profile'
           $cache = Join-Path $env:LOCALAPPDATA 'bbn-chartplotter/cache'
           if (Test-Path $cache) { throw "Expected an empty chart cache" }
-          $null = Invoke-Bbn 'chartplotter' @('--prepare-catalogue')
+          $null = Invoke-ChartApi 'chartplotter' @('--prepare-catalogue')
           $catalogue = Join-Path $cache 'portrayal/Signed101_PC_2.1.0.zip'
           if (!(Test-Path $catalogue)) { throw "Missing downloaded portrayal catalogue" }
           # OSEA is independent of NOAA's live HTTP origin. Test the real
           # provider cache and decoder even if that origin is unavailable.
-          $null = Invoke-Bbn 'osea-tests' @($catalogue)
+          $null = Invoke-ChartApi 'osea-tests' @($catalogue)
           # Independently exercise the native downloader without the loader
           # or worker scheduler, using another absent destination directory.
-          $null = Invoke-Bbn 'windows-bundle-tests' @('--download-noaa', (Join-Path $test 'direct download'))
+          $null = Invoke-ChartApi 'windows-bundle-tests' @('--download-noaa', (Join-Path $test 'direct download'))
           $chartArgs = @('--chart-provider', 'noaa', '--cell', 'US5BOSCD', '--no-relief',
                     '--portrayal', 'native', '--prepare-only', '--prepare-jobs', '2', '--download-jobs', '1', '--profile')
-          $cold = Invoke-Bbn 'chartplotter' $chartArgs
+          $cold = Invoke-ChartApi 'chartplotter' $chartArgs
           $zip = Join-Path $cache 'noaa/US5BOSCD.zip'
           if (!(Test-Path $zip) -or (Get-Item $zip).Length -lt 1000) { throw "Missing NOAA archive" }
           $meshes = @(Get-ChildItem (Join-Path $cache 'dataset-generations') -Recurse -File -Filter '*.mesh')
@@ -233,18 +233,18 @@ jobs:
           }
           # The feature index and inventory must agree on source spelling,
           # before any reload can silently repair or duplicate an index row.
-          $null = Invoke-Bbn 'windows-bundle-tests' @('--verify-noaa-cache', $cache)
-          $warm = Invoke-Bbn 'chartplotter' ($chartArgs + '--offline')
+          $null = Invoke-ChartApi 'windows-bundle-tests' @('--verify-noaa-cache', $cache)
+          $warm = Invoke-ChartApi 'chartplotter' ($chartArgs + '--offline')
           if ($warm -match 'Preprocessing |Preparing safety portrayal for ') {
             throw "Offline NOAA reuse unexpectedly rebuilt a prepared chart"
           }
           # With a populated cache, the online acquisition worker can be
           # idle from startup. Verify that it joins without preventing exit.
-          $onlineWarm = Invoke-Bbn 'chartplotter' $chartArgs
+          $onlineWarm = Invoke-ChartApi 'chartplotter' $chartArgs
           if ($onlineWarm -match 'Preprocessing |Preparing safety portrayal for ') {
             throw "Online NOAA reuse unexpectedly rebuilt a prepared chart"
           }
-          $null = Invoke-Bbn 'windows-bundle-tests' @('--verify-noaa-cache', $cache)
+          $null = Invoke-ChartApi 'windows-bundle-tests' @('--verify-noaa-cache', $cache)
           $afterMeshes = @(Get-ChildItem (Join-Path $cache 'dataset-generations') -Recurse -File -Filter '*.mesh')
           if ($afterMeshes.Count -ne $meshes.Count) { throw "Cached preparation created an extra NOAA mesh" }
           foreach ($mesh in $meshes) {
@@ -257,12 +257,12 @@ jobs:
           Set-Content -LiteralPath (Join-Path $cache 'noaa/catalog-v1.txt') -Encoding ascii -Value @(
             'NOAA-ENC-COVERAGE-1 1', 'US5BOSCD -71.10 42.30 -70.90 42.45'
           )
-          $verified = Invoke-Bbn 'chartplotter' @('--offline', '--download-noaa-usa')
+          $verified = Invoke-ChartApi 'chartplotter' @('--offline', '--download-noaa-usa')
           if ($verified -notmatch 'NOAA USA \[1/1\] US5BOSCD: cached') {
             throw "The packaged viewer did not verify the cached US ENC"
           }
           # The chart that the S-101 tests wrote, with the portrayal rules of the IHO.
-          $native = Invoke-Bbn 'chartplotter' @('--offline', '--prepare-only', (Join-Path $s101 '101XX00TEST1.000'))
+          $native = Invoke-ChartApi 'chartplotter' @('--offline', '--prepare-only', (Join-Path $s101 '101XX00TEST1.000'))
           if ($native -notmatch '0 unsupported points, 0 rule errors, 0 missing symbols') { throw "Expected a prepared S-101 chart" }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

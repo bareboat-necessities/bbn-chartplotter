@@ -3,14 +3,14 @@
 */
 
 #pragma once
-#include <bbn/chart/presentation.hpp>
+#include <chart_api/chart/presentation.hpp>
 
 
-#include <bbn/chart/environment.hpp>
-#include <bbn/chart/daylight.hpp>
-#include <bbn/chart/orientation.hpp>
+#include <chart_api/chart/environment.hpp>
+#include <chart_api/chart/daylight.hpp>
+#include <chart_api/chart/orientation.hpp>
 
-#include <bbn/chart/indicators.hpp>
+#include <chart_api/chart/indicators.hpp>
 #include "chart_piano.hpp"
 #include "man_overboard.hpp"
 #include "measure_tool.hpp"
@@ -29,23 +29,23 @@
 #include <tuple>
 
 namespace chart::app {
-using bbn::chart::VisibilityReport;
-using bbn::chart::graticuleBand;
+using chart_api::chart::VisibilityReport;
+using chart_api::chart::graticuleBand;
 
 // Main-thread controls share one screen-space layer. Only the piano's geographic
 // coverage preview and the selected feature highlight belong to the map.
 class RoutePlanner;
 class ViewerUi {
 public:
-    ViewerUi(bbn::chart::Presentation& renderer, SelectionInspector& inspector, bool touchCrosshair,
+    ViewerUi(chart_api::chart::Presentation& renderer, SelectionInspector& inspector, bool touchCrosshair,
              ViewerLayers& layers, LayerMenuOptions options, TouchMode touchMode = TouchMode::automatic,
-             bbn::chart::Storage* storage = nullptr);
+             chart_api::chart::Storage* storage = nullptr);
 
     // The viewer supplies the active chart stack and consumes the resulting quilt.
     bool suggestPacks{};
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
     RoutePlanner* planner{};
-    void openRoutes(bbn::chart::Engine&);
+    void openRoutes(chart_api::chart::Engine&);
 #endif
     double routeHeight{};
     [[nodiscard]] ChartPiano& piano() { return piano_; }
@@ -70,19 +70,19 @@ public:
         return crosshair_.enabled() ? std::string_view{} : std::string_view{inspector_.label()};
     }
 
-#ifdef BBN_HAS_FEATURE_DATABASE
-    bbn::chart::Environment* contexts{};
+#ifdef CHART_API_HAS_FEATURE_DATABASE
+    chart_api::chart::Environment* contexts{};
     Uint32 geoEvent{};
     bool geoPainted{};
     widgets::OverlayBlock geoOverlays{std::numeric_limits<OverlayId>::max() - 7000};
-    bbn::chart::Context tab{};
+    chart_api::chart::Context tab{};
     void drawGeography(const UiFrame&);
     bool geoInput(const SDL_Event&, Point);
     [[nodiscard]] Bounds geographyPanel(Point size) const;
 #else
     [[nodiscard]] Bounds geographyPanel(Point) const { return {}; }
 #endif
-    bbn::chart::Environment* water{};
+    chart_api::chart::Environment* water{};
     Uint32 waterEvent{};
     void drawHydro(const UiFrame&);
     bool hydroInput(const SDL_Event&, Point);
@@ -111,7 +111,7 @@ public:
     void invalidate(bool moved);
     // Size of the buttons without small text, in logical pixels of the magnified window.
     void setButtonScale(double scale) { buttonScale_ = scale; }
-    void draw(UiFrame frame, const bbn::chart::StackSummary& plan);
+    void draw(UiFrame frame, const chart_api::chart::StackSummary& plan);
     [[nodiscard]] bool presented();
     void reportVisibility(const VisibilityReport& report, Point center) const;
 
@@ -162,7 +162,7 @@ private:
     std::optional<UtcTime> nightDrawn_;
     std::optional<std::tuple<Point, View, ChartPalette, std::uint64_t, unsigned, Bounds, double>> vesselLayout_;
     widgets::OverlayBlock vesselOverlays_{std::numeric_limits<OverlayId>::max() - 6000};
-    void indicators(const UiFrame&, const bbn::chart::StackSummary&);
+    void indicators(const UiFrame&, const chart_api::chart::StackSummary&);
     navigation::ZoomLevel zoom_{};
     // The last known center chart. It stands in while a camera move awaits the next stack.
     struct ScaleReference {
@@ -177,7 +177,7 @@ private:
     widgets::OverlayBlock indicatorOverlays_{std::numeric_limits<OverlayId>::max() - 5000};
     void updateAttribution(bool visible, const UiFrame& frame, bool community, unsigned depth);
 
-    bbn::chart::Presentation& renderer_;
+    chart_api::chart::Presentation& renderer_;
     SelectionInspector& inspector_;
     ViewerLayers& layers_;
     const LayerMenuOptions options_;

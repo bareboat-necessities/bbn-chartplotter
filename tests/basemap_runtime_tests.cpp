@@ -87,7 +87,7 @@ void checkTrackedPriority() {
 class Directory {
 public:
     Directory() {
-        auto pattern = (fs::temp_directory_path() / "bbn-basemap-runtime-XXXXXX").string();
+        auto pattern = (fs::temp_directory_path() / "chart_api-basemap-runtime-XXXXXX").string();
         if (!::mkdtemp(pattern.data())) throw std::runtime_error("Cannot create basemap runtime test directory");
         path = pattern;
     }

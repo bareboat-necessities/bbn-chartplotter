@@ -218,7 +218,7 @@ def capture(viewer, cache_flags, area, projected, view_flags, path, logs, frames
 
 
 def capture_opencpn(args, archives, area, target, launch_log, basemap_resolution=None):
-    with tempfile.TemporaryDirectory(prefix="bbn-opencpn-enc-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="chart_api-opencpn-enc-") as temporary:
         config = Path(temporary)
         charts = config / "charts"
         charts.mkdir()

@@ -2,9 +2,9 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include <bbn/chart/language.hpp>
+#include <chart_api/chart/language.hpp>
 #include "chart_piano.hpp"
-#include <bbn/chart/chart_stack.hpp>
+#include <chart_api/chart/chart_stack.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -53,7 +53,7 @@ bool ChartPiano::releaseReference() {
     return true;
 }
 
-void ChartPiano::setStack(std::vector<ChartStackEntry> stack, const bbn::chart::StackSummary& plan, Point center) {
+void ChartPiano::setStack(std::vector<ChartStackEntry> stack, const chart_api::chart::StackSummary& plan, Point center) {
     if (!current(center)) cancel();
     center_ = center;
     // Fine to coarse like the OpenCPN chart bar. Keep equal-scale cells
@@ -155,7 +155,7 @@ ChartPiano::Input ChartPiano::activate(const Target& target, bool details) {
         auto next = std::make_shared<ChartQuilt>(*quilt_);
         const bool hidden = next->hidden.erase(key->id) != 0;
         const bool select = target.action != Action::visibility && !(target.action == Action::key && hidden);
-        if (select || !hidden) bbn::chart::selectChart(*next, keys_, *key, target.action == Action::single, !select);
+        if (select || !hidden) chart_api::chart::selectChart(*next, keys_, *key, target.action == Action::single, !select);
         quilt_ = std::move(next);
         return {true, select ? key->scale : 0};
     }

@@ -5,7 +5,7 @@
 #include "sqlite/sqlite.hpp"
 #include <string_view>
 
-namespace bbn::chart::routing::compact {
+namespace chart_api::chart::routing::compact {
 inline constexpr int schema = 5;
 
 inline void initialize(sqlite3 *db) {
@@ -158,4 +158,4 @@ inline std::pair<std::int64_t, std::int64_t> counts(sqlite3 *db, bool verify) {
     if (!total.row()) throw std::runtime_error("Cannot count routing geometry");
     return {total.integer(0), total.integer(1)};
 }
-} // namespace bbn::chart::routing::compact
+} // namespace chart_api::chart::routing::compact

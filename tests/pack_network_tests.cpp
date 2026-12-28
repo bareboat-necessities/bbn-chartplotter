@@ -11,7 +11,7 @@
 
 namespace {
 using namespace std::chrono_literals;
-using Stage = bbn::chart::PackInstallStage;
+using Stage = chart_api::chart::PackInstallStage;
 std::string server;
 std::atomic_bool stall{}, failWrite{};
 
@@ -21,7 +21,7 @@ auto now() {
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-void publish(const fs::path& work, bbn::chart::PackRequest& request, std::string_view mode) {
+void publish(const fs::path& work, chart_api::chart::PackRequest& request, std::string_view mode) {
     const auto path = work / "terrain.sqlite";
     fs::remove(path);
     {
@@ -103,23 +103,23 @@ int main(int argc, char** argv) try {
     const std::string mode = argv[3];
     stall = mode == "stall";
     failWrite = mode == "disk";
-    bbn::packs::Session session{};
+    chart_api::packs::Session session{};
     session.directory = work / "packs";
     if (mode == "serial") session.transferLimit = 1;
-    bbn::chart::PackRequest request;
-    request.action = bbn::chart::PackAction::install;
+    chart_api::chart::PackRequest request;
+    request.action = chart_api::chart::PackAction::install;
     publish(work, request, mode);
 
     // Retry through the same browse -> review -> install path as setup.
     std::uint64_t planned{};
     if (mode == "resume" || mode == "recover" || mode == "retry") {
-        bbn::chart::PackRequest browse;
-        browse.action = bbn::chart::PackAction::available;
-        auto catalog = bbn::packs::manage(session, browse, false, {}, {});
+        chart_api::chart::PackRequest browse;
+        browse.action = chart_api::chart::PackAction::available;
+        auto catalog = chart_api::packs::manage(session, browse, false, {}, {});
         expect(bool(catalog.catalogue), "Missing catalogue snapshot");
         request.catalogue = catalog.catalogue;
         request.preview = true;
-        auto review = bbn::packs::manage(session, request, false, {}, {});
+        auto review = chart_api::packs::manage(session, request, false, {}, {});
         expect(review.catalogue == catalog.catalogue, "Preview changed the catalogue");
         planned = review.downloadBytes;
         request.preview = false;
@@ -130,7 +130,7 @@ int main(int argc, char** argv) try {
     std::map<std::string, unsigned> active;
     unsigned peak{};
     bool invalidProgress{}, waited{};
-    request.onProgress = [&](const bbn::chart::PackInstallProgress& e) {
+    request.onProgress = [&](const chart_api::chart::PackInstallProgress& e) {
         std::lock_guard lock(mutex);
         active[e.packId] = e.activeTransfers;
         unsigned count{};
@@ -156,7 +156,7 @@ int main(int argc, char** argv) try {
     const auto begin = now();
     bool failed = false, cancelled = false;
     try {
-        bbn::packs::manage(session, request, false, stop.get_token(), {}, &std::cerr);
+        chart_api::packs::manage(session, request, false, stop.get_token(), {}, &std::cerr);
     } catch (const chart::DownloadCanceled&) {
         failed = cancelled = true;
     } catch (const std::exception& e) {
@@ -171,10 +171,10 @@ int main(int argc, char** argv) try {
     expect(waited || (mode != "stall" && mode != "basemap"), "No pack waited for the installer");
     const bool partial = mode == "fail" || mode == "disk";
     expect(failed == (mode == "cancel" || partial), "Unexpected install status");
-    bbn::chart::PackRequest verify;
-    verify.action = bbn::chart::PackAction::verify;
+    chart_api::chart::PackRequest verify;
+    verify.action = chart_api::chart::PackAction::verify;
     verify.allInstalled = true;
-    const auto verified = bbn::packs::manage(session, verify, true, {}, {}).verified;
+    const auto verified = chart_api::packs::manage(session, verify, true, {}, {}).verified;
     expect(verified.size() == (mode == "cancel" ? 0u : partial ? 7u : 8u), "Wrong registry contents");
     rusage usage{};
     getrusage(RUSAGE_SELF, &usage);

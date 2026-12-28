@@ -3,7 +3,7 @@
 #include <iostream>
 
 namespace {
-using namespace bbn::chart::routing::compact;
+using namespace chart_api::chart::routing::compact;
 void check(bool ok) {
     if (!ok) throw std::runtime_error("Compact routing invariant failed");
 }

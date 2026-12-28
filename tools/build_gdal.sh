@@ -4,7 +4,7 @@
 # uses. Debian 13 has GDAL 3.10 and conda-forge has 3.13.
 #
 # Usage: tools/build_gdal.sh PREFIX [JOBS]
-# Then:  cmake -S . -B build -DBBN_GDAL_ROOT=PREFIX
+# Then:  cmake -S . -B build -DCHART_API_GDAL_ROOT=PREFIX
 #
 # On Windows, run it with Git Bash from the shell of tools/windows_shell.ps1.
 # CI caches the result by the checksum of this file.

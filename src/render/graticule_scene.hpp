@@ -3,7 +3,7 @@
 */
 
 #pragma once
-#include "facade/include/bbn/chart/presentation.hpp"
+#include "facade/include/chart_api/chart/presentation.hpp"
 
 #include "core/tile_vertices.hpp"
 #include "portrayal/palette.hpp"
@@ -25,7 +25,7 @@ struct GraticuleStyle {
 };
 
 // Width of the frame band on every side, in logical pixels.
-using bbn::chart::graticuleBand;
+using chart_api::chart::graticuleBand;
 
 // The digits and signs of coordinate labels at one display density. Every
 // label shares this image, so moving the chart never rasterizes text.

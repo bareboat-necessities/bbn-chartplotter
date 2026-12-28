@@ -1,6 +1,6 @@
-#include <bbn/chart/chartplotter.hpp>
+#include <chart_api/chart/chartplotter.hpp>
 #include <iostream>
-using namespace bbn::chart;
+using namespace chart_api::chart;
 #include <thread>
 int main(int argc, char** argv) {
     EngineOptions options;

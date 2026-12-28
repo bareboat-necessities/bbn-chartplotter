@@ -6,26 +6,26 @@ foreach(lib chart-feature-store ChartEngineSDL ChartEngineVulkan chart-renderer 
         list(APPEND sdk_targets ${lib})
     endif()
 endforeach()
-set(sdk_dir "${CMAKE_INSTALL_LIBDIR}/cmake/BBNChartEngine")
+set(sdk_dir "${CMAKE_INSTALL_LIBDIR}/cmake/chart_api")
 target_include_directories(ChartEngine PUBLIC "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
-install(TARGETS ${sdk_targets} EXPORT BBNChartEngineTargets
+install(TARGETS ${sdk_targets} EXPORT chart_apiTargets
     ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT Development)
-install(DIRECTORY src/facade/include/bbn DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}" COMPONENT Development)
-install(EXPORT BBNChartEngineTargets NAMESPACE BBN:: DESTINATION "${sdk_dir}" COMPONENT Development)
+install(DIRECTORY src/facade/include/chart_api DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}" COMPONENT Development)
+install(EXPORT chart_apiTargets NAMESPACE CHART_API:: DESTINATION "${sdk_dir}" COMPONENT Development)
 file(RELATIVE_PATH SDK_RELATIVE_PREFIX "${CMAKE_CURRENT_BINARY_DIR}/${sdk_dir}" "${CMAKE_CURRENT_BINARY_DIR}")
-configure_package_config_file(cmake/BBNChartEngineConfig.cmake.in
-    "${CMAKE_CURRENT_BINARY_DIR}/BBNChartEngineConfig.cmake" INSTALL_DESTINATION "${sdk_dir}")
-write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/BBNChartEngineConfigVersion.cmake"
+configure_package_config_file(cmake/chart_apiConfig.cmake.in
+    "${CMAKE_CURRENT_BINARY_DIR}/chart_apiConfig.cmake" INSTALL_DESTINATION "${sdk_dir}")
+write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/chart_apiConfigVersion.cmake"
     VERSION "${PROJECT_VERSION}" COMPATIBILITY ExactVersion)
 install(FILES cmake/dependencies.cmake
-    "${CMAKE_CURRENT_BINARY_DIR}/BBNChartEngineConfig.cmake"
-    "${CMAKE_CURRENT_BINARY_DIR}/BBNChartEngineConfigVersion.cmake" DESTINATION "${sdk_dir}" COMPONENT Development)
-install(DIRECTORY docs/facade DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/bbn-chart-engine" COMPONENT Development)
-install(DIRECTORY examples/ DESTINATION "${CMAKE_INSTALL_DATADIR}/bbn-chart-engine/examples" COMPONENT Examples
+    "${CMAKE_CURRENT_BINARY_DIR}/chart_apiConfig.cmake"
+    "${CMAKE_CURRENT_BINARY_DIR}/chart_apiConfigVersion.cmake" DESTINATION "${sdk_dir}" COMPONENT Development)
+install(DIRECTORY docs/facade DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/chart_api" COMPONENT Development)
+install(DIRECTORY examples/ DESTINATION "${CMAKE_INSTALL_DATADIR}/chart_api/examples" COMPONENT Examples
     FILES_MATCHING PATTERN "CMakeLists.txt" PATTERN "*.cpp" PATTERN "*.hpp" PATTERN "*.cmake" PATTERN "/navigation.cpp" EXCLUDE)
 
-set(sdk_assets "${CMAKE_INSTALL_DATADIR}/bbn-chart-engine")
-set(sdk_notices "${CMAKE_INSTALL_DATADIR}/doc/bbn-chart-engine")
+set(sdk_assets "${CMAKE_INSTALL_DATADIR}/chart_api")
+set(sdk_notices "${CMAKE_INSTALL_DATADIR}/doc/chart_api")
 install(FILES "${TERRAIN_GRID_ASSET}" assets/gebco-2026-bootstrap.sqlite3 "${S101_CATALOGUE_ASSET}"
         DESTINATION "${sdk_assets}" COMPONENT ChartAssets)
 install(FILES COPYING "${OPENBRIDGE_DIR}/OpenBridge-NOTICE.md" assets/GEBCO-NOTICE.md
@@ -38,8 +38,8 @@ foreach(pair "assets/s101/LICENSE;s101-feature-catalogue" "${OPENBRIDGE_DIR}/LIC
     list(GET pair 1 name)
     install(FILES "${asset}" DESTINATION "${sdk_notices}" COMPONENT ChartAssets RENAME "COPYING.${name}")
 endforeach()
-if(BBN_GDAL_ROOT)
-    install(FILES "${BBN_GDAL_ROOT}/share/gdal/s57attributes.csv" "${BBN_GDAL_ROOT}/share/gdal/s57objectclasses.csv"
+if(CHART_API_GDAL_ROOT)
+    install(FILES "${CHART_API_GDAL_ROOT}/share/gdal/s57attributes.csv" "${CHART_API_GDAL_ROOT}/share/gdal/s57objectclasses.csv"
             DESTINATION "${sdk_assets}/gdal" COMPONENT ChartAssets)
-    install(FILES "${BBN_GDAL_ROOT}/share/gdal/LICENSE.TXT" DESTINATION "${sdk_notices}" COMPONENT ChartAssets RENAME COPYING.gdal)
+    install(FILES "${CHART_API_GDAL_ROOT}/share/gdal/LICENSE.TXT" DESTINATION "${sdk_notices}" COMPONENT ChartAssets RENAME COPYING.gdal)
 endif()

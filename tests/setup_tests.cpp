@@ -1,5 +1,5 @@
 #include "../src/app/config/profile.hpp"
-#include <bbn/chart/language.hpp>
+#include <chart_api/chart/language.hpp>
 #include <cmath>
 #include <fstream>
 #include <stdexcept>
@@ -10,7 +10,7 @@ void require(bool ok) {
 }
 int main() {
     auto root = fs::temp_directory_path() /
-                ("bbn-setup-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+                ("chart_api-setup-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     auto file = root / "航海" / "config.json";
     auto p = Profile::read(file);
     require(!p.complete() && !p.vessel().draftMeters && !p.vessel().airDraftMeters && !p.vessel().antennaForwardMeters);
@@ -48,7 +48,7 @@ int main() {
     require(outside(p.vessel()));
     v["antennaStarboardMeters"] = 0;
     require(p.vessel().antennaStarboardMeters == 0);
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
     auto route = p.routing();
     require(*route.draftMeters + route.minimumUnderKeelClearanceMeters == 2.35);
     require(*route.airDraftMeters + route.minimumOverheadClearanceMeters == 18.5);

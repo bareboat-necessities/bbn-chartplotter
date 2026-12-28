@@ -8,12 +8,12 @@ See [navigation connectivity](routing/navigation-graph.md), [SQLite storage](rou
 Build with the SQLite feature database enabled. Start an engine with the local cache directory or an explicit feature database. A validation task needs no surface, display or event loop.
 
 ```cpp
-bbn::chart::RoutingProfile vessel{.lengthMeters = 10, .beamMeters = 3, .draftMeters = 2,
+chart_api::chart::RoutingProfile vessel{.lengthMeters = 10, .beamMeters = 3, .draftMeters = 2,
     .airDraftMeters = 14, .minimumUnderKeelClearanceMeters = 0.5};
 auto task = engine->routing().validate({{0, -0.01}, {0, 0.01}}, vessel);
 auto result = task.waitForResult();
 if (result && result.value()->hasValidatedRoute()) {
-    auto xml = bbn::chart::writeRouteGpx(result.value()->preferred());
+    auto xml = chart_api::chart::writeRouteGpx(result.value()->preferred());
 }
 ```
 

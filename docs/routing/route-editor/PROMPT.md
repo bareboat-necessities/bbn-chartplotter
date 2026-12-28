@@ -19,7 +19,7 @@ Work in [bareboat-necessities/bbn-chartplotter](https://github.com/bareboat-nece
 Implement the five review areas in the plan in focused commits. Add deterministic engine, facade, storage and touch tests, including the **12:20 / 13:30 UTC** fixture in the plan. Start with the repository build and test workflow.
 
 ```sh
-cmake -S . -B build -DBBN_FEATURE_DATABASE=ON
+cmake -S . -B build -DCHART_API_FEATURE_DATABASE=ON
 cmake --build build --parallel 4
 ctest --test-dir build --output-on-failure
 ```

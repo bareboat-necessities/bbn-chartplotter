@@ -45,7 +45,7 @@ void requireRejected(Action action, const char* message) {
 class TemporaryDirectory {
 public:
     TemporaryDirectory() {
-        auto pattern = (fs::temp_directory_path() / "bbn-world-relief-XXXXXX").string();
+        auto pattern = (fs::temp_directory_path() / "chart_api-world-relief-XXXXXX").string();
         if (!::mkdtemp(pattern.data())) throw std::runtime_error("Cannot create world relief test directory");
         path = pattern;
     }

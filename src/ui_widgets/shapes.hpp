@@ -4,7 +4,7 @@
 
 #pragma once
 
-#include <bbn/chart/drawing.hpp>
+#include <chart_api/chart/drawing.hpp>
 
 #include <cmath>
 #include <cstddef>

@@ -28,7 +28,7 @@ struct Cache {
     fs::path path;
 
     Cache() {
-        auto pattern = (fs::temp_directory_path() / "bbn-viewer-XXXXXX").string();
+        auto pattern = (fs::temp_directory_path() / "chart_api-viewer-XXXXXX").string();
         if (!mkdtemp(pattern.data())) throw std::runtime_error("Could not create viewer cache");
         path = pattern;
     }

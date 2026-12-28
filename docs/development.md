@@ -19,7 +19,7 @@ ctest --test-dir build --output-on-failure
 ./build/chartplotter
 ```
 
-Run the viewer from X11 or Wayland. To install the executables and data under your home directory, use `cmake --install build --prefix "$HOME/.local"`. The default build includes `chart-query`. Use `-DBBN_FEATURE_DATABASE=OFF` to omit the optional feature database. The viewer embeds compiled shaders.
+Run the viewer from X11 or Wayland. To install the executables and data under your home directory, use `cmake --install build --prefix "$HOME/.local"`. The default build includes `chart-query`. Use `-DCHART_API_FEATURE_DATABASE=OFF` to omit the optional feature database. The viewer embeds compiled shaders.
 
 ### S-101 charts
 
@@ -27,8 +27,8 @@ S-101 needs the [S101 driver](https://gdal.org/en/latest/drivers/vector/s101.htm
 
 ```sh
 sudo apt install libdeflate-dev libexpat1-dev libgeotiff-dev libjson-c-dev libopenjp2-7-dev libtiff-dev python3
-tools/build_gdal.sh "$HOME/bbn-gdal"
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBBN_GDAL_ROOT="$HOME/bbn-gdal"
+tools/build_gdal.sh "$HOME/chart_api-gdal"
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCHART_API_GDAL_ROOT="$HOME/chart_api-gdal"
 ```
 
 `tools/build_gdal.sh` pins the version and has only the drivers that BBN uses: S-57, S-101, GeoTIFF, netCDF, GeoPackage, SQLite, JPEG 2000, BSB, SRTM and the built-in ones. There is no final 3.14 yet, so it pins the commit of 3.14.0beta2. The Debian package installs that library in `lib/bbn-chartplotter`, where only BBN's programs find it. It takes the place of the system GDAL, so a process never has two. The [Windows package](#build-on-windows-x64) has it beside the programs, in place of conda-forge's GDAL 3.13. CI keeps the result until the script changes or, on Windows, until conda-forge updates a library that it uses.
@@ -51,13 +51,13 @@ Build from PowerShell 7. The first script sets up Visual Studio's x64 tools and 
 $env:CONDA_ENV = micromamba env list --json | ConvertFrom-Json |
   ForEach-Object envs | Where-Object { $_ -like '*bbn-chartplotter' }
 . tools\windows_shell.ps1 $env:CONDA_ENV
-& "$env:ProgramFiles\Git\bin\bash.exe" tools/build_gdal.sh C:/bbn-gdal
+& "$env:ProgramFiles\Git\bin\bash.exe" tools/build_gdal.sh C:/chart_api-gdal
 cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF `
-  -DBBN_GDAL_ROOT=C:/bbn-gdal "-DOPENSSL_ROOT_DIR=$library" `
+  -DCHART_API_GDAL_ROOT=C:/chart_api-gdal "-DOPENSSL_ROOT_DIR=$library" `
   "-DPKG_CONFIG_EXECUTABLE=$library\bin\pkg-config.exe"
 cmake --build build-win --target chartplotter chart-pdf chart-query
 cmake --install build-win --prefix dist\bbn-chartplotter
-& "$env:CONDA_ENV\python.exe" tools\package_windows.py $env:CONDA_ENV C:/bbn-gdal dist\bbn-chartplotter
+& "$env:CONDA_ENV\python.exe" tools\package_windows.py $env:CONDA_ENV C:/chart_api-gdal dist\bbn-chartplotter
 dist\bbn-chartplotter\bin\chartplotter.exe
 ```
 
@@ -68,7 +68,7 @@ dist\bbn-chartplotter\bin\chartplotter.exe
 Install `python3`, `xauth` and `xvfb` for the optional CLI smoke test. It exercises the command line against offline fixtures, including short Vulkan renders.
 
 ```sh
-cmake -S . -B build -G Ninja -DBBN_CLI_SMOKE_TESTS=ON
+cmake -S . -B build -G Ninja -DCHART_API_CLI_SMOKE_TESTS=ON
 cmake --build build
 ctest --test-dir build -R '^chartplotter-cli-smoke$' --output-on-failure
 ```
@@ -90,7 +90,7 @@ See [benchmarks](benchmarks.md) for repeatable performance checks and [runtime r
 
 ## Rendering checks
 
-Set `BBN_STATUS_TRACE=1` to log changes to the viewer status after a frame reaches the screen. The navigation, orientation and layer tests use these records to wait for a view. The window title stays **BBN Chartplotter**.
+Set `CHART_API_STATUS_TRACE=1` to log changes to the viewer status after a frame reaches the screen. The navigation, orientation and layer tests use these records to wait for a view. The window title stays **BBN Chartplotter**.
 
 | Compare | Capture settings and references |
 | --- | --- |
@@ -110,14 +110,14 @@ against the [official DHN/CHM WMS](https://idem.marinha.mil.br/geoserver/carta_n
 Peru compares Puerto del Callao (2235) and Bahía Ancón (2231) against
 independent GDAL renders of the [official DIHIDRONAV KAP files](https://www.dhn.mil.pe/portal/cartas-raster).
 
-The script needs `chart-query` beside `chartplotter`. If you disabled the feature database, reconfigure with `cmake -S . -B build -DBBN_FEATURE_DATABASE=ON` and rebuild both with `cmake --build build --target chartplotter chart-query`. Each run needs an empty private output directory, even when you change providers. You can reuse the cache.
+The script needs `chart-query` beside `chartplotter`. If you disabled the feature database, reconfigure with `cmake -S . -B build -DCHART_API_FEATURE_DATABASE=ON` and rebuild both with `cmake --build build --target chartplotter chart-query`. Each run needs an empty private output directory, even when you change providers. You can reuse the cache.
 
 ```sh
 sudo apt install curl gdal-bin libarchive-tools python3-pil xvfb
-output=$(mktemp -d "$HOME/bbn-raster-comparisons.XXXXXXXX")
+output=$(mktemp -d "$HOME/chart_api-raster-comparisons.XXXXXXXX")
 echo "$output"
 xvfb-run -a python3 tools/compare_raster_portrayal.py build/chartplotter \
-  "$output" --cache-dir "$HOME/.cache/bbn-raster-comparisons"
+  "$output" --cache-dir "$HOME/.cache/chart_api-raster-comparisons"
 ```
 
 Use `--provider brasil` or `--provider peru` to run one source. The

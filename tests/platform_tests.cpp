@@ -18,7 +18,7 @@ void expect(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
 int main() {
-    auto pattern = (fs::temp_directory_path() / "bbn-platform-XXXXXX").string();
+    auto pattern = (fs::temp_directory_path() / "chart_api-platform-XXXXXX").string();
     if (!platform::mkdtemp(pattern.data())) return 1;
     const fs::path root(pattern);
     try {

@@ -361,8 +361,8 @@ void Renderer::requestSnapshot() { impl_->requestSnapshot(); }
 
 std::optional<Raster> Renderer::takeSnapshot() { return impl_->takeSnapshot(); }
 
-void Renderer::setComposition(const bbn::chart::vulkan::Composition& value) {impl_->composition_=value;}
-void Renderer::setViewport(std::optional<bbn::chart::Viewport> viewport) {impl_->viewport_=viewport;}
+void Renderer::setComposition(const chart_api::chart::vulkan::Composition& value) {impl_->composition_=value;}
+void Renderer::setViewport(std::optional<chart_api::chart::Viewport> viewport) {impl_->viewport_=viewport;}
 bool Renderer::draw(View view) { return impl_->draw(view); }
 
 void Renderer::resize() { impl_->resize(); }

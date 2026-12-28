@@ -1,4 +1,4 @@
-#include <bbn/chart/routing.hpp>
+#include <chart_api/chart/routing.hpp>
 #include "platform/files.hpp"
 #include <charconv>
 #include <cmath>
@@ -6,7 +6,7 @@
 #include <libxml/parser.h>
 #include <stdexcept>
 
-namespace bbn::chart {
+namespace chart_api::chart {
 namespace {
 constexpr std::size_t maxGpxBytes = 8U << 20;
 Result<GpxDocument> parseGpx(std::string_view bytes, bool geometryOnly) {
@@ -160,4 +160,4 @@ std::string writeRouteGpx(const RouteCandidate &route) {
         xml += std::format(R"(<rtept lat="{}" lon="{}"/>)", decimal(p.latitude), decimal(p.longitude));
     return xml + "</rte></gpx>";
 }
-} // namespace bbn::chart
+} // namespace chart_api::chart

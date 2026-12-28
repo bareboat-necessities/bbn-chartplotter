@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Summarize a chartplotter Chrome Trace file created with BBN_TERRAIN_TRACE."""
+"""Summarize a chartplotter Chrome Trace file created with CHART_API_TERRAIN_TRACE."""
 
 import argparse
 from collections import defaultdict

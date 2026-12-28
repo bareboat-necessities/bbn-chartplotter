@@ -789,7 +789,7 @@ void testViewportTransferCancellation() {
 } // namespace
 
 int main() {
-    const auto pattern = (fs::temp_directory_path() / "bbn-provider-catalog-XXXXXX").string();
+    const auto pattern = (fs::temp_directory_path() / "chart_api-provider-catalog-XXXXXX").string();
     auto temp = pattern;
     if (!::mkdtemp(temp.data())) {
         std::cerr << "Cannot create a temporary catalog fixture\n";

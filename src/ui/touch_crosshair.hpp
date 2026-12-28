@@ -3,11 +3,11 @@
 */
 
 #pragma once
-#include <bbn/chart/inspector.hpp>
+#include <chart_api/chart/inspector.hpp>
 
 
-#include <bbn/chart/map_types.hpp>
-#include <bbn/chart/drawing.hpp>
+#include <chart_api/chart/map_types.hpp>
+#include <chart_api/chart/drawing.hpp>
 #include "../ui_widgets/overlay_painter.hpp"
 
 #include <chrono>
@@ -20,7 +20,7 @@ union SDL_Event;
 namespace chart {
 
 
-using SelectionInspector=bbn::chart::Inspector;
+using SelectionInspector=chart_api::chart::Inspector;
 
 enum class CrosshairButton { none, inspect, next, previousPage, nextPage, close };
 
@@ -74,16 +74,16 @@ public:
     void setViewport(Point size, double bottomInset = 0);
     void cancelGesture() { pointer_.reset(); deferred_ = CrosshairButton::none; }
     // Called for a new chart view or streamed content. A gesture closes old details.
-    void invalidate(bbn::chart::Presentation& renderer, SelectionInspector& inspector, bool moved);
+    void invalidate(chart_api::chart::Presentation& renderer, SelectionInspector& inspector, bool moved);
     // UI events consume their complete pointer sequence before chart navigation sees it.
-    bool handle(const SDL_Event& event, bbn::chart::Presentation& renderer, SelectionInspector& inspector);
+    bool handle(const SDL_Event& event, chart_api::chart::Presentation& renderer, SelectionInspector& inspector);
     // Called only after a successful presentation; picks match what is on the screen.
-    bool presented(bbn::chart::Presentation& renderer, SelectionInspector& inspector);
-    void draw(bbn::chart::Presentation& renderer, const SelectionInspector& inspector);
+    bool presented(chart_api::chart::Presentation& renderer, SelectionInspector& inspector);
+    void draw(chart_api::chart::Presentation& renderer, const SelectionInspector& inspector);
     void refreshInspection() { redraw_ = true; }
 
 private:
-    void activate(CrosshairButton button, bbn::chart::Presentation& renderer, SelectionInspector& inspector);
+    void activate(CrosshairButton button, chart_api::chart::Presentation& renderer, SelectionInspector& inspector);
     bool enabled_{};
     bool pending_{};
     bool havePresented_{};

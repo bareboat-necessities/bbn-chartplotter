@@ -33,7 +33,7 @@ def replay(args):
            "--size", "960x600", "--no-relief", "--no-basemap", "--msaa", "1", "--prepare-jobs", "3", "--profile"]
     if not args.online:
         cmd.append("--offline")
-    env = dict(os.environ, BBN_VECTOR_REPLAY="".join(groups))
+    env = dict(os.environ, CHART_API_VECTOR_REPLAY="".join(groups))
     if args.headless:
         env.update(SDL_VIDEODRIVER="dummy", LD_PRELOAD=str(args.headless.resolve()))
     try:

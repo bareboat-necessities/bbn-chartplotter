@@ -1,8 +1,8 @@
 #pragma once
 #include "navigation/orientation.hpp"
-#include <bbn/chart/navigation.hpp>
+#include <chart_api/chart/navigation.hpp>
 #include <mutex>
-namespace bbn::chart::detail {
+namespace chart_api::chart::detail {
 struct NavigationData {
     mutable std::mutex mutex;
     ::chart::navigation::NavigationState feed;
@@ -20,4 +20,4 @@ struct NavigationData {
     bool drawn{}, ringVisible{};
     unsigned previousCount{};
 };
-} // namespace bbn::chart::detail
+} // namespace chart_api::chart::detail

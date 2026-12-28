@@ -1,15 +1,15 @@
 #include "hydro/worker.hpp"
 #include "scene.hpp"
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
 #include "navigation/contexts.hpp"
 #endif
-namespace bbn::chart {
+namespace chart_api::chart {
 namespace nav = ::chart::navigation;
 struct Environment::Impl {
     detail::Scene& scene;
     explicit Impl(detail::Scene& s) : scene(s) {}
     std::unique_ptr<stations::Worker> water;
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
     std::unique_ptr<nav::Contexts> contexts;
     struct Entry {
         std::shared_ptr<const nav::Geography> source;
@@ -22,7 +22,7 @@ Environment::Environment(detail::Scene& s) : impl(std::make_unique<Impl>(s)) {
 }
 Environment::~Environment() = default;
 void Environment::stop() noexcept {
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
     impl->contexts.reset();
     impl->cache = {};
 #endif
@@ -48,7 +48,7 @@ bool Environment::pending() const {
 bool Environment::evaluationOnly() const {
     return impl->water && impl->water->evaluationOnly();
 }
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
 void Environment::observeContexts(std::filesystem::path path, Wake wake) {
     if (impl->scene.closed)
         return;
@@ -103,4 +103,4 @@ LocalConditions Environment::read(Context context) {
     return result;
 }
 #endif
-} // namespace bbn::chart
+} // namespace chart_api::chart

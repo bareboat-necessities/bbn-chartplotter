@@ -16,7 +16,7 @@
 #include <ostream>
 #include <stdexcept>
 
-namespace bbn::packs {
+namespace chart_api::packs {
 namespace chart = ::chart;
 namespace {
 using namespace chart;
@@ -101,4 +101,4 @@ void raster(const std::string& id, const std::filesystem::path& cache,
     }
     if (stop.stop_requested()) throw chart::DownloadCanceled();
 }
-} // namespace bbn::packs
+} // namespace chart_api::packs

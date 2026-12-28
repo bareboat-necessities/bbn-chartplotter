@@ -55,8 +55,8 @@ void RoutePlanner::preview(api::Engine &engine, const std::filesystem::path &fil
     }
 }
 
-void RoutePlanner::draw(bbn::chart::Engine &engine, std::string message, bool preview) {
-    using namespace bbn::chart;
+void RoutePlanner::draw(chart_api::chart::Engine &engine, std::string message, bool preview) {
+    using namespace chart_api::chart;
     OverlayBatch batch;
     auto add = [&](OverlayGeometry geometry, OverlayStyle style) {
         batch.upsert.push_back(

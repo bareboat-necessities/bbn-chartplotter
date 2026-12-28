@@ -11,7 +11,7 @@ namespace chart {
 namespace chart_loading {
 
 std::optional<std::string> ChartIndex::meshVersion() const {
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
     const auto order = compiler.featureReader()->managedRecordOrder({source, member, fingerprint});
     if (!order) return std::nullopt;
     return preparedMeshOrder(CHART_CACHE_VERSION, *order);
@@ -22,7 +22,7 @@ std::optional<std::string> ChartIndex::meshVersion() const {
 
 bool ChartIndex::write(const ChartRecordSource& dataset, std::stop_token stop,
                          const std::function<void()>& work) const {
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
     if (initial && initial->write) {
         (*initial->write)({source, member, fingerprint}, dataset, stop, work);
         return true;
@@ -38,13 +38,13 @@ bool ChartIndex::write(const ChartRecordSource& dataset, std::stop_token stop,
 }
 
 void ChartIndex::retain() const {
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
     compiler.featureStore()->retainVersion({source, member, fingerprint});
 #endif
 }
 
 std::optional<ChartRecordSource> ChartIndex::read(std::stop_token stop) const {
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
     // Nearby jobs must leave a quarter of the resident budget for the
     // viewport. Keep their reader small alongside the writer and inventory.
     const auto cacheKiB = currentJobPriority() == Priority::nearbyChart ? 256U : 512U;

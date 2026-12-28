@@ -1,11 +1,11 @@
 #pragma once
-#include <bbn/chart/chartplotter.hpp>
+#include <chart_api/chart/chartplotter.hpp>
 #include <cstdlib>
 #include <iostream>
 #include <stdexcept>
 
 namespace example {
-using namespace bbn::chart;
+using namespace chart_api::chart;
 struct Plan {
     std::unique_ptr<Engine> engine;
     RoutingRequest request;

@@ -3,14 +3,14 @@
 // XDG_DATA_HOME. The test fix and all chart coordinates are synthetic.
 #include "../src/app/cli/arguments.hpp"
 #include "../src/app/host.hpp"
-#include <bbn/chart/console.hpp>
-#include <bbn/chart/language.hpp>
+#include <chart_api/chart/console.hpp>
+#include <chart_api/chart/language.hpp>
 #include <iostream>
 #include <thread>
 
 int main(int argc, char **argv) try {
     using namespace std::chrono;
-    namespace api = bbn::chart;
+    namespace api = chart_api::chart;
     api::initializeRuntime();
     chart::ui::selectLanguage();
     auto job = chart::app::cli::parse(argc, argv);

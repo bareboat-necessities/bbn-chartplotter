@@ -10,7 +10,7 @@
      bool planStale = false;
      std::optional<std::uint64_t> reportedGeneration{};
 +    std::optional<chart::View> selectedCamera{};
-+    const char* replayKeys = std::getenv("BBN_VECTOR_REPLAY");
++    const char* replayKeys = std::getenv("CHART_API_VECTOR_REPLAY");
      bool activeChartsChanged = false;
      std::map<std::string, std::string, std::less<>> coverageLimits{};
 @@ -406,4 +409,6 @@

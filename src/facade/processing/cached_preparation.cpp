@@ -13,7 +13,7 @@
 #include "charts/cached_preparation.hpp"
 #include "charts/cache_pruning.hpp"
 #include "charts/charts.hpp"
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
 #include "charts/feature_store.hpp"
 #endif
 #include "core/navigation.hpp"
@@ -172,7 +172,7 @@ void prepareCachedEnc(const Options& options, chart::WorkerPool& preparation, st
     std::vector<std::string> cells;
     cells.reserve(archiveSizes.size());
     for (auto& archive : archiveSizes) cells.push_back(std::move(archive.id));
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
     // With only retired generations left, warmCached never opens a writer.
     // Check the schema and binding without opening a writer.
     if (cells.empty() && cached.errors.empty()) {

@@ -2,7 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include <bbn/chart/language.hpp>
+#include <chart_api/chart/language.hpp>
 #include "ui/man_overboard.hpp"
 #include "ui_widgets/shapes.hpp"
 
@@ -436,7 +436,7 @@ void testFraming() {
 
 void testStorage() {
     namespace fs = std::filesystem;
-    const auto directory = fs::temp_directory_path() / ("bbn-man-overboard-" + std::to_string(Clock::now().time_since_epoch().count()));
+    const auto directory = fs::temp_directory_path() / ("chart_api-man-overboard-" + std::to_string(Clock::now().time_since_epoch().count()));
     fs::create_directories(directory);
     const struct Remove {
         const fs::path& path;

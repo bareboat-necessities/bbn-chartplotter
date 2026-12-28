@@ -38,7 +38,7 @@ public:
         [[maybe_unused]] static const bool configured = [] {
             if (CPLGetConfigOption(catalogueOption, nullptr)) return true;
             const std::string file = chart::platform::narrow(chart::platform::packagedFile("101_Feature_Catalogue_2.1.0.xml", {
-                BBN_S101_CATALOGUE_PATH, BBN_BUILD_S101_CATALOGUE_PATH}));
+                CHART_API_S101_CATALOGUE_PATH, CHART_API_BUILD_S101_CATALOGUE_PATH}));
             CPLSetConfigOption(catalogueOption, file.empty() ? "NO" : file.c_str());
             return true;
         }();
@@ -67,7 +67,7 @@ public:
         }
         if (usable) return;
         static std::atomic<unsigned> serial;
-        directory_ = "/vsimem/bbn-s101-" + std::to_string(++serial);
+        directory_ = "/vsimem/chart_api-s101-" + std::to_string(++serial);
         path_ = std::filesystem::path(directory_) / path_.filename();
         for (std::size_t index = 0; index < files.size(); ++index) {
             auto target = path_;

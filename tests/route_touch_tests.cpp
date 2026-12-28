@@ -3,7 +3,7 @@
 
 namespace {
 using namespace chart;
-namespace api = bbn::chart;
+namespace api = chart_api::chart;
 struct Surface : api::Presentation {
     OverlayBatch batch;
     api::OverlayBatchResult applyUiBatch(OverlayBatch b) override {

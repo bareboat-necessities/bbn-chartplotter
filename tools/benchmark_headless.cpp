@@ -39,7 +39,7 @@ extern "C" void SDL_Vulkan_GetDrawableSize(SDL_Window* window, int* width, int* 
 // Deliver one input every three presents, independent of wall-clock speed.
 extern "C" VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* present) {
     static const auto submit = reinterpret_cast<PFN_vkQueuePresentKHR>(dlsym(RTLD_NEXT, "vkQueuePresentKHR"));
-    static const bool replay = std::getenv("BBN_BENCHMARK_REPLAY");
+    static const bool replay = std::getenv("CHART_API_BENCHMARK_REPLAY");
     static unsigned frames{};
     const auto result = submit(queue, present);
     if (!replay || result != VK_SUCCESS || ++frames < 6 || frames % 3) return result;

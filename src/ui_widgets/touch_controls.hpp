@@ -4,8 +4,8 @@
 
 #pragma once
 
-#include <bbn/chart/palette.hpp>
-#include <bbn/chart/drawing.hpp>
+#include <chart_api/chart/palette.hpp>
+#include <chart_api/chart/drawing.hpp>
 #include "overlay_painter.hpp"
 #include "pointer.hpp"
 

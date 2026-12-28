@@ -46,7 +46,7 @@ def debian(build, output, temp, version):
 
 
 def windows(build, output, temp, version, runtime):
-    root = temp / "bbn-chart-engine-sdk"
+    root = temp / "chart_api-sdk"
     for component in COMPONENTS:
         stage(build, root, component)
     # Reuse the exact tested DLLs and third-party notices, without the viewer programs.
@@ -66,8 +66,8 @@ def main():
     parser.add_argument("--revision", type=int, default=1)
     args = parser.parse_args()
     config = (args.build / "CMakeCache.txt").read_text(encoding="utf-8")
-    if "BBN_INSTALL_SDK:BOOL=ON" not in config or "BBN_CAMERA_ONLY:BOOL=ON" in config:
-        parser.error("Configure the full engine with -DBBN_INSTALL_SDK=ON")
+    if "CHART_API_INSTALL_SDK:BOOL=ON" not in config or "CHART_API_CAMERA_ONLY:BOOL=ON" in config:
+        parser.error("Configure the full engine with -DCHART_API_INSTALL_SDK=ON")
     version = re.search(r"^CMAKE_PROJECT_VERSION:STATIC=([0-9.]+)$", config, re.M)[1]
     version += f"-{args.revision}"
     args.output.mkdir(parents=True, exist_ok=True)

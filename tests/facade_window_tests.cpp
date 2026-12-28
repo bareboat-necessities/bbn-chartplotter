@@ -1,13 +1,13 @@
 #include <SDL.h>
 #include <algorithm>
 #include <atomic>
-#include <bbn/chart/adapters/vulkan.hpp>
-#include <bbn/chart/chartplotter.hpp>
+#include <chart_api/chart/adapters/vulkan.hpp>
+#include <chart_api/chart/chartplotter.hpp>
 #include <cstdlib>
 #include <ctime>
 #include <iostream>
 #include <thread>
-using namespace bbn::chart;
+using namespace chart_api::chart;
 #define CHECK(x)                                                                                                       \
     do {                                                                                                               \
         if (!(x))                                                                                                      \
@@ -36,7 +36,7 @@ int main(int argc, char** argv) {
     options.charts.view = GeoBounds{-71.06, 42.34, -71.02, 42.36};
     Hooks hooks;
     std::atomic<unsigned> wakes{};
-    const bool measure = std::getenv("BBN_FACADE_TIMING");
+    const bool measure = std::getenv("CHART_API_FACADE_TIMING");
     using Clock = std::chrono::steady_clock;
     const auto start = Clock::now();
     auto engine = Engine::create(options).value();

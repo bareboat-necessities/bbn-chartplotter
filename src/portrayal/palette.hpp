@@ -1,5 +1,5 @@
 #pragma once
-#include "facade/include/bbn/chart/palette.hpp"
+#include "facade/include/chart_api/chart/palette.hpp"
 /*
   Copyright (c) 2026 Mikhail Grushinskiy
 */

@@ -5,7 +5,7 @@
 #pragma once
 
 #include "render/renderer.hpp"
-#include "facade/include/bbn/chart/adapters/vulkan.hpp"
+#include "facade/include/chart_api/chart/adapters/vulkan.hpp"
 #include "render/overlay_scene.hpp"
 #include "charts/basemap_runtime.hpp"
 #include "charts/chart_plan.hpp"
@@ -733,8 +733,8 @@ public:
         lightFigures_ = lights;
         selectedView_.reset();
     }
-    bbn::chart::vulkan::Composition composition_{};
-    std::optional<bbn::chart::Viewport> viewport_;
+    chart_api::chart::vulkan::Composition composition_{};
+    std::optional<chart_api::chart::Viewport> viewport_;
     VkRect2D chartArea_{};
     VkViewport chartViewport(float minimum, float maximum) const {
         return {float(chartArea_.offset.x), float(chartArea_.offset.y), float(chartArea_.extent.width),

@@ -444,7 +444,7 @@ def run_suite(args, work):
     cli("tilted world relief frame", *relief_view, "--relief-auto-download", "--tilt", "50",
         "--relief-tilt-threshold", "40", "--relief-land-exaggeration", "3", "--relief-depth-exaggeration", "8",
         "--snapshot", relief, expect="Presented 2 frame(s)", headless=False,
-        extra_env={"BBN_TERRAIN_TRACE": str(terrain_trace), "BBN_TERRAIN_FRAME_CAPTURE": str(terrain_frames)})
+        extra_env={"CHART_API_TERRAIN_TRACE": str(terrain_trace), "CHART_API_TERRAIN_FRAME_CAPTURE": str(terrain_frames)})
     png(relief)
     cli("isolated terrain", *relief_view, "--layer", "relief",
         expect="Relief draft first frame after", headless=False)
@@ -563,7 +563,7 @@ def main():
     parser.add_argument("--without-feature-database", action="store_true",
                         help="test an executable built without the SQLite chart feature index")
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="bbn-cli-") as directory:
+    with tempfile.TemporaryDirectory(prefix="chart_api-cli-") as directory:
         run_suite(args, Path(directory))
 
 

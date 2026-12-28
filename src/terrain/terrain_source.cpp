@@ -473,11 +473,11 @@ std::string rasterGeneration(const fs::path& path) {
 
 std::filesystem::path packagedTerrainGrid() {
     return chart::platform::packagedFile("gebco-2026-medium.nc", {
-#ifdef BBN_TERRAIN_GRID_PATH
-        BBN_TERRAIN_GRID_PATH,
+#ifdef CHART_API_TERRAIN_GRID_PATH
+        CHART_API_TERRAIN_GRID_PATH,
 #endif
-#ifdef BBN_BUILD_TERRAIN_GRID_PATH
-        BBN_BUILD_TERRAIN_GRID_PATH,
+#ifdef CHART_API_BUILD_TERRAIN_GRID_PATH
+        CHART_API_BUILD_TERRAIN_GRID_PATH,
 #endif
     });
 }

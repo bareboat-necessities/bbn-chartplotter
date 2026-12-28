@@ -8,7 +8,7 @@ Use `--download-tides --hydro-provider canada --hydro-region=-63.7,44.5,-63.4,44
 
 ## Local XTide water levels
 
-Configure with `-DBBN_TCD=ON` and install libtcd development files to support a trusted local TCD database. The [XTide distribution](https://flaterco.com/xtide/files.html) lists the free NOAA harmonics archive. Check the terms of each dataset before importing. No harmonic files are bundled.
+Configure with `-DCHART_API_TCD=ON` and install libtcd development files to support a trusted local TCD database. The [XTide distribution](https://flaterco.com/xtide/files.html) lists the free NOAA harmonics archive. Check the terms of each dataset before importing. No harmonic files are bundled.
 
 ```sh
 chartplotter --offline --prepare-tides --hydro-provider xtide --hydro-tcd /path/to/harmonics.tcd --hydro-region=-74.04,40.66,-73.98,40.74

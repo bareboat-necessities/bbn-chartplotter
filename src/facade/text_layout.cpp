@@ -2,8 +2,8 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include <bbn/chart/text_layout.hpp>
-#include <bbn/chart/drawing.hpp>
+#include <chart_api/chart/text_layout.hpp>
+#include <chart_api/chart/drawing.hpp>
 
 #include <algorithm>
 #include <glib.h>

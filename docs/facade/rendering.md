@@ -1,6 +1,6 @@
 # Host rendering
 
-Link BBN::ChartEngineSDL and include `<bbn/chart/adapters/sdl.hpp>`. Initialize SDL video, create an SDL_WINDOW_VULKAN window, then attach it with `engine.rendering().attach(bbn::chart::sdl::windowTarget(window))`. The host owns both SDL and the window. Attach, update, present, detach and destroy on the thread that owns the engine and window.
+Link CHART_API::ChartEngineSDL and include `<chart_api/chart/adapters/sdl.hpp>`. Initialize SDL video, create an SDL_WINDOW_VULKAN window, then attach it with `engine.rendering().attach(chart_api::chart::sdl::windowTarget(window))`. The host owns both SDL and the window. Attach, update, present, detach and destroy on the thread that owns the engine and window.
 
 Start the engine once. Install a wake-up callback before startup, for example one that pushes a registered SDL event. At each wake or input event, dispatch events, call update, then renderFrame if needsFrame returns true. Check each Result. A successful false presentation can occur while a window is minimized or its swapchain changes. A visible host should request a frame after exposure. Use nextDeadline to schedule animation or view settling. The initial update starts selection and preparation, so a successful first frame can still show just coastline. ChartReady, ChartFailed and chartStack report subsequent changes.
 

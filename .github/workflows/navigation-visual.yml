@@ -39,17 +39,17 @@ jobs:
           chart::navigation::NavigationState publisher;
           chart::navigation::State state{};
           state.position = chart::navigation::Position{40.694,-74.021};
-          state.valid = !std::getenv("BBN_LOST");
-          if (std::getenv("BBN_ENHANCED")) state.quality = chart::navigation::Quality::enhanced;
-          if (std::getenv("BBN_WEAK")) state.quality = chart::navigation::Quality::degraded;
-          if (std::getenv("BBN_STALE")) state.position->ageAtReceipt = chart::navigation::Seconds{620};
+          state.valid = !std::getenv("CHART_API_LOST");
+          if (std::getenv("CHART_API_ENHANCED")) state.quality = chart::navigation::Quality::enhanced;
+          if (std::getenv("CHART_API_WEAK")) state.quality = chart::navigation::Quality::degraded;
+          if (std::getenv("CHART_API_STALE")) state.position->ageAtReceipt = chart::navigation::Seconds{620};
           state.courseTrue = 35;
           state.headingTrue = 48;
           state.speedMetresPerSecond = 2;
           state.accuracyMetres = 8;
           publisher.setFreshness(chart::navigation::Seconds(600));
           publisher.set(state);
-          chart::app::show(std::move(plan), std::getenv("BBN_ABSENT") ? nullptr : &publisher);
+          chart::app::show(std::move(plan), std::getenv("CHART_API_ABSENT") ? nullptr : &publisher);
           """))
           PY
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release

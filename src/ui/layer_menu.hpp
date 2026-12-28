@@ -3,10 +3,10 @@
 */
 
 #pragma once
-#include <bbn/chart/presentation.hpp>
+#include <chart_api/chart/presentation.hpp>
 
 
-#include <bbn/chart/drawing.hpp>
+#include <chart_api/chart/drawing.hpp>
 #include "../ui_widgets/overlay_painter.hpp"
 #include "../ui_widgets/pointer.hpp"
 
@@ -89,8 +89,8 @@ public:
     void setButtonScale(double scale);
     bool handle(const SDL_Event& event);
     [[nodiscard]] std::vector<LayerVisibilityChange> takeChanges();
-    void draw(bbn::chart::Presentation& renderer, bool showStatus);
-    void presented(bbn::chart::Presentation& renderer);
+    void draw(chart_api::chart::Presentation& renderer, bool showStatus);
+    void presented(chart_api::chart::Presentation& renderer);
 
 private:
     struct Target {

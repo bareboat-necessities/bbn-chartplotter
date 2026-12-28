@@ -2,9 +2,9 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include <bbn/chart/language.hpp>
+#include <chart_api/chart/language.hpp>
 #include "viewer_layers.hpp"
-#include <bbn/chart/camera.hpp>
+#include <chart_api/chart/camera.hpp>
 
 #include <algorithm>
 #include <string>
@@ -15,7 +15,7 @@ constexpr auto vesselId = nauticalLayerId - 100;
 struct Switch { const char* name; bool ViewerLayers::*field; };
 constexpr Switch switches[]{
     {"Tide stations", &ViewerLayers::tides}, {"Current stations", &ViewerLayers::currents},
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
     {"Geographic information", &ViewerLayers::geoPanel}, {"Nearest land", &ViewerLayers::landLine},
     {"Chart depths", &ViewerLayers::depths},
 #endif

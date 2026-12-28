@@ -1,12 +1,12 @@
-#include <bbn/chart/language.hpp>
+#include <chart_api/chart/language.hpp>
 #include "viewer_ui.hpp"
-#include <bbn/chart/prediction.hpp>
+#include <chart_api/chart/prediction.hpp>
 
 #include <format>
 
 namespace chart::app {
 using namespace navigation;
-using bbn::chart::Context;
+using chart_api::chart::Context;
 
 namespace {
 // The rest of the heading closes the panel.

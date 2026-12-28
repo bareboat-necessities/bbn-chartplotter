@@ -4,7 +4,7 @@
 
 #pragma once
 
-#include <bbn/chart/map_types.hpp>
+#include <chart_api/chart/map_types.hpp>
 
 #include <cstdint>
 #include <optional>

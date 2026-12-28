@@ -249,7 +249,7 @@ void rasterPrediction() {
 
 void inlandDownloads() {
     namespace fs = std::filesystem;
-    auto path = (fs::temp_directory_path() / "bbn-inland-XXXXXX").string();
+    auto path = (fs::temp_directory_path() / "chart_api-inland-XXXXXX").string();
     expect(mkdtemp(path.data()), "Cannot create inland cache");
     struct Cleanup {
         fs::path path;
@@ -332,7 +332,7 @@ void inlandDownloads() {
 
 void peruDownloads() {
     namespace fs = std::filesystem;
-    auto path = (fs::temp_directory_path() / "bbn-peru-XXXXXX").string();
+    auto path = (fs::temp_directory_path() / "chart_api-peru-XXXXXX").string();
     expect(mkdtemp(path.data()), "Cannot create Peru cache");
     struct Cleanup {
         fs::path path;

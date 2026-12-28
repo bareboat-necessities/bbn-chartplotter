@@ -37,7 +37,7 @@ def xdo(*args):
 @contextmanager
 def launch(binary, work, title):
     env = dict(os.environ, HOME=str(work), XDG_CONFIG_HOME=str(work), XDG_CACHE_HOME=str(work / "cache"),
-               XDG_DATA_HOME=str(work / "data"), LC_ALL="C", SDL_VIDEODRIVER="x11", BBN_STATUS_TRACE="1")
+               XDG_DATA_HOME=str(work / "data"), LC_ALL="C", SDL_VIDEODRIVER="x11", CHART_API_STATUS_TRACE="1")
     log = work / "wizard.log"
     with log.open("w") as output, subprocess.Popen(
             [binary, "--offline", "--cache-dir", work / "cache"], env=env, cwd=work,

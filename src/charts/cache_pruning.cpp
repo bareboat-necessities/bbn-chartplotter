@@ -11,7 +11,7 @@
 #include "relief/world_relief.hpp"
 #include "cache/cache_file.hpp"
 
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
 #include "charts/feature_store.hpp"
 #endif
 
@@ -163,7 +163,7 @@ public:
                             inventory.forgetGenerationObservations(fingerprint);
                         }
                     } else {
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
                         supersededMeshes(inventoryPath, bundle, fingerprint);
 #endif
                     }
@@ -179,7 +179,7 @@ public:
     [[nodiscard]] const CachePruneResult& result() const { return result_; }
 
 private:
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
     // The caller holds the exclusive generation lease. Keep every order in
     // every registered index, even when two caches use different ordinals.
     void supersededMeshes(const fs::path& inventory, const fs::path& bundle, const std::string& fingerprint) {
@@ -258,7 +258,7 @@ private:
         }
         if (error) return false;
         if (databases.empty()) return true;
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
         const auto descriptor = chart::platform::open((inventory.string() + ".read.lock"),
                                        O_CREAT | O_RDONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
         if (descriptor < 0) return false;

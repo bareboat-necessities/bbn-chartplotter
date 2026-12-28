@@ -2,7 +2,7 @@
 #include "hydro/civil_time.hpp"
 #include "charts/pack_roots.hpp"
 #include "hydro/hydro.hpp"
-#include <bbn/chart/chartplotter.hpp>
+#include <chart_api/chart/chartplotter.hpp>
 #include "hydro/iwls.hpp"
 #include "hydro/forecast_availability.hpp"
 #include "downloader/pack_retry.hpp"
@@ -341,7 +341,7 @@ int main(int argc, char** argv) {
         check(stationClock(data,tide[0].utc,true)=="01:50 EST");
         check(stationClock(data,tide[1].utc,true)=="03:00 EDT");
     }
-    auto dir = std::filesystem::temp_directory_path() / ("bbn-hydro-" + std::to_string(steady_clock::now().time_since_epoch().count()));
+    auto dir = std::filesystem::temp_directory_path() / ("chart_api-hydro-" + std::to_string(steady_clock::now().time_since_epoch().count()));
     ingest(dir,Product::tide,stations);
     Request request{Product::tide,{-179.999,45},2,true};
     save(dir,data);
@@ -352,14 +352,14 @@ int main(int argc, char** argv) {
     auto report = prepare(dir,request);
     check(report.catalogue == 1 && report.stations.size()==1 && report.stations.front().station.distance<200);
     check(report.stations.front().at(now)->value == 1.5);
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
     {
-        bbn::chart::EngineOptions options;
+        chart_api::chart::EngineOptions options;
         options.storage.cacheDirectory = dir;
         options.network.offline = true;
-        auto engine=bbn::chart::Engine::create(options).value();
+        auto engine=chart_api::chart::Engine::create(options).value();
         engine->start().value();
-        const bbn::chart::GeoPosition p{45,-179.999};
+        const chart_api::chart::GeoPosition p{45,-179.999};
         check(engine->queries().nearestTideStation(p).value().distanceMeters < 200);
         auto prediction = engine->queries().tideAt(p, now).value();
         check(prediction.atTime && prediction.atTime->value == 1.5);

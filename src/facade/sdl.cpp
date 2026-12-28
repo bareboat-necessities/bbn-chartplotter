@@ -10,16 +10,16 @@
 #include "residency.hpp"
 #include "runtime.hpp"
 #include "scene.hpp"
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
 #include "pin.hpp"
 #endif
 #include "scheduler/worker_pool.hpp"
 #include "util/png_snapshot.hpp"
 #include "viewer_surface.hpp"
 #include <SDL_vulkan.h>
-#include <bbn/chart/adapters/vulkan.hpp>
+#include <chart_api/chart/adapters/vulkan.hpp>
 
-namespace bbn::chart {
+namespace chart_api::chart {
 namespace {
 namespace native = ::chart;
 using detail::Scene;
@@ -373,7 +373,7 @@ struct WindowSurface final : detail::Surface {
         }
         session->update(s, renderer);
     }
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
     PickResult features(Point p, double tolerance) override {
         auto result = renderer.pick(p, tolerance);
         PickResult hits;
@@ -505,16 +505,16 @@ RenderTarget vulkan::windowTarget(SDL_Window* window, Composition hooks) {
     t->hooks = hooks;
     return RenderTarget(t);
 }
-} // namespace bbn::chart
+} // namespace chart_api::chart
 
 namespace chart::app {
-Renderer& attachViewerSurface(bbn::chart::Engine& engine, SDL_Window* window, const RendererOptions& options,
+Renderer& attachViewerSurface(chart_api::chart::Engine& engine, SDL_Window* window, const RendererOptions& options,
                               std::unique_ptr<ChartRuntime> runtime) {
-    auto t = std::make_shared<bbn::chart::WindowTarget>();
+    auto t = std::make_shared<chart_api::chart::WindowTarget>();
     t->window = window;
     t->viewer = &options;
     t->reference = std::move(runtime);
-    auto result = engine.rendering().attach(bbn::chart::RenderTarget(t));
+    auto result = engine.rendering().attach(chart_api::chart::RenderTarget(t));
     if (!result)
         throw std::runtime_error(result.error().message);
     return *t->device;

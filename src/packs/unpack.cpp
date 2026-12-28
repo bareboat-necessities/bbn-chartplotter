@@ -16,7 +16,7 @@
 #include <system_error>
 #include <utility>
 
-namespace bbn::packs {
+namespace chart_api::packs {
 namespace chart = ::chart;
 namespace {
 
@@ -421,4 +421,4 @@ void Unpacker::finishInspections() {
     check();
 }
 
-} // namespace bbn::packs
+} // namespace chart_api::packs

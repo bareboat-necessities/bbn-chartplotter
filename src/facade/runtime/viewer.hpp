@@ -8,7 +8,7 @@
 #include "navigation/state.hpp"
 #include "facade/runtime/viewer_options.hpp"
 #include "charts/cache.hpp"
-#include <bbn/chart/magnification.hpp>
+#include <chart_api/chart/magnification.hpp>
 
 #include <iostream>
 

@@ -1,8 +1,8 @@
 #pragma once
 #include "manager.hpp"
-#include "../facade/include/bbn/chart/packs.hpp"
+#include "../facade/include/chart_api/chart/packs.hpp"
 
-namespace bbn::packs {
+namespace chart_api::packs {
 struct Session {
     std::filesystem::path directory;
     Acquire acquireRaster{};
@@ -10,6 +10,6 @@ struct Session {
     bool activate{};
     unsigned transferLimit{4};
 };
-::bbn::chart::PackReport manage(const Session&, const ::bbn::chart::PackRequest&, bool offline,
+::chart_api::chart::PackReport manage(const Session&, const ::chart_api::chart::PackRequest&, bool offline,
                                std::stop_token, const std::function<void(double)>& progress, std::ostream* log=nullptr);
 }

@@ -263,7 +263,7 @@ void initializeRuntime() {
         if (fs::exists(value)) ::_wputenv_s(name, value.c_str());
     };
     // The package ships its own GDAL, whose tables must come from the same version.
-    supply(L"GDAL_DATA", "share/bbn-chart-engine/gdal", true);
+    supply(L"GDAL_DATA", "share/chart_api/gdal", true);
     supply(L"GDAL_DATA", "share/bbn-chartplotter/gdal", true);
     supply(L"PROJ_DATA", "share/proj");
     supply(L"FONTCONFIG_FILE", "etc/fonts/fonts.conf");
@@ -408,7 +408,7 @@ fs::path packagedFile(std::string_view name, std::initializer_list<fs::path> fal
     const auto executable = executablePath();
     if (executable.is_absolute()) {
         const auto bin = executable.parent_path();
-        for (const auto& root : {bin / "bbn-chart-engine", bin.parent_path() / "share/bbn-chart-engine",
+        for (const auto& root : {bin / "chart_api", bin.parent_path() / "share/chart_api",
                                  bin.parent_path() / "share/bbn-chartplotter"}) {
             const auto file = root / name;
             if (fs::is_regular_file(file, error)) return file;

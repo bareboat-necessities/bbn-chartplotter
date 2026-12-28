@@ -73,7 +73,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
         // for feature rows and mesh record orders, even when the native path
         // contains backslashes and an inventory round trip returns slashes.
         const ChartIndex index{compiler, generation->version().source, featureMember, key, initial};
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
         const auto version = initial && initial->write ? std::nullopt : index.meshVersion();
 #else
         const auto version = initial ? std::nullopt : index.meshVersion();
@@ -288,7 +288,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
             result = cached ? std::move(*cached)
                             : compiler.compileToCache(base, *dataset, workspace->path(), mesh, areaGeometry, indexedRecords, stop);
         }
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
         // A background batch that is still publishing leaves commits unsynced.
         if (needsIndex && !publishing) compiler.featureStore()->syncCommits();
 #endif
@@ -410,7 +410,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                 initial->generation = std::move(generation);
                 return std::nullopt;
             }
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
             // Outside a batch only the shard directory is left to sync.
             if (syncWithLedger) compiler.featureStore()->syncCommits();
 #endif

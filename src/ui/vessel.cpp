@@ -1,8 +1,8 @@
 #include "navigation_layout.hpp"
-#include <bbn/chart/pose.hpp>
-#include <bbn/chart/language.hpp>
+#include <chart_api/chart/pose.hpp>
+#include <chart_api/chart/language.hpp>
 #include "viewer_ui.hpp"
-#include <bbn/chart/coordinates.hpp>
+#include <chart_api/chart/coordinates.hpp>
 #include "../ui_widgets/shapes.hpp"
 #include <format>
 #include <numbers>
@@ -76,19 +76,19 @@ bool ViewerUi::tick(Interaction& input, const NavigationState* feed, bool& moved
         if (controlsChanged) layerMenu_.setEntries(layers_.entries(options_));
     }
     const auto previous = std::exchange(fix, vessel.fix(now));
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
     // Feed the same timestamped fix to the headless route tracker. Display
     // requests must not refresh a retained position.
     if (feed && generation != vessel.generation) {
         const auto& state = vessel.state;
-        bbn::chart::NavigationState update;
-        using Quality = bbn::chart::FixQuality;
+        chart_api::chart::NavigationState update;
+        using Quality = chart_api::chart::FixQuality;
         if (state.position) {
             auto& p = *state.position;
             update.position = {p.latitude,p.longitude};
             update.sourceAge = std::max(Seconds::zero(), vessel.age(now).value_or(Seconds{}));
-            update.timestamp = p.utc ? bbn::chart::UtcTime(*p.utc) :
-                std::chrono::system_clock::now() - std::chrono::duration_cast<bbn::chart::UtcTime::duration>(
+            update.timestamp = p.utc ? chart_api::chart::UtcTime(*p.utc) :
+                std::chrono::system_clock::now() - std::chrono::duration_cast<chart_api::chart::UtcTime::duration>(
                     update.sourceAge);
             update.fix = Quality(int(Quality::standard)+int(state.quality.value_or(navigation::Quality::standard)));
         }

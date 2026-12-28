@@ -1,9 +1,9 @@
 #include "scene.hpp"
-#ifndef BBN_CHART_CAMERA_ONLY
+#ifndef CHART_API_CHART_CAMERA_ONLY
 #include "scheduler/resource_manager.hpp"
 #endif
 
-namespace bbn::chart {
+namespace chart_api::chart {
 namespace {
 using detail::Clock;
 Error invalidSurface() {
@@ -107,7 +107,7 @@ void detail::Scene::close() {
     }
     closed = true;
     running = false;
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
     queries.enableContexts(false);
 #endif
     rendering.detach();
@@ -191,7 +191,7 @@ Result<void> Rendering::update() {
         auto changes = scene.overlayState.take(::chart::displayedScale(view), view.rotation,
                                                scene.requested[unsigned(Layer::userOverlays)]);
         scene.navigate(changes);
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
         scene.sample();
 #endif
         if (scene.surface && (!changes.upsert.empty() || !changes.remove.empty())) {
@@ -266,7 +266,7 @@ Result<bool> Rendering::draw(Image* capture) {
         return Error{ErrorCode::rendering, reason};
     }
 }
-#ifndef BBN_CHART_CAMERA_ONLY
+#ifndef CHART_API_CHART_CAMERA_ONLY
 ResourceUsage Rendering::memory() const {
     if (scene.surface)
         if (auto budget = scene.surface->inspectionBudget()) {
@@ -334,4 +334,4 @@ Pixel Rendering::geoToScreen(GeoPosition p, PixelSpace space) const {
     }
     return pixel;
 }
-} // namespace bbn::chart
+} // namespace chart_api::chart

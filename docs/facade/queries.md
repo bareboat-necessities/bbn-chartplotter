@@ -9,7 +9,7 @@ Read Observations.coverage, gaps and complete in addition to features. A partial
 For nearestLand, depthAt, coverageAt, route and environmental jobs, call the synchronous method on a worker or use async. For example the following operation owns its result after dispatch.
 
 ```cpp
-auto task = engine.queries().async<bbn::chart::Observations>(
+auto task = engine.queries().async<chart_api::chart::Observations>(
     [position](const auto& q, std::stop_token stop) {
         return q.depthAt(position, 250, stop);
     });

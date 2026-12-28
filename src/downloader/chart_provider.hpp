@@ -3,8 +3,8 @@
 */
 
 #pragma once
-#include "facade/include/bbn/chart/sources.hpp"
-#include "facade/include/bbn/chart/chart_stack.hpp"
+#include "facade/include/chart_api/chart/sources.hpp"
+#include "facade/include/chart_api/chart/chart_stack.hpp"
 
 #include "charts/chart_inventory.hpp"
 #include "charts/inventory_values.hpp"

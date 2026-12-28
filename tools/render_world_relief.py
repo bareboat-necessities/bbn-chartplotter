@@ -329,9 +329,9 @@ def stress_viewport(binary, case, cache, log_path, frame_dir=None, measure_resou
         print(shlex.join(map(str, command)), file=log, flush=True)
         started = time.monotonic()
         # Match English status fields on both the baseline and current viewer.
-        environment = dict(os.environ, LC_ALL="C.UTF-8", BBN_STATUS_TRACE="1")
+        environment = dict(os.environ, LC_ALL="C.UTF-8", CHART_API_STATUS_TRACE="1")
         if trace_path:
-            environment["BBN_TERRAIN_TRACE"] = str(trace_path)
+            environment["CHART_API_TERRAIN_TRACE"] = str(trace_path)
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=environment)
 
         def trace():
@@ -560,7 +560,7 @@ def main():
     for directory in ("images", "logs"):
         (output / directory).mkdir()
     samples = {}
-    with tempfile.TemporaryDirectory(prefix="bbn-world-relief-") as working:
+    with tempfile.TemporaryDirectory(prefix="chart_api-world-relief-") as working:
         work = Path(working)
         world = work / "world"
         # Use the same pinned draft on every runner, even when the live

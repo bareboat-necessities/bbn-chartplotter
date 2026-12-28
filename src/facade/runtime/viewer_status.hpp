@@ -6,8 +6,8 @@
 
 #include "facade/runtime/background_loader.hpp"
 #include "facade/runtime/viewer_options.hpp"
-#include <bbn/chart/layer_catalogue.hpp>
-#include <bbn/chart/panels.hpp>
+#include <chart_api/chart/layer_catalogue.hpp>
+#include <chart_api/chart/panels.hpp>
 
 namespace chart::app {
 

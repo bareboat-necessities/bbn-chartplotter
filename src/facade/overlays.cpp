@@ -1,6 +1,6 @@
 #include "scene.hpp"
 #include <climits>
-namespace bbn::chart {
+namespace chart_api::chart {
 namespace {
 Error missing() {
     return {ErrorCode::invalidArgument, "Unknown overlay or group"};
@@ -284,4 +284,4 @@ OverlayBatch detail::OverlayState::take(double denominator, double angle, bool v
     dirty.clear();
     return batch;
 }
-} // namespace bbn::chart
+} // namespace chart_api::chart

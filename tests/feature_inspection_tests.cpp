@@ -422,7 +422,7 @@ void benchmark(Fixture& fixture) {
 
 int main(int argc, char** argv) {
     try {
-        auto directory = (fs::temp_directory_path() / "bbn-inspection-XXXXXX").string();
+        auto directory = (fs::temp_directory_path() / "chart_api-inspection-XXXXXX").string();
         require(mkdtemp(directory.data()) != nullptr, "Failed to allocate a fixture directory");
         struct Cleanup {
             fs::path directory;

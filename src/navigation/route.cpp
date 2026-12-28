@@ -1,10 +1,10 @@
 #include "facade/scene.hpp"
-#include <bbn/chart/coordinates.hpp>
+#include <chart_api/chart/coordinates.hpp>
 #include <cmath>
 #include <numbers>
 #include <thread>
 
-namespace bbn::chart {
+namespace chart_api::chart {
 namespace {
 using namespace std::chrono;
 constexpr double rad = std::numbers::pi / 180;
@@ -584,4 +584,4 @@ Result<void> Routing::confirmNextLeg(uint64_t revision, size_t leg) {
 void Routing::stopGuidance() {
     (void)transition(RouteTransition::stopped);
 }
-} // namespace bbn::chart
+} // namespace chart_api::chart

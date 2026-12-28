@@ -1,5 +1,5 @@
 #include "navigation_layout.hpp"
-#include <bbn/chart/language.hpp>
+#include <chart_api/chart/language.hpp>
 #include "viewer_ui.hpp"
 #include "../ui_widgets/shapes.hpp"
 #include <format>
@@ -18,7 +18,7 @@ Bounds ViewerUi::portrayalNotice(Point size) const {
     return place;
 }
 
-void ViewerUi::indicators(const UiFrame& frame, const bbn::chart::StackSummary& plan) {
+void ViewerUi::indicators(const UiFrame& frame, const chart_api::chart::StackSummary& plan) {
     using namespace navigation;
     const auto size = frame.logical;
     const auto* key = piano_.centerChart(frame.view.center);

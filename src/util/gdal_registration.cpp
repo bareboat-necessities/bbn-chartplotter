@@ -26,7 +26,7 @@ void ensureProjDatabase() {
     if (canLoadProjDatabase()) return;
     // A stale PROJ_DATA setting can shadow the database shipped with the linked PROJ.
     CPLStringList paths(OSRGetPROJSearchPaths());
-    paths.InsertString(0, BBN_PROJ_DATA_DIR);
+    paths.InsertString(0, CHART_API_PROJ_DATA_DIR);
     OSRSetPROJSearchPaths(paths.List());
     if (!canLoadProjDatabase()) {
         throw std::runtime_error("Cannot load the PROJ coordinate database (proj.db). "

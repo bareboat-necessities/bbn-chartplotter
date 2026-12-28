@@ -3,13 +3,13 @@
 */
 
 #pragma once
-#include <bbn/chart/marks.hpp>
+#include <chart_api/chart/marks.hpp>
 
-#include <bbn/chart/coordinates.hpp>
-#include <bbn/chart/daylight.hpp>
-#include <bbn/chart/fix.hpp>
-#include <bbn/chart/palette.hpp>
-#include <bbn/chart/drawing.hpp>
+#include <chart_api/chart/coordinates.hpp>
+#include <chart_api/chart/daylight.hpp>
+#include <chart_api/chart/fix.hpp>
+#include <chart_api/chart/palette.hpp>
+#include <chart_api/chart/drawing.hpp>
 #include "../ui_widgets/overlay_painter.hpp"
 #include "../ui_widgets/pointer.hpp"
 

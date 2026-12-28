@@ -2,10 +2,10 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include <bbn/chart/language.hpp>
+#include <chart_api/chart/language.hpp>
 #include "navigation_layout.hpp"
 #include "viewer_ui.hpp"
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
 #include "route/planner.hpp"
 #endif
 
@@ -20,17 +20,17 @@
 namespace chart::app {
 using widgets::TouchControls;
 
-ViewerUi::ViewerUi(bbn::chart::Presentation& renderer, SelectionInspector& inspector, bool touchCrosshair,
-                   ViewerLayers& layers, LayerMenuOptions options, TouchMode touchMode, bbn::chart::Storage* storage)
+ViewerUi::ViewerUi(chart_api::chart::Presentation& renderer, SelectionInspector& inspector, bool touchCrosshair,
+                   ViewerLayers& layers, LayerMenuOptions options, TouchMode touchMode, chart_api::chart::Storage* storage)
     : renderer_(renderer), inspector_(inspector), layers_(layers), options_(options), crosshair_(touchCrosshair),
       packs_(options.offline, [storage](const auto& request, std::stop_token stop, std::ostream& log) {
-          if (!storage) return bbn::chart::Result<bbn::chart::PackReport>{
-              bbn::chart::Error{bbn::chart::ErrorCode::unavailable, "Pack storage unavailable"}};
+          if (!storage) return chart_api::chart::Result<chart_api::chart::PackReport>{
+              chart_api::chart::Error{chart_api::chart::ErrorCode::unavailable, "Pack storage unavailable"}};
           return storage->processPacks(request, stop, log);
       }, storage ? storage->noaaAgreement() : std::string_view{}), touchMode_(touchMode) {
     for (int i = 0; i < SDL_GetNumTouchDevices(); ++i)
         touchscreen_ |= SDL_GetTouchDeviceType(SDL_GetTouchDevice(i)) == SDL_TOUCH_DEVICE_DIRECT;
-    traceStatus_ = std::getenv("BBN_STATUS_TRACE") != nullptr;
+    traceStatus_ = std::getenv("CHART_API_STATUS_TRACE") != nullptr;
     layerMenu_.setEntries(layers_.entries(options_));
 }
 
@@ -46,8 +46,8 @@ ViewerUi::Action ViewerUi::applyLayers(Interaction& interaction) {
     if (layers_.providers == previous.providers && layers_.display == previous.display &&
         layers_.reliefStyle == previous.reliefStyle) return Action::redraw;
     const auto& display=layers_.display;
-    renderer_.displayLayers(display.layers,display.nautical,static_cast<bbn::chart::Units>(display.soundingUnit),
-                            static_cast<bbn::chart::Density>(display.visibility.mode),display.visibility.symbolDensity,
+    renderer_.displayLayers(display.layers,display.nautical,static_cast<chart_api::chart::Units>(display.soundingUnit),
+                            static_cast<chart_api::chart::Density>(display.visibility.mode),display.visibility.symbolDensity,
                             display.visibility.soundingDensity);
     if (layers_.reliefStyle != previous.reliefStyle) interaction.setReliefStyle(layers_.reliefStyle);
     const bool providersChanged = layers_.providers.charts != previous.providers.charts;
@@ -59,8 +59,8 @@ ViewerUi::Action ViewerUi::applyLayers(Interaction& interaction) {
     return providersChanged ? Action::providersChanged : Action::redraw;
 }
 
-#ifdef BBN_CHART_QUERIES
-void ViewerUi::openRoutes(bbn::chart::Engine& engine) {
+#ifdef CHART_API_CHART_QUERIES
+void ViewerUi::openRoutes(chart_api::chart::Engine& engine) {
     measure_.setOpen(false);
     layers_.measure=false;
     layerMenu_.setEntries(layers_.entries(options_));
@@ -70,7 +70,7 @@ void ViewerUi::openRoutes(bbn::chart::Engine& engine) {
 
 bool ViewerUi::measureInput(const SDL_Event& event, Interaction& interaction) {
     const bool consumed = measure_.handle(event, presentationView(interaction.view(), layers_.display));
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
     if (planner && measure_.takeRoute()) planner->convert(interaction.engine(),measure_.points());
 #endif
     if (layers_.measure != measure_.open()) {
@@ -144,12 +144,12 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
     if (event.type == SDL_FINGERDOWN && event.tfinger.touchId != SDL_MOUSE_TOUCHID) touchscreen_ = true;
     // Before everything else, even a gesture that is under way.
     if (mobInput(event, interaction)) {
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
         if(planner) planner->cancel();
 #endif
         return Action::redraw;
     }
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
     const auto routePointer=widgets::pointerEvent(event,size);
     const bool touchingButtons=routePointer && routePointer->phase==widgets::PointerEvent::Phase::down &&
         widgets::contains(touch_.buttons(),routePointer->position) && !interaction.navigating();
@@ -231,7 +231,7 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
     }
 
     if (!joinMap && measureInput(event, interaction)) return Action::redraw;
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
     if (!joinMap && geoInput(event, size)) return Action::redraw;
 #endif
     // A tap that sets the mark can land on a station.
@@ -250,7 +250,7 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
             return Action::quiltChanged;
         }
     }
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
     if (planner && !chartCovered() && !measure_.open() && !mob_.active() &&
         planner->chartTap(event, size, interaction.navigating())) {
         interaction.cancelGesture();
@@ -374,12 +374,12 @@ void ViewerUi::drawMeasure(const UiFrame& frame) {
         if (!chart.rejected.empty()) renderer_.applyOverlayBatch(measure_.reject(chart.rejected));
         return renderer_.applyUiBatch(std::move(batch->ui)).rejected.empty();
     };
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
     next.routes=planner;
     if (planner && planner->open() && !measure_.open()) next.button={};
 #endif
     measure_.layout(next);
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
     if (planner) {
         auto space=next;
         space.bottom-=attributionLayout_ ? 18 : 0;
@@ -491,7 +491,7 @@ std::vector<TouchControls::Tile> ViewerUi::touchMenu(const UiFrame& frame) const
         {.key = SDLK_c, .title = tr("Center cursor"), .value = state(crosshair_.enabled()), .symbol = "center-iec"},
         {SDLK_t, KMOD_LCTRL, tr("Tide stations"), state(layers_.tides), true, false, "tide"},
         {SDLK_c, KMOD_LCTRL, tr("Current stations"), state(layers_.currents), true, false, "current"},
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
         {SDLK_g, KMOD_LCTRL, tr("Geographic information"), state(layers_.geoPanel), true, false, "chart-info"},
 #endif
         {SDLK_r, 0, tr("North up"), {}, true, false, "heading-n-up-proposal"},
@@ -501,7 +501,7 @@ std::vector<TouchControls::Tile> ViewerUi::touchMenu(const UiFrame& frame) const
         {SDLK_F6, 0, tr("Settings"), tr("Setup Wizard"), true, false, "settings-iec"},
         {SDLK_F11, 0, tr("Full screen"), tr(frame.touch.fullscreen ? "On" : "Off"), true, false, "screen-full-google"},
     };
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
     constexpr Uint16 route = KMOD_LCTRL | KMOD_LALT;
     tiles.insert(tiles.begin() + 3, {SDLK_q, route, tr("Routes"), {}, true, false, "route"});
 #endif
@@ -542,7 +542,7 @@ void ViewerUi::drawTouch(const UiFrame& frame, std::string editor) {
         renderer_.applyUiBatch(touch_.reject());
 }
 
-void ViewerUi::draw(UiFrame frame, const bbn::chart::StackSummary& plan) {
+void ViewerUi::draw(UiFrame frame, const chart_api::chart::StackSummary& plan) {
     auto editor = frame.status.editor;
     if (auto batch = statusBar_.draw(frame.logical, frame.palette, frame.batchMode ? StatusContent{} : std::move(frame.status))) {
         if (!renderer_.applyUiBatch(std::move(*batch)).rejected.empty()) {
@@ -569,7 +569,7 @@ void ViewerUi::draw(UiFrame frame, const bbn::chart::StackSummary& plan) {
     layoutMob(frame, !editor.empty() && touchActive());
     // The frame ends above the bars that fill the width of the window. The
     // narrower piano floats over it, so that it does not move the frame.
-    renderer_.grid(layers_.graticule ? std::optional{static_cast<bbn::chart::Palette>(frame.palette)} : std::nullopt,
+    renderer_.grid(layers_.graticule ? std::optional{static_cast<chart_api::chart::Palette>(frame.palette)} : std::nullopt,
                    statusHeight() + (crosshair_.visible() ? 96 : 0));
     nightDrawn_.reset();
     if (layers_.nightShadow && nightShadowStrength(frame.view, frame.logical) > 0) nightDrawn_ = utcNow();
@@ -580,7 +580,7 @@ void ViewerUi::draw(UiFrame frame, const bbn::chart::StackSummary& plan) {
     const bool community = layers_.display.showsNautical() && std::ranges::any_of(plan.charts,
         [](const auto& entry) { return entry.community; });
     unsigned depth = 0;
-    if (community && std::ranges::any_of(plan.charts, &bbn::chart::PaintedChart::communityDepth)) depth = 1;
+    if (community && std::ranges::any_of(plan.charts, &chart_api::chart::PaintedChart::communityDepth)) depth = 1;
     updateAttribution(community || (frame.osmBasemap && (layers_.display.layers & chart::basemapLayers) != 0),
                       frame, community, depth);
     indicators(frame, plan);
@@ -588,7 +588,7 @@ void ViewerUi::draw(UiFrame frame, const bbn::chart::StackSummary& plan) {
     drawMob(frame);
     drawHydro(frame);
     drawVessel(frame);
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
     drawGeography(frame);
 #endif
     crosshair_.draw(renderer_, inspector_);

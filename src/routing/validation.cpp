@@ -7,7 +7,7 @@
 #include <deque>
 #include <mutex>
 
-namespace bbn::chart {
+namespace chart_api::chart {
 struct Routing::History {
     std::mutex mutex;
     std::deque<std::pair<Operation, std::weak_ptr<const RoutingResult>>> entries;
@@ -966,9 +966,9 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
     return result;
 }
 } // namespace routing
-} // namespace bbn::chart
+} // namespace chart_api::chart
 
-namespace bbn::chart {
+namespace chart_api::chart {
 Result<QueryTask<RouteSurvey>> Routing::coverage(RoutingRequest r) const { return survey(std::move(r), false); }
 Result<QueryTask<RouteSurvey>> Routing::requiredData(RoutingRequest r) const { return survey(std::move(r), true); }
 Result<QueryTask<RouteSurvey>> Routing::survey(RoutingRequest r, bool evaluate) const {
@@ -1085,4 +1085,4 @@ Result<QueryTask<RouteSurvey>> Routing::survey(RoutingRequest r, bool evaluate) 
             return out;
         });
 }
-} // namespace bbn::chart
+} // namespace chart_api::chart

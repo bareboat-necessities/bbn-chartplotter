@@ -1,6 +1,6 @@
 #include "wizard.hpp"
 #include "../pack_manager.hpp"
-#include <bbn/chart/palette.hpp>
+#include <chart_api/chart/palette.hpp>
 #include "../../app/setup/installation.hpp"
 #include "../../app/setup/cart.hpp"
 #include "../../app/setup/progress.hpp"
@@ -8,12 +8,12 @@
 #include "seascape.hpp"
 #include "../../ui_widgets/pointer.hpp"
 #include "../viewer_interaction.hpp"
-#ifdef BBN_STANDALONE_SETUP
-#include <bbn/chart/adapters/sdl.hpp>
+#ifdef CHART_API_STANDALONE_SETUP
+#include <chart_api/chart/adapters/sdl.hpp>
 #endif
-#include <bbn/chart/language.hpp>
+#include <chart_api/chart/language.hpp>
 #include <format>
-#include <bbn/chart/text_layout.hpp>
+#include <chart_api/chart/text_layout.hpp>
 #include <charconv>
 #include <cctype>
 #include <cstdlib>
@@ -2302,7 +2302,7 @@ struct Wizard : PackControls {
     }
 };
 } // namespace
-#ifdef BBN_STANDALONE_SETUP
+#ifdef CHART_API_STANDALONE_SETUP
 bool wizard(Profile &profile, const fs::path &file, const api::JobRequest &job, Overrides flags, int step) {
     Sdl sdl;
     SDL_Rect usable{0, 0, 1000, 660};
@@ -2338,7 +2338,7 @@ bool wizard(Profile &profile, const fs::path &file, const api::JobRequest &job, 
     Wizard ui(profile, file, job, flags, step);
     ui.theme(job.configuration.portrayal.palette == api::Palette::night ? ChartPalette::night :
              job.configuration.portrayal.palette == api::Palette::dusk ? ChartPalette::dusk : ChartPalette::day);
-    const bool trace = std::getenv("BBN_STATUS_TRACE") != nullptr;
+    const bool trace = std::getenv("CHART_API_STATUS_TRACE") != nullptr;
     int lastStep = -1;
     bool dirty = true;
     while (!ui.quit) {
@@ -2484,7 +2484,7 @@ bool PackManager::handle(const SDL_Event &event, Point size) {
     p.dirty = true;
     return true;
 }
-void PackManager::draw(bbn::chart::ScreenCanvas &renderer, Point size, ChartPalette palette, const View &view,
+void PackManager::draw(chart_api::chart::ScreenCanvas &renderer, Point size, ChartPalette palette, const View &view,
                        std::optional<GeoPoint> boat) {
     auto &p = *panel_;
     auto &screen = p.screen;

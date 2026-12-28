@@ -1,7 +1,7 @@
 #include "scene.hpp"
 #include "scheduler/scheduler.hpp"
 #include "storage_job.hpp"
-#ifndef BBN_CHART_CAMERA_ONLY
+#ifndef CHART_API_CHART_CAMERA_ONLY
 #include "charts/charts.hpp"
 #include "charts/pack_roots.hpp"
 #endif
@@ -9,7 +9,7 @@
 #include <cmath>
 #include <thread>
 
-namespace bbn::chart {
+namespace chart_api::chart {
 Events::Events() : bus(std::make_shared<Bus>()) {
 }
 Subscription Events::connect(std::type_index type, std::function<void(const void*)> fn) {
@@ -117,8 +117,8 @@ struct Engine::Impl {
     Events events;
     Options options;
     detail::Scene scene{events, options};
-#ifndef BBN_CHART_CAMERA_ONLY
-#ifdef BBN_CHART_QUERIES
+#ifndef CHART_API_CHART_CAMERA_ONLY
+#ifdef CHART_API_CHART_QUERIES
     Routing routing;
 #endif
     Storage storage;
@@ -134,9 +134,9 @@ struct Engine::Impl {
     std::array<std::shared_ptr<Operation::Data>, Events::Bus::capacity> pending;
     explicit Impl(EngineOptions value, [[maybe_unused]] Engine& owner)
         : options(std::move(value), events)
-#ifndef BBN_CHART_CAMERA_ONLY
+#ifndef CHART_API_CHART_CAMERA_ONLY
           ,
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
           routing(owner),
 #endif
           storage(owner, scene)
@@ -162,7 +162,7 @@ struct Engine::Impl {
                                 return;
                             data->progress = p;
                         }
-#ifndef BBN_CHART_CAMERA_ONLY
+#ifndef CHART_API_CHART_CAMERA_ONLY
                         if (auto queue = bus.lock(); queue && data->job) {
                             if (data->job->download)
                                 queue->publish(DownloadProgress{data->id, p});
@@ -172,7 +172,7 @@ struct Engine::Impl {
 #endif
                     }
                 };
-#ifndef BBN_CHART_CAMERA_ONLY
+#ifndef CHART_API_CHART_CAMERA_ONLY
                 if (d.job && d.job->download)
                     events.bus->publish(DownloadStarted{d.id});
 #endif
@@ -234,7 +234,7 @@ Result<std::unique_ptr<Engine>> Engine::create(EngineOptions o) {
         return valid.error();
     try {
         auto engine = std::unique_ptr<Engine>(new Engine(std::move(o)));
-#ifndef BBN_CHART_CAMERA_ONLY
+#ifndef CHART_API_CHART_CAMERA_ONLY
         auto& scene = engine->impl->scene;
         ::chart::PackScope scope(scene.mounts);
         const auto& dirs = scene.settings.storage;
@@ -254,13 +254,13 @@ Engine::~Engine() {
 Actions& Engine::actions() noexcept {
     return impl->scene.actions;
 }
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
 Routing& Engine::routing() noexcept { return impl->routing; }
 Queries& Engine::queries() noexcept {
     return impl->scene.queries;
 }
 #endif
-#ifndef BBN_CHART_CAMERA_ONLY
+#ifndef CHART_API_CHART_CAMERA_ONLY
 Environment& Engine::environment() noexcept {return impl->environment;}
 Storage& Engine::storage() noexcept {
     return impl->storage;
@@ -291,7 +291,7 @@ Capabilities Engine::capabilities() const noexcept {
     return {true, Events::Bus::capacity};
 }
 EngineVersion Engine::version() const noexcept {
-    return {BBN_ENGINE_VERSION, 1};
+    return {CHART_API_ENGINE_VERSION, 1};
 }
 Result<void> Engine::start() {
     if (std::this_thread::get_id() != impl->owner || state() != EngineState::created)
@@ -378,7 +378,7 @@ void Engine::processEvents() {
                     }
                 };
                 deliver(event);
-#ifndef BBN_CHART_CAMERA_ONLY
+#ifndef CHART_API_CHART_CAMERA_ONLY
                 if constexpr (requires { event.operation; }) {
                     auto op = event.operation;
                     if (auto job = op.data->job) {
@@ -408,7 +408,7 @@ void Engine::processEvents() {
                     }
                 }
 #endif
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
                 // Derive domain callbacks from the reserved terminal event.
                 if constexpr (requires { event.operation; }) {
                     if (event.operation.data->query) {
@@ -433,7 +433,7 @@ void Engine::shutdown() noexcept {
         impl->state = EngineState::stopping;
         pending.swap(impl->pending);
     }
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
     impl->routing.shutdownTracker();
 #endif
     events().bus->close();
@@ -443,10 +443,10 @@ void Engine::shutdown() noexcept {
     impl->scheduler.close();
     if (impl->worker.joinable())
         impl->worker.join();
-#ifndef BBN_CHART_CAMERA_ONLY
+#ifndef CHART_API_CHART_CAMERA_ONLY
     impl->environment.stop();
 #endif
     impl->scene.close();
     impl->state = EngineState::stopped;
 }
-} // namespace bbn::chart
+} // namespace chart_api::chart

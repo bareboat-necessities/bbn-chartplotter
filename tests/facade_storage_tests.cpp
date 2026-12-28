@@ -1,9 +1,9 @@
 #include "pack_fixture.hpp"
-#include <bbn/chart/chartplotter.hpp>
+#include <chart_api/chart/chartplotter.hpp>
 #include <cstdlib>
 #include <future>
 #include <iostream>
-namespace api = bbn::chart;
+namespace api = chart_api::chart;
 using namespace std::chrono_literals;
 template <class T> auto finish(api::Engine& engine, T task) {
     auto end = std::chrono::steady_clock::now() + 15s;
@@ -19,7 +19,7 @@ template <class T> auto finish(api::Engine& engine, T task) {
     }
 }
 int main() {
-    auto pattern = (fs::temp_directory_path() / "bbn-storage-XXXXXX").string();
+    auto pattern = (fs::temp_directory_path() / "chart_api-storage-XXXXXX").string();
     expect(chart::platform::mkdtemp(pattern.data()), "Temporary storage");
     fs::path root(pattern);
     {
@@ -66,7 +66,7 @@ int main() {
                events.back().overallFraction == 1 && events.back().packId == pack &&
                events.back().bytesExtracted > 0 && events.back().bytesExtracted == events.back().bytesToExtract &&
                events.back().bytesDownloaded == 0, "Structured USB progress");
-        if (std::getenv("BBN_FACADE_TIMING"))
+        if (std::getenv("CHART_API_FACADE_TIMING"))
             std::cout << "media_install_ms="
                       << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count()
                       << '\n';

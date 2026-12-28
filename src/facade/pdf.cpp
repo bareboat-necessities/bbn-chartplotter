@@ -569,10 +569,10 @@ int pdfCommand(int argc, char** argv) {
     }
 }
 } // namespace chart
-#include <bbn/chart/engine.hpp>
-#include <bbn/chart/pdf.hpp>
+#include <chart_api/chart/engine.hpp>
+#include <chart_api/chart/pdf.hpp>
 
-bbn::chart::Result<bbn::chart::Operation> bbn::chart::exportPdf(Engine& engine, PdfRequest request) {
+chart_api::chart::Result<chart_api::chart::Operation> chart_api::chart::exportPdf(Engine& engine, PdfRequest request) {
     using Native = ::chart::Options;
     auto settings = engine.options().snapshot();
     if (request.output.empty() ||

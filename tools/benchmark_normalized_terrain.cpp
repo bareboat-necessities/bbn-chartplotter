@@ -32,8 +32,8 @@ int main(int argc, const char* const* argv) {
             fs::exists(database.string() + "-wal") || fs::exists(database.string() + "-shm")) {
             throw std::invalid_argument("Expected an unused database path and 1 to 8000 tiles");
         }
-#ifndef BBN_BENCHMARK_BATCH
-        if (batch) throw std::invalid_argument("Batching requires a build with BBN_BENCHMARK_BATCH");
+#ifndef CHART_API_BENCHMARK_BATCH
+        if (batch) throw std::invalid_argument("Batching requires a build with CHART_API_BENCHMARK_BATCH");
 #endif
 
         std::mt19937 random(7342);
@@ -45,7 +45,7 @@ int main(int argc, const char* const* argv) {
         std::vector<chart::HeightTile> tiles(count, sample);
         for (int index = 0; index < count; ++index) tiles[index].id = {10, index % 1024, index / 1024};
         constexpr std::string_view generation = "benchmark";
-#ifdef BBN_BENCHMARK_BATCH
+#ifdef CHART_API_BENCHMARK_BATCH
         std::vector<chart::TerrainCacheEntry> entries;
         if (batch) {
             entries.reserve(tiles.size());
@@ -56,7 +56,7 @@ int main(int argc, const char* const* argv) {
         const auto writeStart = Clock::now();
         {
             chart::TerrainStore store(database);
-#ifdef BBN_BENCHMARK_BATCH
+#ifdef CHART_API_BENCHMARK_BATCH
             if (batch) {
                 written = static_cast<int>(store.writeBatch(entries));
             } else

@@ -49,7 +49,7 @@ configure separate build directories for the two CPU instrumentation modes.
 
 ```sh
 cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-  -DBBN_SANITIZER=address-undefined
+  -DCHART_API_SANITIZER=address-undefined
 cmake --build build-asan --parallel 4
 ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
@@ -57,7 +57,7 @@ LSAN_OPTIONS="suppressions=$PWD/tests/lsan.supp" \
   ctest --test-dir build-asan --output-on-failure
 
 cmake -S . -B build-tsan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-  -DBBN_SANITIZER=thread
+  -DCHART_API_SANITIZER=thread
 cmake --build build-tsan --parallel 4 --target scheduler-tests \
   feature-store-tests feature-inspection-tests chart-inventory-tests \
   enc-features-tests normalized-relief-tests terrain-engine-tests terrain-source-tests \
@@ -96,7 +96,7 @@ with the sanitizer and Vulkan settings above. The seed root contains
 with its `providers` and `portrayal` cache directories. Include
 `noaa-boston` with its two NOAA cell ZIPs in `noaa` and its `portrayal` cache.
 The script copies the original inputs and prepares them offline. Set
-`BBN_LIVE_SANITIZER_OUTPUT` to a new directory to retain the per-case caches,
+`CHART_API_LIVE_SANITIZER_OUTPUT` to a new directory to retain the per-case caches,
 Vulkan captures and logs.
 
 To check real raster charts with the same sanitizer and Vulkan settings, put
@@ -191,7 +191,7 @@ workers. Each run recorded 102 native positional reads totaling 3,270,240 source
 bytes. The normalized tile keys, provenance, approximation metadata and
 compressed payloads matched the GDAL control and the optimized release reader
 across all 101 cached records, including the packaged root. For the 100-tile
-benchmark case, set `BBN_TERRAIN_TRACE` to a trace file and replace `-O3` with
+benchmark case, set `CHART_API_TERRAIN_TRACE` to a trace file and replace `-O3` with
 `-O1 -g1 -fsanitize=address,undefined -fno-omit-frame-pointer` for ASan and UBSan.
 Use `-fsanitize=thread` for TSan. [Native source benchmark](world-relief-benchmarks.md)
 

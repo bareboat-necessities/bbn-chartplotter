@@ -2062,7 +2062,7 @@ void testManySectors(const fs::path& cache) {
 
 int main(int argc, char** argv) {
     if (argc > 2) return 1;
-    auto pattern = (fs::temp_directory_path() / "bbn-osea-XXXXXX").string();
+    auto pattern = (fs::temp_directory_path() / "chart_api-osea-XXXXXX").string();
     if (!chart::platform::mkdtemp(pattern.data())) return 1;
     try {
         chart::platform::initializeRuntime();

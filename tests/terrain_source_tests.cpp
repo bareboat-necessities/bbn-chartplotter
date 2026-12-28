@@ -36,7 +36,7 @@ void require(bool condition, const char* message) {
 
 struct TemporaryDirectory {
     TemporaryDirectory() {
-        auto pattern = (fs::temp_directory_path() / "bbn-normalized-world-XXXXXX").string();
+        auto pattern = (fs::temp_directory_path() / "chart_api-normalized-world-XXXXXX").string();
         if (!::mkdtemp(pattern.data())) throw std::runtime_error("Cannot create terrain test directory");
         path = pattern;
     }

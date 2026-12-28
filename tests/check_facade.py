@@ -16,13 +16,13 @@ for root in [public, *application]:
                 target = (path.parent / name).resolve()
                 allowed = [public] if root == public else application
                 valid = target.is_file() and any(target.is_relative_to(folder) for folder in allowed)
-            elif name.startswith('bbn/chart/'):
+            elif name.startswith('chart_api/chart/'):
                 target = (public / name).resolve()
                 valid = target.is_file() and target.is_relative_to(public)
             else:
                 valid = not (src / name).exists() and '..' not in Path(name).parts
             if root == public and 'adapters' not in path.parts:
-                valid &= not name.lower().startswith(('sdl', 'vulkan', 'sqlite', 'adapters/','bbn/chart/adapters/'))
+                valid &= not name.lower().startswith(('sdl', 'vulkan', 'sqlite', 'adapters/','chart_api/chart/adapters/'))
             if not valid:
                 errors.append(f'{path.relative_to(src)} includes {name}')
 for path in (src / 'facade').rglob('*'):

@@ -3,7 +3,7 @@
 */
 
 #include "pointer.hpp"
-#include <bbn/chart/adapters/window_scale.hpp>
+#include <chart_api/chart/adapters/window_scale.hpp>
 
 #include <SDL.h>
 

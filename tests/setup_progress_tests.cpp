@@ -1,7 +1,7 @@
 #include "../src/app/setup/progress.hpp"
 #include <stdexcept>
-#include <bbn/chart/language.hpp>
-#include <bbn/chart/text_layout.hpp>
+#include <chart_api/chart/language.hpp>
+#include <chart_api/chart/text_layout.hpp>
 #include <string_view>
 
 using chart::app::setup::BatchProgress;

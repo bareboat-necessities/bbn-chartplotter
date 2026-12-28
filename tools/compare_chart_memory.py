@@ -12,9 +12,9 @@ import time
 
 def measure(command, log, replay=False):
     env = os.environ.copy()
-    env.pop("BBN_BENCHMARK_REPLAY", None)
+    env.pop("CHART_API_BENCHMARK_REPLAY", None)
     if replay:
-        env["BBN_BENCHMARK_REPLAY"] = "1"
+        env["CHART_API_BENCHMARK_REPLAY"] = "1"
     samples = []
     start = time.monotonic()
     with log.open("w") as stream:

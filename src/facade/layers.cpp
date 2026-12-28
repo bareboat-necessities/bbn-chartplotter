@@ -1,9 +1,9 @@
 #include "scene.hpp"
 #include "selection.hpp"
-#ifndef BBN_CHART_CAMERA_ONLY
+#ifndef CHART_API_CHART_CAMERA_ONLY
 #include "downloader/chart_provider.hpp"
 #endif
-namespace bbn::chart {
+namespace chart_api::chart {
 namespace {
 constexpr std::array providerNames{"NOAA ENC",         "Local charts", "USACE Inland ENC",
                                    "ELWIS Inland ENC", "EuRIS",        "Brazil raster",
@@ -123,7 +123,7 @@ std::vector<ProviderInfo> Layers::providers() const {
             info.id = "local";
         else if (provider == Provider::euris)
             info.id = "euris";
-#ifndef BBN_CHART_CAMERA_ONLY
+#ifndef CHART_API_CHART_CAMERA_ONLY
         else {
             const auto& source = ::chart::chartProvider(static_cast<::chart::ChartProvider>(provider));
             info.id = source.id;
@@ -179,4 +179,4 @@ void Layers::restoreAutomaticSelection() {
     scene.stackChanged = true;
     scene.invalidate();
 }
-} // namespace bbn::chart
+} // namespace chart_api::chart

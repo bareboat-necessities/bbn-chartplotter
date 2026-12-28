@@ -1,3 +1,3 @@
 #pragma once
-#include <bbn/chart/inspector.hpp>
-namespace chart {using SelectionInspector=bbn::chart::Inspector;}
+#include <chart_api/chart/inspector.hpp>
+namespace chart {using SelectionInspector=chart_api::chart::Inspector;}

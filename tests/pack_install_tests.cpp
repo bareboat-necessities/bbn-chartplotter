@@ -11,7 +11,7 @@ int requests{}, resumes{}, catalogues{};
 
 std::string run(std::vector<std::string> args, bool success = true, const std::atomic_bool* cancel = nullptr) {
     std::ostringstream out;
-    const int status = bbn::packs::run(args, out, cancel);
+    const int status = chart_api::packs::run(args, out, cancel);
     expect((status == 0) == success, "Unexpected result of " + args.front() + ": " + out.str());
     return out.str();
 }
@@ -80,7 +80,7 @@ void fetchHttps(const std::string& url, const fs::path& path, std::uint64_t limi
 } // namespace chart
 
 int main() {
-    auto pattern = (fs::temp_directory_path() / "bbn-pack-install-XXXXXX").string();
+    auto pattern = (fs::temp_directory_path() / "chart_api-pack-install-XXXXXX").string();
     if (!chart::platform::mkdtemp(pattern.data())) return 1;
     const fs::path work(pattern);
     int status = 0;
@@ -99,7 +99,7 @@ int main() {
         int number{};
         const auto fresh = [&] {
             const auto root = work / ("packs-" + std::to_string(++number));
-            bbn::packs::configure(root, nullptr);
+            chart_api::packs::configure(root, nullptr);
             requests = resumes = 0;
             transferred = 0;
             disturb = {};
@@ -216,15 +216,15 @@ int main() {
         // Catalogue, preview and progress count the same remaining bytes.
         // Interrupt the serialized extraction after the volumes were checked.
         {
-            using namespace bbn::chart;
+            using namespace chart_api::chart;
             root = fresh();
-            bbn::packs::Session session{root, nullptr, {}};
+            chart_api::packs::Session session{root, nullptr, {}};
             const auto prefix = good.volumes[0].substr(0, 1536);
             fs::create_directories(root / pack);
             writeFile(root / pack / (sha256(good.volumes[0]) + ".part"), prefix);
             PackRequest request;
             request.action = PackAction::available;
-            const auto catalog = bbn::packs::manage(session, request, false, {}, {});
+            const auto catalog = chart_api::packs::manage(session, request, false, {}, {});
             const auto left = total - prefix.size();
             expect(catalog.packs.at(0).remainingBytes == left, "Catalogue ignored a partial download");
             const auto reads = catalogues;
@@ -232,14 +232,14 @@ int main() {
             request.action = PackAction::install;
             request.ids = {std::string(pack), std::string(pack)};
             request.preview = true;
-            const auto plan = bbn::packs::manage(session, request, false, {}, {});
+            const auto plan = chart_api::packs::manage(session, request, false, {}, {});
             expect(plan.packs.size() == 1 && plan.packs.front().remainingBytes == left &&
                        plan.downloadBytes == left && plan.temporaryBytes == left && !requests,
                    "Preview disagrees with catalogue");
             expect(plan.catalogue && plan.catalogue == catalog.catalogue && catalogues == reads,
                    "Preview fetched another catalogue");
             try {
-                bbn::packs::manage(session, request, true, {}, {});
+                chart_api::packs::manage(session, request, true, {}, {});
                 throw std::runtime_error("Offline preview accepted an online catalogue");
             } catch (const std::exception& error) {
                 expect(std::string(error.what()).find("unavailable in offline mode") != std::string::npos,
@@ -253,7 +253,7 @@ int main() {
                 if (event.stage == PackInstallStage::extracting) stop.request_stop();
             };
             try {
-                bbn::packs::manage(session, request, false, stop.get_token(), {});
+                chart_api::packs::manage(session, request, false, stop.get_token(), {});
                 throw std::runtime_error("Unpacking ignored cancellation");
             } catch (const chart::DownloadCanceled&) {}
             bool waited = false, active = false;
@@ -272,7 +272,7 @@ int main() {
                        !fs::exists(root / pack / ".stage-r1"), "Incomplete cancellation");
             expectAbsent(root, good);
             events.clear();
-            bbn::packs::manage(session, request, false, {}, {});
+            chart_api::packs::manage(session, request, false, {}, {});
             request.onProgress = {};
             auto saw = [&](PackInstallStage stage) {
                 return std::ranges::any_of(events, [&](const auto& event) { return event.stage == stage; });
@@ -282,16 +282,16 @@ int main() {
             expect(transferred == left && catalogues == reads, "Retry downloaded a verified archive or catalogue");
             expectTree(root, good, files);
             request.preview = true;
-            const auto current = bbn::packs::manage(session, request, false, {}, {});
+            const auto current = chart_api::packs::manage(session, request, false, {}, {});
             expect(current.packs.at(0).installedRevision == "r1" && !current.downloadBytes &&
                        !current.temporaryBytes && !current.installationBytes, "Current pack counted twice");
 
             const auto leftover = root / pack / (sha256(good.volumes[0]) + ".part");
             writeFile(leftover, good.volumes[0]);
-            bbn::packs::manage(session, request, false, {}, {});
+            chart_api::packs::manage(session, request, false, {}, {});
             expect(fs::exists(leftover), "Preview removed a volume");
             request.preview = false;
-            bbn::packs::manage(session, request, false, {}, {});
+            chart_api::packs::manage(session, request, false, {}, {});
             expect(!fs::exists(leftover) && transferred == left, "Current retry did not reclaim archives");
 
             // A transaction failure must leave the previous revision active.
@@ -314,7 +314,7 @@ int main() {
             expectTree(root, replacement, files);
             served = &good;
             try {
-                bbn::packs::manage(session, request, false, {}, {});
+                chart_api::packs::manage(session, request, false, {}, {});
                 throw std::runtime_error("Stale review replaced the newer installation");
             } catch (const std::exception& error) {
                 expect(std::string(error.what()).find("Installed revision changed") != std::string::npos,
@@ -345,12 +345,12 @@ int main() {
                     std::this_thread::sleep_for(std::chrono::milliseconds(10));
                 expect(fs::exists(file), "Nothing was unpacked during the download");
             };
-            bbn::packs::Session session{root, nullptr, {}};
+            chart_api::packs::Session session{root, nullptr, {}};
             session.transferLimit = 1; // Volumes arrive in order.
-            bbn::chart::PackRequest request;
-            request.action = bbn::chart::PackAction::install;
+            chart_api::chart::PackRequest request;
+            request.action = chart_api::chart::PackAction::install;
             request.ids = {std::string(pack)};
-            bbn::packs::manage(session, request, false, {}, {});
+            chart_api::packs::manage(session, request, false, {}, {});
             expect(seen, "Last volume was not transferred");
             expectTree(root, good, files);
         }
@@ -436,7 +436,7 @@ int main() {
                 }
             } log;
             std::ostream out(&log);
-            expect(bbn::packs::run(download, out, &log.cancel) != 0 && log.cancel, "Pause while saving was ignored");
+            expect(chart_api::packs::run(download, out, &log.cancel) != 0 && log.cancel, "Pause while saving was ignored");
             expect(run({"--list-installed-packs", "--json", "--offline"}).find("\"packs\":[]") != std::string::npos,
                    "Paused pack was activated");
         }
@@ -462,7 +462,7 @@ int main() {
                 const auto name = (root / "registry.sqlite").u8string();
                 const auto db = sqlite::open(reinterpret_cast<const char*>(name.c_str()), SQLITE_OPEN_READWRITE);
                 sqlite::execute(db.get(), "UPDATE active SET manifest=json_set(manifest,'$.version',2)");
-                bbn::packs::configure(root, nullptr);
+                chart_api::packs::configure(root, nullptr);
                 expect(chart::packRoots().empty(), "Outdated pack is still in use");
             };
             downgraded();
@@ -489,7 +489,7 @@ int main() {
             served = &good;
             root = fresh();
             std::ostringstream out;
-            expect(bbn::packs::run(command, out, nullptr, {.agree = {}, .viewer = "viewer-command"}) == 0,
+            expect(chart_api::packs::run(command, out, nullptr, {.agree = {}, .viewer = "viewer-command"}) == 0,
                    "Failed: " + command.front() + ": " + out.str());
             expect(out.str().find("viewer-command\n") != std::string::npos &&
                    out.str().find("Ctrl+T") != std::string::npos, "No help with viewing: " + out.str());
@@ -517,7 +517,7 @@ int main() {
                 {"installed_size", 0}, {"file_count", 0}, {"compressed_size", 0}, {"volumes", json::array()}});
             others = json::array({raster});
             root = fresh();
-            bbn::packs::configure(root, [](const std::string&, const fs::path&, std::ostream&, std::stop_token) {
+            chart_api::packs::configure(root, [](const std::string&, const fs::path&, std::ostream&, std::stop_token) {
                 throw std::runtime_error("Provider unreachable");
             });
             refused({"--download-pack", "brazil-raster", "--with-tides-currents"},
@@ -529,28 +529,28 @@ int main() {
         // A valid chart under a companion filename is not the required basemap.
         {
             root = fresh();
-            bbn::packs::Session session{root, nullptr, {}};
+            chart_api::packs::Session session{root, nullptr, {}};
             const auto chart = good.save(usb);
             const auto base = usb / "world-shapes.manifest.json";
             fs::copy_file(chart, base);
-            bbn::chart::PackRequest media;
-            media.action = bbn::chart::PackAction::installMedia;
+            chart_api::chart::PackRequest media;
+            media.action = chart_api::chart::PackAction::installMedia;
             media.media = {chart};
             media.shapes = media.matchingTerrain = media.preview = true;
             try {
-                bbn::packs::manage(session, media, true, {}, {});
+                chart_api::packs::manage(session, media, true, {}, {});
                 throw std::runtime_error("Wrong companion accepted");
             } catch (const std::runtime_error& error) {
                 expect(std::string(error.what()).find("Incorrect companion pack") != std::string::npos,
                        "Missing companion identity check");
             }
             fs::remove(base);
-            media.catalogue = bbn::packs::manage(session, media, true, {}, {}).catalogue;
+            media.catalogue = chart_api::packs::manage(session, media, true, {}, {}).catalogue;
             expect(media.catalogue != nullptr, "Missing media review");
             media.preview = false;
             Pack("r2", files).save(usb);
             try {
-                bbn::packs::manage(session, media, true, {}, {});
+                chart_api::packs::manage(session, media, true, {}, {});
                 throw std::runtime_error("Changed files installed without review");
             } catch (const std::runtime_error& error) {
                 expect(std::string(error.what()).find("Chart files changed") != std::string::npos,
@@ -562,8 +562,8 @@ int main() {
         // Nothing is transferred before the NOAA agreement is accepted.
         {
             auto noaa = good;
-            noaa.manifest["sources"]["noaa"] = {{"terms_url", bbn::packs::noaaAgreementUrl},
-                                                {"terms_sha256", bbn::packs::noaaAgreementSha256}};
+            noaa.manifest["sources"]["noaa"] = {{"terms_url", chart_api::packs::noaaAgreementUrl},
+                                                {"terms_sha256", chart_api::packs::noaaAgreementSha256}};
             // The shared symbol bundle can be on separate media. Do not try to
             // prepare it until the user has accepted the whole batch.
             const auto symbols = work / "symbols";
@@ -572,16 +572,16 @@ int main() {
             noaa.save(usb);
             root = fresh();
             std::vector<fs::path> checks;
-            bbn::packs::Session session{root, nullptr, [&](const fs::path& source, bool offline, std::stop_token) {
+            chart_api::packs::Session session{root, nullptr, [&](const fs::path& source, bool offline, std::stop_token) {
                 expect(offline, "Unexpected network access while checking symbols");
                 checks.push_back(source);
             }};
-            bbn::chart::PackRequest media;
-            media.action = bbn::chart::PackAction::installMedia;
+            chart_api::chart::PackRequest media;
+            media.action = chart_api::chart::PackAction::installMedia;
             media.media = {usb, symbols};
             media.ensurePortrayal = true;
             media.preview = true;
-            const auto preview = bbn::packs::manage(session, media, true, {}, {});
+            const auto preview = chart_api::packs::manage(session, media, true, {}, {});
             expect(preview.packs.size() == 1 && preview.packs.front().id == pack &&
                    preview.packs.front().remainingBytes == 0 && !preview.downloadBytes,
                    "USB review must identify the selected pack without downloading it");
@@ -590,23 +590,23 @@ int main() {
             media.preview = false;
             media.catalogue = preview.catalogue;
             try {
-                bbn::packs::manage(session, media, true, {}, {});
+                chart_api::packs::manage(session, media, true, {}, {});
                 throw std::runtime_error("USB installation skipped consent");
             } catch (const std::invalid_argument& error) {
-                expect(bbn::packs::noaaAgreement == error.what(), "Expected NOAA agreement");
+                expect(chart_api::packs::noaaAgreement == error.what(), "Expected NOAA agreement");
             }
             expect(checks.empty(), "Prepared symbols before consent");
             expectAbsent(root, noaa);
             media.acceptNoaaAgreement = true;
-            bbn::packs::manage(session, media, true, {}, {});
+            chart_api::packs::manage(session, media, true, {}, {});
             expect(checks == std::vector<fs::path>{symbols}, "Did not select the supplied symbol bundle");
             expectTree(root, noaa, files);
-            bbn::packs::manage(session, media, true, {}, {});
+            chart_api::packs::manage(session, media, true, {}, {});
             expect(checks.size() == 2 && checks.back() == symbols, "Skipped symbols on an already current install");
-            media.action = bbn::chart::PackAction::verify;
+            media.action = chart_api::chart::PackAction::verify;
             media.media.clear();
             media.allInstalled = true;
-            bbn::packs::manage(session, media, false, {}, {});
+            chart_api::packs::manage(session, media, false, {}, {});
             expect(checks.size() == 3 && checks.back().empty(), "Verification did not check cached symbols");
 
             served = &noaa;
@@ -614,15 +614,15 @@ int main() {
             int questions{};
             const auto answer = [&](std::vector<std::string> args, bool agree, int expected) {
                 std::ostringstream out;
-                const bbn::packs::Console console{.agree = [&] { ++questions; return agree; }, .viewer = {}};
-                expect(bbn::packs::run(args, out, nullptr, console) == expected, "Unexpected answer: " + out.str());
+                const chart_api::packs::Console console{.agree = [&] { ++questions; return agree; }, .viewer = {}};
+                expect(chart_api::packs::run(args, out, nullptr, console) == expected, "Unexpected answer: " + out.str());
                 return out.str();
             };
-            const auto declined = answer(download, false, bbn::packs::agreementRequired);
+            const auto declined = answer(download, false, chart_api::packs::agreementRequired);
             expect(declined.find("NOAA charts: " + std::string(pack)) != std::string::npos &&
                    declined.ends_with("--accept-noaa-enc\n"), "Unclear refusal: " + declined);
             std::ostringstream unattended;
-            expect(bbn::packs::run(download, unattended) == bbn::packs::agreementRequired, "Agreement was skipped");
+            expect(chart_api::packs::run(download, unattended) == chart_api::packs::agreementRequired, "Agreement was skipped");
             expect(questions == 1 && !requests, "Downloaded without the agreement");
             expectAbsent(root, noaa);
             answer(download, true, 0);
@@ -642,7 +642,7 @@ int main() {
         status = 1;
     }
     std::error_code ignored;
-    bbn::packs::configure({}, nullptr);
+    chart_api::packs::configure({}, nullptr);
     fs::remove_all(work, ignored);
     return status;
 }

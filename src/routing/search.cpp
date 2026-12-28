@@ -1,6 +1,6 @@
 #include "internal.hpp"
-#include <bbn/chart/coordinates.hpp>
-#include <bbn/chart/radius.hpp>
+#include <chart_api/chart/coordinates.hpp>
+#include <chart_api/chart/radius.hpp>
 #include <ogr_geometry.h>
 #include <ogr_api.h>
 #include <algorithm>
@@ -12,7 +12,7 @@
 #include <array>
 #include <map>
 
-namespace bbn::chart::routing {
+namespace chart_api::chart::routing {
 namespace {
 using Shape = std::unique_ptr<OGRGeometry>;
 using Path = std::vector<GeoPosition>;
@@ -768,9 +768,9 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
         std::ranges::sort(report.candidates, {}, &RouteCandidate::distanceNauticalMiles);
     return report;
 }
-} // namespace bbn::chart::routing
+} // namespace chart_api::chart::routing
 
-namespace bbn::chart {
+namespace chart_api::chart {
 // Evaluate each leg against a caller-certified envelope at its actual entry
 // time. Conditions must cover the entire spatial corridor and time interval.
 // No interpolation between gauges or implicit waiting at a waypoint.
@@ -1310,4 +1310,4 @@ RoutingTask Routing::calculateVia(GeoPosition a, std::vector<GeoPosition> via, G
     request.mode = request.vessel.preferredMode;
     return calculate(std::move(request));
 }
-} // namespace bbn::chart
+} // namespace chart_api::chart
