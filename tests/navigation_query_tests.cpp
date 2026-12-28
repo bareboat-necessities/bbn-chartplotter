@@ -1816,13 +1816,13 @@ void testRouting(const std::filesystem::path& path) {
         auto active=engine->navigation().snapshot().route;
         require(active && active->leg==0 && active->waypointEta==guidance.arrivalAtWaypoint,"Tracker/guidance disagreement");
         routing.suspendGuidance().value();
-        require(!routing.confirmNextLeg() && engine->navigation().snapshot().route->suspended,"Silent advance");
+        require(!routing.confirmNextLeg(active->revision,active->leg) && engine->navigation().snapshot().route->suspended,"Silent advance");
         routing.resumeGuidance().value();
         auto stale=fix;
         stale.timestamp-=std::chrono::seconds(1);
         require(!engine->navigation().update(stale),"Late fix accepted");
         engine->navigation().clearFix().value();
-        require(!engine->navigation().snapshot().route->distanceMeters && !routing.confirmNextLeg(),"Guiding after loss");
+        require(!engine->navigation().snapshot().route->distanceMeters && !routing.confirmNextLeg(active->revision,active->leg),"Guiding after loss");
         fix.timestamp=std::chrono::system_clock::now();
         engine->navigation().update(fix).value();
         require(engine->navigation().snapshot().route->distanceMeters.has_value(),"No recovery");
@@ -1836,6 +1836,22 @@ void testRouting(const std::filesystem::path& path) {
         fix.horizontalAccuracyMeters=0;
         fix.timestamp=system_clock::now();
         engine->navigation().update(fix).value();
+        const auto oldRevision=active->revision;
+        routing.stopGuidance();
+        routing.startGuidance(own->preferred().id).value();
+        active=engine->navigation().snapshot().route;
+        engine->processEvents();
+        std::vector<api::RouteNavigationEvent> queue;
+        auto ordered=engine->events().subscribe<api::RouteNavigationEvent>([&](auto& e){ queue.push_back(e); });
+        for (int i=0;i<66;++i) {
+            routing.suspendGuidance().value();
+            routing.resumeGuidance().value();
+        }
+        engine->processEvents();
+        require(queue.size()==128 && queue.front().historyLost, "Transition overflow went unreported");
+        for(size_t i=0;i<queue.size();++i)
+            require(queue[i].historyLost==(i==0) && queue[i].transition==
+                    (i%2 ? api::RouteTransition::resumed : api::RouteTransition::suspended), "Transition order");
         unsigned arrived=0,completed=0;
         auto transitions=engine->events().subscribe<api::RouteNavigationEvent>([&](auto& event){
             arrived+=event.transition==api::RouteTransition::arrived;
@@ -1847,17 +1863,31 @@ void testRouting(const std::filesystem::path& path) {
         engine->navigation().update(fix).value();
         require(engine->navigation().snapshot().route->arrived && !engine->navigation().snapshot().route->completed,
                 "Arrival silently completed the route");
-        routing.confirmNextLeg().value();
+        engine->navigation().clearFix().value();
+        require(!routing.confirmNextLeg(active->revision,active->leg),"Confirmed arrival without position");
+        fix.timestamp=system_clock::now();
+        engine->navigation().update(fix).value();
+        require(engine->navigation().snapshot().route->arrived,"Lost accepted arrival at stationary waypoint");
+        require(!routing.confirmNextLeg(oldRevision,active->leg) &&
+                !routing.confirmNextLeg(active->revision,active->leg+1),"Stale confirmation advanced guidance");
+        routing.confirmNextLeg(active->revision,active->leg).value();
         engine->processEvents();
         auto finalState=engine->navigation().snapshot().route;
         require(finalState && finalState->completed && finalState->progress==1 && !finalState->destinationEta &&
                 !finalState->velocityMadeGoodKnots && !finalState->crossTrackMeters, "Completion retained live data");
-        require(arrived==1 && completed==1 && !routing.confirmNextLeg(),"Repeated arrival or completion");
+        require(arrived==1 && completed==1 && !routing.confirmNextLeg(active->revision,active->leg),"Repeated arrival or completion");
         fix.position=points.front();
         fix.timestamp=system_clock::now();
         engine->navigation().update(fix).value();
         routing.stopGuidance();
         require(!engine->navigation().snapshot().route,"Stopped route retained");
+        auto skewed=fix;
+        skewed.timestamp=system_clock::now()+1min;
+        skewed.sourceAge=20s;
+        engine->navigation().update(skewed).value();
+        require(engine->navigation().snapshot().stale,"Future UTC refreshed a stale source");
+        engine->navigation().clearFix().value();
+        engine->navigation().update(fix).value();
     }
 
     require(guidance.timeToWaypoint && guidance.velocityMadeGoodKnots.value()>4.99 &&

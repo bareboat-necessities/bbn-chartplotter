@@ -14,20 +14,23 @@ void RoutePlanner::input(std::string name, std::string initial, std::function<vo
     offset = 0;
     SDL_StartTextInput();
 }
-void RoutePlanner::type(std::string text) {
-    if (text == "Cancel" || text == "Apply") {
+void RoutePlanner::fieldKey(FieldKey key) {
+    if (key == FieldKey::cancel || key == FieldKey::apply) {
         SDL_StopTextInput();
         auto apply = std::exchange(submit, {});
-        if (text == "Apply" && apply)
+        if (key == FieldKey::apply && apply)
             apply(entry);
-    } else if (text == "Undo") {
+    } else {
         if (!entry.empty()) {
             auto n = entry.size() - 1;
             while (n && (entry[n] & 0xc0) == 0x80)
                 --n;
             entry.resize(n);
         }
-    } else if (entry.size() + text.size() <= 256)
+    }
+}
+void RoutePlanner::type(std::string_view text) {
+    if (entry.size() + text.size() <= 256)
         entry += text;
 }
 std::vector<RoutePlanner::Item> RoutePlanner::items() {
@@ -578,7 +581,9 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
             add(live->suspended ? "Resume" : "Pause", "monitoring-route", [this, action] {
                 action(live->suspended ? engine->routing().resumeGuidance() : engine->routing().suspendGuidance());
             });
-            add("Next", "check-google", [this, action] { action(engine->routing().confirmNextLeg()); });
+            add("Next", "check-google", [this, action, revision = live->revision, leg = live->leg] {
+                action(engine->routing().confirmNextLeg(revision, leg));
+            });
             add("Stop", "sign-exit", [this] { inspect(*engine, 0, true); });
             add("Rejoin", "route-planning", [this] { rejoin(); });
             add("Edit", "waypoint-edit-iec", [this] { changed(); });

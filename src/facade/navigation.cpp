@@ -30,7 +30,8 @@ template <class Edit> Result<void> modify(detail::Scene& scene, Edit edit) {
 }
 } // namespace
 Result<void> Navigation::update(NavigationState s) {
-    if (unsigned(s.fix) > unsigned(FixQuality::enhanced) || (s.position && !valid(*s.position)) ||
+    if (!(s.sourceAge.count() >= 0 && std::isfinite(s.sourceAge.count())) ||
+        unsigned(s.fix) > unsigned(FixQuality::enhanced) || (s.position && !valid(*s.position)) ||
         (!s.position && s.fix >= FixQuality::standard))
         return bad();
     auto result = modify(scene, [&](auto& data) {
@@ -42,13 +43,15 @@ Result<void> Navigation::update(NavigationState s) {
             n.position = nav::Position{
                 s.position->latitude, s.position->longitude,
                 std::chrono::time_point_cast<std::chrono::milliseconds>(s.timestamp),
-                std::max(nav::Seconds::zero(), nav::Seconds(std::chrono::system_clock::now() - s.timestamp))};
+                std::max(s.sourceAge, nav::Seconds(std::chrono::system_clock::now() - s.timestamp))};
         // The feed retains its steady-clock receipt time for the same UTC fix.
         // Preserve the original offset too, including for heading-only changes.
         if (n.position) {
-            const auto previous = data.feed.get().state.position;
-            if (previous && previous->utc == n.position->utc)
-                n.position->ageAtReceipt = previous->ageAtReceipt;
+            const auto previous = data.feed.get();
+            if (auto &p = previous.state.position; p && p->utc == n.position->utc) {
+                const auto elapsed = nav::Seconds(nav::Clock::now() - previous.received);
+                n.position->ageAtReceipt = std::max(p->ageAtReceipt, s.sourceAge - elapsed);
+            }
         }
         if (s.fix == FixQuality::absent)
             n.position.reset();

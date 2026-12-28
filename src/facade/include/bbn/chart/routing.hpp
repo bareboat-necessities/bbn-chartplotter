@@ -332,7 +332,8 @@ public:
     Result<void> startGuidance(RouteId, std::size_t leg = 0, RouteDraft labels = {}, double warningMeters = 25);
     Result<void> suspendGuidance();
     Result<void> resumeGuidance();
-    Result<void> confirmNextLeg();
+    // Pass the activation revision and leg from the snapshot the operator reviewed.
+    Result<void> confirmNextLeg(std::uint64_t revision, std::size_t leg);
     void stopGuidance();
     Result<RoutingEstimate> estimate(const RoutingRequest &) const;
     Result<QueryTask<RouteSurvey>> coverage(RoutingRequest) const;
@@ -399,7 +400,7 @@ private:
     std::shared_ptr<Tracker> tracker;
     void refreshTrack(bool checkEvidence = false);
     void shutdownTracker();
-    Result<void> transition(RouteTransition);
+    Result<void> transition(RouteTransition, std::uint64_t revision = 0, std::size_t leg = 0);
     Result<std::shared_ptr<const RouteCandidate>> candidate(RouteId) const;
     explicit Routing(Engine &);
     Result<QueryTask<RouteSurvey>> survey(RoutingRequest, bool evaluate) const;

@@ -83,7 +83,7 @@ void RoutePlanner::console(widgets::OverlayPainter &paint, Bounds box, bool narr
     field(5, "ETA · " + s.destination, clock(s.destinationEta));
     if (page == Page::summary) {
         auto row = narrow ? 124. : 91.;
-        auto info = range(s.remainingMeters) + "  " + std::format("{:.0f}% ", s.progress.value_or(0) * 100) +
+        auto info = range(s.remainingMeters) + "  " + (s.progress ? std::format("{:.0f}%", *s.progress * 100) : "—") +
                     "  TTG " + duration(s.destinationTtg);
         if (s.scheduleDifference)
             info += std::format("  Δ {:+} min", round<minutes>(*s.scheduleDifference).count());

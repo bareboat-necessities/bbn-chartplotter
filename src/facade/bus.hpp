@@ -35,7 +35,7 @@ struct Events::Bus {
     static constexpr unsigned capacity = 128;
     static constexpr unsigned chartCapacity = 256;
     static constexpr size_t storage =
-        3 * capacity + std::variant_size_v<Event> + chartCapacity + unsigned(Layer::count) + 3;
+        4 * capacity + std::variant_size_v<Event> + chartCapacity + unsigned(Layer::count) + 3;
     using Slots = std::vector<std::weak_ptr<Slot>>;
     std::shared_ptr<const Slots> slots = std::make_shared<Slots>();
     std::vector<Event> queue, dispatch;
@@ -65,6 +65,16 @@ struct Events::Bus {
                         return;
                     }
             }
+#ifdef BBN_CHART_QUERIES
+            // Reserve a FIFO for transitions independent of chart notifications.
+            if (std::holds_alternative<RouteNavigationEvent>(event)) {
+                const auto transition = [](const Event& e) { return std::holds_alternative<RouteNavigationEvent>(e); };
+                if (queue.size() >= capacity && std::count_if(queue.begin(), queue.end(), transition) >= capacity) {
+                    auto next = queue.erase(std::find_if(queue.begin(), queue.end(), transition));
+                    std::get<RouteNavigationEvent>(*std::find_if(next, queue.end(), transition)).historyLost = true;
+                }
+            } else
+#endif
             if (!std::holds_alternative<OperationCompleted>(event) &&
                 !std::holds_alternative<OperationCancelled>(event) && !std::holds_alternative<OperationFailed>(event)) {
                 const auto chartId = [](const Event& e) -> const std::string* {
@@ -100,9 +110,6 @@ struct Events::Bus {
                     if (auto context = std::get_if<ContextUpdated>(&event);
                         context && std::get<ContextUpdated>(current).context != context->context)
                         continue;
-#ifdef BBN_CHART_QUERIES
-                    if (std::holds_alternative<RouteNavigationEvent>(event) && queue.size() < capacity) continue;
-#endif
                     current = std::move(event);
                     return;
                 }

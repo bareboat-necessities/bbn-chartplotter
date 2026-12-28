@@ -61,6 +61,7 @@ class RoutePlanner {
     void convert(api::Engine &, std::span<const GeoPoint>);
     void hide(api::Engine &);
     bool handle(api::Engine &, const SDL_Event &, Point, bool busy);
+    bool chartTap(const SDL_Event &, Point, bool busy);
     void layout(api::Presentation &, const MeasureTool::Frame &);
     void cancel();
     std::optional<Position> locate;
@@ -136,7 +137,7 @@ class RoutePlanner {
     Bounds panel{}, grip{};
     MeasureTool::Frame frame;
     std::vector<Button> buttons;
-    widgets::OverlayBlock controls{1ULL << 45};
+    widgets::OverlayBlock controls{1ULL << 44};
     bool reviewingResult() const { return result && result->hasValidatedRoute(); }
     void go(Page);
     void invalidate();
@@ -150,7 +151,9 @@ class RoutePlanner {
     Point screen(Position) const;
     void append(api::RoutePoint);
     void input(std::string, std::string, std::function<void(std::string)>, bool numeric = false);
-    void type(std::string);
+    enum class FieldKey { cancel, apply, erase };
+    void fieldKey(FieldKey);
+    void type(std::string_view);
     std::vector<Item> items();
     void console(widgets::OverlayPainter &, Bounds, bool) const;
 };

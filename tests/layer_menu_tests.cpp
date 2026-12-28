@@ -974,6 +974,10 @@ void testViewerUiByTouch() {
     tap(menu);
     tap(tile(routeTile, menuTiles));
     expect(planner.open(), "Routes could not be opened by finger");
+    tap({194, 94});
+    tap({194, 94});
+    tap({72, frame.logical.y-12});
+    expect(planner.draft().points.empty(), "GPS or status tap edited the route");
     tap({130, 270});
     expect(planner.draft().points.size() == 1, "A chart tap did not add a point");
     tap({32, frame.logical.y - ui.statusHeight() - planner.height() + 24});
@@ -1078,6 +1082,17 @@ void testViewerUiManOverboard() {
     layers.follow = true;
     tap(mob.button().center());
     expect(mob.mark() && mob.mark()->position == boat && !layers.follow, "One tap did not mark the boat");
+#ifdef BBN_CHART_QUERIES
+    RoutePlanner planner;
+    ui.planner = &planner;
+    planner.show(interaction.engine());
+    present();
+    expect(press(SDLK_ESCAPE) == ViewerUi::Action::redraw && mob.control(Mob::remove).valid() && planner.open(),
+           "Hidden route panel intercepted MOB confirmation");
+    press(SDLK_ESCAPE);
+    planner.hide(interaction.engine());
+    ui.planner = nullptr;
+#endif
     sail(geodesicDirect(boat, 40, 900));
     present();
     const auto inView = [&](GeoPoint other) {

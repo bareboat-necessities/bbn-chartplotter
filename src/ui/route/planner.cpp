@@ -228,6 +228,7 @@ void RoutePlanner::confirmProfile() {
     });
 }
 void RoutePlanner::go(Page next) {
+    cancel();
     const bool transition =
         (page == Page::console || page == Page::summary) != (next == Page::console || next == Page::summary);
     page = next;
@@ -292,7 +293,7 @@ void RoutePlanner::show(api::Engine &e) {
 void RoutePlanner::hide(api::Engine &e) {
     cancel();
     if (submit)
-        type("Cancel");
+        fieldKey(FieldKey::cancel);
     if (guiding) {
         go(Page::console);
         return;
@@ -594,12 +595,19 @@ bool RoutePlanner::finish(api::Engine &e) {
     return true;
 }
 bool RoutePlanner::review(api::Engine &e, bool save) {
+    if (save && guiding && active) {
+        const auto &route = active->candidates[activeIndex];
+        auto tracking = e.navigation().snapshot().route;
+        if (!tracking || tracking->route != route.id)
+            return false;
+        auto status = e.routing().saveSession("viewer", route, tracking->leg);
+        notice = status ? tr("Saved") : status.error().message;
+        return true;
+    }
     if (!reviewingResult())
         return false;
     if (save) {
-        auto status = guiding && active
-                          ? e.routing().saveSession("viewer", active->candidates[activeIndex], live->leg)
-                          : e.routing().saveRoute("viewer", result->candidates[selected]);
+        auto status = e.routing().saveRoute("viewer", result->candidates[selected]);
         notice = status ? tr("Saved") : status.error().message;
     } else if (proposal) {
         selected = (selected + 1) % result->candidates.size();

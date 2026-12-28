@@ -153,7 +153,7 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
     const auto routePointer=widgets::pointerEvent(event,size);
     const bool touchingButtons=routePointer && routePointer->phase==widgets::PointerEvent::Phase::down &&
         widgets::contains(touch_.buttons(),routePointer->position) && !interaction.navigating();
-    if (planner && !touchingButtons && !touch_.capturing() && !chartCovered() && !measure_.open() && !mob_.placing() &&
+    if (planner && !touchingButtons && !touch_.capturing() && !chartCovered() && !measure_.open() && !mob_.active() &&
         planner->handle(interaction.engine(), event, size, interaction.navigating())) {
         interaction.cancelGesture();
         piano_.cancel();
@@ -250,6 +250,14 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
             return Action::quiltChanged;
         }
     }
+#ifdef BBN_CHART_QUERIES
+    if (planner && !chartCovered() && !measure_.open() && !mob_.active() &&
+        planner->chartTap(event, size, interaction.navigating())) {
+        interaction.cancelGesture();
+        crosshair_.cancelGesture();
+        return Action::redraw;
+    }
+#endif
     crosshair_.setViewport(size, statusHeight());
     // Esc would otherwise close the viewer, and the mark with it.
     if (!crosshair_.handle(event, renderer_, inspector_)) return mob_.escape(event) ? Action::redraw : Action::none;
@@ -400,7 +408,7 @@ void ViewerUi::drawMob(const UiFrame& frame) {
     const auto bottom = chartBottom(size) - routeHeight - measure_.height() - (attributionLayout_ ? 18 : 0) - 8;
     const auto at = [&](double west, double north) { return Bounds{west, north - side, west + side, north}; };
     // Lower left, across from the zoom buttons. An open panel there moves it, but never hides it.
-    const auto usual = at(10, bottom);
+    const auto usual = at(10, std::clamp(bottom, side + 4, std::max(side + 4, size.y - 4)));
     std::vector<Bounds> places{usual}, panels;
     for (const auto& panel : {geographyPanel(size), stationPanel(size)}) {
         if (!panel.valid()) continue;

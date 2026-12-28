@@ -44,7 +44,8 @@ int main() try {
             event.tfinger.fingerId = id;
             event.tfinger.x = float(p.x / size.x);
             event.tfinger.y = float(p.y / size.y);
-            planner.handle(*engine, event, size, busy);
+            if (!planner.handle(*engine, event, size, busy))
+                planner.chartTap(event, size, busy);
             planner.layout(surface, frame);
         };
         auto tap = [&](Point p) {
@@ -80,6 +81,27 @@ int main() try {
         require(planner.draft() != old, "Drag lost");
         tap(surface.find("Undo"));
         require(planner.draft() == old, "Drag required multiple undo steps");
+        tap({280, 100});
+        finger(SDL_FINGERDOWN, {280,154});
+        finger(SDL_FINGERMOTION, {230,160});
+        planner.edit(*engine, app::RoutePlanner::Edit::removeLast);
+        finger(SDL_FINGERUP, {230,160});
+        require(planner.draft().points.size()==1 && planner.draft().points.front()==old.points.front(),
+                "Drag moved the surviving point after keyboard deletion");
+        tap({70,100});
+        tap(surface.find("Details"));
+        tap(surface.find("Name"));
+        for (const char *word : {"Undo", "Apply", "Cancel"}) {
+            SDL_Event text{};
+            text.type = SDL_TEXTINPUT;
+            SDL_strlcpy(text.text.text, word, sizeof text.text.text);
+            require(planner.handle(*engine, text, size, false) && planner.typing(), "Text executed a command");
+        }
+        SDL_Event enter{};
+        enter.type = SDL_KEYDOWN;
+        enter.key.keysym.sym = SDLK_RETURN;
+        planner.handle(*engine, enter, size, false);
+        require(planner.draft().points.front().name == "UndoApplyCancel", "Input was not literal");
         MeasureTool ruler;
         ruler.setOpen(true);
         ruler.layout(frame);

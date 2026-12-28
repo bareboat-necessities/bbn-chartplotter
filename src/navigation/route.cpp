@@ -299,7 +299,7 @@ struct Routing::Tracker {
     RouteDraft labels;
     size_t leg{};
     double warning{};
-    bool suspended{}, completed{}, closed{};
+    bool suspended{}, completed{}, closed{}, acceptedArrival{};
     uint64_t revision{}, sequence{};
     std::optional<UtcTime> holdUntil;
     RouteValidity evidence{};
@@ -346,7 +346,7 @@ Result<void> Routing::startGuidance(RouteId id, size_t leg, RouteDraft labels, d
         t.labels = editor.draft();
         t.leg = leg;
         t.warning = warning;
-        t.suspended = t.completed = false;
+        t.suspended = t.completed = t.acceptedArrival = false;
         t.holdUntil.reset();
         t.evidence = RouteValidity::current;
         ++t.revision;
@@ -420,7 +420,7 @@ void Routing::refreshTrack(bool check) {
         const bool crossing = approach && *prev->toArrivalLineMeters > 0 && *s.toArrivalLineMeters <= 0;
         s.arrived =
             reliable &&
-            ((inside && ((same && prev->arrived) || (approach && *prev->distanceMeters > *s.distanceMeters))) ||
+            ((inside && (t.acceptedArrival || (approach && *prev->distanceMeters > *s.distanceMeters))) ||
              (crossing && offset <= radius));
         s.missed = s.missed || (s.pastEnd && !s.arrived && (!inside || offset > radius));
         if (outside(s) && s.validity == RouteValidity::current)
@@ -472,7 +472,7 @@ void Routing::refreshTrack(bool check) {
             events.push_back(fresh ? fixRestored : fixLost);
         if (s.offTrack != prev->offTrack && fresh)
             events.push_back(s.offTrack ? offTrack : backOnTrack);
-        if (s.arrived && !prev->arrived)
+        if (s.arrived && !t.acceptedArrival)
             events.push_back(arrived);
         if (s.missed && !prev->missed)
             events.push_back(missed);
@@ -490,6 +490,10 @@ void Routing::refreshTrack(bool check) {
         std::lock_guard guard(scene.nav.mutex);
         if (scene.nav.value.state.timestamp != nav.state.timestamp)
             return;
+        // Loss of a fix blocks advancement but does not undo an observed
+        // arrival. A returning fix must still qualify at this waypoint.
+        if (fresh)
+            t.acceptedArrival = s.arrived;
         scene.nav.value.route = s;
     }
     lock.unlock();
@@ -499,7 +503,7 @@ void Routing::refreshTrack(bool check) {
         scene.bus->publish(RouteNavigationEvent{id, leg, event});
     scene.bus->publish(NavigationChanged{});
 }
-Result<void> Routing::transition(RouteTransition action) {
+Result<void> Routing::transition(RouteTransition action, uint64_t revision, size_t leg) {
     using enum RouteTransition;
     auto &scene = engine.queries().scene;
     auto &t = *tracker;
@@ -527,13 +531,14 @@ Result<void> Routing::transition(RouteTransition action) {
                 return rejected("Already tracking");
             t.suspended = false;
         } else {
-            if (t.suspended || !s.arrived || s.holdRemaining.value_or(seconds{}) > seconds{})
+            if (revision != t.revision || leg != t.leg || t.suspended || !s.arrived || s.holdRemaining.value_or(seconds{}) > seconds{})
                 return rejected("Arrival confirmation unavailable");
             if (t.leg + 1 < t.route->legs.size()) {
                 auto next = projectRoute(*t.route, t.leg + 1, nav, system_clock::now());
                 if (next.validity != RouteValidity::current || outside(next))
                     return rejected("Check next leg");
                 ++t.leg;
+                t.acceptedArrival = false;
                 t.holdUntil.reset();
             } else {
                 t.completed = true;
@@ -573,8 +578,8 @@ Result<void> Routing::suspendGuidance() {
 Result<void> Routing::resumeGuidance() {
     return transition(RouteTransition::resumed);
 }
-Result<void> Routing::confirmNextLeg() {
-    return transition(RouteTransition::advanced);
+Result<void> Routing::confirmNextLeg(uint64_t revision, size_t leg) {
+    return transition(RouteTransition::advanced, revision, leg);
 }
 void Routing::stopGuidance() {
     (void)transition(RouteTransition::stopped);

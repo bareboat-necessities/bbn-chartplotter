@@ -84,13 +84,13 @@ bool RoutePlanner::handle(api::Engine &e, const SDL_Event &event, Point size, bo
         if (event.type == SDL_KEYDOWN) {
             switch (event.key.keysym.sym) {
             case SDLK_ESCAPE:
-                type("Cancel");
+                fieldKey(FieldKey::cancel);
                 break;
             case SDLK_RETURN:
-                type("Apply");
+                fieldKey(FieldKey::apply);
                 break;
             case SDLK_BACKSPACE:
-                type("Undo");
+                fieldKey(FieldKey::erase);
                 break;
             default:
                 break;
@@ -155,8 +155,16 @@ bool RoutePlanner::handle(api::Engine &e, const SDL_Event &event, Point size, bo
             return true;
         }
     }
-    if (submit)
-        return true;
+    return bool(submit);
+}
+// Only observe gestures left unclaimed by the viewer's other widgets.
+bool RoutePlanner::chartTap(const SDL_Event &event, Point size, bool busy) {
+    if (!visible || !panel.valid())
+        return false;
+    auto input = widgets::pointerEvent(event, size);
+    if (!input)
+        return false;
+    auto p = input->position;
     if ((page == Page::edit || page == Page::point || page == Page::leg || page == Page::issues) && !pending() &&
         !proposal && tap.released(*input, busy)) {
         if (p.y < panel.south)
@@ -222,9 +230,9 @@ void RoutePlanner::layout(api::Presentation &renderer, const MeasureTool::Frame 
                             keyboardNumbers = !keyboardNumbers;
                             offset = 0;
                         }});
-        letter("Undo", "⌫");
-        letter("Cancel", tr("Cancel"));
-        letter("Apply", tr("Apply"));
+        list.push_back({"⌫", "", [this] { fieldKey(FieldKey::erase); }});
+        list.push_back({tr("Cancel"), "", [this] { fieldKey(FieldKey::cancel); }});
+        list.push_back({tr("Apply"), "", [this] { fieldKey(FieldKey::apply); }});
         cols = std::max<size_t>(4, size_t((width - 8) / 52));
     }
     bool horizontal = !tracking && !submit && !narrow && list.size() <= 4 && !minimized;

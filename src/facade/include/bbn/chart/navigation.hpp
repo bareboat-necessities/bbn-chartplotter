@@ -16,6 +16,8 @@ struct NavigationState {
         horizontalAccuracyMeters;
     FixQuality fix{FixQuality::absent};
     UtcTime timestamp{};
+    // Age already measured by the source, independent of host clock skew.
+    std::chrono::duration<double> sourceAge{};
 };
 struct Vessel {
     std::optional<double> lengthMeters, beamMeters, antennaForwardMeters, antennaStarboardMeters, draftMeters,
@@ -40,6 +42,8 @@ struct RouteNavigationEvent {
     RouteId route;
     std::size_t leg;
     RouteTransition transition;
+    // Earlier events overflowed the queue. Refresh the navigation snapshot.
+    bool historyLost{};
 };
 struct RouteNavigationState {
     RouteId route{};
