@@ -228,6 +228,29 @@ RouteNavigationState projectRoute(const RouteCandidate &route, std::size_t index
     return evaluate(route, index, nav, now);
 }
 
+RouteValidity Routing::remainingValidityAt(const RouteCandidate &route, size_t active, GeoPosition pos,
+                                           UtcTime utc) const {
+    using enum RouteValidity;
+    if (auto status = evidenceValidity(route); status != current)
+        return status;
+    if (!(std::abs(pos.latitude) <= 90 && std::abs(pos.longitude) <= 180))
+        return positionUnavailable;
+    if (active >= route.legs.size())
+        return revalidationRequired;
+    if (route.legConditions.empty() && !route.assumptions)
+        return current;
+    // A saved checkpoint at departure is still allowed on a filleted
+    // passage. Only the full, certified schedule applies there.
+    if (active == 0 && fillet(route) && pos == route.legs.front().start)
+        return validityAt(route, utc);
+    NavigationSnapshot nav;
+    nav.state.position = pos;
+    nav.state.fix = FixQuality::standard;
+    nav.state.timestamp = utc;
+    auto progress = projectRoute(route, active, nav, utc);
+    return outside(progress) ? revalidationRequired : progress.validity;
+}
+
 Result<RouteProgress> Routing::monitor(const RouteCandidate &r, size_t leg, UtcTime utc,
                                        std::optional<RouteValidity> previous) const {
     if (leg >= r.legs.size())

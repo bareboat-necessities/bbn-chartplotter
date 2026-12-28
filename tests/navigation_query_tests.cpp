@@ -1240,6 +1240,11 @@ void testRouting(const std::filesystem::path& path) {
         store.saveDraft({"Empty",{}}).value();
         require(store.draft("Empty").value().points.empty(),"Empty draft lost");
         store.saveMark(draft.points.front()).value();
+        store.saveWaypoint("港", points.back()).value();
+        auto marks = store.marks().value();
+        auto updated = std::ranges::find(marks, "港", &api::RoutePoint::name);
+        require(updated != marks.end() && updated->position == points.back() && updated->symbol == "anchor" &&
+                store.draft(draft.name).value() == draft, "Coordinate-only update lost mark style or changed a draft");
         auto gpx=api::readGpx(api::writeGpx({draft,store.marks().value()})).value();
         require(gpx.marks.size()==2 && gpx.route.name==draft.name && gpx.route.points[0].name=="港" &&
             !gpx.route.points[1].generated,"GPX names, standalone marks or fresh pins");

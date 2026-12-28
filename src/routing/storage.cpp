@@ -7,9 +7,7 @@
 #include "util/xxhash64.hpp"
 #include <ogr_geometry.h>
 #include <cstdlib>
-#include <numbers>
 #include <set>
-#include <bbn/chart/coordinates.hpp>
 #include <cmath>
 #include <format>
 
@@ -353,17 +351,26 @@ Result<void> Routing::deleteMark(std::string_view name) const try {
 } catch (const std::exception &e) {
     return storageError(e);
 }
+namespace {
+// A coordinate-only update must preserve any existing symbol and arrival
+// policy. REPLACE would delete the old parent and cascade to mark_style.
+void putWaypoint(sqlite3 *db, std::string_view name, GeoPosition point) {
+    sqlite::Statement insert(db, "INSERT INTO waypoints_v1(name,latitude,longitude) VALUES(?,?,?) "
+                                "ON CONFLICT(name) DO UPDATE SET latitude=excluded.latitude,longitude=excluded.longitude");
+    insert.bind(1, name);
+    insert.bind(2, point.latitude);
+    insert.bind(3, point.longitude);
+    insert.run();
+}
+} // namespace
+
 Result<void> Routing::saveMark(const RoutePoint &p) const try {
     RouteEditor check;
     if (!named(p.name) || !check.apply({"", {p}}))
         return Error{ErrorCode::invalidArgument, "Invalid mark"};
     auto db = navigation(engine.options().snapshot().storage);
     sqlite::execute(db.get(), "BEGIN IMMEDIATE");
-    sqlite::Statement q(db.get(), "INSERT OR REPLACE INTO waypoints_v1 VALUES(?,?,?)");
-    q.bind(1, p.name);
-    q.bind(2, p.position.latitude);
-    q.bind(3, p.position.longitude);
-    q.run();
+    putWaypoint(db.get(), p.name, p.position);
     sqlite::Statement style(db.get(), "INSERT OR REPLACE INTO mark_style VALUES(?,?,?,?)");
     style.bind(1, p.name);
     style.bind(2, p.symbol);
@@ -380,11 +387,7 @@ Result<void> Routing::saveWaypoint(std::string_view name, GeoPosition point) con
     if (!named(name) || !(std::abs(point.latitude) <= 90 && std::abs(point.longitude) <= 180))
         return Error{ErrorCode::invalidArgument, "Invalid waypoint"};
     auto db = navigation(engine.options().snapshot().storage);
-    sqlite::Statement s(db.get(), "INSERT OR REPLACE INTO waypoints_v1 VALUES(?,?,?)");
-    s.bind(1, name);
-    s.bind(2, point.latitude);
-    s.bind(3, point.longitude);
-    s.run();
+    putWaypoint(db.get(), name, point);
     return {};
 } catch (const std::exception &e) {
     return storageError(e);
@@ -631,33 +634,6 @@ RouteValidity Routing::validityAt(const RouteCandidate &route, UtcTime utc) cons
 
 bool Routing::needsRevalidation(const RouteCandidate &route) const {
     return validity(route) != RouteValidity::current;
-}
-
-RouteValidity Routing::remainingValidityAt(const RouteCandidate &route, size_t active, GeoPosition pos,
-                                          UtcTime utc) const {
-    using enum RouteValidity;
-    if (auto status = evidenceValidity(route); status != current)
-        return status;
-    if (!(std::abs(pos.latitude) <= 90 && std::abs(pos.longitude) <= 180))
-        return positionUnavailable;
-    if (active >= route.legs.size())
-        return revalidationRequired;
-    if (route.legConditions.empty() && !route.assumptions)
-        return current;
-    // A saved checkpoint at departure is still allowed on a filleted
-    // passage. Only the full, certified schedule applies there.
-    if (active == 0 && route.vessel.minimumTurningRadiusMeters > 0 &&
-        route.legs.size() > 1 && pos == route.legs.front().start)
-        return validityAt(route, utc);
-    NavigationSnapshot nav;
-    nav.state.position=pos;
-    nav.state.fix=FixQuality::standard;
-    nav.state.timestamp=utc;
-    auto progress=projectRoute(route,active,nav,utc);
-    if (!progress.crossTrackMeters || std::abs(*progress.crossTrackMeters)>.25 ||
-        *progress.alongTrackMeters<-.25 || *progress.toArrivalLineMeters<-.25)
-        return revalidationRequired;
-    return progress.validity;
 }
 
 RoutingTask Routing::validateRemaining(const RouteCandidate &route, size_t active, GeoPosition pos, UtcTime utc) const {

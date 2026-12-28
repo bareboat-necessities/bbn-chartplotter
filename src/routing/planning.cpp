@@ -92,7 +92,7 @@ Result<void> RouteEditor::reverse() {
     return apply(std::move(copy));
 }
 Result<RouteDraft> RouteEditor::splitDraft(std::size_t i) {
-    if (!i || i >= coordinates.size() - 1 || coordinates.empty())
+    if (!i || coordinates.size() < 3 || i >= coordinates.size() - 1)
         return invalidEdit();
     auto copy = current;
     RouteDraft tail{"", {copy.points.begin() + i, copy.points.end()}};
