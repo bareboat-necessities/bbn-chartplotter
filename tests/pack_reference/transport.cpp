@@ -2,6 +2,7 @@
 // activation code. Only the HTTPS transport is substituted in this executable.
 #include "downloader/http_fetch.hpp"
 #include "packs/manager.hpp"
+#include "platform/long_path.hpp"
 #include <nlohmann/json.hpp>
 #include <array>
 #include "sqlite/sqlite.hpp"
@@ -82,7 +83,12 @@ void fetchHttps(const std::string& url,const fs::path& path,std::uint64_t limit,
 int main() try {
     // The two chart digests, record order and pack revision push the
     // staged and installed mesh beyond MAX_PATH on Windows profiles.
-    const fs::path root=fs::absolute("transport-test") / std::string(90,'p');
+    // Keep the synthetic download paths short even under a long checkout.
+    const auto base=fs::absolute("transport-test");
+    const auto prefix=base.native().size()+1;
+    const auto root=base/std::string(prefix<128 ? 128-prefix : 1,'p');
+    check((root/"noaa-east"/(std::string(64,'0')+".part")).native().size()<260,
+          "Test working directory too long for the simulated download");
     check(!fs::exists(root),"Use a fresh test directory");
     manifest=json::parse(std::ifstream("reference/noaa-east.manifest.json"));
     bbn::packs::configure(root,nullptr);
@@ -159,6 +165,18 @@ int main() try {
     check(!bodies,"Missing agreement accepted");
     manifest["sources"]=sources;
     execute({"--download-pack-region","noaa-east","--accept-noaa-enc"});
+    const auto installed=root/"noaa-east/ci-1";
+    const auto extended=chart::platform::extendedPath(installed);
+    bool longMesh=false;
+    for (const auto& member:fs::recursive_directory_iterator(extended)) {
+        if (member.path().extension()!=".mesh") continue;
+        const auto suffix=member.path().native().size()-extended.native().size();
+        if (installed.native().size()+suffix>=260) {
+            longMesh=true;
+            break;
+        }
+    }
+    check(longMesh,"Reference installation did not exercise a mesh beyond MAX_PATH");
     check(resumes==1 && corrupted && bodies==int(manifest.at("volumes").size())+2,"Retry count mismatch");
     const auto expected=manifest.at("compressed_size").get<std::uint64_t>()+
                         manifest.at("volumes").at(1).at("size").get<std::uint64_t>();
