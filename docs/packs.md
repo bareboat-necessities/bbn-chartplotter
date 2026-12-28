@@ -2,7 +2,7 @@
 
 Use **Ctrl+K**, **Layers → Packs**, or **Packs** in the expanded status bar. These open the same chart screens as Setup. Choose **Browse catalogue** to choose a region or **Import from files** to use charts on this device. From the chart, **Current view**, **Center** and **Boat** narrow the list. **Boat** needs a current position.
 
-The world basemap is always included. Turn on **Include 3D relief** to add matching terrain automatically. Tap **i** for a coverage map or hold **Your cart** for sizes. Check the selection in **Review cart**, then review and install. Use **Hide** or **Ctrl+K** to return to your chart while installation continues. Reopen **Packs** to see progress. If a transfer stops, **Retry** reuses verified files.
+The Setup cart always includes the world basemap. For a CLI download, add `--with-shapes` to include it. Turn on **Include 3D relief** to add matching terrain automatically. Tap **i** for a coverage map or hold **Your cart** for sizes. Check the selection in **Review cart**, then review and install. Use **Hide** or **Ctrl+K** to return to your chart while installation continues. Reopen **Packs** to see progress. If a transfer stops, **Retry** reuses verified files.
 
 Your installed charts are listed under **Charts and storage**. Choose one to verify it or remove it.
 
@@ -14,11 +14,25 @@ Setup and the pack panel display known region and pack names in the selected lan
 
 For the Polish Baltic coast, select `osea-europe-north-sea` for Świnoujście and Szczecin and `osea-europe-straits` for Gdynia and Gdańsk. The regional boundaries pass between ports. In offline mode BBN clips shared OSEA charts to the combined footprints of the installed packs supplying that cell. A region can include locations with only overview or general charts. Approach (B4) and Harbor (B5) require a published detail tile at that location.
 
-Chartplotter reads only Pack v5. Replace older packs before going offline. Each vector pack includes [compact routing data](routing/sqlite-storage.md) and the spatial index for 3D display. The chart works independently of relief. Regional 3D reads the matching chart's original geometry. Install `world-3d` for global coverage and for areas without usable regional chart data. Its finest grid is zoom 9. Finer views reuse that grid in memory.
+Install `world-3d` for global coverage and for areas without usable regional chart data. Its finest grid is zoom 9. Finer views reuse that grid in memory.
+
+## Pack compatibility
+
+The [installer](../src/packs/manager.cpp) checks Pack v5 manifests for `bbn-cache-5`, portable little-endian data, four feature shards and four depth shades. The same files serve Linux amd64, Linux arm64 and Windows x64. Download a current revision if the installer rejects an older format.
+
+| Vector pack data | Required format | Purpose |
+| --- | --- | --- |
+| `chart-inventory.sqlite` | Schema 5 | Selects active chart generations |
+| `features.sqlite` and parts 0–3 | Schema 11 | Stores original vector features and geometry |
+| Prepared meshes | `enc-pages-18` | Draws the standard portrayal |
+| `routing.sqlite` | Schema 5 | Supplies [routing geometry references](routing/sqlite-storage.md) |
+| `depths.sqlite` | Schema 5 | Locates [chart depths for regional relief](terrain-architecture.md#regional-chart-depths-in-pack-v5) |
+
+Keep these files together. Both indexes refer back to chart features. The chart works without a 3D pack, and installing relief alone cannot supply routing evidence. The [writable feature cache](feature-storage.md#format-and-rebuild) has separate compatibility rules.
 
 ## NOAA agreement
 
-For a new NOAA vector installation or a pack that lists NOAA ENC input, Chartplotter displays the [NOAA ENC User Agreement](https://charts.noaa.gov/ENCs/Agreement.shtml) and identifies [NOAA's original download site](https://charts.noaa.gov/ENCs/ENCs.shtml). The agreement is bundled for offline USB use. Read all pages and choose **I accept the NOAA ENC terms** to proceed or **Back** to leave without installing. The CLI prints the terms, names the packs and asks before transferring any volumes. Type `yes` to agree. A script without a terminal gets status 3 instead, and `--accept-noaa-enc` agrees in advance. All `noaa-*` packs, `osea-japan-3d` and `osea-australia-other-3d` need the agreement. Acceptance covers that operation only. BBN checks the manifest's NOAA agreement URL and SHA-256 against the bundled display text before transferring or extracting any volume. An unknown edition of the terms requires an updated reader. The same gate covers NOAA-derived terrain and mixed installation batches. Public release assets are transport containers. Read and accept NOAA's agreement before extracting or otherwise using the NOAA data, including outside BBN. Keep the source and licence notices with every copy. Planning, verification and removal do not require acceptance. NOAA tide and current products have separate terms.
+For a new NOAA vector installation or a pack that lists NOAA ENC input, Chartplotter displays the [NOAA ENC User Agreement](https://charts.noaa.gov/ENCs/Agreement.shtml) and identifies [NOAA's original download site](https://charts.noaa.gov/ENCs/ENCs.shtml). The agreement is bundled for offline USB use. Read all pages and choose **I accept the NOAA ENC terms** to proceed or **Back** to leave without installing. The CLI prints the terms, names the packs and asks before transferring any volumes. Type `yes` to agree. A script without a terminal gets status 3 instead, and `--accept-noaa-enc` agrees in advance. The check applies to NOAA vector packs and any manifest that declares a `noaa` source, including derived relief. Use `--dry-run` to see which selected packs require it. Acceptance covers that operation only. BBN checks the manifest's NOAA agreement URL and SHA-256 against the bundled display text before transferring or extracting any volume. An unknown edition of the terms requires an updated reader. The same gate covers NOAA-derived terrain and mixed installation batches. Public release assets are transport containers. Read and accept NOAA's agreement before extracting or otherwise using the NOAA data, including outside BBN. Keep the source and licence notices with every copy. Planning, verification and removal do not require acceptance. NOAA tide and current products have separate terms.
 
 BBN's regional selections and derived display are unofficial. They do not meet federal chart carriage requirements. Source surveys can be decades old. Check editions and corrections directly with NOAA. Never rely on this display for navigation or safety at sea.
 
@@ -33,16 +47,17 @@ chartplotter --download-pack-region japan --with-3d --with-shapes --with-tides-c
 chartplotter
 ```
 
-Pack commands install and exit. They do not open the viewer. At the end they print the command that opens the new charts at a main port of the region. A first start without a saved view opens there too. Later starts restore the last view, so use the printed command after adding another region.
+Pack commands install and exit. They do not open the viewer. At the end they print the command that opens the new charts at a main port of the region. On the first interactive launch, complete [Setup](setup.md). Use the printed command to open that region even if your profile has a different starting view.
 
-What the `--with` options add
+### Optional downloads
+
 - `--with-3d` installs the matching relief. Tilt the chart above 60 degrees to see it, or start with `--relief-mode exploration`.
 - `--with-shapes` installs the worldwide shorelines for the areas between and around the charts.
 - `--with-tides-currents` installs the station data. Press **Ctrl+T** for tides and **Ctrl+C** for currents.
 
 You can also use these options alone, for example `chartplotter --with-3d` to add relief for the packs that are already installed.
 
-The viewer uses installed charts online and offline. Online, it downloads a chart again only after its provider has published a newer one.
+The viewer uses installed charts in all three [network modes](user-guide.md#first-launch-and-network-access). Online mode also allows separate provider downloads. Use `--check-pack-updates` to check for new pack revisions.
 
 On a 4 GB Raspberry Pi, start with the region you need. A fast USB SSD or NVMe drive gives room for both the current version and its replacement. Check the dry run before using a microSD card. Allow additional room for filesystem overhead, provider downloads and alternative portrayals.
 
@@ -77,7 +92,8 @@ Start the viewer with `--packs-only` if you want downloads only when you install
 chartplotter --packs-only
 ```
 
-The viewer then works as with `--offline`. It fetches no charts, NOAA tiles, terrain, basemaps, tides or currents while you move around. Two things still use the network
+The viewer then works as with `--offline`. It fetches no charts, NOAA tiles, terrain, basemaps, tides or currents while you move around. Two actions can still use the network.
+
 - The pack panel lists, installs and updates packs. The Brazil and Peru packs hold no charts of their own, so the installer fetches all their charts from the providers at once. Nothing is left to download later.
 - The [Setup Wizard](setup.md) prepares the IHO S-101 portrayal catalogue during installation. Normal packs-only browsing uses local symbols.
 
@@ -130,13 +146,9 @@ Fonts on your device can change the symbol layout even with the same IHO catalog
 
 Use approved charts for navigation. Check data dates and local notices. OSEA coverage and modeled contours can be incomplete. EMODnet terrain is for visualization only. Do not use it for navigation or safety at sea.
 
-## Verifying the same files on each platform
+## Offline tides and currents
 
-The [reference workflow](../.github/workflows/universal-pack.yml) generates four synthetic packs once on Linux amd64 and publishes a single temporary test artifact. Each runner checks the same manifest list against the producer digest, checks every manifest and installs the verified volumes offline. The test executable has no chart compiler. It reads 127 vector meshes, tests geographic routing across four feature shards, checks terrain halo and surface classes, decodes all four basemap detail levels and checks a 90-day synthetic forecast with two current depth bins through the station index. It repeats these checks after relocation. Each reader also calculates levels, currents and subordinate events from synthetic harmonic data across a UTC year boundary. The support checks exercise file layouts and indexing. They do not run a Vulkan display or compare real-world terrain quality.
-
-### Offline tides and currents
-
-Use a Chartplotter build with [harmonic pack support](https://github.com/bareboat-necessities/bbn-chartplotter/pull/240). Install the station data once, then query a location offline. This example uses Honolulu.
+Install the station data once, then query a location offline. This example uses Honolulu.
 
 ```sh
 chartplotter --download-pack tides-currents
@@ -148,18 +160,7 @@ The pack uses the free NOAA-derived XTide database. Chartplotter evaluates the h
 
 Subordinate stations supply corrected events only. A missing prediction does not mean slack water. The pack excludes Canadian IWLS predictions and live observations. See [tides and currents](tides-and-currents.md) for controls and limitations. Use these data only for evaluation. Do not use them for navigation.
 
-### Raspberry Pi verification
-
-Use a native 64-bit Debian Trixie system. Extract the single `universal-reference` artifact from a successful producer job. Copy the digest printed by `sha256sum manifests.sha256` in that job. The last argument selects an existing directory on microSD or NVMe.
-
-```sh
-sudo apt install build-essential cmake libcurl4-openssl-dev libssl-dev libsqlite3-dev libzstd-dev nlohmann-json3-dev time
-bash tests/pack_reference/verify-device.sh /media/usb/universal-reference "$DIGEST" /mnt/nvme
-```
-
-The script verifies all manifests, builds only the reader and records the device model, filesystem, elapsed time, peak RSS and block I/O. Timings cover the combined reference test. They cannot establish per-GiB rates on real chart collections.
-
-### Worldwide relief
+## Worldwide relief
 
 `world-3d` is a standalone global elevation and bathymetry base. It also appears alongside `world-shapes` in the pack manager. Install either one independently or use the combined download. The two raster providers do not have dedicated terrain downloads.
 
@@ -171,3 +172,18 @@ The script verifies all manifests, builds only the reader and records the device
 | Full | Up to 100,000 | 9 |
 
 Both layers use the same 15% margin when changing detail. One continuous CDLOD pyramid includes all parents. Actual visible resolution varies with slope, perspective and available data. Regional terrain takes priority where installed. Local overlays can add finer detail. Full denotes the finest global base tier. It does not promise survey-grade depth or native resolution at every location. Use approved charts for navigation.
+
+## Verifying the same files on each platform
+
+The [reference workflow](../.github/workflows/universal-pack.yml) generates four synthetic packs once on Linux amd64 and publishes a single temporary test artifact. Each runner checks the same manifest list against the producer digest, checks every manifest and installs the verified volumes offline. The test executable has no chart compiler. It reads 127 vector meshes, tests geographic routing across four feature shards, checks terrain halo and surface classes, decodes all four basemap detail levels and checks a 90-day synthetic forecast with two current depth bins through the station index. It repeats these checks after relocation. Each reader also calculates levels, currents and subordinate events from synthetic harmonic data across a UTC year boundary. The support checks exercise file layouts and indexing. They do not run a Vulkan display or compare real-world terrain quality.
+
+### Raspberry Pi verification
+
+Use a native 64-bit Debian Trixie system. Extract the single `universal-reference` artifact from a successful producer job. Copy the digest printed by `sha256sum manifests.sha256` in that job. The last argument selects an existing directory on microSD or NVMe.
+
+```sh
+sudo apt install build-essential cmake libcurl4-openssl-dev libssl-dev libsqlite3-dev libzstd-dev nlohmann-json3-dev time
+bash tests/pack_reference/verify-device.sh /media/usb/universal-reference "$DIGEST" /mnt/nvme
+```
+
+The script verifies all manifests, builds only the reader and records the device model, filesystem, elapsed time, peak RSS and block I/O. Timings cover the combined reference test. They cannot establish per-GiB rates on real chart collections.

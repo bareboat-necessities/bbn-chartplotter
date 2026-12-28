@@ -2,8 +2,8 @@
 
 BBN reduces optional chart detail as the view zooms out while retaining the
 safety portrayal supplied by the active chart rules. The same policy applies
-to prepared vector charts in flat and relief views. The independent five-level
-OSM basemap supplies geographic context outside ENC coverage. Water on that
+to prepared vector charts in flat and relief views. The independent four-level
+[OSM basemap](user-guide.md#basemap) supplies geographic context outside ENC coverage. Water on that
 basemap has unknown depth. Raster charts carry their symbols in the source
 image, so these controls apply to vector features.
 

@@ -306,7 +306,9 @@ formats. [Cloud Optimized GeoTIFF](https://www.ogc.org/standards/ogc-cloud-optim
 
 ## Embedding and current scope
 
-`TerrainCanvas` is the native application entry point for viewport updates,
+For applications using the SDK, configure the engine through [options](facade/options.md) and [layers](facade/layers.md). The [rendering adapter](facade/rendering.md) manages the terrain session.
+
+Inside the engine, `TerrainCanvas` handles viewport updates,
 chart registration, coverage diagnostics, and cancellation. The
 host supplies the shared worker pool, resource manager, data policy, and a
 wake callback. Call `update` from the canvas thread and pass the resulting
@@ -499,7 +501,7 @@ measurements are excluded from the shared world error cache.
 
 ### Terrain-anchored overlays
 
-Use `OverlayDepth::terrain` to attach geographic vertices to the drawn surface.
+On the render thread, use the [overlay API](facade/overlays.md) with `OverlayDepth::terrain` to attach geographic vertices to the drawn surface.
 Placement follows resident CDLOD patches, including parent morphing and
 source replacement. The overlay samples the same projected vertices,
 triangle split and transition phases as the terrain. Long path segments use their supplied vertices. Densify them when
@@ -507,10 +509,10 @@ they need to follow smaller terrain features. The exact nautical-chart surface
 uses sea level in nautical 3D.
 
 ```cpp
-renderer.applyOverlayBatch({
+auto applied = engine->overlays().apply({
     .upsert = {{.id = 701,
-                .geometry = chart::OverlayPoint{{-155.60, 19.48}},
-                .policy = {.depth = chart::OverlayDepth::terrain}}},
+                .geometry = bbn::chart::OverlayPoint{{-155.60, 19.48}},
+                .policy = {.depth = bbn::chart::OverlayDepth::terrain}}},
     .remove = {},
 });
 ```

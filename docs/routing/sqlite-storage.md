@@ -39,7 +39,4 @@ outline and portal against the original byte sequence.
 | Natural Earth polygon stress test | 5 | 56,380 | 2,285,568 | 335,872 | 6.80× |
 
 The polygon stress test uses synthetic water polygons. Production ratios
-depend on chart complexity, page occupancy and mesh coverage. Compare
-the sum of installed routing file sizes across the same 18 regions against
-17,679,077,376 bytes. A fivefold reduction requires at most 3,535,815,475
-bytes. Compare cold routing time on the same inputs separately.
+depend on chart complexity, page occupancy and mesh coverage.

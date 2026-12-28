@@ -1,6 +1,6 @@
 # Set up BBN Chartplotter
 
-The first interactive launch opens Setup. The six steps at the top show your progress. Use the left and right arrows to see more choices on small screens. Use Tab and Enter or tap a field to edit it. **Clear** removes an entry.
+The first interactive launch opens Setup. New profiles default to [packs-only mode](user-guide.md#first-launch-and-network-access). The six steps at the top show your progress. Use the left and right arrows to see more choices on small screens. Use Tab and Enter or tap a field to edit it. **Clear** removes an entry.
 
 1. Choose a language and units. Maritime metric uses metres, nautical miles and knots. Choose **Custom** to change units individually. **Network** explains the offline, packs-only and online modes. **Skip to charts** goes straight to chart sources. Use **Back** to return.
 2. Enter known dimensions. Leave anything unknown blank. Open **Routing settings** for cruising speed and clearance margins. The profile stores dimensions in metres and cruising speed in knots. The routing planner can use the boat without replacing existing named routing profiles. Clearance margins alone do not account for tide, datum or survey uncertainty.
@@ -21,10 +21,10 @@ Choose **Import from files** to use charts already on your device or an external
 
 The standalone viewer saves a version 1 JSON profile in `$XDG_CONFIG_HOME/bbn-chartplotter/config.json` (by default `~/.config/bbn-chartplotter/config.json`) or `%APPDATA%\bbn-chartplotter\config.json` on Windows. It stores settings and unfinished selections. Installed revisions remain in the pack registry. The profile is replaced atomically. Unknown schema versions are rejected.
 
-- `--setup` opens the full wizard. `--skip-setup` bypasses onboarding and repair.
+- `--setup` opens the full wizard. `--skip-setup` bypasses onboarding and repair. A completed profile still applies. If the basemap or shared symbols are missing, a normal launch returns to chart installation.
 - `--config FILE` selects a separate viewer profile.
 - `--offline`, `--packs-only` and `--online` override the saved network setting for this run. Language, sounding units and pack directory options also take precedence.
-- Pack commands, preparation jobs, snapshots, fixed frame runs and embedded hosts do not start setup. Supply paths and network flags directly for those commands.
+- Pack and routing commands, preparation jobs, snapshots, fixed frame runs, overlay demos and embedded hosts bypass the viewer profile. Supply paths and network flags directly for those commands.
 
 ## Embedding
 
