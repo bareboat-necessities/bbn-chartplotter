@@ -756,6 +756,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Hozzávetőleges lefedettség"sv, // hu
     },
     {
+        "Arrival confirmation unavailable"sv, // en
+        "No se puede confirmar la llegada"sv, // es
+        "Arrivée impossible à confirmer"sv, // fr
+        "Нельзя подтвердить прибытие"sv, // ru
+        "Ankunft nicht bestätigbar"sv, // de
+        "Não é possível confirmar a chegada"sv, // pt
+        "Arrivo non confermabile"sv, // it
+        "Aankomst niet te bevestigen"sv, // nl
+        "Ankomst kan ikke bekreftes"sv, // nb
+        "Ankomst kan inte bekräftas"sv, // sv
+        "Saapumista ei voi vahvistaa"sv, // fi
+        "到着を確認できません"sv, // ja
+        "도착을 확인할 수 없음"sv, // ko
+        "Nie można potwierdzić przybycia"sv, // pl
+        "Неможливо підтвердити прибуття"sv, // uk
+        "Varış doğrulanamıyor"sv, // tr
+        "لا يمكن تأكيد الوصول"sv, // ar
+        "Αδύνατη η επιβεβαίωση άφιξης"sv, // el
+        "无法确认到达"sv, // zh
+        "تأیید رسیدن ممکن نیست"sv, // fa
+        "Није могуће потврдити долазак"sv, // sr
+        "Příjezd nelze potvrdit"sv, // cs
+        "Sosirea nu poate fi confirmată"sv, // ro
+        "Az érkezés nem igazolható"sv, // hu
+    },
+    {
         "Arrived"sv, // en
         "Llegada"sv, // es
         "Arrivée"sv, // fr
@@ -2472,6 +2498,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Sikertelen ellenőrzés"sv, // hu
     },
     {
+        "Check first"sv, // en
+        "Verifique primero"sv, // es
+        "Vérifiez d’abord"sv, // fr
+        "Сначала проверьте"sv, // ru
+        "Zuerst prüfen"sv, // de
+        "Verifique primeiro"sv, // pt
+        "Prima verifica"sv, // it
+        "Eerst controleren"sv, // nl
+        "Kontroller først"sv, // nb
+        "Kontrollera först"sv, // sv
+        "Tarkista ensin"sv, // fi
+        "先に確認"sv, // ja
+        "먼저 확인"sv, // ko
+        "Najpierw sprawdź"sv, // pl
+        "Спершу перевірте"sv, // uk
+        "Önce kontrol edin"sv, // tr
+        "تحقق أولاً"sv, // ar
+        "Ελέγξτε πρώτα"sv, // el
+        "请先检查"sv, // zh
+        "ابتدا بررسی کنید"sv, // fa
+        "Прво проверите"sv, // sr
+        "Nejdříve ověřte"sv, // cs
+        "Verificați mai întâi"sv, // ro
+        "Előbb ellenőrizze"sv, // hu
+    },
+    {
+        "Check position and passage validity"sv, // en
+        "Compruebe la posición y la validez de la ruta"sv, // es
+        "Vérifiez la position et la validité du trajet"sv, // fr
+        "Проверьте позицию и маршрут"sv, // ru
+        "Position und Route prüfen"sv, // de
+        "Verifique a posição e a validade da rota"sv, // pt
+        "Verifica posizione e validità della rotta"sv, // it
+        "Controleer positie en geldigheid van route"sv, // nl
+        "Kontroller posisjonen og ruten"sv, // nb
+        "Kontrollera position och rutt"sv, // sv
+        "Tarkista sijainti ja reitin kelpoisuus"sv, // fi
+        "位置と航路の有効性を確認"sv, // ja
+        "위치와 항로 유효성 확인"sv, // ko
+        "Sprawdź pozycję i ważność trasy"sv, // pl
+        "Перевірте позицію та маршрут"sv, // uk
+        "Konumu ve rota geçerliliğini kontrol edin"sv, // tr
+        "تحقق من الموقع وصلاحية المسار"sv, // ar
+        "Ελέγξτε θέση και ισχύ διαδρομής"sv, // el
+        "检查位置和航线有效性"sv, // zh
+        "موقعیت و اعتبار مسیر را بررسی کنید"sv, // fa
+        "Проверите положај и исправност руте"sv, // sr
+        "Zkontrolujte polohu a platnost trasy"sv, // cs
+        "Verificați poziția și validitatea rutei"sv, // ro
+        "Ellenőrizze a helyzetet és az útvonalat"sv, // hu
+    },
+    {
         "Check the connection and chart folder, then retry."sv, // en
         "Revisa la conexión y la carpeta."sv, // es
         "Vérifiez la connexion et le dossier des cartes, puis réessayez."sv, // fr
@@ -2756,6 +2834,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Vybrat jinou složku"sv, // cs
         "Alege alt dosar"sv, // ro
         "Másik mappa választása"sv, // hu
+    },
+    {
+        "Choose another name"sv, // en
+        "Elija otro nombre"sv, // es
+        "Choisir un autre nom"sv, // fr
+        "Выберите другое имя"sv, // ru
+        "Anderen Namen wählen"sv, // de
+        "Escolha outro nome"sv, // pt
+        "Scegli un altro nome"sv, // it
+        "Kies een andere naam"sv, // nl
+        "Velg et annet navn"sv, // nb
+        "Välj ett annat namn"sv, // sv
+        "Valitse toinen nimi"sv, // fi
+        "別の名前を選択"sv, // ja
+        "다른 이름 선택"sv, // ko
+        "Wybierz inną nazwę"sv, // pl
+        "Виберіть іншу назву"sv, // uk
+        "Başka ad seçin"sv, // tr
+        "اختر اسمًا آخر"sv, // ar
+        "Επιλέξτε άλλο όνομα"sv, // el
+        "请选择其他名称"sv, // zh
+        "نام دیگری انتخاب کنید"sv, // fa
+        "Изаберите друго име"sv, // sr
+        "Vyberte jiný název"sv, // cs
+        "Alegeți alt nume"sv, // ro
+        "Válasszon másik nevet"sv, // hu
     },
     {
         "Choose chart regions"sv, // en
@@ -6996,6 +7100,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Jelek"sv, // hu
     },
     {
+        "Maximum 2048 points"sv, // en
+        "Máximo 2048 puntos"sv, // es
+        "2048 points maximum"sv, // fr
+        "Не более 2048 точек"sv, // ru
+        "Höchstens 2048 Punkte"sv, // de
+        "Máximo de 2048 pontos"sv, // pt
+        "Massimo 2048 punti"sv, // it
+        "Maximaal 2048 punten"sv, // nl
+        "Maks 2048 punkter"sv, // nb
+        "Högst 2048 punkter"sv, // sv
+        "Enintään 2048 pistettä"sv, // fi
+        "最大2048地点"sv, // ja
+        "최대 2048개 지점"sv, // ko
+        "Maksymalnie 2048 punktów"sv, // pl
+        "Не більше 2048 точок"sv, // uk
+        "En fazla 2048 nokta"sv, // tr
+        "2048 نقطة كحد أقصى"sv, // ar
+        "Έως 2048 σημεία"sv, // el
+        "最多2048个点"sv, // zh
+        "حداکثر 2048 نقطه"sv, // fa
+        "Највише 2048 тачака"sv, // sr
+        "Nejvýše 2048 bodů"sv, // cs
+        "Maximum 2048 de puncte"sv, // ro
+        "Legfeljebb 2048 pont"sv, // hu
+    },
+    {
+        "Maximum 32 via points"sv, // en
+        "Máximo 32 puntos intermedios"sv, // es
+        "32 points de passage maximum"sv, // fr
+        "Не более 32 промежуточных точек"sv, // ru
+        "Höchstens 32 Zwischenziele"sv, // de
+        "Máximo de 32 pontos intermédios"sv, // pt
+        "Massimo 32 punti intermedi"sv, // it
+        "Maximaal 32 tussenpunten"sv, // nl
+        "Maks 32 mellompunkter"sv, // nb
+        "Högst 32 delmål"sv, // sv
+        "Enintään 32 välipistettä"sv, // fi
+        "経由地は最大32地点"sv, // ja
+        "경유지 최대 32개"sv, // ko
+        "Maksymalnie 32 punkty pośrednie"sv, // pl
+        "Не більше 32 проміжних точок"sv, // uk
+        "En fazla 32 ara nokta"sv, // tr
+        "32 نقطة عبور كحد أقصى"sv, // ar
+        "Έως 32 ενδιάμεσα σημεία"sv, // el
+        "最多32个途经点"sv, // zh
+        "حداکثر 32 نقطه میانی"sv, // fa
+        "Највише 32 међутачке"sv, // sr
+        "Nejvýše 32 průjezdních bodů"sv, // cs
+        "Maximum 32 de puncte intermediare"sv, // ro
+        "Legfeljebb 32 köztes pont"sv, // hu
+    },
+    {
         "Measure distance"sv, // en
         "Medir distancia"sv, // es
         "Mesurer la distance"sv, // fr
@@ -9388,6 +9544,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Hivatkozás"sv, // hu
     },
     {
+        "Refresh conditions before rerouting"sv, // en
+        "Actualice las condiciones antes de recalcular"sv, // es
+        "Actualisez les conditions avant de recalculer"sv, // fr
+        "Обновите условия перед перерасчётом"sv, // ru
+        "Vor Neuberechnung Bedingungen aktualisieren"sv, // de
+        "Atualize as condições antes de recalcular"sv, // pt
+        "Aggiorna le condizioni prima di ricalcolare"sv, // it
+        "Ververs de gegevens vóór herberekening"sv, // nl
+        "Oppdater forholdene før ny rute"sv, // nb
+        "Uppdatera villkoren före omräkning"sv, // sv
+        "Päivitä olosuhteet ennen uutta reititystä"sv, // fi
+        "再計算前に条件を更新"sv, // ja
+        "재탐색 전 조건 갱신"sv, // ko
+        "Odśwież warunki przed przeliczeniem"sv, // pl
+        "Оновіть умови перед перерахунком"sv, // uk
+        "Yeniden hesaplamadan önce koşulları güncelleyin"sv, // tr
+        "حدّث الظروف قبل إعادة التوجيه"sv, // ar
+        "Ανανέωση συνθηκών πριν τη νέα χάραξη"sv, // el
+        "重新规划前请更新条件"sv, // zh
+        "پیش از مسیریابی مجدد شرایط را به‌روز کنید"sv, // fa
+        "Ажурирајте услове пре прерачунавања"sv, // sr
+        "Před přepočtem obnovte podmínky"sv, // cs
+        "Actualizați condițiile înainte de recalculare"sv, // ro
+        "Újratervezés előtt frissítse a feltételeket"sv, // hu
+    },
+    {
         "Rejoin"sv, // en
         "Retomar"sv, // es
         "Rejoindre"sv, // fr
@@ -11520,6 +11702,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Leállítás"sv, // hu
     },
     {
+        "Stop active guidance first"sv, // en
+        "Detenga primero la navegación"sv, // es
+        "Arrêtez d’abord le guidage"sv, // fr
+        "Сначала остановите навигацию"sv, // ru
+        "Zuerst Zielführung beenden"sv, // de
+        "Pare a navegação primeiro"sv, // pt
+        "Prima interrompi la guida"sv, // it
+        "Stop eerst de navigatie"sv, // nl
+        "Stopp veiledningen først"sv, // nb
+        "Avsluta vägledningen först"sv, // sv
+        "Lopeta opastus ensin"sv, // fi
+        "先に案内を停止"sv, // ja
+        "먼저 안내 종료"sv, // ko
+        "Najpierw zakończ prowadzenie"sv, // pl
+        "Спершу зупиніть навігацію"sv, // uk
+        "Önce yönlendirmeyi durdurun"sv, // tr
+        "أوقف التوجيه أولاً"sv, // ar
+        "Πρώτα διακόψτε την καθοδήγηση"sv, // el
+        "请先停止导航"sv, // zh
+        "ابتدا هدایت را متوقف کنید"sv, // fa
+        "Прво зауставите навођење"sv, // sr
+        "Nejprve zastavte navigaci"sv, // cs
+        "Opriți mai întâi ghidarea"sv, // ro
+        "Először állítsa le a navigációt"sv, // hu
+    },
+    {
         "Stop and go back"sv, // en
         "Detener y volver"sv, // es
         "Arrêter et revenir"sv, // fr
@@ -12040,6 +12248,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Forduló"sv, // hu
     },
     {
+        "Turn tracking unavailable for a filleted route"sv, // en
+        "Sin guiado en curvas redondeadas"sv, // es
+        "Guidage indisponible dans les virages arrondis"sv, // fr
+        "Ведение по дугам недоступно"sv, // ru
+        "Keine Führung auf Kurvenbögen"sv, // de
+        "Sem orientação em curvas arredondadas"sv, // pt
+        "Guida non disponibile su raccordi curvi"sv, // it
+        "Geen begeleiding bij afgeronde bochten"sv, // nl
+        "Ingen veiledning i avrundede svinger"sv, // nb
+        "Ingen vägledning i rundade girar"sv, // sv
+        "Kaarreopastus ei ole käytössä"sv, // fi
+        "円弧旋回の案内は利用不可"sv, // ja
+        "원호 선회 안내 불가"sv, // ko
+        "Brak prowadzenia po łukach"sv, // pl
+        "Ведення по дугах недоступне"sv, // uk
+        "Yay dönüşlerinde yönlendirme yok"sv, // tr
+        "التوجيه على المنعطفات القوسية غير متاح"sv, // ar
+        "Χωρίς καθοδήγηση σε καμπύλες στροφές"sv, // el
+        "不支持圆弧转向导航"sv, // zh
+        "هدایت در پیچ‌های قوسی ممکن نیست"sv, // fa
+        "Навођење по луковима није доступно"sv, // sr
+        "Navádění v obloucích není dostupné"sv, // cs
+        "Ghidarea în viraje rotunjite nu este disponibilă"sv, // ro
+        "Íves fordulók követése nem érhető el"sv, // hu
+    },
+    {
         "Turns"sv, // en
         "Giros"sv, // es
         "Virages"sv, // fr
@@ -12482,6 +12716,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Mappa használata"sv, // hu
     },
     {
+        "VMG + plan"sv, // en
+        "VMG + plan"sv, // es
+        "VMG + plan"sv, // fr
+        "VMG + план"sv, // ru
+        "VMG + Plan"sv, // de
+        "VMG + plano"sv, // pt
+        "VMG + piano"sv, // it
+        "VMG + plan"sv, // nl
+        "VMG + plan"sv, // nb
+        "VMG + plan"sv, // sv
+        "VMG + suunnitelma"sv, // fi
+        "VMG + 計画"sv, // ja
+        "VMG + 계획"sv, // ko
+        "VMG + plan"sv, // pl
+        "VMG + план"sv, // uk
+        "VMG + plan"sv, // tr
+        "VMG + الخطة"sv, // ar
+        "VMG + σχέδιο"sv, // el
+        "VMG + 计划"sv, // zh
+        "VMG + برنامه"sv, // fa
+        "VMG + план"sv, // sr
+        "VMG + plán"sv, // cs
+        "VMG + plan"sv, // ro
+        "VMG + terv"sv, // hu
+    },
+    {
         "Validating"sv, // en
         "Validando"sv, // es
         "Validation"sv, // fr
@@ -12740,6 +13000,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Obrys plavidla"sv, // cs
         "Contur navă"sv, // ro
         "Hajó körvonala"sv, // hu
+    },
+    {
+        "Viewer"sv, // en
+        "Visor"sv, // es
+        "Visionneuse"sv, // fr
+        "Просмотр"sv, // ru
+        "Anzeige"sv, // de
+        "Visualizador"sv, // pt
+        "Visualizzatore"sv, // it
+        "Weergave"sv, // nl
+        "Visning"sv, // nb
+        "Visare"sv, // sv
+        "Katselin"sv, // fi
+        "ビューア"sv, // ja
+        "뷰어"sv, // ko
+        "Podgląd"sv, // pl
+        "Перегляд"sv, // uk
+        "Görüntüleyici"sv, // tr
+        "العارض"sv, // ar
+        "Προβολή"sv, // el
+        "查看器"sv, // zh
+        "نمایشگر"sv, // fa
+        "Приказ"sv, // sr
+        "Prohlížeč"sv, // cs
+        "Vizualizator"sv, // ro
+        "Megjelenítő"sv, // hu
     },
     {
         "Waiting for basemap"sv, // en

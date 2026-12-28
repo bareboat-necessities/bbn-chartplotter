@@ -274,7 +274,7 @@ void RoutePlanner::convert(api::Engine &e, std::span<const GeoPoint> points) {
 }
 void RoutePlanner::changed(api::Result<void> status) {
     if (!status) {
-        notice = status.error().message;
+        notice = tr(status.error().message);
         return;
     }
     invalidate();
@@ -410,7 +410,7 @@ void RoutePlanner::applyProposal() {
     if (repaired)
         editor = std::move(*repaired);
     else if (auto status = editor.accept(path.waypoints); !status) {
-        notice = status.error().message;
+        notice = tr(status.error().message);
         return;
     }
     repaired.reset();
@@ -511,7 +511,7 @@ bool RoutePlanner::finish(api::Engine &e) {
         auto status = repaired->accept(path.waypoints, repair);
         if (!status) {
             changed();
-            notice = status.error().message;
+            notice = tr(status.error().message);
             return true;
         }
         repair.reset();
@@ -559,7 +559,7 @@ void RoutePlanner::start(size_t leg) {
     }
     auto status = engine->routing().startGuidance(r.id, leg, editor.draft());
     if (!status) {
-        notice = status.error().message;
+        notice = tr(status.error().message);
         return;
     }
     active = result;
@@ -604,7 +604,7 @@ void RoutePlanner::rejoin() {
         if (!activeDraft.points[i].generated || i + 1 == activeDraft.points.size())
             draft.points.push_back(activeDraft.points[i]);
     if (auto status = editor.apply(std::move(draft)); !status) {
-        notice = status.error().message;
+        notice = tr(status.error().message);
         return;
     }
     changed();

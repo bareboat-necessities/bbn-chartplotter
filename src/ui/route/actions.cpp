@@ -571,7 +571,7 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
     case Page::console:
         if (page == Page::summary && live) {
             auto action = [this](api::Result<void> r) {
-                notice = r ? "" : r.error().message;
+                notice = r ? "" : tr(r.error().message);
                 live = engine->navigation().snapshot().route;
             };
             link("Back", "monitoring-route", Page::console);
