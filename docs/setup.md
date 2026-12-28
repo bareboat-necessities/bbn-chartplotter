@@ -13,7 +13,7 @@ The first interactive launch opens Setup. The six steps at the top show your pro
 
 For file sizes, free space or transfer speed, press and hold **Your cart** or the download summary. You can also right-click, press **I**, or choose **Details** at review. Tap **Back** to return.
 
-For USB setup, keep the [manifest, volumes and trusted IHO archive](packs.md) together. Use **Import from USB** to select a manifest or a directory of manifests. On a fresh offline system the shared archive must be available as `Signed101_PC_2.1.0.zip`. Provider-only raster manifests still require online access. An offline installation needs prepared volumes.
+Choose **Import from files** to install packs from your home folder, a mounted drive or another folder. Select a `*.manifest.json` file for one pack, or **Import all packs in this folder** for several. Keep the [manifest, numbered volumes and trusted IHO archive](packs.md) together. On a fresh offline system the shared archive must be available as `Signed101_PC_2.1.0.zip`. Provider-only raster manifests still require online access. An offline installation needs prepared volumes.
 
 ## Settings and automation
 
@@ -54,6 +54,6 @@ The boat diagram shows where to measure draft and air draft. On a phone the diag
 
 ![Chart sources and storage](images/setup/storage.png)
 
-![Validating a world basemap from USB](images/setup/installation.png)
+![Validating an imported world basemap](images/setup/installation.png)
 
 ![Final review with a world basemap and no detailed nautical charts](images/setup/review.png)

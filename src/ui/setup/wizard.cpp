@@ -52,8 +52,8 @@ std::string tr(std::string_view key) {
         {"Starting view", {"Vista inicial", "Startansicht"}},
         {"Choose a starting view", {"Elige la vista inicial", "Startansicht wählen"}},
         {"Add regional charts or keep the basemap.", {"Añade cartas regionales o usa el mapa mundial.", "Regionale Karten hinzufügen oder Weltkarte verwenden."}},
-        {"Choose a USB pack with the world basemap.", {"Elige un paquete USB con el mapa mundial.", "USB-Paket mit Weltkarte auswählen."}},
-        {"Install local packs", {"Instala paquetes locales", "Lokale Pakete installieren"}},
+        {"Choose files with the world basemap.", {"Elige archivos con el mapa mundial.", "Dateien mit Weltkarte auswählen."}},
+        {"Choose a pack file or folder", {"Elige un archivo o carpeta", "Paketdatei oder Ordner wählen"}},
         {"Search", {"Buscar", "Suchen"}},
         {"selected", {"seleccionados", "ausgewählt"}},
         {"Welcome aboard", {"Bienvenido a bordo", "Willkommen an Bord"}},
@@ -70,7 +70,7 @@ std::string tr(std::string_view key) {
         {"Offline", {"Sin conexión", "Offline"}},
         {"Online", {"En línea", "Online"}},
         {"Packs only", {"Solo paquetes", "Nur Pakete"}},
-        {"Import from USB", {"Importar de USB", "Von USB importieren"}},
+        {"Import from files", {"Importar archivos", "Dateien importieren"}},
         {"Saved network mode", {"Modo de red guardado", "Gespeicherter Netzwerkmodus"}},
         {"Use installed charts only", {"Usar solo cartas instaladas", "Nur installierte Karten verwenden"}},
         {"Download packs for offline use", {"Descargar paquetes para usar sin conexión", "Pakete zur Offline-Nutzung herunterladen"}},
@@ -106,8 +106,12 @@ std::string tr(std::string_view key) {
         {"Type", {"Tipo", "Typ"}},
         {"Network", {"Red", "Netzwerk"}},
         {"Storage", {"Almacenamiento", "Speicher"}},
-        {"USB    ·    Import pack or directory",
-         {"USB   ·   Importar paquete o carpeta", "USB   ·   Paket oder Ordner importieren"}},
+        {"Home folder", {"Carpeta personal", "Persönlicher Ordner"}},
+        {"External drives", {"Unidades externas", "Externe Laufwerke"}},
+        {"Up one folder", {"Subir una carpeta", "Eine Ebene höher"}},
+        {"Other folders", {"Otras carpetas", "Andere Ordner"}},
+        {"Enter path", {"Escribir ruta", "Pfad eingeben"}},
+        {"Import all packs in this folder", {"Importar todos los paquetes de esta carpeta", "Alle Pakete im Ordner importieren"}},
         {"Relative to hull", {"Desde el casco", "Vom Rumpf"}},
         {"Relative to midship", {"Desde el centro", "Von der Schiffsmitte"}},
         {"Under-keel clearance", {"Margen bajo la quilla", "Abstand unter Kiel"}},
@@ -145,7 +149,7 @@ std::string tr(std::string_view key) {
         {"About {} min left", {"Quedan unos {} min", "Noch ca. {} Min."}},
         {"About {} h {} min left", {"Quedan unas {} h {} min", "Noch ca. {} Std. {} Min."}},
         {"Choose chart regions", {"Elegir regiones", "Regionen auswählen"}},
-        {"USB import", {"Importar de USB", "USB-Import"}},
+        {"File import", {"Importar archivos", "Dateiimport"}},
         {"Installation details", {"Detalles de instalación", "Installationsdetails"}},
         {"Review cart", {"Ver cesta", "Auswahl prüfen"}},
         {"Download queue", {"Descargas", "Downloads"}},
@@ -788,27 +792,32 @@ struct Wizard : PackControls {
     bool hasBase() const {
         return std::ranges::any_of(inventory.packs, [](auto &p) { return p.id == "world-shapes" && !p.outdated; });
     }
-    void browse(fs::path dir, bool usb) {
+    void browse(fs::path dir, bool importing) {
         std::error_code ec;
-        dir = fs::absolute(dir);
-        while (!fs::is_directory(dir, ec) && dir.has_parent_path() && dir != dir.parent_path())
-            dir = dir.parent_path();
+        const bool locations = importing && dir.empty();
         std::vector<fs::path> folders, files;
-        for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
-            auto p = it->path();
-            if (it->is_directory(ec))
-                folders.push_back(p);
-            else if (usb && utf8(p).ends_with(".manifest.json"))
-                files.push_back(p);
+        if (!locations) {
+            dir = fs::absolute(dir);
+            while (!fs::is_directory(dir, ec) && dir.has_parent_path() && dir != dir.parent_path())
+                dir = dir.parent_path();
+            for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+                auto p = it->path();
+                if (it->is_directory(ec)) {
+                    if (!importing || !utf8(p.filename()).starts_with('.'))
+                        folders.push_back(p);
+                } else if (importing && utf8(p).ends_with(".manifest.json"))
+                    files.push_back(p);
+            }
+            std::ranges::sort(folders);
+            std::ranges::sort(files);
         }
-        std::ranges::sort(folders);
-        std::ranges::sort(files);
         page = 0;
-        title = utf8(dir);
-        sheet = [this, dir, usb, folders, files] {
-            auto select = [this, usb](fs::path p) {
+        title = locations ? tr("Import from files")
+                          : utf8(importing && dir.has_filename() ? dir.filename() : dir);
+        sheet = [this, dir, importing, locations, folders = std::move(folders), files = std::move(files)] {
+            auto select = [this, importing](fs::path p) {
                 closeSheet();
-                if (usb) {
+                if (importing) {
                     media = p;
                     preview();
                 } else {
@@ -817,26 +826,41 @@ struct Wizard : PackControls {
                     inspect();
                 }
             };
-            row(usb ? "Import all manifests here" : "Use this directory", [select, dir] { select(dir); }, true);
-            row("Enter path", [this, select, dir] {
+            if (locations) {
+#ifdef _WIN32
+                auto home = _wgetenv(L"USERPROFILE");
+#else
+                auto home = std::getenv("HOME");
+#endif
+                if (home && *home)
+                    row(tr("Home folder"), [this, root = fs::path(home)] { browse(root, true); });
+#ifndef _WIN32
+                row(tr("External drives"), [this] { browse("/media", true); });
+                row(tr("Other folders"), [this] { browse("/", true); });
+#endif
+            } else if (!importing || !files.empty())
+                row(importing ? tr("Import all packs in this folder") : "Use this directory",
+                    [select, dir] { select(dir); }, true);
+            row(tr("Enter path"), [this, select, dir] {
                 edit("Path", utf8(dir), false, [select](auto s) {
                     if (!s.empty())
                         select(path(s));
                 });
             });
-            row("↑   " + utf8(dir.parent_path()), [this, dir, usb] { browse(dir.parent_path(), usb); });
+            if (!locations && dir != dir.parent_path())
+                row("↑   " + tr("Up one folder"), [this, dir, importing] { browse(dir.parent_path(), importing); });
 #ifdef _WIN32
             for (char drive = 'A'; drive <= 'Z'; ++drive) {
                 fs::path root = std::string(1, drive) + ":/";
                 std::error_code ec;
                 if (fs::is_directory(root, ec) && dir.root_path() != root)
-                    row(utf8(root), [this, root, usb] { browse(root, usb); });
+                    row(utf8(root), [this, root, importing] { browse(root, importing); });
             }
 #endif
             for (auto &p : files)
                 row(utf8(p.filename()), [select, p] { select(p); });
             for (auto &p : folders)
-                row("▸   " + utf8(p.filename()), [this, p, usb] { browse(p, usb); });
+                row("▸   " + utf8(p.filename()), [this, p, importing] { browse(p, importing); });
         };
     }
     void catalogueRequest(bool review = false) {
@@ -885,7 +909,7 @@ struct Wizard : PackControls {
             return;
         }
         if (media.empty() && config.network.offline) {
-            importUsb();
+            browse({}, true);
             return;
         }
         if (media.empty() && !remote && (selected.size() > 1 || autoRelief)) {
@@ -1580,7 +1604,7 @@ struct Wizard : PackControls {
         label({x, y - 30, side.east - 4, y + 2}, activity, split() ? 21 : 19, tint, true);
         label({x, y + 4, side.east - 4, y + 30}, tr("Hold for details"), 16, muted());
         if (bottom - body.south >= 128)
-            packTitle(body, tr(!media.empty() ? "USB import" : downloading ? "Downloading charts" : "Installing charts"));
+            packTitle(body, tr(!media.empty() ? "File import" : downloading ? "Downloading charts" : "Installing charts"));
         Cart cart(plan ? *plan : catalogue, selected, autoRelief);
         tiles(body, int(count), 1, 60, 94, [&](Bounds tile, int i) {
             auto &e = batch.rows[i];
@@ -1610,13 +1634,6 @@ struct Wizard : PackControls {
             bar(a, tile.north - 10, b - a, ratio.value_or(0), color, 6);
         });
     }
-    void importUsb() {
-#ifdef _WIN32
-        browse(directory(config), true);
-#else
-        browse("/media", true);
-#endif
-    }
     void packs() {
         if (disconnected) {
             row(utf8(directory(config)));
@@ -1627,7 +1644,8 @@ struct Wizard : PackControls {
         }
         if (!config.network.offline)
             row(tr("Browse catalogue"), [this] { catalogueRequest(); }, !hasBase(), tr("Choose chart regions"));
-        row(tr("Import from USB"), [this] { importUsb(); }, config.network.offline && !hasBase(), tr("Install local packs"));
+        row(tr("Import from files"), [this] { browse({}, true); }, config.network.offline && !hasBase(),
+            tr("Choose a pack file or folder"));
         auto path = directory(config);
         auto storage = path.filename().empty() ? utf8(path) : utf8(path.filename());
         row(tr("Storage"), flags.directory ? Click{} : Click([this] { browse(directory(config), false); }),
@@ -1824,7 +1842,7 @@ struct Wizard : PackControls {
                            ? tr("Enter length and beam to use the diagram.")
                            : tr("Drag the marker or enter distances.");
             if (step == 3 && (!config.network.offline || !hasBase()))
-                info = tr(config.network.offline ? "Choose a USB pack with the world basemap."
+                info = tr(config.network.offline ? "Choose files with the world basemap."
                                                  : "Add regional charts or keep the basemap.");
             if (step == 5 && std::ranges::none_of(inventory.packs, [](const auto &p) {
                     return p.type == "vector" || p.type == "virtual";
@@ -2021,7 +2039,7 @@ struct Wizard : PackControls {
             : step == 3
                 ? (plan ? tr("Install")
                    : disconnected ? tr("Retry")
-                   : config.network.offline && !hasBase() ? tr("Import from USB")
+                   : config.network.offline && !hasBase() ? tr("Import from files")
                    : remote && !inCart
                        ? tr("Review cart")
                        : tr("Review"))
