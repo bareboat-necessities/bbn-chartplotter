@@ -150,6 +150,9 @@ def run_suite(args, work):
             "--route-alternatives", "2", "--route-export", route, "--route-report", report, *db)
         cli("activate the saved vessel and recheck GPX", "--validate-route", route, "--vessel-profile", "test",
             "--activate-vessel-profile", *db, expect='"validated": true')
+        for limit in ("0", "2"):
+            cli(f"reject a saved vessel with cross-track limit {limit}", "--validate-route", route, "--vessel-profile", "test",
+                "--cross-track-limit", limit, *db, status=1, expect="Use either profile or explicit vessel settings")
         preview = work / "route.png"
         cli("require offline GPX preview", "--snapshot-route", route, "--snapshot", preview,
             status=1, expect="Use --snapshot-route with --offline")
