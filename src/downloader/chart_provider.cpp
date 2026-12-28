@@ -642,13 +642,38 @@ std::shared_ptr<ProviderCatalogue> openOseaRegion(OseaRegion region, const fs::p
         RefreshPolicy policy, bool offline, std::stop_token stop, const ResourceManager* resources) {
     // Preserve the upstream grid, logical bands and display envelopes. A
     // catalogue describes the region, availability comes from installed heads.
-    if (offline && !fs::is_regular_file(oseaCataloguePath(cache, region))) {
-        for (const auto& root : vectorPackRoots("osea-")) {
-            const auto path = oseaCataloguePath(root, region);
-            if (fs::is_regular_file(path)) return readCatalogue(oseaProvider(region), path, stop);
+    const auto descriptor = oseaProvider(region);
+    std::exception_ptr failure;
+    const auto read = [&](auto load) -> std::shared_ptr<ProviderCatalogue> {
+        try {
+            return load();
+        } catch (const ResourcePressure&) {
+            throw;
+        } catch (const std::bad_alloc&) {
+            throw;
+        } catch (const std::exception&) {
+            if (!offline || stop.stop_requested()) throw;
+            failure = std::current_exception();
+            return {};
         }
+    };
+    auto catalogue = read([&] {
+        return openRemoteProviderCatalogue(descriptor, cache, policy, offline, stop, resources, false);
+    });
+    if (!offline) return catalogue;
+    // A missing, stale or damaged cache must not hide a working offline
+    // pack. Each pack carries the regional grid, so read it only once.
+    for (const auto& root : vectorPackRoots("osea-")) {
+        const auto path = oseaCataloguePath(root, region);
+        if (!fs::is_regular_file(path)) continue;
+        auto packed = read([&] { return readCatalogue(descriptor, path, stop); });
+        if (!packed) continue;
+        if (!catalogue || catalogue->empty()) return packed;
+        catalogue->merge(*packed); // Keep independent local versions on ties.
+        return catalogue;
     }
-    return openRemoteProviderCatalogue(oseaProvider(region), cache, policy, offline, stop, resources, false);
+    if (failure && (!catalogue || catalogue->empty())) std::rethrow_exception(failure);
+    return catalogue;
 }
 
 // Regional catalogs have disjoint 15-degree squares and independent refresh

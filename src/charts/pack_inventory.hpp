@@ -4,6 +4,7 @@
 #include "cache/freshness.hpp"
 #include "charts/inventory_store.hpp"
 #include "charts/pack_roots.hpp"
+#include "downloader/chart_provider.hpp"
 
 #include <list>
 
@@ -22,6 +23,19 @@ inline std::shared_ptr<InventoryStore> packInventory(const std::filesystem::path
         recent.splice(recent.begin(), recent, it);
     }
     return recent.front().second;
+}
+
+// The writable inventory may outlive its generation files. Only let it
+// take precedence over a mounted pack while the published files exist.
+inline bool localGenerationAvailable(const std::filesystem::path& cache, const InventoryRevision& revision) {
+    namespace fs = std::filesystem;
+    const auto& relative = revision.generationManifest;
+    if (relative.empty() || relative.is_absolute() || std::ranges::find(relative, fs::path("..")) != relative.end())
+        return false;
+    auto manifest = cache / relative;
+    std::error_code error;
+    if (!fs::is_regular_file(manifest, error)) return false;
+    return isRasterProvider(revision.cell.provider) || fs::is_regular_file(manifest.replace_extension(".mesh"), error);
 }
 
 struct PackedChart {

@@ -2,7 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "charts/pack_context.hpp"
+#include "charts/pack_roots.hpp"
 #include "facade/runtime/background/detail.hpp"
 
 namespace chart {
@@ -57,6 +57,7 @@ BackgroundLoader::BackgroundLoader(WorkerPool& preparation, ChartSources sources
       warmCachedMeshes_(warmCachedMeshes),
       cacheBytes_(decodedChartBudget(cacheMiB)),
       resources_(sources.resources),
+      viewportPackGeneration_(packGeneration()),
       safety_{sources.portrayalRevision, sources.portrayal},
       worker_([this, mounts=currentPacks(), &preparation, sources = std::move(sources)](std::stop_token stop) mutable { PackScope packScope(mounts);
           load(preparation, std::move(sources), stop);
@@ -66,9 +67,13 @@ bool BackgroundLoader::requestViewport(NoaaViewport viewport, std::optional<Char
     if (!followViewport_) return false;
     std::unique_lock lock(mutex_);
     if (viewport_) stabilizeViewportBand(viewport, viewport_->viewport);
-    if (!providers && viewport_ && viewport_->viewport == viewport) return false;
+    // Pack activation can supply the first cells under a stationary camera.
+    // The provider inventory refreshes its catalogue on the next selection.
+    const auto generation = packGeneration();
+    const bool mountsChanged = std::exchange(viewportPackGeneration_, generation) != generation;
+    if (!providers && !mountsChanged && viewport_ && viewport_->viewport == viewport) return false;
     meshStop_.request_stop();
-    const bool tracking = !providers && !starting_ && viewport_ &&
+    const bool tracking = !providers && !mountsChanged && !starting_ && viewport_ &&
         overlapsViewport(viewport_->viewport.area, viewport.area) &&
         std::ranges::any_of(desiredCells_, loader_detail::navigationVector);
     // A provider edit changes coverage even at a stationary camera. Interrupt
@@ -77,7 +82,7 @@ bool BackgroundLoader::requestViewport(NoaaViewport viewport, std::optional<Char
     // A distant jump cannot use the previous visible batch. For a nearby
     // pan or zoom, the watcher checks which cells and mesh pages still serve it.
     const bool quiltChanged = viewport_ && viewport_->viewport.quilt != viewport.quilt;
-    if (providers || quiltChanged || (activity_ == Activity::background && !watchingReadAhead_) || starting_ ||
+    if (providers || mountsChanged || quiltChanged || (activity_ == Activity::background && !watchingReadAhead_) || starting_ ||
         (loadingViewport_ && !overlapsViewport(loadingViewport_->area, viewport.area))) {
         viewportStop_.request_stop();
     }

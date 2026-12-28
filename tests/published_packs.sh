@@ -54,6 +54,22 @@ show() {
     test "$(od -An -N8 -tx1 "$root/$name.png" | tr -d '[:space:]')" = 89504e470d0a1a0a
 }
 show offline "${offline[@]}"
+
+# A writable inventory left after clearing its generation files must not
+# hide the same charts in the mounted Australia East pack.
+mkdir "$root/stale"
+cp -a "$root/cache/portrayal" "$root/stale/"
+cp "$root/packs/$region/"*/chart-inventory.sqlite "$root/stale/"
+show stale "$plotter" --cache-dir "$root/stale" --packs-dir "$root/packs" --offline
+if grep -Fq 'Invalid chart generation manifest' "$root/stale.log"; then
+    echo 'The viewer tried to open a missing local generation' >&2
+    exit 1
+fi
+# A broken local provider catalogue must also fall back to the pack.
+mkdir -p "$root/stale/providers/openseamap"
+printf 'truncated' > "$root/stale/providers/openseamap/australia-catalog-v7.json.zst"
+show damaged-catalogue "$plotter" --cache-dir "$root/stale" --packs-dir "$root/packs" --offline
+
 # Only the pack manager and the IHO catalogue may use the network here. A view
 # far from the pack must not start a download either.
 downloads() {

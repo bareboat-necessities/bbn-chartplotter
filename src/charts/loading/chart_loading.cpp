@@ -152,7 +152,7 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
                         const auto local = compiler.inventory().active("installed", cell, false);
                         // Offline selection uses the whole installed generation,
                         // even when the regional pack has a newer edition.
-                        const bool preferLocal = local && !local->generationManifest.empty() &&
+                        const bool preferLocal = local && localGenerationAvailable(compiler.cacheDirectory(), *local) &&
                             ((sources.offline && descriptor && descriptor->osea) ||
                             (descriptor ? (local->providerFingerprint == wanted ||
                                            packed->revision.providerFingerprint != wanted)
@@ -327,7 +327,7 @@ std::optional<Chart> ChartLoader::readPreparedPage(const ChartSources& sources, 
         PackScope scope(mounts);
         if (stop.stop_requested()) return {};
         const auto head = compiler.inventory().active("installed", id, false);
-        if (!head || head->generationManifest.empty()) {
+        if (!head || !localGenerationAvailable(compiler.cacheDirectory(), *head)) {
             if (auto packed = packedChart(id)) {
                 const auto* cell = remoteProviderCell(sources, id);
                 const bool independent = independentOseaSource(sources, cell, stop);

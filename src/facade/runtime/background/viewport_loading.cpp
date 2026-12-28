@@ -332,7 +332,9 @@ void BackgroundLoader::Session::updateViewport(std::unique_lock<UpdateMutex>& lo
     std::vector<std::string> needed;
     {
         const auto now = Clock::now();
-        std::erase_if(retryAfter, [&](const auto& entry) { return entry.second <= now; });
+        // A failed download is no reason to defer a newly installed chart.
+        if (providers.packRevision != packGeneration()) retryAfter.clear();
+        else std::erase_if(retryAfter, [&](const auto& entry) { return entry.second <= now; });
     }
     try {
         // Cells that failed recently are left out, so other charts cover their area.
