@@ -104,7 +104,13 @@ struct BatchProgress {
     double fraction() const {
         if (rows.empty()) return 0;
         if (installed == rows.size()) return 1;
-        return std::min(.99, totalWork ? completedWork / totalWork : double(installed) / rows.size());
+        if (totalWork) return std::min(.99, completedWork / totalWork);
+        // A complete revision left by an interrupted activation has no
+        // download or extraction budget. Its verification still reports work.
+        double done = 0;
+        for (const auto &row : rows)
+            done += row.stage == Stage::installed ? 1. : row.overallFraction.value_or(0.);
+        return std::min(.99, done / rows.size());
     }
 
     std::optional<std::chrono::seconds> downloadTime() const {

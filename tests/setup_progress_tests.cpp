@@ -89,4 +89,11 @@ int main() {
     region.stage = next.stage = Stage::installed;
     if (BatchProgress(events).fraction() != 1 || BatchProgress({}).fraction() != 0)
         throw std::runtime_error("Incorrect completion state");
+
+    events.clear();
+    auto &saved = events["saved"];
+    saved.stage = Stage::validating;
+    saved.overallFraction = .37;
+    if (BatchProgress(events).fraction() != .37)
+        throw std::runtime_error("Verification of an unpacked revision lost its percentage");
 }

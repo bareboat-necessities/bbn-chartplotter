@@ -315,8 +315,10 @@ void verifyTree(const fs::path& root,const Json& m,std::stop_token stop,bool reh
         const auto before=inspected;
         if (verified && size>=(8ULL<<20)) {
             integrity(path,stop,[&](U64 read) {
-                // A page can be read more than once; only credit the file once.
-                inspected=before+std::min(size,read);
+                // quick_check walks the B-trees and checks table rows.
+                // Budget two passes so a large table doesn't look complete
+                // halfway through. Credit any remainder when SQLite returns.
+                inspected=before+std::min(size,read/2);
                 update();
             });
         } else integrity(path,stop);
