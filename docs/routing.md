@@ -213,7 +213,7 @@ done
 capture/routing-capture ./test-island viewer.png viewer
 ```
 
-The viewer case exercises the application's RoutePlanner on the offscreen surface. It selects the two endpoints, inspects the second leg, saves an alternative, reverses it, validates the reversal and reloads the saved geometry. It uses viewer-test.sqlite inside the fixture directory and replaces the fixture's default profile and viewer route. This test does not synthesize touch or pointer events.
+The viewer case exercises the application's RoutePlanner on the offscreen surface. It selects the two endpoints, accepts the checked proposal, inspects the second leg, saves it, reverses it, validates the reversal and reloads the saved geometry. It uses viewer-test.sqlite inside the fixture directory and replaces the fixture's default profile and viewer route. This test does not synthesize touch or pointer events.
 
 ## Additional source checks
 

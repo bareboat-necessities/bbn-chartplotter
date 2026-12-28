@@ -1,5 +1,5 @@
 #include <SDL.h>
-#include "../../src/app/route_planner.hpp"
+#include "../../src/ui/route/planner.hpp"
 #include <thread>
 #include <bbn/chart/adapters/sdl.hpp>
 #include <bbn/chart/chartplotter.hpp>
@@ -191,6 +191,8 @@ int main(int argc, char **argv) try {
         planner.mark(*engine, request.start, false);
         planner.mark(*engine, request.destination, false);
         finish();
+        planner.edit(*engine, 'e'); // Accept the checked proposal before editing its generated turns.
+        require(planner.draft().points.size() > 2, "Viewer did not accept the detour");
         planner.inspect(*engine, 1, false);
         checked(renderer.update());
         checked(renderer.renderFrame());
