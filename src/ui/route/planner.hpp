@@ -116,6 +116,7 @@ class RoutePlanner {
     std::vector<api::RoutePoint> marks;
     std::vector<size_t> overlap;
     std::string notice, heading, detail, field, entry, savedName;
+    api::DraftRevision savedRevision{};
     std::function<void(std::string)> submit;
     std::optional<api::RoutingProfile> profile;
     std::array<std::optional<double>, 15> vesselValues{};

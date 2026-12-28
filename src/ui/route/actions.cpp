@@ -46,15 +46,19 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
     auto &pts = draft.points;
     auto count = pts.size();
     auto name = [&](size_t i) { return pts[i].name.empty() ? MeasureTool::pointName(i) : pts[i].name; };
-    auto save = [this](std::string text, bool overwrite) {
+    auto save = [this](std::string text, std::optional<api::DraftRevision> expected) {
         auto copy = editor.draft();
         copy.name = text;
-        auto status = engine->routing().saveDraft(copy, overwrite);
+        auto status = engine->routing().saveDraft(copy, expected);
         if (!status) {
-            notice = status.error().message;
+            if (expected && status.error().code == api::ErrorCode::invalidState)
+                savedName.clear(); // Keep this edit available for Save under another name.
+            go(Page::edit);
+            notice = tr(status.error().message);
             return;
         }
         savedName = text;
+        savedRevision = status.value();
         // Saving a name alone preserves the geometry assessment.
         editor.apply(std::move(copy)).value();
         go(Page::edit);
@@ -67,10 +71,11 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
             return;
         }
         if (join)
-            changed(editor.append(value.value()));
+            changed(editor.append(value.value().draft));
         else {
             savedName = key;
-            changed(editor.apply(std::move(value).value()));
+            savedRevision = value.value().revision;
+            changed(editor.apply(std::move(value).value().draft));
             adding = editor.points().empty();
         }
     };
@@ -133,9 +138,9 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
         link("Points", "waypoint-edit-iec", Page::points);
         add("Save", "check-google", [this, save] {
             if (!savedName.empty() && savedName == editor.draft().name)
-                save(savedName, true);
+                save(savedName, savedRevision);
             else
-                input("Save", editor.draft().name, [save](auto text) { save(text, false); });
+                input("Save", editor.draft().name, [save](auto text) { save(text, {}); });
         });
         link("Routes", "route", Page::library);
         link("Marks", "pin-selected-google", Page::marks);
@@ -312,20 +317,23 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
         if (!savedName.empty() && savedName == draft.name) {
             add("Rename", "waypoint-edit-iec", [this] {
                 input("Rename", savedName, [this](auto text) {
-                    auto r = engine->routing().renameDraft(savedName, text);
+                    auto r = engine->routing().renameDraft(savedName, text, savedRevision);
                     if (r) {
                         auto d = editor.draft();
                         savedName = d.name = text;
+                        savedRevision = r.value();
                         changed(editor.apply(std::move(d)));
-                    } else
-                        notice = r.error().message;
+                    } else {
+                        go(Page::edit);
+                        notice = tr(r.error().message);
+                    }
                 });
             });
             add("Duplicate", "route", [this] {
                 input("Duplicate", "", [this](auto text) {
-                    auto r = engine->routing().duplicateDraft(savedName, text);
-                    go(Page::library);
-                    notice = r ? tr("Saved") : r.error().message;
+                    auto r = engine->routing().duplicateDraft(savedName, text, savedRevision);
+                    go(r ? Page::library : Page::edit);
+                    notice = r ? tr("Saved") : tr(r.error().message);
                 });
             });
             link("Delete", "waypoint-delete-iec", Page::confirmDelete);
@@ -340,10 +348,14 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
     case Page::confirmDelete:
         back(Page::library);
         add("Delete", "waypoint-delete-iec", [this] {
-            auto r = engine->routing().deleteDraft(savedName);
-            if (r)
+            auto r = engine->routing().deleteDraft(savedName, savedRevision);
+            if (r) {
                 savedName.clear();
-            changed(r);
+                changed();
+            } else {
+                go(Page::edit);
+                notice = tr(r.error().message);
+            }
         });
         break;
     case Page::marks:
@@ -481,19 +493,27 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
                 }
                 auto data = api::readGpx(bytes);
                 if (!data) {
-                    notice = data.error().message;
+                    notice = tr(data.error().message);
                     return;
                 }
                 auto &doc = data.value();
-                if (!doc.route.points.empty()) {
+                const bool route = !doc.route.points.empty() || !doc.route.name.empty();
+                auto next = editor;
+                if (route && !next.apply(doc.route)) {
+                    notice = tr("Invalid GPX");
+                    return;
+                }
+                if (!doc.marks.empty() && !engine->routing().importMarks(doc.marks)) {
+                    notice = tr("Failed");
+                    return;
+                }
+                if (route) {
                     savedName.clear();
-                    changed(editor.apply(doc.route));
+                    editor = std::move(next);
+                    changed();
                 }
-                if (!doc.marks.empty()) {
+                if (!doc.marks.empty())
                     go(Page::marks);
-                    for (auto &m : doc.marks)
-                        marks.push_back(m);
-                }
             });
         });
         for (bool standalone : {false, true})
@@ -502,16 +522,18 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
                     go(Page::edit);
                     auto file = std::filesystem::path(
                         std::u8string_view(reinterpret_cast<const char8_t *>(path.data()), path.size()));
-                    std::error_code error;
-                    if (std::filesystem::exists(file, error) || error) {
-                        notice = tr("Choose another name");
-                        return;
-                    }
-                    std::ofstream out(file, std::ios::binary);
-                    out << api::writeGpx(standalone ? api::GpxDocument{{}, marks}
-                                                    : api::GpxDocument{editor.draft(), {}});
-                    out.close();
-                    notice = out ? tr("Saved") : tr("Invalid GPX");
+                    api::GpxDocument doc;
+                    if (standalone) {
+                        auto stored = engine->routing().marks();
+                        if (!stored) {
+                            notice = tr("Failed");
+                            return;
+                        }
+                        doc.marks = std::move(stored).value();
+                    } else
+                        doc.route = editor.draft();
+                    auto saved = api::exportGpx(file, doc);
+                    notice = saved ? tr("Saved") : tr(saved.error().message);
                 });
             });
         break;

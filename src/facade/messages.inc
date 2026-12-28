@@ -4058,6 +4058,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Vázlat"sv, // hu
     },
     {
+        "Draft changed"sv, // en
+        "Borrador modificado"sv, // es
+        "Brouillon modifié"sv, // fr
+        "Черновик изменён"sv, // ru
+        "Entwurf geändert"sv, // de
+        "Rascunho alterado"sv, // pt
+        "Bozza modificata"sv, // it
+        "Concept gewijzigd"sv, // nl
+        "Utkast endret"sv, // nb
+        "Utkast ändrat"sv, // sv
+        "Luonnos muuttunut"sv, // fi
+        "下書きが変更されました"sv, // ja
+        "초안이 변경됨"sv, // ko
+        "Szkic zmieniony"sv, // pl
+        "Чернетку змінено"sv, // uk
+        "Taslak değişti"sv, // tr
+        "تغيّرت المسودة"sv, // ar
+        "Το προσχέδιο άλλαξε"sv, // el
+        "草稿已更改"sv, // zh
+        "پیش‌نویس تغییر کرد"sv, // fa
+        "Нацрт је измењен"sv, // sr
+        "Koncept se změnil"sv, // cs
+        "Ciorna a fost modificată"sv, // ro
+        "A piszkozat megváltozott"sv, // hu
+    },
+    {
         "Drag the marker or enter distances."sv, // en
         "Arrastra el marcador o introduce las distancias."sv, // es
         "Déplacez le repère ou saisissez les distances."sv, // fr

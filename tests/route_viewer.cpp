@@ -31,7 +31,8 @@ int main(int argc, char **argv) try {
     boat.minimumOverheadClearanceMeters = 1;
     boat.cruisingSpeedKnots = 5;
     engine->routing().setActiveProfile(boat).value();
-    engine->routing().saveDraft(draft, true).value();
+    auto previous = engine->routing().draft(draft.name);
+    engine->routing().saveDraft(draft, previous ? std::optional{previous.value().revision} : std::nullopt).value();
     engine->shutdown();
     chart::navigation::NavigationState feed;
     std::jthread replay([&](std::stop_token token) {

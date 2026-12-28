@@ -366,6 +366,33 @@ std::string processStamp(std::string_view pid) {
 #endif
 
 namespace chart::platform {
+std::error_code writeNewFile(const fs::path& path, std::string_view contents) {
+    auto temporary = path;
+    temporary += ".tmp-" + std::to_string(std::random_device{}());
+    // Exclusive creation also protects a pre-existing temporary path.
+    auto out = openStream(temporary, "wbx");
+    if (!out) return {errno, std::generic_category()};
+    const bool written = std::fwrite(contents.data(), 1, contents.size(), out) == contents.size();
+    const bool closed = std::fclose(out) == 0;
+    std::error_code error;
+    if (!written || !closed) {
+        error = std::make_error_code(std::errc::io_error);
+    } else {
+#ifdef _WIN32
+        if (MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH)) return {};
+        error = {static_cast<int>(GetLastError()), std::system_category()};
+#elif defined(__linux__) && defined(RENAME_NOREPLACE)
+        if (::renameat2(AT_FDCWD, temporary.c_str(), AT_FDCWD, path.c_str(), RENAME_NOREPLACE) == 0) return {};
+        error = {errno, std::generic_category()};
+#else
+        fs::create_hard_link(temporary, path, error);
+#endif
+    }
+    std::error_code ignored;
+    fs::remove(temporary, ignored);
+    return error;
+}
+
 void syncDirectory(const fs::path& directory) {
     const int fd = platform::open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     int error = fd < 0 ? errno : 0;

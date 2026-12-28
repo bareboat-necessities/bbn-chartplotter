@@ -1,6 +1,7 @@
 #pragma once
 #include "queries.hpp"
 #include <functional>
+#include <filesystem>
 #include <atomic>
 
 namespace bbn::chart {
@@ -282,12 +283,19 @@ struct RouteDraft {
     std::vector<RoutePoint> points;
     bool operator==(const RouteDraft&) const = default;
 };
+enum class DraftRevision : std::int64_t {};
+struct SavedDraft {
+    RouteDraft draft;
+    DraftRevision revision;
+};
 struct GpxDocument {
     RouteDraft route;
     std::vector<RoutePoint> marks;
 };
 Result<GpxDocument> readGpx(std::string_view);
 std::string writeGpx(const GpxDocument&);
+// Publish only a complete, importable file, without replacing an existing destination.
+Result<void> exportGpx(const std::filesystem::path&, const GpxDocument&);
 
 class RouteEditor {
 public:
@@ -340,12 +348,14 @@ public:
     Result<QueryTask<RouteSurvey>> requiredData(RoutingRequest) const;
     RoutingTask reachableArea(GeoPosition, RoutingProfile, double rangeNauticalMiles = 1,
                               unsigned directions = 16) const;
-    Result<void> saveDraft(const RouteDraft&, bool overwrite = false) const;
-    Result<RouteDraft> draft(std::string_view) const;
+    // Omit the revision to create a draft. Replacements require the last observed version.
+    Result<DraftRevision> saveDraft(const RouteDraft&, std::optional<DraftRevision> expected = {}) const;
+    Result<SavedDraft> draft(std::string_view) const;
     Result<std::vector<std::string>> drafts() const;
-    Result<void> renameDraft(std::string_view, std::string_view) const;
-    Result<void> duplicateDraft(std::string_view, std::string_view) const;
-    Result<void> deleteDraft(std::string_view) const;
+    Result<DraftRevision> renameDraft(std::string_view, std::string_view, DraftRevision) const;
+    Result<DraftRevision> duplicateDraft(std::string_view, std::string_view, DraftRevision) const;
+    Result<void> deleteDraft(std::string_view, DraftRevision) const;
+    Result<void> importMarks(std::span<const RoutePoint>) const;
     Result<std::vector<RoutePoint>> marks() const;
     Result<void> saveMark(const RoutePoint&) const;
     Result<void> deleteMark(std::string_view) const;

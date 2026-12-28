@@ -1230,24 +1230,58 @@ void testRouting(const std::filesystem::path& path) {
         auto remainder=editor.splitDraft(1).value();
         editor.append(remainder).value();
         require(editor.draft()==draft,"Split lost metadata");
-        store.saveDraft(draft).value();
-        require(!store.saveDraft(draft) && store.draft(draft.name).value()==draft,"Draft collision or data loss");
-        store.duplicateDraft(draft.name,"Copy").value();
-        store.renameDraft("Copy","Another").value();
-        require(store.draft("Another").value().points==draft.points,"Rename lost keys");
-        store.deleteDraft("Another").value();
+        auto version=store.saveDraft(draft).value();
+        require(!store.saveDraft(draft) && store.draft(draft.name).value().draft==draft,"Draft collision or data loss");
+        auto copyVersion=store.duplicateDraft(draft.name,"Copy",version).value();
+        auto renamed=store.renameDraft("Copy","Another",copyVersion).value();
+        auto opened=store.draft("Another").value();
+        require(opened.revision==renamed && opened.draft.points==draft.points,"Rename lost keys");
+        auto newer=opened.draft;
+        newer.points.front().name="newer";
+        auto updatedVersion=store.saveDraft(newer,renamed).value();
+        require(!store.saveDraft(opened.draft,renamed) && !store.deleteDraft("Another",renamed) &&
+                !store.renameDraft("Another","Old",renamed) &&
+                store.draft("Another").value().draft==newer,"Stale editor changed newer draft");
+        store.deleteDraft("Another",updatedVersion).value();
+        auto replacement=store.saveDraft(opened.draft).value();
+        require(!store.deleteDraft("Another",updatedVersion),"Replacement reused a deleted revision");
+        store.deleteDraft("Another",replacement).value();
         require(!store.draft("Another") && store.drafts().value().size()==1,"Draft deletion");
         store.saveDraft({"Empty",{}}).value();
-        require(store.draft("Empty").value().points.empty(),"Empty draft lost");
+        require(store.draft("Empty").value().draft.points.empty(),"Empty draft lost");
         store.saveMark(draft.points.front()).value();
         store.saveWaypoint("港", points.back()).value();
         auto marks = store.marks().value();
         auto updated = std::ranges::find(marks, "港", &api::RoutePoint::name);
         require(updated != marks.end() && updated->position == points.back() && updated->symbol == "anchor" &&
-                store.draft(draft.name).value() == draft, "Coordinate-only update lost mark style or changed a draft");
+                store.draft(draft.name).value().draft == draft, "Coordinate-only update lost mark style or changed a draft");
         auto gpx=api::readGpx(api::writeGpx({draft,store.marks().value()})).value();
         require(gpx.marks.size()==2 && gpx.route.name==draft.name && gpx.route.points[0].name=="港" &&
             !gpx.route.points[1].generated,"GPX names, standalone marks or fresh pins");
+        auto empty=api::readGpx(api::writeGpx({{"Empty",{}},{}})).value();
+        require(empty.route.name=="Empty" && empty.route.points.empty(),"GPX lost named empty draft");
+        auto mixed=std::string("<gpx><wpt lat='99' lon='0'/><rte><rtept lat='1' lon='0'><name>")+
+            std::string(257,'a')+"</name></rtept><rtept lat='1' lon='2'/></rte></gpx>";
+        require(api::readRouteGpx(mixed).value().size()==2 && !api::readGpx(mixed),
+                "Standalone mark or display metadata blocked geometry-only GPX");
+        auto many=api::GpxDocument{};
+        many.marks.resize(2049, draft.points.front());
+        auto bytes=api::writeGpx(many);
+        require(bytes.find("<rte>")==std::string::npos && api::readGpx(bytes).value().marks.size()==2049,
+                "Route point limit applied to mark library");
+        std::vector<api::RoutePoint> imported={{{1,2},0,"Buoy","port"},{{2,3},0,"Buoy"},{{1,4}}};
+        store.importMarks(imported).value();
+        auto persisted=store.marks().value();
+        auto buoy=std::ranges::find(persisted,"Buoy",&api::RoutePoint::name);
+        require(persisted.size()==marks.size()+3 && buoy!=persisted.end() && buoy->symbol=="port",
+                "Imported marks disappeared or collided");
+        imported.back().position.latitude=120;
+        require(!store.importMarks(imported) && store.marks().value()==persisted, "Partial GPX import");
+        auto destination=path.parent_path()/"draft.gpx";
+        api::exportGpx(destination,gpx).value();
+        require(!api::exportGpx(destination,empty) &&
+                std::filesystem::file_size(destination)==api::writeGpx(gpx).size(),"GPX export replaced a file");
+        require(!api::exportGpx(path.parent_path()/"missing"/"draft.gpx",gpx),"Failed GPX write reported success");
     }
     engine->processEvents();
     OGRLineString deck;
