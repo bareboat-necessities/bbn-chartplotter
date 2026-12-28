@@ -13,6 +13,7 @@
 #include "routing_capture/relief.hpp"
 
 #include <algorithm>
+#include <thread>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -1792,6 +1793,15 @@ void testRouting(const std::filesystem::path& path) {
         require(*project().crossTrackMeters<-11,"Port XTE");
         sample.state.position->latitude=-.0001;
         require(*project().crossTrackMeters>11,"Starboard XTE");
+        sample.state.speedOverGroundKnots.reset();
+        require(project().distanceMeters && !project().waypointTtg,"Geometry needs no velocity");
+        one.end={.01,179.99};
+        sample.state.position=one.start;
+        sample.state.courseOverGroundTrue=359;
+        require(std::abs(*project().courseError-1)<.001,"Course wrap");
+        one.end=one.start;
+        require(!project().bearingTrue && !project().distanceMeters,"Duplicate point assigned a bearing");
+        one.end={.01,179.99};
         sample.stale=true;
         require(!project().crossTrackMeters && !project().destinationEta,"Stale geometry");
     }
@@ -1811,6 +1821,33 @@ void testRouting(const std::filesystem::path& path) {
         fix.timestamp=std::chrono::system_clock::now();
         engine->navigation().update(fix).value();
         require(engine->navigation().snapshot().route->distanceMeters.has_value(),"No recovery");
+        using namespace std::chrono;
+        engine->navigation().setFreshness(milliseconds(5)).value();
+        auto deadline=steady_clock::now()+seconds(2);
+        while(engine->navigation().snapshot().route->distanceMeters && steady_clock::now()<deadline)
+            std::this_thread::sleep_for(milliseconds(10));
+        require(!engine->navigation().snapshot().route->distanceMeters,"Expiry timer did not clear live values");
+        engine->navigation().setFreshness(seconds(10)).value();
+        fix.horizontalAccuracyMeters=0;
+        fix.timestamp=system_clock::now();
+        engine->navigation().update(fix).value();
+        unsigned arrived=0,completed=0;
+        auto transitions=engine->events().subscribe<api::RouteNavigationEvent>([&](auto& event){
+            arrived+=event.transition==api::RouteTransition::arrived;
+            completed+=event.transition==api::RouteTransition::completed;
+            (void)engine->navigation().snapshot();
+        });
+        fix.position=own->preferred().legs.front().end;
+        fix.timestamp=system_clock::now();
+        engine->navigation().update(fix).value();
+        require(engine->navigation().snapshot().route->arrived && !engine->navigation().snapshot().route->completed,
+                "Arrival silently completed the route");
+        routing.confirmNextLeg().value();
+        engine->processEvents();
+        require(arrived==1 && completed==1 && !routing.confirmNextLeg(),"Repeated arrival or completion");
+        fix.position=points.front();
+        fix.timestamp=system_clock::now();
+        engine->navigation().update(fix).value();
         routing.stopGuidance();
         require(!engine->navigation().snapshot().route,"Stopped route retained");
     }

@@ -15,6 +15,8 @@ int main() {
                       "ko", "pl", "uk", "tr", "ar", "el", "zh", "fa", "sr", "cs", "ro", "hu"}) {
         selectLanguage(code);
         check(language() == code);
+        check((tr("Make route")=="Make route")== (language()=="en"));
+        check((tr("Start guidance")=="Start guidance")== (language()=="en"));
         check(packLabel("future-chart", "Publisher") == "Publisher");
         check(packLabel("osea-europe-straits", "").find("Gdańsk") != std::string::npos);
         check(packLabel("osea-europe-straits-3d", "") == packLabel("osea-europe-straits", "") + " 3D");

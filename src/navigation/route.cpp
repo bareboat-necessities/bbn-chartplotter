@@ -8,8 +8,12 @@ namespace bbn::chart {
 namespace {
 using namespace std::chrono;
 constexpr double rad = std::numbers::pi / 180;
-GeoPoint geo(GeoPosition p) { return {p.longitude, p.latitude}; }
-bool fillet(const RouteCandidate &r) { return r.legs.size() > 1 && r.vessel.minimumTurningRadiusMeters > 0; }
+GeoPoint geo(GeoPosition p) {
+    return {p.longitude, p.latitude};
+}
+bool fillet(const RouteCandidate &r) {
+    return r.legs.size() > 1 && r.vessel.minimumTurningRadiusMeters > 0;
+}
 std::optional<seconds> travel(double distance, double knots) {
     if (!(knots > 1e-6))
         return {};
@@ -62,10 +66,8 @@ void project(const RouteLeg &leg, GeoPosition fix, RouteNavigationState &out) {
     out.pastEnd = *out.toArrivalLineMeters < -.01;
     out.remainingMeters = std::clamp(*out.toArrivalLineMeters, 0., axis.distanceMetres);
 }
-} // namespace
-
-RouteNavigationState projectRoute(const RouteCandidate &route, std::size_t index, const NavigationSnapshot &nav,
-                                  UtcTime now) {
+RouteNavigationState evaluate(const RouteCandidate &route, std::size_t index, const NavigationSnapshot &nav,
+                              UtcTime now, std::optional<seconds> remainingHold = {}) {
     RouteNavigationState out;
     out.route = route.id;
     out.leg = index;
@@ -150,14 +152,26 @@ RouteNavigationState projectRoute(const RouteCandidate &route, std::size_t index
                 speed = speed > 0 ? std::min(speed, *out.velocityMadeGoodKnots) : *out.velocityMadeGoodKnots;
         }
         auto delay = part.transitAllowance;
-        if (part.waitAfterArrival)
-            delay += part.waitAfterArrival->delay;
+        seconds hold{};
+        if (part.waitAfterArrival) {
+            hold = part.waitAfterArrival->delay;
+            if (i == index && remainingHold)
+                hold = *remainingHold;
+            delay += hold;
+        }
         if (total)
             *total += delay;
         const auto *window = route.legConditions.empty() ? (route.assumptions ? &*route.assumptions : nullptr)
                                                          : &route.legConditions[i];
-        if (window && now < window->from - seconds(static_cast<long long>(std::ceil(bound))))
-            out.validity = RouteValidity::beforeDepartureWindow;
+        const auto elapsed = seconds(static_cast<long long>(std::ceil(bound)));
+        if (now > UtcTime::max() - elapsed)
+            timed = false;
+        if (window && timed) {
+            if (now + elapsed < window->from)
+                out.validity = RouteValidity::beforeDepartureWindow;
+            if (now + elapsed >= window->until)
+                out.validity = RouteValidity::environmentalDataExpired;
+        }
         if (distance > .01 && !(speed > 1e-6))
             timed = false;
         if (timed) {
@@ -181,8 +195,7 @@ RouteNavigationState projectRoute(const RouteCandidate &route, std::size_t index
         else if ((window && now + latest > window->until) ||
                  (part.waitAfterArrival &&
                   (now + latest > part.waitAfterArrival->until ||
-                   now + latest - route.intent.arrivalUncertainty - part.waitAfterArrival->delay <
-                       part.waitAfterArrival->from)))
+                   now + latest - route.intent.arrivalUncertainty - hold < part.waitAfterArrival->from)))
             out.validity = RouteValidity::insufficientRemainingTime;
     }
     if (timed)
@@ -199,15 +212,21 @@ RouteNavigationState projectRoute(const RouteCandidate &route, std::size_t index
     return out;
 }
 
-namespace {
 bool outside(const RouteNavigationState &s) {
     // Numerical tolerance only. Hull and uncertainty reserves are not a
     // permissible steering offset. XTE warnings have an independent threshold.
     return !s.crossTrackMeters || std::abs(*s.crossTrackMeters) > .25 || *s.alongTrackMeters < -.25 ||
            *s.toArrivalLineMeters < -.25;
 }
-Error rejected(std::string reason) { return {ErrorCode::invalidState, std::move(reason)}; }
+Error rejected(std::string reason) {
+    return {ErrorCode::invalidState, std::move(reason)};
+}
 } // namespace
+
+RouteNavigationState projectRoute(const RouteCandidate &route, std::size_t index, const NavigationSnapshot &nav,
+                                  UtcTime now) {
+    return evaluate(route, index, nav, now);
+}
 
 Result<RouteProgress> Routing::monitor(const RouteCandidate &r, size_t leg, UtcTime utc,
                                        std::optional<RouteValidity> previous) const {
@@ -343,7 +362,10 @@ void Routing::refreshTrack(bool check) {
     auto now = system_clock::now();
     auto &prev = nav.route;
     const bool same = prev && prev->revision == t.revision && prev->leg == t.leg;
-    auto s = projectRoute(*r, t.leg, nav, now);
+    std::optional<seconds> remaining;
+    if (t.holdUntil)
+        remaining = std::max(seconds::zero(), ceil<seconds>(*t.holdUntil - now));
+    auto s = evaluate(*r, t.leg, nav, now, remaining);
     s.revision = t.revision;
     auto &target = t.labels.points[t.leg + 1];
     s.waypointId = target.id;
@@ -361,6 +383,7 @@ void Routing::refreshTrack(bool check) {
         t.evidence = RouteValidity::revalidationRequired;
     if (s.validity == RouteValidity::current && t.evidence != RouteValidity::current)
         s.validity = t.evidence;
+    s.missed = same && prev->missed;
     bool fresh = s.crossTrackMeters.has_value();
     bool approach = same && prev->distanceMeters && s.fixTime > prev->fixTime && !prev->suspended &&
                     prev->validity == RouteValidity::current && s.fixTime - prev->fixTime < seconds(10);
@@ -376,7 +399,7 @@ void Routing::refreshTrack(bool check) {
             reliable &&
             ((inside && ((same && prev->arrived) || (approach && *prev->distanceMeters > *s.distanceMeters))) ||
              (crossing && offset <= radius));
-        s.missed = (same && prev->missed) || (s.pastEnd && !s.arrived && (!inside || offset > radius));
+        s.missed = s.missed || (s.pastEnd && !s.arrived && (!inside || offset > radius));
         if (outside(s) && s.validity == RouteValidity::current)
             s.validity = RouteValidity::revalidationRequired;
         if (s.validity != RouteValidity::current && s.reason.empty())
@@ -394,20 +417,29 @@ void Routing::refreshTrack(bool check) {
         }
     }
     if (auto &wait = r->legs[t.leg].waitAfterArrival; wait) {
-        if (!s.arrived || s.validity != RouteValidity::current)
+        if (!s.arrived || s.validity != RouteValidity::current || *s.distanceMeters > wait->radiusMeters) {
             t.holdUntil.reset();
-        else {
+            s.holdRemaining = wait->delay;
+            if (remaining) {
+                s.destinationTtg.reset();
+                s.destinationEta.reset();
+                s.scheduleDifference.reset();
+                s.conservativeArrival.reset();
+            }
+        } else {
             if (!t.holdUntil)
                 t.holdUntil = now + wait->delay;
             s.holdRemaining = std::max(seconds::zero(), ceil<seconds>(*t.holdUntil - now));
             if (s.destinationTtg) {
-                *s.destinationTtg -= wait->delay - *s.holdRemaining;
+                // The interval already includes only the unserved wait.
                 s.destinationEta = now + *s.destinationTtg;
                 if (s.plannedArrival)
                     s.scheduleDifference = duration_cast<seconds>(*s.destinationEta - *s.plannedArrival);
             }
         }
     }
+    if (s.missed)
+        s.arrived = false;
     auto id = r->id;
     auto leg = t.leg;
     std::vector<RouteTransition> events;
@@ -426,7 +458,9 @@ void Routing::refreshTrack(bool check) {
     bool notify = !same || validityChanged || !events.empty() || s.fixTime != prev->fixTime ||
                   s.suspended != prev->suspended || s.holdRemaining != prev->holdRemaining ||
                   s.quality != prev->quality;
-    if (!notify && s.calculated - prev->calculated < seconds(1))
+    if (!notify && s.velocityMadeGoodKnots == prev->velocityMadeGoodKnots &&
+        s.crossTrackMeters == prev->crossTrackMeters && s.accuracyMeters == prev->accuracyMeters &&
+        s.calculated - prev->calculated < seconds(1))
         return;
     s.sequence = ++t.sequence;
     {
@@ -446,7 +480,8 @@ Result<void> Routing::transition(RouteTransition action) {
     using enum RouteTransition;
     auto &scene = engine.queries().scene;
     auto &t = *tracker;
-    refreshTrack(true);
+    if (action == advanced || action == resumed)
+        refreshTrack(true);
     std::unique_lock lock(t.mutex);
     auto nav = engine.navigation().snapshot();
     if (!t.route || !nav.route || t.closed || (t.completed && action != stopped))
@@ -491,8 +526,16 @@ Result<void> Routing::transition(RouteTransition action) {
     scene.bus->publish(NavigationChanged{});
     return {};
 }
-Result<void> Routing::suspendGuidance() { return transition(RouteTransition::suspended); }
-Result<void> Routing::resumeGuidance() { return transition(RouteTransition::resumed); }
-Result<void> Routing::confirmNextLeg() { return transition(RouteTransition::advanced); }
-void Routing::stopGuidance() { (void)transition(RouteTransition::stopped); }
+Result<void> Routing::suspendGuidance() {
+    return transition(RouteTransition::suspended);
+}
+Result<void> Routing::resumeGuidance() {
+    return transition(RouteTransition::resumed);
+}
+Result<void> Routing::confirmNextLeg() {
+    return transition(RouteTransition::advanced);
+}
+void Routing::stopGuidance() {
+    (void)transition(RouteTransition::stopped);
+}
 } // namespace bbn::chart

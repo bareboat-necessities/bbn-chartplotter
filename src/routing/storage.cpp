@@ -642,52 +642,17 @@ RouteValidity Routing::remainingValidityAt(const RouteCandidate &route, size_t a
         return positionUnavailable;
     if (active >= route.legs.size())
         return revalidationRequired;
-    bool geographic = !route.legConditions.empty();
-    if (geographic && route.legConditions.size() != route.legs.size())
-        return revalidationRequired;
-    if (!geographic && !route.assumptions)
+    if (route.legConditions.empty() && !route.assumptions)
         return current;
-    double seconds = 0;
-    for (size_t i = active; i < route.legs.size(); ++i) {
-        auto &bounds = geographic ? route.legConditions[i] : *route.assumptions;
-        auto entry = utc + std::chrono::seconds(static_cast<long long>(std::ceil(seconds)));
-        if (entry < bounds.from)
-            return beforeDepartureWindow;
-        if (entry >= bounds.until)
-            return environmentalDataExpired;
-        auto &leg = route.legs[i];
-        double distance = leg.distanceNauticalMiles * 1852;
-        if (i == active) {
-            auto geo = [](GeoPosition p) { return GeoPoint{p.longitude, p.latitude}; };
-            auto from = ::chart::geodesicInverse(geo(leg.start), geo(pos));
-            auto delta = (from.initialBearingDegrees - leg.bearingTrue) * std::numbers::pi / 180;
-            if (std::abs(from.distanceMetres * std::sin(delta)) > route.vessel.horizontalPositionUncertaintyMeters + .25 ||
-                from.distanceMetres * std::cos(delta) < -.25 || from.distanceMetres > distance + .25)
-                return revalidationRequired;
-            distance = ::chart::geodesicInverse(geo(pos), geo(leg.end)).distanceMetres;
-        }
-        if (!(leg.speedOverGroundKnots.value_or(0) > 0))
-            return revalidationRequired;
-        seconds += distance * 3600 / (1852 * *leg.speedOverGroundKnots) + leg.transitAllowance.count();
-        if (!(seconds >= 0 && seconds <= 732 * 86400.))
-            return revalidationRequired;
-        auto remaining = std::chrono::seconds(static_cast<long long>(std::ceil(seconds)));
-        if (geographic)
-            seconds = double(remaining.count());
-        auto bound = remaining + route.intent.arrivalUncertainty;
-        if (leg.waitAfterArrival) {
-            auto &hold = *leg.waitAfterArrival;
-            if (utc > UtcTime::max() - remaining || utc + remaining < hold.from)
-                return revalidationRequired;
-            bound += hold.delay;
-            seconds += hold.delay.count();
-            if (utc > UtcTime::max() - bound || utc + bound > hold.until)
-                return insufficientRemainingTime;
-        }
-        if (utc > UtcTime::max() - bound || utc + bound > bounds.until)
-            return insufficientRemainingTime;
-    }
-    return current;
+    NavigationSnapshot nav;
+    nav.state.position=pos;
+    nav.state.fix=FixQuality::standard;
+    nav.state.timestamp=utc;
+    auto progress=projectRoute(route,active,nav,utc);
+    if (!progress.crossTrackMeters || std::abs(*progress.crossTrackMeters)>.25 ||
+        *progress.alongTrackMeters<-.25 || *progress.toArrivalLineMeters<-.25)
+        return revalidationRequired;
+    return progress.validity;
 }
 
 RoutingTask Routing::validateRemaining(const RouteCandidate &route, size_t active, GeoPosition pos, UtcTime utc) const {
