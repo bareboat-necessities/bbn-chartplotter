@@ -131,7 +131,7 @@ std::vector<OptionDescriptor> describe(const EngineOptions& o) {
     OPTION(storage.packDirectory, restartRequired);
     OPTION(storage.catalogue, repreparation);
     OPTION(storage.featureDatabase, restartRequired);
-    OPTION(storage.diskCacheMiB, immediate, 32, 2048, "MiB");
+    OPTION(storage.diskCacheMiB, immediate, 32, 8192, "MiB");
     OPTION(resources.preparationJobs, restartRequired, 1, 2147483647);
     OPTION(resources.featureWriters, restartRequired, 0, 8);
     OPTION(resources.chartCacheMiB, restartRequired, 8, 2048, "MiB");

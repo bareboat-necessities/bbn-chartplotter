@@ -136,7 +136,9 @@ def run_suite(args, work):
         db = ["--cache-dir", fixture, "--offline"]
         cli("prepare routing bbox", "--prepare-routing", "-.01,-.01,.01,.01", *db)
         cli("prepare routing radius", "--prepare-routing-radius", "0,0,1", *db)
-        cli("prepare all routes", "--prepare-routing-cached", *db)
+        cli("prepare all routes", "--prepare-routing-cached", *db, "--disk-cache-mib", "8192")
+        cli("invalid routing budget", "--prepare-routing-cached", *db, "--disk-cache-mib", "8193",
+            status=1, expect="Expected a disk budget")
         for flag in ("--routing-status", "--verify-routing"):
             cli(flag, flag, *db, expect='"outlines":1')
         route = work / "passage.gpx"

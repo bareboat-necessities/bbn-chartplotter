@@ -264,7 +264,7 @@ Performance and memory
   --prepare-memory-mib MIB        Limit preparation memory (default automatic).
   --managed-cpu-mib MIB           Total managed CPU memory (default automatic).
   --gpu-memory-mib MIB            Limit managed GPU memory (default automatic).
-  --disk-cache-mib MIB            Disposable cache quota (default 2048).
+  --disk-cache-mib MIB            Disposable cache quota, including routing (32 to 8192, default 2048).
 
 Viewer controls
   Pan with drag or arrow keys. Zoom with scroll, pinch, + or -.

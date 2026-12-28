@@ -388,7 +388,7 @@ api::JobRequest parse(int argc, char** argv) {
         } else if (argument == "--gpu-memory-mib") {
             settings.resources.gpuMemoryMiB = integer(next(), argument, 24, 3072);
         } else if (argument == "--disk-cache-mib") {
-            settings.storage.diskCacheMiB = integer(next(), argument, 32, 2048);
+            settings.storage.diskCacheMiB = integer(next(), argument, 32, 8192);
         } else if (argument == "--present") {
             const auto mode = next();
             if (mode == "mailbox") {

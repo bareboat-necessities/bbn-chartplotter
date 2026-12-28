@@ -377,8 +377,8 @@ void testPackInventory(const std::filesystem::path& directory) {
             "CREATE VIRTUAL TABLE extent USING rtree(n,w,e,s,north);"
             "INSERT INTO footprints VALUES(1,'noaa-east'),(2,'noaa-lakes-rivers');"
             "INSERT INTO extent VALUES(1,2,4,2,4),(2,2,4,2,4);"
-            "INSERT INTO active VALUES('noaa-east','20261221','{\"version\":2}'),"
-            "('noaa-lakes-rivers','20261221','{\"version\":2}');");
+            "INSERT INTO active VALUES('noaa-east','20261221','{\"version\":3}'),"
+            "('noaa-lakes-rivers','20261221','{\"version\":3}');");
     }
     const auto root = directory / u8"航海 charts";
     fs::rename(staging, root);

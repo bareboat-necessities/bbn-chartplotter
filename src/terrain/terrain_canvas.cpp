@@ -10,6 +10,7 @@
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "terrain/chart_surface.hpp"
+#include "terrain/packed_depth.hpp"
 #include "terrain/regional_terrain.hpp"
 #include "terrain/regional_terrain_store.hpp"
 #include "terrain/terrain_source.hpp"
@@ -78,9 +79,14 @@ public:
 
     std::shared_ptr<const HeightTile> load(TerrainTileId id, std::stop_token stop) {
         const terrain_trace::Scope trace("canvas_tile_load", id);
+        const auto overlay = [&](auto base) {
+            // The active chart gets first choice. Pack observations fill
+            // remaining coarse samples, even without a mounted vector pack.
+            return applyInstalledDepths(surface_.load()->apply(std::move(base), stop), stop);
+        };
         if (auto prepared = installedTerrain(id)) {
             // Keep chart overlays dynamic so newer ENC soundings can replace packed evidence.
-            return surface_.load()->apply(std::move(prepared), stop);
+            return overlay(std::move(prepared));
         }
         if (id.zoom == 0 && world_.revision() == 0 && !packagedRoot_.load()) {
             try {
@@ -93,14 +99,20 @@ public:
             }
         }
         const auto input = inventory_.sources(id);
+        if (id.zoom > 12 && id.zoom <= ChartSurface::depthZoom && input.rasters.empty()) {
+            const auto shift = id.zoom - 12;
+            const TerrainTileId parent{12, id.x >> shift, id.y >> shift};
+            if (installedRegionalTerrain(parent)) {
+                if (auto base = installedTerrain(parent)) return overlay(refinePackedTerrain(*base,id));
+            }
+        }
         auto base = world_.load(id, stop);
         if (!base || stop.stop_requested()) return base;
-        const auto surface = surface_.load();
-        if (input.rasters.empty()) return surface->apply(std::move(base), stop);
+        if (input.rasters.empty()) return overlay(std::move(base));
         auto composed = regional_.load(*base, input, stop).tile;
         if (stop.stop_requested()) return {};
-        if (!composed) return surface->apply(std::move(base), stop);
-        composed = surface->apply(std::move(composed), stop);
+        if (!composed) return overlay(std::move(base));
+        composed = overlay(std::move(composed));
         if (!composed) return {};
 
         const std::lock_guard lock(presentationMutex_);
@@ -159,6 +171,9 @@ public:
                     source->recordErrorCertificate(tile, error);
                 },
                 .surfaceDetailZoom = [this](TerrainTileId id) {
+                    auto parent = id;
+                    while (parent.zoom > 12) parent = {parent.zoom-1,parent.x/2,parent.y/2};
+                    if (parent.zoom == 12 && installedRegionalTerrain(parent)) return ChartSurface::depthZoom;
                     return surface_->detailZoom(id);
                 },
                 .beyondWorldTier = [this](TerrainTileId id) {

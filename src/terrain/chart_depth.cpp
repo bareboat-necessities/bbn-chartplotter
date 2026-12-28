@@ -3,6 +3,9 @@
 */
 
 #include "terrain/chart_surface.hpp"
+#include "terrain/packed_depth.hpp"
+#include "terrain/terrain_store.hpp"
+#include "charts/pack_roots.hpp"
 
 #include "charts/dataset_generation.hpp"
 #include "charts/feature_store.hpp"
@@ -58,7 +61,12 @@ struct Observations {
         }
     }
 
-    void add(const ChartFeature& feature, double reference, std::stop_token stop) {
+    void add(const ChartFeature& feature, double reference, std::stop_token stop,
+             const Bounds* window = nullptr) {
+        const auto outside = [&](Point p) {
+            return window && (p.x < window->west || p.x > window->east ||
+                              p.y < window->south || p.y > window->north);
+        };
         const auto& type = feature.sourceType;
         const auto number = [&](std::string_view name) { return chartNumber(chartAttribute(feature, {name})); };
         // Do not interpolate across a local change of sounding datum.
@@ -81,7 +89,7 @@ struct Observations {
             const auto spot = [&](const OGRPoint& p) {
                 if (p.IsEmpty() || !p.Is3D() || !std::isfinite(p.getZ()) || p.getZ() < 0 || p.getZ() > 12000) return;
                 const auto xy = nearestWorldCopy(toProjected({p.getX(), p.getY()}), reference);
-                if (!std::isfinite(xy.x) || !std::isfinite(xy.y)) return;
+                if (!std::isfinite(xy.x) || !std::isfinite(xy.y) || outside(xy)) return;
                 account(2 * sizeof(Observation));
                 points.push_back({xy.x, xy.y, p.getZ(), true});
             };
@@ -94,6 +102,7 @@ struct Observations {
             if (!depth || !(*depth >= 0 && *depth <= 12000)) return;
             const auto contour = [&](const OGRGeometry& line) {
                 visitSegmentedContour(line, reference * 360 / worldWidth, 20, 1'000'000, [&](Point p) {
+                    if (outside(p)) return;
                     account(2 * sizeof(Observation));
                     points.push_back({p.x, p.y, *depth, false});
                 }, stop);
@@ -307,6 +316,232 @@ void ChartSurface::applyDepths(const HeightTile& tile, Bounds area, const Mask& 
 #else
     (void)tile; (void)area; (void)mask; (void)result; (void)stop;
 #endif
+}
+
+#ifdef BBN_HAS_FEATURE_DATABASE
+namespace {
+struct PackedEstimate {
+    std::string name, fingerprint, datum;
+    double plane{};
+    std::int16_t height{};
+};
+
+// Cross-check the IGLD85 note against the NOAA lake and station table
+// https://tidesandcurrents.noaa.gov/gldatums.html. The December 2026
+// Oswego and Duluth exchange sets repeat Lake Michigan's 176 m value.
+// Limit corrections to reviewed cells and to the suspect or missing value.
+// Nearby river, lock and multi-lake cells do not have a single plane.
+std::optional<double> lakeReference(std::string_view name, std::optional<double> note) {
+    constexpr std::string_view ontario[] = {
+        "US4NY1JH","US4NY1JI","US4NY1KH","US4NY1KI","US4NY1KJ","US4NY1LI","US4NY1LJ",
+        "US5NY4LG","US5NY4LH","US5NY4MG","US5NY4MH","US5NY4MI","US5NY4NG","US5NY4NH",
+        "US5NY4NI","US5NY4OG","US5NY4OH","US5NY4OI"};
+    constexpr std::string_view superior[] = {
+        "US4MI2PK","US4MN1DF","US4MN1DG","US4MN1DH","US4MN1DI","US4MN1DJ","US4MN1EF",
+        "US4MN1EG","US4MN1EH","US4MN1FJ","US4MN1FK","US4MN1GK"};
+    if (note == 176) {
+        if (std::ranges::find(ontario,name) != std::end(ontario)) return 74.2;
+        if (name == "US2GRLBA") return 183.2;
+    } else if (!note) {
+        if (std::ranges::find(superior,name) != std::end(superior)) return 183.2;
+        if (name == "US5MI87M" || name == "US5MI88M") return 176;
+    }
+    return note;
+}
+
+// Replay only records intersecting this tile and its interpolation margin.
+// The query sorts integer keys, leaving large WKB blobs out of the sorter.
+void readDepthWindow(sqlite3* db, const HeightTile& tile, std::span<PackedEstimate> estimates,
+                     std::stop_token stop) {
+    const auto nw = terrainTileSample(tile.id,-1,-1);
+    const auto se = terrainTileSample(tile.id,HeightTile::intervals+1,HeightTile::intervals+1);
+    const Bounds knots{nw.x,se.y,se.x,nw.y};
+    const auto step = std::ldexp(worldWidth / HeightTile::intervals,-tile.id.zoom);
+    const auto margin = 600 + 2 * step;
+    const Bounds window{knots.west-margin,knots.south-margin,knots.east+margin,knots.north+margin};
+    const auto lo = toGeographic({window.west,window.south});
+    const auto hi = toGeographic({window.east,window.north});
+    // Keep both scans indexable when the halo wraps around the date line.
+    // UNION also handles geometries whose envelope spans both halves.
+    const bool wrap = lo.longitude > hi.longitude;
+    const std::string scan = R"(
+        SELECT s.cell,s.datum,s.id FROM bounds b CROSS JOIN shapes s ON s.id=b.id
+        WHERE b.w<=? AND b.e>=? AND b.s<=? AND b.n>=? )";
+    sqlite::Statement keys(db,scan + (wrap ? "UNION " + scan : "") + "ORDER BY 1,2,3");
+    keys.bind(1,wrap ? 180.0 : hi.longitude); keys.bind(2,lo.longitude);
+    keys.bind(3,hi.latitude); keys.bind(4,lo.latitude);
+    if (wrap) {
+        keys.bind(5,hi.longitude); keys.bind(6,-180.0);
+        keys.bind(7,hi.latitude); keys.bind(8,lo.latitude);
+    }
+    sqlite::Statement record(db,"SELECT kind,a,b,wkb FROM shapes WHERE id=?");
+    sqlite::Statement cell(db,"SELECT name,fingerprint,plane,datum FROM cells WHERE id=?");
+    bool more = keys.row();
+    while (more && !stop.stop_requested()) {
+        const auto id = keys.integer(0);
+        cell.bind(1,id);
+        if (!cell.row()) throw std::runtime_error("Missing depth cell");
+        std::optional<double> plane;
+        if (!cell.null(2)) plane = cell.real(2);
+        if (cell.textView(3)=="S57:25") plane = lakeReference(cell.textView(0),plane);
+        if (!plane) {
+            cell.reset();
+            do { more = keys.row(); } while (more && keys.integer(0)==id && !stop.stop_requested());
+            continue;
+        }
+        PackedEstimate source{cell.text(0),cell.text(1),{},*plane};
+        cell.reset();
+        Observations data;
+        std::size_t common{};
+        // Community surveys may use different vertical references in one
+        // chart. Only coverage and barriers are shared among those groups.
+        while (more && keys.integer(0)==id && !stop.stop_requested()) {
+            source.datum = keys.text(1);
+            data.polygons.resize(common);
+            data.points.clear();
+            do {
+                record.bind(1,keys.integer(2));
+                if (!record.row()) throw std::runtime_error("Missing depth record");
+                ChartFeature f;
+                f.sourceType = record.text(0);
+                if (!record.null(1)) f.attributes.emplace_back(f.sourceType=="M_COVR" ? "CATCOV" :
+                    f.sourceType=="DEPCNT" ? "VALDCO" : "DRVAL1",record.real(1));
+                if (!record.null(2)) f.attributes.emplace_back("DRVAL2",record.real(2));
+                if (record.bytes(3).size() > (8u<<20)) throw std::length_error("Oversized depth geometry");
+                f.geometry = record.blob(3);
+                record.reset();
+                data.add(f,knots.center().x,stop,&window);
+                more = keys.row();
+            } while (more && keys.integer(0)==id && keys.textView(1)==source.datum && !stop.stop_requested());
+            if (source.datum.empty()) {
+                common = data.polygons.size();
+                continue;
+            }
+            std::ranges::sort(data.points,{},&Observation::x);
+            harbor::sampleChartedWater(knots,step,data.polygons,data.points,
+                [&](std::size_t i,std::optional<double> depth) {
+                    // Later (more detailed) cells can also mask coarse data.
+                    if (!depth || !std::isfinite(*depth) || *depth<0 || *depth>12000) {
+                        if (estimates[i].fingerprint!=source.fingerprint) estimates[i]={};
+                        return;
+                    }
+                    source.height=static_cast<std::int16_t>(std::lround(source.plane-*depth));
+                    estimates[i]=source;
+                },stop,true);
+        }
+    }
+}
+} // namespace
+
+std::shared_ptr<const HeightTile> applyChartDepths(const std::filesystem::path& database,
+    std::shared_ptr<const HeightTile> tile, std::stop_token stop) {
+    if (!tile || tile->id.zoom < 12) return tile;
+    const auto path = database.u8string();
+    auto db = sqlite::open(reinterpret_cast<const char*>(path.c_str()),SQLITE_OPEN_READONLY);
+    sqlite::execute(db.get(),"PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA cache_size=-256");
+    std::vector<PackedEstimate> estimates(tile->elevations.size());
+    readDepthWindow(db.get(),*tile,estimates,stop);
+    if (stop.stop_requested()) return {};
+    std::shared_ptr<HeightTile> output;
+    for (std::size_t i=0;i<estimates.size();++i) {
+        const auto& sample=estimates[i];
+        if (sample.fingerprint.empty() || tile->classification[i]==TerrainSurface::drying) continue;
+        const auto old=tile->sampleSource(i);
+        const auto& origin=old<tile->contributions.size()?tile->contributions[old].source:tile->provenance.source;
+        // Preserve better measured regional seabeds. Copernicus can supply
+        // a flat positive lake surface, so a verified low-water plane wins.
+        if (!origin.starts_with("GEBCO") && !origin.starts_with("ETOPO") &&
+            !(sample.plane>0 && origin.starts_with("Copernicus"))) continue;
+        if (!output) {
+            output=std::make_shared<HeightTile>(*tile);
+            if (output->sampleSources.empty())
+                for (std::size_t j=0;j<estimates.size();++j) output->sampleSources.push_back(tile->sampleSource(j));
+        }
+        auto& entries=output->contributions;
+        auto entry=std::ranges::find_if(entries,[&](const auto& c) {
+            return c.generation==sample.fingerprint && c.datum==sample.datum;
+        });
+        if (entry==entries.end()) {
+            if (entries.size()>=HeightTile::maximumContributors) continue;
+            entries.push_back({.source="Chart "+sample.name,.generation=sample.fingerprint,.datum=sample.datum});
+            entry=std::prev(entries.end());
+        }
+        if (old<entries.size() && entries[old].sampleCount) --entries[old].sampleCount;
+        output->sampleSources[i]=static_cast<std::uint8_t>(entry-entries.begin());
+        ++entry->sampleCount;
+        output->elevations[i]=sample.height;
+        output->classification[i]=TerrainSurface::water;
+    }
+    if (!output) return tile;
+    output->provenance.source=tile->provenance.source.text()+" / chart depths";
+    output->provenance.datumStatus=TerrainDatumStatus::approximate;
+    output->provenance.uncertaintyMetres=-1;
+    output->maximumError=std::max(tile->maximumError,terrainGeometricError(*output));
+    return output;
+}
+#endif
+
+// The regional DEM ends at level 12. At finer levels, sample its original
+// triangles directly, including the halo. A standalone pack needs no raw
+// world grid, and portions outside the chart retain the regional heights.
+std::shared_ptr<const HeightTile> refinePackedTerrain(const HeightTile& parent, TerrainTileId id) {
+    if (!validTerrainTileId(id) || id.zoom <= parent.id.zoom || !validTerrainTileId(parent.id)) return {};
+    const int scale = 1 << (id.zoom - parent.id.zoom);
+    if (id.x / scale != parent.id.x || id.y / scale != parent.id.y) return {};
+    auto tile = std::make_shared<HeightTile>(parent);
+    tile->id = id;
+    tile->sampleSources.resize(tile->elevations.size());
+    for (auto& contribution : tile->contributions) contribution.sampleCount = 0;
+    constexpr auto index = HeightTile::sampleIndex;
+    constexpr int n = HeightTile::intervals;
+    for (int y = -1; y <= n + 1; ++y) for (int x = -1; x <= n + 1; ++x) {
+        const double u = ((id.x % scale) * n + x) / double(scale);
+        const double v = ((id.y % scale) * n + y) / double(scale);
+        const int a = int(std::floor(u)), b = int(std::floor(v));
+        const auto nearest = index(int(std::floor(u+.5)), int(std::floor(v+.5)));
+        const auto i = index(x,y);
+        tile->classification[i] = parent.classification[nearest];
+        const auto source = parent.sampleSource(nearest);
+        tile->sampleSources[i] = source;
+        if (source < tile->contributions.size()) ++tile->contributions[source].sampleCount;
+        const bool lower = u-a + v-b > 1;
+        const auto p = parent.elevations[index(a+lower,b+lower)];
+        const auto q = parent.elevations[index(a+1,b)];
+        const auto r = parent.elevations[index(a,b+1)];
+        if (p == HeightTile::noData || q == HeightTile::noData || r == HeightTile::noData) {
+            tile->elevations[i] = parent.elevations[nearest];
+        } else {
+            const double wq = lower ? b+1-v : u-a;
+            const double wr = lower ? a+1-u : v-b;
+            tile->elevations[i] = static_cast<std::int16_t>(std::lround(p + (q-p)*wq + (r-p)*wr));
+        }
+    }
+    tile->maximumError = terrainGeometricError(*tile);
+    return tile;
+}
+
+std::shared_ptr<const HeightTile> applyInstalledDepths(std::shared_ptr<const HeightTile> tile, std::stop_token stop) {
+#ifdef BBN_HAS_FEATURE_DATABASE
+    if (!tile || tile->id.zoom<12 || tile->id.zoom>ChartSurface::depthZoom) return tile;
+    const auto area=terrainTileBounds(tile->id);
+    const auto lo=toGeographic({area.west,area.south}), hi=toGeographic({area.east,area.north});
+    for (const auto& root : packRoots()) {
+        if (!root.parent_path().filename().string().ends_with("-3d") ||
+            !packIntersects(root,lo.longitude,lo.latitude,hi.longitude,hi.latitude)) continue;
+        const auto file=root/terrainStoreCacheDirectory/"depths.sqlite";
+        if (!std::filesystem::is_regular_file(file)) continue;
+        try {
+            tile=applyChartDepths(file,tile,stop);
+            if (!tile || stop.stop_requested()) return {};
+        } catch (const std::exception&) {
+            if (stop.stop_requested()) return {};
+            terrain_trace::instant("packed_depth_unavailable",tile->id);
+        }
+    }
+#else
+    (void)stop;
+#endif
+    return tile;
 }
 
 } // namespace chart

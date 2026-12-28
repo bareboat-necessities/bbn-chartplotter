@@ -5,6 +5,8 @@
 #include "charts/dataset_generation.hpp"
 #include "charts/feature_store.hpp"
 #include "terrain/chart_surface.hpp"
+#include "terrain/packed_depth.hpp"
+#include "sqlite/sqlite.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "charts/inventory_store.hpp"
 #include "terrain/terrain.hpp"
@@ -58,7 +60,7 @@ ChartFeature feature(std::string type, std::string id, const char* wkt, std::vec
 }
 
 void testLiveDepths(const fs::path& root) {
-    const auto database = root / "depths.sqlite";
+    const auto database = root / "features.sqlite";
     const auto inventoryPath = root / "depth-inventory.sqlite";
     InventoryStore inventory(inventoryPath);
     FeatureStore store(database);
@@ -135,6 +137,93 @@ void testLiveDepths(const fs::path& root) {
     for (int y = -1; y <= 33; ++y) for (int x = -1; x <= 1; ++x) {
         require(neighbor->elevations[index(32 + x, y)] == tile->elevations[index(x, y)],
                 "ENC depth changed across a CDLOD halo");
+    }
+    // A regional pack must work without loading the vector meshes. Use
+    // the active installed fingerprint and then relocate the depth index.
+    const auto notes = "Plane of Reference of this chart (Low Water Datum) 176.0 meters/577.5 feet. "
+                       "Referred to mean water level at Rimouski, Quebec, International Great Lakes Datum (1985).";
+    require(chartLowWaterPlane(notes)==176 && !chartLowWaterPlane("(Low Water Datum) 176.0 meters"),
+            "Michigan low-water reference not distinguished from unverified heights");
+    constexpr auto igld = " Referred to mean water level at Rimouski, Quebec, International Great Lakes Datum (1985).";
+    const auto plane = [&](std::string value) { return chartLowWaterPlane("(Low Water Datum) " + value + igld); };
+    require(plane("176m/ 577.5ft.")==176 && plane("176 m./ 577.5 ft.")==176 &&
+            plane("243.44ft/74.2m.")==74.2 && plane("601.1 ft.")==601.1*.3048 &&
+            !plane("Lake Superior 183.2 meters/601.1 feet; Lake Michigan 176.0 meters/577.5 feet.") &&
+            !plane("Depths are referred to the sloping surface at 176.3 meters."),
+            "Ambiguous or abbreviated NOAA low-water references misinterpreted");
+    ChartDataset pacific;
+    pacific.metadata = data.metadata;
+    pacific.metadata.cell = "B3WEST";
+    pacific.metadata.usageBand = 3;
+    pacific.metadata.depthDatum = "MSL";
+    constexpr auto coast = "POLYGON ((-180 -.01,-179.99 -.01,-179.99 .01,-180 .01,-180 -.01))";
+    pacific.features = {
+        feature("osea:DataCoverage", "coverage", coast),
+        feature("osea:DepthArea", "water", coast, {{"osea:datum",std::string("MSL")},
+                {"DRVAL1",1.},{"DRVAL2",20.}}),
+        feature("osea:Sounding", "spot", "POINT Z (-179.999 0 9)", {{"osea:datum",std::string("MSL")}})
+    };
+    store.stage({"B3WEST.osea",{},std::string(64,'c')},pacific);
+    {
+        auto db = sqlite::open((root/"chart-inventory.sqlite").string().c_str(),SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE);
+        sqlite::execute(db.get(),"CREATE TABLE head(collection,identity,active);"
+            "CREATE TABLE revision(id,source,member,fingerprint,band);"
+            "INSERT INTO head VALUES('installed','US5DEPTH',1),('installed','openseamap:B3WEST',2)");
+        sqlite::Statement insert(db.get(),"INSERT INTO revision VALUES(1,'US5DEPTH.000','',?,5)");
+        insert.bind(1,std::string(64,'a'));
+        insert.run();
+        sqlite::Statement second(db.get(),"INSERT INTO revision VALUES(2,'B3WEST.osea','',?,3)");
+        second.bind(1,std::string(64,'c'));
+        second.run();
+    }
+    exportChartDepths(root,root/"depth-index");
+    const auto packed=root/"depths.sqlite";
+    fs::rename(root/"depth-index",packed);
+    const auto replay=applyChartDepths(packed,base);
+    auto edge = std::make_shared<HeightTile>(*base);
+    edge->id.x = 0;
+    const auto pacificBed = applyChartDepths(packed,edge);
+    require(pacificBed->elevations[index(6,0)] == -9 && pacificBed->contributions.back().datum == "MSL",
+            "An OSEA sounding vanished when the search window crossed the date line");
+    require(replay->elevations[index(0,0)]==-7 && replay->elevations[index(12,0)]==-11 &&
+            replay->elevations[index(6,6)]==-25 && replay->elevations[index(4,1)]==-25,
+            "Packed depth replay lost a sounding, contour or barrier");
+    {
+        auto db=sqlite::open(packed.string().c_str(),SQLITE_OPEN_READWRITE);
+        sqlite::execute(db.get(),"UPDATE cells SET plane=176,datum='S57:25'; UPDATE shapes SET datum='S57:25'");
+    }
+    auto lake=std::make_shared<HeightTile>(*base);
+    lake->elevations.fill(176);
+    lake->classification.fill(TerrainSurface::land);
+    lake->contributions.front().source="Copernicus GLO-30 Public";
+    lake->id = {12,2048,2048};
+    lake->elevations[index(1,0)] = 160;
+    const auto detail = refinePackedTerrain(*lake,base->id);
+    require(detail && detail->elevations[index(8,0)] == 168 &&
+            detail->contributions.front().sampleCount == detail->elevations.size(),
+            "The fine grid lost its regional terrain between parent knots");
+    const auto bed=applyChartDepths(packed,detail);
+    require(bed->elevations[index(0,0)]==169 && bed->classification[index(0,0)]==TerrainSurface::water &&
+            bed->elevations[index(6,6)]==detail->elevations[index(6,6)] && bed->contributions.back().datum=="S57:25",
+            "Inland bathymetry was referenced to ocean zero or crossed unsurveyed water");
+    require(!applyChartDepths(packed,lake,cancelled.get_token()),"Cancelled depth result published");
+    {
+        auto db = sqlite::open(packed.string().c_str(),SQLITE_OPEN_READWRITE);
+        const auto rename = [&](const char* sql) {
+            sqlite::execute(db.get(),sql);
+            const auto adjusted = applyChartDepths(packed,detail);
+            require(adjusted->classification[index(0,0)]==TerrainSurface::water,
+                    "Reviewed Great Lakes reference failed to produce water");
+            return adjusted->elevations[index(0,0)];
+        };
+        require(rename("UPDATE cells SET name='US4NY1JH' WHERE name='US5DEPTH'")==67,
+                "Oswego inherited Lake Michigan's plane");
+        require(rename("UPDATE cells SET name='US2GRLBA' WHERE name='US4NY1JH'")==176,
+                "Duluth lost the Lake Superior plane");
+        require(rename("UPDATE cells SET name='US4MN1DF',plane=NULL WHERE name='US2GRLBA'")==176,
+                "A single-lake cell lost its reviewed low-water reference");
+        sqlite::execute(db.get(),"UPDATE cells SET name='US4MI1EL' WHERE name='US4MN1DF'");
+        require(applyChartDepths(packed,detail)==detail,"A sloping river inherited a flat lake reference");
     }
     data.features.push_back(feature("M_SDAT", "local", box, {{"VERDAT", 3.}}));
     const std::array replaced{makeCell('b')};

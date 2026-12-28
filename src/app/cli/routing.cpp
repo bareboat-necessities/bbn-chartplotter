@@ -175,6 +175,12 @@ int routeCommand(int argc, char **argv) {
                 throw std::invalid_argument("Unknown offline routing data policy");
         } else if (arg == "--cache-dir")
             options.storage.cacheDirectory = value;
+        else if (arg == "--disk-cache-mib") {
+            const auto limit = number(value);
+            if (limit < 32 || limit > 8192 || limit != std::floor(limit))
+                throw std::invalid_argument("Expected a disk budget of 32 to 8192 MiB");
+            options.storage.diskCacheMiB = static_cast<unsigned>(limit);
+        }
         else if (arg == "--feature-db")
             options.storage.featureDatabase = value;
         else if (arg == "--vessel-profile")

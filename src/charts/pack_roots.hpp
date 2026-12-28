@@ -19,7 +19,7 @@ class InventoryStore;
 
 // Version of the pack manifests, release tags and catalogue of bbn-charts-packs.
 // Packs of any other version are neither installed nor drawn.
-inline constexpr int packVersion = 2;
+inline constexpr int packVersion = 3;
 
 // One snapshot per activation. Readers never walk staging directories or
 // resolve stored absolute paths. A registry moved with its parent still works.
