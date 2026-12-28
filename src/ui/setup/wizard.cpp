@@ -2197,6 +2197,8 @@ struct Wizard : PackControls {
             if (key == SDLK_ESCAPE) {
                 if (sheet)
                     closeSheet();
+                else if (viewer && jobs.task)
+                    viewer->minimize = true;
                 else if (jobs.task)
                     jobs.task->request_stop();
                 else if (step == 0 || step == 6) {

@@ -188,6 +188,12 @@ void exercise() {
     key.key.keysym.sym = SDLK_k;
     key.key.keysym.mod = KMOD_CTRL;
     expect(panel.handle(key, size), "Ctrl+K did not open charts");
+    // Close before the first inventory response has been polled.
+    SDL_Event escape{};
+    escape.type = SDL_KEYDOWN;
+    escape.key.keysym.sym = SDLK_ESCAPE;
+    expect(panel.handle(escape, size) && !panel.open(), "Inventory lookup blocked Escape");
+    panel.handle(key, size);
     await("Browse catalogue");
     tap("Browse catalogue");
     await("Your cart (1)");
@@ -211,6 +217,9 @@ void exercise() {
     await("Unpacking");
     panel.handle(key, size);
     expect(!panel.open(), "Ctrl+K did not hide a running install");
+    panel.handle(key, size);
+    await("Unpacking");
+    expect(panel.handle(escape, size) && !panel.open(), "Escape did not return to the chart");
     panel.handle(key, size);
     await("Unpacking");
     tap("Cancel");
