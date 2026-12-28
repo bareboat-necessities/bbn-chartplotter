@@ -281,8 +281,9 @@ std::vector<fs::path> localCellUpdates(const fs::path& base);
 
 bool simplifiedSymbols(const NativePortrayalOptions& portrayal);
 
+enum class LabelLayout { original, harbor };
 std::string portrayalKey(const NativePortrayalOptions& portrayal, std::string_view layoutDigest,
-                         std::stop_token stop);
+                         std::stop_token stop, LabelLayout labels = LabelLayout::harbor);
 
 bool chartOneCell(const fs::path& path);
 

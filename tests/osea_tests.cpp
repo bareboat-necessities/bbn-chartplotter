@@ -6,6 +6,7 @@
 #include "charts/inventory_store.hpp"
 #include "charts/cached_coverage.hpp"
 #include "charts/pack_roots.hpp"
+#include "charts/loading/detail.hpp"
 #include "platform/files.hpp"
 #include <SDL.h>
 #include "cache/cache_lock.hpp"
@@ -1198,13 +1199,49 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             auto offline = sources;
             offline.cacheDirectory = empty;
             offline.remoteCells = visible;
-            std::size_t fromPack{};
-            streamCharts(offline, [&](Chart chart) {
-                require(!chart.tiles.empty() && chart.id() == cell.id(), "Wrong offline pack page");
-                ++fromPack;
-            }, {}, {}, &workers);
-            require(fromPack == 1 && !fs::exists(providerPackagePath(empty, cell).parent_path()),
+            const auto tileCount = [&] {
+                std::optional<std::size_t> count;
+                streamCharts(offline, [&](Chart chart) {
+                    require(!count && chart.id() == cell.id(), "Wrong offline pack page");
+                    count = chart.tiles.size();
+                }, {}, {}, &workers);
+                return count.value();
+            };
+            require(tileCount() > 0 && !fs::exists(providerPackagePath(empty, cell).parent_path()),
                     "Mounted pack required a raw OpenSeaMap archive");
+
+            // A pack prepared before the harbor label change still works
+            // offline. A different key must not bypass the portrayal check.
+            {
+                using namespace chart_loading;
+                const auto& folder = sources.cacheDirectory;
+                const auto head = InventoryStore(folder / "chart-inventory.sqlite", true).active("installed", cell.id(), false);
+                require(head.has_value(), "Missing pack head");
+                const auto manifest = readGenerationManifest(folder, *head);
+                const auto file = folder / head->generationManifest;
+                const auto bundle = folder / generationDirectory / head->cell.fingerprint;
+                const auto publish = [&](const fs::path& mesh) {
+                    writeGenerationManifest(file, bundle, false, manifest.source, mesh, manifest.member, folder);
+                };
+                CatalogueCompiler symbols(folder, portrayal, true, sources.portrayal.palette, {}, false);
+                const auto old = portrayalKey({}, symbols.layoutDigest(), {}, LabelLayout::original);
+                const auto selector = fingerprintSources({}, {}, oseaNormalization);
+                const auto previous = manifest.mesh.parent_path() / (fingerprintSources({}, {}, old + ":" + selector) + ".mesh");
+                require(previous != manifest.mesh, "New charts used the previous label key");
+                fs::copy_file(manifest.mesh, previous);
+                publish(previous);
+                require(tileCount() > 0, "Previous label layout lost chart coverage");
+                const auto unknown = previous.parent_path() / (std::string(64, '0') + ".mesh");
+                fs::rename(previous, unknown);
+                publish(unknown);
+                try {
+                    tileCount();
+                    throw std::runtime_error("Unknown pack portrayal was accepted");
+                } catch (const std::runtime_error& error) {
+                    if (std::string_view(error.what()).find("Incompatible prepared portrayal") == std::string_view::npos) throw;
+                }
+                publish(manifest.mesh);
+            }
             setPackRoot({});
             require(visible == std::vector{cell.id()} && select().empty(), "Offline pack lost a cross-edge light");
 
@@ -1216,11 +1253,6 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             )");
             setPackRoot(root);
             require(cachedChartCoverage(empty, {}).empty(), "Overview shows tiles outside the installed region");
-            const auto tileCount = [&] {
-                std::optional<std::size_t> count;
-                streamCharts(offline, [&](Chart chart) { count = chart.tiles.size(); }, {}, {}, &workers);
-                return count.value();
-            };
             require(tileCount() == 0, "Pack supplied geometry beyond its region");
             const auto independent = providerPackagePath(empty, cell);
             fs::create_directories(independent.parent_path());
