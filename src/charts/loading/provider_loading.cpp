@@ -26,6 +26,9 @@ std::optional<Chart> loadPacked(const ChartCompiler& compiler, const PackedChart
         (!community && cell.provider != ChartProvider::noaa)) {
         throw std::runtime_error("Incompatible prepared pack generation: " + revision.identity);
     }
+    if (community && !compiler.vectorPortrayal()->catalogue)
+        throw std::runtime_error("OpenSeaMap packs need IHO symbols. Run chartplotter --prepare-catalogue" +
+                                 cacheDirectoryOption(compiler.cacheDirectory()) + " while online and restart.");
     auto generation = std::make_shared<DatasetGeneration>(root,
         DatasetVersionRef{portablePathText(cell.source), cell.member, cell.fingerprint},
         root / "features.sqlite", stop, true);
@@ -61,8 +64,7 @@ std::optional<Chart> loadPacked(const ChartCompiler& compiler, const PackedChart
         page = cachedChart(manifest.mesh, compiler.resources(), stop, request, nullptr, false);
         if (!page) throw std::runtime_error("Unreadable prepared pack mesh: " + revision.identity);
     } else {
-        // An atlas can differ even at default settings, for example after
-        // moving a pack to an offline machine with only built-in symbols.
+        // Even at default settings, local font metrics can change the atlas.
         // Never draw that mesh with different texture coordinates. As with
         // alternate safety settings, replay the pack records once per layout.
         // The inventory must identify the same mesh as the manifest.

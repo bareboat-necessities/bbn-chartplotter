@@ -47,7 +47,7 @@ show() {
     timeout 150s xvfb-run -a -s '-screen 0 1280x800x24 -noreset' "$@" \
         "$view" --size 960x640 --snapshot "$root/$name.png" --profile 2>&1 | tee "$root/$name.log"
     grep -Eq 'Ready with [1-9][0-9]* ENC cell' "$root/$name.log"
-    if [[ $name != basic-first ]] && grep -Fq 'Preprocessing ' "$root/$name.log"; then
+    if [[ $name != alternate-first ]] && grep -Fq 'Preprocessing ' "$root/$name.log"; then
         echo 'The viewer rebuilt an installed chart' >&2
         exit 1
     fi
@@ -55,12 +55,23 @@ show() {
 }
 show offline "${offline[@]}"
 
-# A relocated pack can outlive its local IHO symbols. Use the indexed
-# records with built-in symbols, then reopen that private mesh offline.
-basic=("$plotter" --cache-dir "$root/basic" --packs-dir "$root/packs" --offline)
-show basic-first "${basic[@]}"
-test -d "$root/basic/pack-portrayal"
-show basic-again "${basic[@]}"
+# A different font changes symbol positions in the atlas even with the
+# same signed IHO catalogue. Build a private mesh once and reuse it.
+mkdir -p "$root/alternate/portrayal"
+cp "$root/cache/portrayal/Signed101_PC_2.1.0.zip" "$root/alternate/portrayal/"
+cat > "$root/fonts.conf" <<'XML'
+<fontconfig>
+  <include>/etc/fonts/fonts.conf</include>
+  <match target="pattern">
+    <test name="family"><string>DejaVu Sans</string></test>
+    <edit name="family" mode="assign" binding="strong"><string>DejaVu Sans Mono</string></edit>
+  </match>
+</fontconfig>
+XML
+alternate=(env FONTCONFIG_FILE="$root/fonts.conf" "$plotter" --cache-dir "$root/alternate" --packs-dir "$root/packs" --offline)
+show alternate-first "${alternate[@]}"
+test -d "$root/alternate/pack-portrayal"
+show alternate-again "${alternate[@]}"
 
 # A writable inventory left after clearing its generation files must not
 # hide the same charts in the mounted Australia East pack.

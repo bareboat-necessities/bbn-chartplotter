@@ -126,7 +126,7 @@ Before activating a terrain revision, BBN checks its SQLite format, generation k
 
 Four depth shades are the default. Explicit `--depth-shades 4` shares that mesh. A different safety profile, symbol layout or `--depth-shades 2` can create a local variant. Keep the four feature shards and their routing database intact. Never copy individual databases into a different writable cache.
 
-If you move a pack to a machine without the IHO symbols, the default viewer can draw its vector charts offline with simplified symbols. The first view takes longer because Chartplotter builds a local mesh from the pack’s feature records. Later views reuse it. To restore the IHO symbols, run `chartplotter --prepare-catalogue` online with the same cache directory and restart the viewer. You can also repeat the vector pack installation to check the symbols without downloading the pack again.
+Fonts on your device can change the symbol layout even with the same IHO catalogue. In that case the first view takes longer because Chartplotter builds a local mesh from the pack’s feature records. Later views reuse it. OpenSeaMap packs require the IHO symbols. To restore missing symbols, run `chartplotter --prepare-catalogue` online with the same cache directory and restart the viewer. You can also repeat the vector pack installation to check the symbols without downloading the pack again.
 
 Use approved charts for navigation. Check data dates and local notices. OSEA coverage and modeled contours can be incomplete. EMODnet terrain is for visualization only. Do not use it for navigation or safety at sea.
 
