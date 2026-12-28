@@ -81,6 +81,7 @@ int main() try {
         MeasureTool ruler;
         ruler.setOpen(true);
         ruler.layout(frame);
+        ruler.presented({});
         auto button = ruler.control(MeasureTool::Action::makeRoute);
         require(button.east - button.west >= 48 && button.north - button.south >= 48, "Small Make route control");
         for (auto type : {SDL_FINGERDOWN, SDL_FINGERUP}) {

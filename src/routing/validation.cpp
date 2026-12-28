@@ -785,8 +785,36 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
                 problem->datum = f.depths.front().datum;
             if (endpoint)
                 problem->position = points.front();
-            else if (auto affected = legs(f); !affected.empty())
+            else if (auto affected = legs(f); !affected.empty()) {
                 problem->leg = affected.front();
+                // Locate the first conflict on the same metric capsule that
+                // failed the check. This is a station on the vessel path, not
+                // a claimed survey position of the feature. Bound this extra
+                // work to the first diagnostic, outside graph expansion.
+                if (result.issues.empty() && !cache && !stop.stop_requested()) {
+                    auto matches = ::chart::corridorLegs(corridor, f.geometryWkb, stop);
+                    if (!matches.empty()) {
+                        auto i = matches.front();
+                        auto a = corridor.points[i], b = corridor.points[i + 1];
+                        auto axis = ::chart::geodesicInverse(a, b);
+                        ::chart::NavigationQuery prefix;
+                        prefix.kind = ::chart::NavigationQueryKind::corridor;
+                        prefix.radiusMetres = corridor.segmentRadii.empty() ? corridor.radiusMetres
+                                                                           : corridor.segmentRadii.at(i);
+                        double lo = 0, hi = axis.distanceMetres;
+                        for (int n = 0; n < 20 && hi - lo > 1 && !stop.stop_requested(); ++n) {
+                            double mid = (lo + hi) / 2;
+                            prefix.points = {a, ::chart::geodesicDirect(a, axis.initialBearingDegrees, mid)};
+                            if (::chart::corridorLegs(prefix, f.geometryWkb, stop).empty())
+                                lo = mid;
+                            else
+                                hi = mid;
+                        }
+                        auto at = ::chart::geodesicDirect(a, axis.initialBearingDegrees, hi);
+                        problem->position = GeoPosition{at.latitude, at.longitude};
+                    }
+                }
+            }
             result.issues.push_back(std::move(*problem));
             continue;
         }

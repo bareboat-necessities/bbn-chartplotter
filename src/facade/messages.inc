@@ -470,6 +470,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Kosárba"sv, // hu
     },
     {
+        "Add two points"sv, // en
+        "Añada dos puntos"sv, // es
+        "Ajouter deux points"sv, // fr
+        "Добавьте две точки"sv, // ru
+        "Zwei Punkte setzen"sv, // de
+        "Adicione dois pontos"sv, // pt
+        "Aggiungi due punti"sv, // it
+        "Voeg twee punten toe"sv, // nl
+        "Legg til to punkter"sv, // nb
+        "Lägg till två punkter"sv, // sv
+        "Lisää kaksi pistettä"sv, // fi
+        "2点を追加"sv, // ja
+        "두 지점 추가"sv, // ko
+        "Dodaj dwa punkty"sv, // pl
+        "Додайте дві точки"sv, // uk
+        "İki nokta ekle"sv, // tr
+        "أضف نقطتين"sv, // ar
+        "Δύο σημεία"sv, // el
+        "添加两个航点"sv, // zh
+        "دو نقطه بیفزایید"sv, // fa
+        "Додај две тачке"sv, // sr
+        "Přidat dva body"sv, // cs
+        "Adaugă două puncte"sv, // ro
+        "Két pont szükséges"sv, // hu
+    },
+    {
         "Aft"sv, // en
         "Popa"sv, // es
         "Arrière"sv, // fr
@@ -938,6 +964,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Elérhető"sv, // hu
     },
     {
+        "Avoid locks"sv, // en
+        "Evitar esclusas"sv, // es
+        "Éviter écluses"sv, // fr
+        "Без шлюзов"sv, // ru
+        "Ohne Schleusen"sv, // de
+        "Evitar eclusas"sv, // pt
+        "Evita chiuse"sv, // it
+        "Geen sluizen"sv, // nl
+        "Unngå sluser"sv, // nb
+        "Utan slussar"sv, // sv
+        "Vältä sulkuja"sv, // fi
+        "閘門を避ける"sv, // ja
+        "갑문 회피"sv, // ko
+        "Bez śluz"sv, // pl
+        "Без шлюзів"sv, // uk
+        "Havuzsuz"sv, // tr
+        "تجنب الأهوسة"sv, // ar
+        "Χωρίς θυροφράγματα"sv, // el
+        "避开船闸"sv, // zh
+        "بدون قفل"sv, // fa
+        "Без преводница"sv, // sr
+        "Bez komor"sv, // cs
+        "Fără ecluze"sv, // ro
+        "Zsilip nélkül"sv, // hu
+    },
+    {
+        "Avoid openings"sv, // en
+        "Sin aperturas"sv, // es
+        "Éviter ponts mobiles"sv, // fr
+        "Без разводки"sv, // ru
+        "Ohne Öffnung"sv, // de
+        "Sem aberturas"sv, // pt
+        "Evita aperture"sv, // it
+        "Geen brugopening"sv, // nl
+        "Unngå åpning"sv, // nb
+        "Utan öppning"sv, // sv
+        "Vältä avauksia"sv, // fi
+        "開閉橋を避ける"sv, // ja
+        "개폐교 회피"sv, // ko
+        "Bez otwierania"sv, // pl
+        "Без розведення"sv, // uk
+        "Açılır köprü yok"sv, // tr
+        "تجنب الفتح"sv, // ar
+        "Χωρίς άνοιγμα"sv, // el
+        "避开开桥"sv, // zh
+        "بدون باز شدن پل"sv, // fa
+        "Без отварања"sv, // sr
+        "Bez otevírání"sv, // cs
+        "Fără deschideri"sv, // ro
+        "Nyitás nélkül"sv, // hu
+    },
+    {
         "Back"sv, // en
         "Atrás"sv, // es
         "Retour"sv, // fr
@@ -962,6 +1040,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Zpět"sv, // cs
         "Înapoi"sv, // ro
         "Vissza"sv, // hu
+    },
+    {
+        "Balanced"sv, // en
+        "Equilibrada"sv, // es
+        "Équilibrée"sv, // fr
+        "Баланс"sv, // ru
+        "Ausgewogen"sv, // de
+        "Equilibrada"sv, // pt
+        "Bilanciata"sv, // it
+        "Gebalanceerd"sv, // nl
+        "Balansert"sv, // nb
+        "Balanserad"sv, // sv
+        "Tasapaino"sv, // fi
+        "標準"sv, // ja
+        "균형"sv, // ko
+        "Zrównoważona"sv, // pl
+        "Баланс"sv, // uk
+        "Dengeli"sv, // tr
+        "متوازن"sv, // ar
+        "Ισορροπία"sv, // el
+        "均衡"sv, // zh
+        "متعادل"sv, // fa
+        "Уравнотежено"sv, // sr
+        "Vyvážená"sv, // cs
+        "Echilibrată"sv, // ro
+        "Kiegyensúlyozott"sv, // hu
     },
     {
         "Band"sv, // en
@@ -2134,6 +2238,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Térképfigyelmeztetés"sv, // hu
     },
     {
+        "Chart ±"sv, // en
+        "Carta ±"sv, // es
+        "Carte ±"sv, // fr
+        "Карта ±"sv, // ru
+        "Karte ±"sv, // de
+        "Carta ±"sv, // pt
+        "Carta ±"sv, // it
+        "Kaart ±"sv, // nl
+        "Kart ±"sv, // nb
+        "Kort ±"sv, // sv
+        "Kartta ±"sv, // fi
+        "海図 ±"sv, // ja
+        "해도 ±"sv, // ko
+        "Mapa ±"sv, // pl
+        "Карта ±"sv, // uk
+        "Harita ±"sv, // tr
+        "الخريطة ±"sv, // ar
+        "Χάρτης ±"sv, // el
+        "海图 ±"sv, // zh
+        "نقشه ±"sv, // fa
+        "Карта ±"sv, // sr
+        "Mapa ±"sv, // cs
+        "Hartă ±"sv, // ro
+        "Térkép ±"sv, // hu
+    },
+    {
         "Charts"sv, // en
         "Cartas"sv, // es
         "Cartes"sv, // fr
@@ -2314,6 +2444,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Ověřit"sv, // cs
         "Verifică"sv, // ro
         "Ellenőrzés"sv, // hu
+    },
+    {
+        "Check failed"sv, // en
+        "Falló la verificación"sv, // es
+        "Échec du contrôle"sv, // fr
+        "Сбой проверки"sv, // ru
+        "Prüfung fehlgeschlagen"sv, // de
+        "Falha na verificação"sv, // pt
+        "Verifica fallita"sv, // it
+        "Controle mislukt"sv, // nl
+        "Sjekk feilet"sv, // nb
+        "Kontroll misslyckades"sv, // sv
+        "Tarkistus epäonnistui"sv, // fi
+        "確認失敗"sv, // ja
+        "확인 실패"sv, // ko
+        "Błąd kontroli"sv, // pl
+        "Збій перевірки"sv, // uk
+        "Denetim başarısız"sv, // tr
+        "فشل التحقق"sv, // ar
+        "Αποτυχία ελέγχου"sv, // el
+        "检查失败"sv, // zh
+        "بررسی ناموفق"sv, // fa
+        "Провера неуспешна"sv, // sr
+        "Chyba kontroly"sv, // cs
+        "Verificare eșuată"sv, // ro
+        "Sikertelen ellenőrzés"sv, // hu
     },
     {
         "Check the connection and chart folder, then retry."sv, // en
@@ -2678,6 +2834,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Vymazat"sv, // cs
         "Șterge"sv, // ro
         "Törlés"sv, // hu
+    },
+    {
+        "Clearance"sv, // en
+        "Resguardo"sv, // es
+        "Marge"sv, // fr
+        "Запас"sv, // ru
+        "Freiraum"sv, // de
+        "Folga"sv, // pt
+        "Margine"sv, // it
+        "Speling"sv, // nl
+        "Klaring"sv, // nb
+        "Marginal"sv, // sv
+        "Vara"sv, // fi
+        "余裕"sv, // ja
+        "여유"sv, // ko
+        "Zapas"sv, // pl
+        "Запас"sv, // uk
+        "Pay"sv, // tr
+        "الخلوص"sv, // ar
+        "Περιθώριο"sv, // el
+        "净空"sv, // zh
+        "فاصله"sv, // fa
+        "Размак"sv, // sr
+        "Rezerva"sv, // cs
+        "Marjă"sv, // ro
+        "Tartalék"sv, // hu
     },
     {
         "Close"sv, // en
@@ -3380,6 +3562,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Hloubky"sv, // cs
         "Sondaje"sv, // ro
         "Mélységadatok"sv, // hu
+    },
+    {
+        "Depth ±"sv, // en
+        "Fondo ±"sv, // es
+        "Fond ±"sv, // fr
+        "Глубина ±"sv, // ru
+        "Tiefe ±"sv, // de
+        "Fundo ±"sv, // pt
+        "Fondo ±"sv, // it
+        "Diepte ±"sv, // nl
+        "Dybde ±"sv, // nb
+        "Djup ±"sv, // sv
+        "Syvyys ±"sv, // fi
+        "水深 ±"sv, // ja
+        "수심 ±"sv, // ko
+        "Głębokość ±"sv, // pl
+        "Глибина ±"sv, // uk
+        "Derinlik ±"sv, // tr
+        "العمق ±"sv, // ar
+        "Βάθος ±"sv, // el
+        "水深 ±"sv, // zh
+        "عمق ±"sv, // fa
+        "Дубина ±"sv, // sr
+        "Hloubka ±"sv, // cs
+        "Adâncime ±"sv, // ro
+        "Mélység ±"sv, // hu
     },
     {
         "Depths in"sv, // en
@@ -4344,6 +4552,84 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Sikertelen"sv, // hu
     },
     {
+        "Fairways"sv, // en
+        "Canales"sv, // es
+        "Chenaux"sv, // fr
+        "Фарватеры"sv, // ru
+        "Fahrwasser"sv, // de
+        "Canais"sv, // pt
+        "Canali"sv, // it
+        "Vaargeulen"sv, // nl
+        "Farleder"sv, // nb
+        "Farleder"sv, // sv
+        "Väylät"sv, // fi
+        "航路筋"sv, // ja
+        "수로"sv, // ko
+        "Tory wodne"sv, // pl
+        "Фарватери"sv, // uk
+        "Kanallar"sv, // tr
+        "الممرات"sv, // ar
+        "Δίαυλοι"sv, // el
+        "航道"sv, // zh
+        "آبراه‌ها"sv, // fa
+        "Пловни путеви"sv, // sr
+        "Plavební dráhy"sv, // cs
+        "Șenale"sv, // ro
+        "Hajóutak"sv, // hu
+    },
+    {
+        "Fastest"sv, // en
+        "Más rápida"sv, // es
+        "Plus rapide"sv, // fr
+        "Быстрее"sv, // ru
+        "Schnellste"sv, // de
+        "Mais rápida"sv, // pt
+        "Più veloce"sv, // it
+        "Snelste"sv, // nl
+        "Raskest"sv, // nb
+        "Snabbast"sv, // sv
+        "Nopein"sv, // fi
+        "最速"sv, // ja
+        "최단 시간"sv, // ko
+        "Najszybsza"sv, // pl
+        "Найшвидше"sv, // uk
+        "En hızlı"sv, // tr
+        "الأسرع"sv, // ar
+        "Ταχύτερη"sv, // el
+        "最快"sv, // zh
+        "سریع‌ترین"sv, // fa
+        "Најбрже"sv, // sr
+        "Nejrychlejší"sv, // cs
+        "Cea mai rapidă"sv, // ro
+        "Leggyorsabb"sv, // hu
+    },
+    {
+        "Fewest turns"sv, // en
+        "Menos giros"sv, // es
+        "Peu de virages"sv, // fr
+        "Меньше поворотов"sv, // ru
+        "Wenig Kurven"sv, // de
+        "Menos curvas"sv, // pt
+        "Poche virate"sv, // it
+        "Minste bochten"sv, // nl
+        "Færrest svinger"sv, // nb
+        "Minst svängar"sv, // sv
+        "Vähän käännöksiä"sv, // fi
+        "変針最少"sv, // ja
+        "최소 변침"sv, // ko
+        "Mniej zwrotów"sv, // pl
+        "Менше поворотів"sv, // uk
+        "Az dönüş"sv, // tr
+        "أقل انعطافات"sv, // ar
+        "Λιγότερες στροφές"sv, // el
+        "最少转向"sv, // zh
+        "کمترین گردش"sv, // fa
+        "Мање скретања"sv, // sr
+        "Málo obratů"sv, // cs
+        "Mai puține viraje"sv, // ro
+        "Kevés forduló"sv, // hu
+    },
+    {
         "File import"sv, // en
         "Importar archivos"sv, // es
         "Import de fichiers"sv, // fr
@@ -4836,6 +5122,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Čára kurzu"sv, // cs
         "Linie de cap"sv, // ro
         "Orrvonal"sv, // hu
+    },
+    {
+        "Height ±"sv, // en
+        "Altura ±"sv, // es
+        "Hauteur ±"sv, // fr
+        "Высота ±"sv, // ru
+        "Höhe ±"sv, // de
+        "Altura ±"sv, // pt
+        "Altezza ±"sv, // it
+        "Hoogte ±"sv, // nl
+        "Høyde ±"sv, // nb
+        "Höjd ±"sv, // sv
+        "Korkeus ±"sv, // fi
+        "高さ ±"sv, // ja
+        "높이 ±"sv, // ko
+        "Wysokość ±"sv, // pl
+        "Висота ±"sv, // uk
+        "Yükseklik ±"sv, // tr
+        "الارتفاع ±"sv, // ar
+        "Ύψος ±"sv, // el
+        "高度 ±"sv, // zh
+        "ارتفاع ±"sv, // fa
+        "Висина ±"sv, // sr
+        "Výška ±"sv, // cs
+        "Înălțime ±"sv, // ro
+        "Magasság ±"sv, // hu
     },
     {
         "Hidden"sv, // en
@@ -5644,6 +5956,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Nincs elég hely"sv, // hu
     },
     {
+        "Invalid GPX"sv, // en
+        "GPX no válido"sv, // es
+        "GPX invalide"sv, // fr
+        "Ошибка GPX"sv, // ru
+        "Ungültiges GPX"sv, // de
+        "GPX inválido"sv, // pt
+        "GPX errato"sv, // it
+        "Ongeldige GPX"sv, // nl
+        "Ugyldig GPX"sv, // nb
+        "Ogiltig GPX"sv, // sv
+        "Virheellinen GPX"sv, // fi
+        "GPXエラー"sv, // ja
+        "잘못된 GPX"sv, // ko
+        "Błąd GPX"sv, // pl
+        "Помилка GPX"sv, // uk
+        "Geçersiz GPX"sv, // tr
+        "خطأ GPX"sv, // ar
+        "Σφάλμα GPX"sv, // el
+        "GPX 错误"sv, // zh
+        "خطای GPX"sv, // fa
+        "Грешка GPX"sv, // sr
+        "Chyba GPX"sv, // cs
+        "Eroare GPX"sv, // ro
+        "GPX hiba"sv, // hu
+    },
+    {
+        "Invalid value"sv, // en
+        "Valor no válido"sv, // es
+        "Valeur incorrecte"sv, // fr
+        "Неверное значение"sv, // ru
+        "Ungültiger Wert"sv, // de
+        "Valor inválido"sv, // pt
+        "Valore errato"sv, // it
+        "Ongeldige waarde"sv, // nl
+        "Ugyldig verdi"sv, // nb
+        "Ogiltigt värde"sv, // sv
+        "Virheellinen arvo"sv, // fi
+        "値が無効"sv, // ja
+        "잘못된 값"sv, // ko
+        "Błędna wartość"sv, // pl
+        "Хибне значення"sv, // uk
+        "Geçersiz değer"sv, // tr
+        "قيمة غير صالحة"sv, // ar
+        "Άκυρη τιμή"sv, // el
+        "无效值"sv, // zh
+        "مقدار نامعتبر"sv, // fa
+        "Неисправна вредност"sv, // sr
+        "Neplatná hodnota"sv, // cs
+        "Valoare invalidă"sv, // ro
+        "Érvénytelen érték"sv, // hu
+    },
+    {
         "Japan"sv, // en
         "Japón"sv, // es
         "Japon"sv, // fr
@@ -5878,6 +6242,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Hátrébb"sv, // hu
     },
     {
+        "Lateral"sv, // en
+        "Lateral"sv, // es
+        "Latéral"sv, // fr
+        "Боковой"sv, // ru
+        "Seitlich"sv, // de
+        "Lateral"sv, // pt
+        "Laterale"sv, // it
+        "Zijkant"sv, // nl
+        "Side"sv, // nb
+        "Sidled"sv, // sv
+        "Sivu"sv, // fi
+        "側方"sv, // ja
+        "측면"sv, // ko
+        "Boczny"sv, // pl
+        "Бічний"sv, // uk
+        "Yanal"sv, // tr
+        "جانبي"sv, // ar
+        "Πλευρικό"sv, // el
+        "横向"sv, // zh
+        "جانبی"sv, // fa
+        "Бочни"sv, // sr
+        "Boční"sv, // cs
+        "Lateral"sv, // ro
+        "Oldalt"sv, // hu
+    },
+    {
         "Latitude"sv, // en
         "Latitud"sv, // es
         "Latitude"sv, // fr
@@ -5954,6 +6344,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Skryté vrstvy"sv, // cs
         "Straturi ascunse"sv, // ro
         "Rejtett rétegek"sv, // hu
+    },
+    {
+        "Least delay"sv, // en
+        "Menos espera"sv, // es
+        "Attente minimale"sv, // fr
+        "Меньше ждать"sv, // ru
+        "Kurze Wartezeit"sv, // de
+        "Menos espera"sv, // pt
+        "Meno attesa"sv, // it
+        "Minste wachttijd"sv, // nl
+        "Kort ventetid"sv, // nb
+        "Minst väntan"sv, // sv
+        "Lyhin odotus"sv, // fi
+        "待ち時間最短"sv, // ja
+        "최소 대기"sv, // ko
+        "Bez opóźnień"sv, // pl
+        "Менше чекати"sv, // uk
+        "Az bekleme"sv, // tr
+        "أقل تأخير"sv, // ar
+        "Ελάχιστη αναμονή"sv, // el
+        "最少等待"sv, // zh
+        "کمترین تأخیر"sv, // fa
+        "Мање чекања"sv, // sr
+        "Krátké čekání"sv, // cs
+        "Minimă așteptare"sv, // ro
+        "Kevés várakozás"sv, // hu
     },
     {
         "Leave unknown values blank."sv, // en
@@ -6684,6 +7100,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Tovább"sv, // hu
     },
     {
+        "Motion"sv, // en
+        "Movimiento"sv, // es
+        "Mouvement"sv, // fr
+        "Качка"sv, // ru
+        "Bewegung"sv, // de
+        "Movimento"sv, // pt
+        "Moto"sv, // it
+        "Beweging"sv, // nl
+        "Bevegelse"sv, // nb
+        "Rörelse"sv, // sv
+        "Liike"sv, // fi
+        "動揺"sv, // ja
+        "동요"sv, // ko
+        "Ruch"sv, // pl
+        "Хитавиця"sv, // uk
+        "Hareket"sv, // tr
+        "الحركة"sv, // ar
+        "Κίνηση"sv, // el
+        "摇动"sv, // zh
+        "حرکت"sv, // fa
+        "Кретање"sv, // sr
+        "Pohyb"sv, // cs
+        "Mișcare"sv, // ro
+        "Mozgás"sv, // hu
+    },
+    {
         "Motor yacht"sv, // en
         "Yate a motor"sv, // es
         "Yacht à moteur"sv, // fr
@@ -7230,6 +7672,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Nincs találat"sv, // hu
     },
     {
+        "No passage found"sv, // en
+        "Sin ruta"sv, // es
+        "Aucun passage"sv, // fr
+        "Нет прохода"sv, // ru
+        "Kein Weg"sv, // de
+        "Sem passagem"sv, // pt
+        "Nessun passaggio"sv, // it
+        "Geen doorgang"sv, // nl
+        "Ingen passasje"sv, // nb
+        "Ingen passage"sv, // sv
+        "Ei reittiä"sv, // fi
+        "航路なし"sv, // ja
+        "항로 없음"sv, // ko
+        "Brak przejścia"sv, // pl
+        "Немає проходу"sv, // uk
+        "Geçiş yok"sv, // tr
+        "لا ممر"sv, // ar
+        "Δεν βρέθηκε πέρασμα"sv, // el
+        "未找到航线"sv, // zh
+        "مسیری نیست"sv, // fa
+        "Нема пролаза"sv, // sr
+        "Bez průjezdu"sv, // cs
+        "Fără trecere"sv, // ro
+        "Nincs útvonal"sv, // hu
+    },
+    {
         "No prepared stations in view"sv, // en
         "Sin estaciones preparadas a la vista"sv, // es
         "Aucune station prête en vue"sv, // fr
@@ -7748,6 +8216,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Mimo rozměry lodi"sv, // cs
         "În afara bărcii"sv, // ro
         "A hajón kívül"sv, // hu
+    },
+    {
+        "Overhead"sv, // en
+        "Superior"sv, // es
+        "Hauteur"sv, // fr
+        "Сверху"sv, // ru
+        "Oberhalb"sv, // de
+        "Superior"sv, // pt
+        "In alto"sv, // it
+        "Boven"sv, // nl
+        "Høyde"sv, // nb
+        "Höjd"sv, // sv
+        "Ylävara"sv, // fi
+        "上方"sv, // ja
+        "상부"sv, // ko
+        "Górny"sv, // pl
+        "Верхній"sv, // uk
+        "Üst"sv, // tr
+        "علوي"sv, // ar
+        "Ύψος"sv, // el
+        "上方"sv, // zh
+        "بالا"sv, // fa
+        "Изнад"sv, // sr
+        "Výška"sv, // cs
+        "Deasupra"sv, // ro
+        "Fent"sv, // hu
     },
     {
         "Overhead clearance"sv, // en
@@ -10610,6 +11104,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Felosztás"sv, // hu
     },
     {
+        "Squat"sv, // en
+        "Asiento"sv, // es
+        "Surimmersion"sv, // fr
+        "Просадка"sv, // ru
+        "Absunk"sv, // de
+        "Afundamento"sv, // pt
+        "Squat"sv, // it
+        "Inzinking"sv, // nl
+        "Nedsynking"sv, // nb
+        "Nedsänkning"sv, // sv
+        "Painuma"sv, // fi
+        "船体沈下"sv, // ja
+        "선체 침하"sv, // ko
+        "Osiadanie"sv, // pl
+        "Просідання"sv, // uk
+        "Çökme"sv, // tr
+        "هبوط"sv, // ar
+        "Βύθιση"sv, // el
+        "船体下沉"sv, // zh
+        "نشست"sv, // fa
+        "Уроњавање"sv, // sr
+        "Ponoření"sv, // cs
+        "Afundare"sv, // ro
+        "Süllyedés"sv, // hu
+    },
+    {
         "Standard"sv, // en
         "Estándar"sv, // es
         "Standard"sv, // fr
@@ -11934,6 +12454,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Vektorové mapy"sv, // cs
         "Hărți vectoriale"sv, // ro
         "Vektoros térképek"sv, // hu
+    },
+    {
+        "Velocity unavailable"sv, // en
+        "Sin velocidad"sv, // es
+        "Vitesse inconnue"sv, // fr
+        "Нет скорости"sv, // ru
+        "Tempo fehlt"sv, // de
+        "Sem velocidade"sv, // pt
+        "Velocità assente"sv, // it
+        "Geen snelheid"sv, // nl
+        "Mangler fart"sv, // nb
+        "Fart saknas"sv, // sv
+        "Ei nopeutta"sv, // fi
+        "船速不明"sv, // ja
+        "속도 없음"sv, // ko
+        "Brak prędkości"sv, // pl
+        "Немає швидкості"sv, // uk
+        "Hız yok"sv, // tr
+        "السرعة مجهولة"sv, // ar
+        "Άγνωστη ταχύτητα"sv, // el
+        "航速未知"sv, // zh
+        "سرعت نامشخص"sv, // fa
+        "Брзина непозната"sv, // sr
+        "Chybí rychlost"sv, // cs
+        "Viteză lipsă"sv, // ro
+        "Nincs sebesség"sv, // hu
     },
     {
         "Verified"sv, // en

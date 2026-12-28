@@ -644,6 +644,11 @@ RouteValidity Routing::remainingValidityAt(const RouteCandidate &route, size_t a
         return revalidationRequired;
     if (route.legConditions.empty() && !route.assumptions)
         return current;
+    // A saved checkpoint at departure is still allowed on a filleted
+    // passage. Only the full, certified schedule applies there.
+    if (active == 0 && route.vessel.minimumTurningRadiusMeters > 0 &&
+        route.legs.size() > 1 && pos == route.legs.front().start)
+        return validityAt(route, utc);
     NavigationSnapshot nav;
     nav.state.position=pos;
     nav.state.fix=FixQuality::standard;

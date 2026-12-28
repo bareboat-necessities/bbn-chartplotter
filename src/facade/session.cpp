@@ -1106,9 +1106,12 @@ SessionPlan plan(const EngineOptions& options) {
 
 int bbn::chart::sdl::run(JobRequest request, std::function<void(SessionPlan)> display,
                          std::function<void(const OverlayDemo&)> overlays) {
+    const auto navigationDatabase = request.configuration.storage.navigationDatabase;
     return ::chart::app::process(std::move(request), [&](const ::chart::app::Options& options, auto workers) {
         if (!options.overlayDemo) {
-            display(::chart::app::displayPlan(options, std::move(workers)));
+            auto plan = ::chart::app::displayPlan(options, std::move(workers));
+            plan.settings.configuration.storage.navigationDatabase = navigationDatabase;
+            display(std::move(plan));
             return;
         }
         bbn::chart::EngineOptions config;
