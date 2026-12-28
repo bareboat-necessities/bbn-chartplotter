@@ -4,6 +4,7 @@
 
 #include "facade/runtime/background_loader.hpp"
 #include "charts/inventory_store.hpp"
+#include "charts/cached_coverage.hpp"
 #include "charts/pack_roots.hpp"
 #include "platform/files.hpp"
 #include <SDL.h>
@@ -1193,6 +1194,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             PackScope viewer(std::make_shared<pack_roots_detail::Registry>());
             setPackRoot(root);
             const auto visible = select();
+            require(!cachedChartCoverage(empty, {}).empty(), "Offline pack has no coverage outline");
             auto offline = sources;
             offline.cacheDirectory = empty;
             offline.remoteCells = visible;
@@ -1213,6 +1215,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
                     "coordinates":[[[1,1],[2,1],[1,2],[1,1]]]}}';
             )");
             setPackRoot(root);
+            require(cachedChartCoverage(empty, {}).empty(), "Overview shows tiles outside the installed region");
             const auto tileCount = [&] {
                 std::optional<std::size_t> count;
                 streamCharts(offline, [&](Chart chart) { count = chart.tiles.size(); }, {}, {}, &workers);
