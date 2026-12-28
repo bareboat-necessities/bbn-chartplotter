@@ -887,7 +887,7 @@ struct Wizard : PackControls {
         top = h < 480 ? 16 : split() ? 76 : 54;
     }
 
-    void selectionPanel(Bounds b) {
+    void selectionPanel(Bounds b, size_t count) {
         bool compact = !split() && b.north - b.south < 100;
         Bounds toggle = b;
         if (compact) {
@@ -939,7 +939,7 @@ struct Wizard : PackControls {
         }
         double start = b.west + (compact ? 0 : 38), end = b.east - (compact || inCart ? 0 : 18);
         y = b.center().y;
-        label({start, y - 25, end, y}, tr("Your cart"), 19, ink, true);
+        label({start, y - 25, end, y}, tr("Your cart") + std::format(" ({})", count), 19, ink, true);
         label({start, y, end, y + 24}, tr("Hold for details"), 16, muted());
         detailsArea = b;
         if (!inCart)
@@ -1129,7 +1129,7 @@ struct Wizard : PackControls {
             return;
         }
         auto [side, body] = panes(h < 510 ? 50 : 128);
-        selectionPanel(side);
+        selectionPanel(side, cart.ids.size());
         std::vector<const api::PackInfo *> products;
         std::vector<api::PackInfo> missing;
         if (inCart) {
