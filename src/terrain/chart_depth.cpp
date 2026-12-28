@@ -61,7 +61,12 @@ struct Observations {
         }
     }
 
-    void add(const ChartFeature& feature, double reference, std::stop_token stop) {
+    void add(const ChartFeature& feature, double reference, std::stop_token stop,
+             const Bounds* window = nullptr) {
+        const auto outside = [&](Point p) {
+            return window && (p.x < window->west || p.x > window->east ||
+                              p.y < window->south || p.y > window->north);
+        };
         const auto& type = feature.sourceType;
         const auto number = [&](std::string_view name) { return chartNumber(chartAttribute(feature, {name})); };
         // Do not interpolate across a local change of sounding datum.
@@ -84,7 +89,7 @@ struct Observations {
             const auto spot = [&](const OGRPoint& p) {
                 if (p.IsEmpty() || !p.Is3D() || !std::isfinite(p.getZ()) || p.getZ() < 0 || p.getZ() > 12000) return;
                 const auto xy = nearestWorldCopy(toProjected({p.getX(), p.getY()}), reference);
-                if (!std::isfinite(xy.x) || !std::isfinite(xy.y)) return;
+                if (!std::isfinite(xy.x) || !std::isfinite(xy.y) || outside(xy)) return;
                 account(2 * sizeof(Observation));
                 points.push_back({xy.x, xy.y, p.getZ(), true});
             };
@@ -97,6 +102,7 @@ struct Observations {
             if (!depth || !(*depth >= 0 && *depth <= 12000)) return;
             const auto contour = [&](const OGRGeometry& line) {
                 visitSegmentedContour(line, reference * 360 / worldWidth, 20, 1'000'000, [&](Point p) {
+                    if (outside(p)) return;
                     account(2 * sizeof(Observation));
                     points.push_back({p.x, p.y, *depth, false});
                 }, stop);
@@ -329,14 +335,22 @@ void readDepthWindow(sqlite3* db, const HeightTile& tile, std::span<PackedEstima
     const Bounds knots{nw.x,se.y,se.x,nw.y};
     const auto step = std::ldexp(worldWidth / HeightTile::intervals,-tile.id.zoom);
     const auto margin = 600 + 2 * step;
-    const auto lo = toGeographic({knots.west-margin,knots.south-margin});
-    const auto hi = toGeographic({knots.east+margin,knots.north+margin});
-    sqlite::Statement keys(db,R"(
+    const Bounds window{knots.west-margin,knots.south-margin,knots.east+margin,knots.north+margin};
+    const auto lo = toGeographic({window.west,window.south});
+    const auto hi = toGeographic({window.east,window.north});
+    // Keep both scans indexable when the halo wraps around the date line.
+    // UNION also handles geometries whose envelope spans both halves.
+    const bool wrap = lo.longitude > hi.longitude;
+    const std::string scan = R"(
         SELECT s.cell,s.datum,s.id FROM bounds b CROSS JOIN shapes s ON s.id=b.id
-        WHERE b.w<=? AND b.e>=? AND b.s<=? AND b.n>=?
-        ORDER BY s.cell,s.datum,s.id)");
-    keys.bind(1,hi.longitude); keys.bind(2,lo.longitude);
+        WHERE b.w<=? AND b.e>=? AND b.s<=? AND b.n>=? )";
+    sqlite::Statement keys(db,scan + (wrap ? "UNION " + scan : "") + "ORDER BY 1,2,3");
+    keys.bind(1,wrap ? 180.0 : hi.longitude); keys.bind(2,lo.longitude);
     keys.bind(3,hi.latitude); keys.bind(4,lo.latitude);
+    if (wrap) {
+        keys.bind(5,hi.longitude); keys.bind(6,-180.0);
+        keys.bind(7,hi.latitude); keys.bind(8,lo.latitude);
+    }
     sqlite::Statement record(db,"SELECT kind,a,b,wkb FROM shapes WHERE id=?");
     sqlite::Statement cell(db,"SELECT name,fingerprint,plane FROM cells WHERE id=?");
     bool more = keys.row();
@@ -365,7 +379,7 @@ void readDepthWindow(sqlite3* db, const HeightTile& tile, std::span<PackedEstima
                 if (record.bytes(3).size() > (8u<<20)) throw std::length_error("Oversized depth geometry");
                 f.geometry = record.blob(3);
                 record.reset();
-                data.add(f,knots.center().x,stop);
+                data.add(f,knots.center().x,stop,&window);
                 more = keys.row();
             } while (more && keys.integer(0)==id && keys.textView(1)==source.datum && !stop.stop_requested());
             if (source.datum.empty()) {
@@ -435,6 +449,45 @@ std::shared_ptr<const HeightTile> applyChartDepths(const std::filesystem::path& 
     return output;
 }
 #endif
+
+// The regional DEM ends at level 12. At finer levels, sample its original
+// triangles directly, including the halo. A standalone pack needs no raw
+// world grid, and portions outside the chart retain the regional heights.
+std::shared_ptr<const HeightTile> refinePackedTerrain(const HeightTile& parent, TerrainTileId id) {
+    if (!validTerrainTileId(id) || id.zoom <= parent.id.zoom || !validTerrainTileId(parent.id)) return {};
+    const int scale = 1 << (id.zoom - parent.id.zoom);
+    if (id.x / scale != parent.id.x || id.y / scale != parent.id.y) return {};
+    auto tile = std::make_shared<HeightTile>(parent);
+    tile->id = id;
+    tile->sampleSources.resize(tile->elevations.size());
+    for (auto& contribution : tile->contributions) contribution.sampleCount = 0;
+    constexpr auto index = HeightTile::sampleIndex;
+    constexpr int n = HeightTile::intervals;
+    for (int y = -1; y <= n + 1; ++y) for (int x = -1; x <= n + 1; ++x) {
+        const double u = ((id.x % scale) * n + x) / double(scale);
+        const double v = ((id.y % scale) * n + y) / double(scale);
+        const int a = int(std::floor(u)), b = int(std::floor(v));
+        const auto nearest = index(int(std::floor(u+.5)), int(std::floor(v+.5)));
+        const auto i = index(x,y);
+        tile->classification[i] = parent.classification[nearest];
+        const auto source = parent.sampleSource(nearest);
+        tile->sampleSources[i] = source;
+        if (source < tile->contributions.size()) ++tile->contributions[source].sampleCount;
+        const bool lower = u-a + v-b > 1;
+        const auto p = parent.elevations[index(a+lower,b+lower)];
+        const auto q = parent.elevations[index(a+1,b)];
+        const auto r = parent.elevations[index(a,b+1)];
+        if (p == HeightTile::noData || q == HeightTile::noData || r == HeightTile::noData) {
+            tile->elevations[i] = parent.elevations[nearest];
+        } else {
+            const double wq = lower ? b+1-v : u-a;
+            const double wr = lower ? a+1-u : v-b;
+            tile->elevations[i] = static_cast<std::int16_t>(std::lround(p + (q-p)*wq + (r-p)*wr));
+        }
+    }
+    tile->maximumError = terrainGeometricError(*tile);
+    return tile;
+}
 
 std::shared_ptr<const HeightTile> applyInstalledDepths(std::shared_ptr<const HeightTile> tile, std::stop_token stop) {
 #ifdef BBN_HAS_FEATURE_DATABASE

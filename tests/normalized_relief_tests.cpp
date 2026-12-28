@@ -144,19 +144,40 @@ void testLiveDepths(const fs::path& root) {
                        "Referred to mean water level at Rimouski, Quebec, International Great Lakes Datum (1985).";
     require(chartLowWaterPlane(notes)==176 && !chartLowWaterPlane("(Low Water Datum) 176.0 meters"),
             "Michigan low-water reference not distinguished from unverified heights");
+    ChartDataset pacific;
+    pacific.metadata = data.metadata;
+    pacific.metadata.cell = "B3WEST";
+    pacific.metadata.usageBand = 3;
+    pacific.metadata.depthDatum = "MSL";
+    constexpr auto coast = "POLYGON ((-180 -.01,-179.99 -.01,-179.99 .01,-180 .01,-180 -.01))";
+    pacific.features = {
+        feature("osea:DataCoverage", "coverage", coast),
+        feature("osea:DepthArea", "water", coast, {{"osea:datum",std::string("MSL")},
+                {"DRVAL1",1.},{"DRVAL2",20.}}),
+        feature("osea:Sounding", "spot", "POINT Z (-179.999 0 9)", {{"osea:datum",std::string("MSL")}})
+    };
+    store.stage({"B3WEST.osea",{},std::string(64,'c')},pacific);
     {
         auto db = sqlite::open((root/"chart-inventory.sqlite").string().c_str(),SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE);
         sqlite::execute(db.get(),"CREATE TABLE head(collection,identity,active);"
             "CREATE TABLE revision(id,source,member,fingerprint,band);"
-            "INSERT INTO head VALUES('installed','US5DEPTH',1)");
+            "INSERT INTO head VALUES('installed','US5DEPTH',1),('installed','openseamap:B3WEST',2)");
         sqlite::Statement insert(db.get(),"INSERT INTO revision VALUES(1,'US5DEPTH.000','',?,5)");
         insert.bind(1,std::string(64,'a'));
         insert.run();
+        sqlite::Statement second(db.get(),"INSERT INTO revision VALUES(2,'B3WEST.osea','',?,3)");
+        second.bind(1,std::string(64,'c'));
+        second.run();
     }
     exportChartDepths(root,root/"depth-index");
     const auto packed=root/"depths.sqlite";
     fs::rename(root/"depth-index",packed);
     const auto replay=applyChartDepths(packed,base);
+    auto edge = std::make_shared<HeightTile>(*base);
+    edge->id.x = 0;
+    const auto pacificBed = applyChartDepths(packed,edge);
+    require(pacificBed->elevations[index(6,0)] == -9 && pacificBed->contributions.back().datum == "MSL",
+            "An OSEA sounding vanished when the search window crossed the date line");
     require(replay->elevations[index(0,0)]==-7 && replay->elevations[index(12,0)]==-11 &&
             replay->elevations[index(6,6)]==-25 && replay->elevations[index(4,1)]==-25,
             "Packed depth replay lost a sounding, contour or barrier");
@@ -168,9 +189,15 @@ void testLiveDepths(const fs::path& root) {
     lake->elevations.fill(176);
     lake->classification.fill(TerrainSurface::land);
     lake->contributions.front().source="Copernicus GLO-30 Public";
-    const auto bed=applyChartDepths(packed,lake);
+    lake->id = {12,2048,2048};
+    lake->elevations[index(1,0)] = 160;
+    const auto detail = refinePackedTerrain(*lake,base->id);
+    require(detail && detail->elevations[index(8,0)] == 168 &&
+            detail->contributions.front().sampleCount == detail->elevations.size(),
+            "The fine grid lost its regional terrain between parent knots");
+    const auto bed=applyChartDepths(packed,detail);
     require(bed->elevations[index(0,0)]==169 && bed->classification[index(0,0)]==TerrainSurface::water &&
-            bed->elevations[index(6,6)]==176 && bed->contributions.back().datum=="S57:25",
+            bed->elevations[index(6,6)]==detail->elevations[index(6,6)] && bed->contributions.back().datum=="S57:25",
             "Inland bathymetry was referenced to ocean zero or crossed unsurveyed water");
     require(!applyChartDepths(packed,lake,cancelled.get_token()),"Cancelled depth result published");
     data.features.push_back(feature("M_SDAT", "local", box, {{"VERDAT", 3.}}));

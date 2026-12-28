@@ -340,8 +340,32 @@ void terrainInputs(const Path& cache, const Path& windows, bool transfer) {
     std::filesystem::remove(cache / worldReliefCacheDirectory / worldIdentifierGrid);
 }
 
+// This Lake Michigan tile includes NOAA soundings just off Chicago
+// (87.63564 W, 41.94191 N). Check the actual worker path without depending
+// on an exact sounding value that might change in the next ENC edition.
+void checkLakeMichigan(const HeightTile& parent, const Path& index) {
+    const auto detail = refinePackedTerrain(parent,{16,16814,24342});
+    if (!detail) throw std::runtime_error("Missing Chicago terrain parent");
+    const auto tile = applyChartDepths(index,detail);
+    std::size_t samples{};
+    for (std::size_t i=0; i<tile->elevations.size(); ++i) {
+        const auto source=tile->sampleSource(i);
+        if (source < tile->contributions.size() && tile->contributions[source].datum=="S57:25" &&
+            tile->classification[i]==TerrainSurface::water && tile->elevations[i]>145 &&
+            tile->elevations[i]<176) ++samples;
+    }
+    if (!samples) throw std::runtime_error("Missing Lake Michigan chart depths off Chicago");
+    std::cout << "Lake Michigan: " << samples << " IGLD85 seabed samples off Chicago\n";
+}
+
 void checkTerrain(const Path& registry, const Path& runs) {
     setPackRoot(registry);
+    const auto dir = runs.parent_path();
+    if (dir.parent_path().parent_path().filename()=="noaa-lakes-rivers-3d") {
+        const auto parent = installedTerrain({12,1050,1521});
+        if (!parent) throw std::runtime_error("Missing Chicago terrain");
+        checkLakeMichigan(*parent,dir/"depths.sqlite");
+    }
     // Only the immutable installed reader is reachable here. No source grids,
     // chart preparation or writable generated-data store are opened.
     forEachRun(runs, [](int zoom, int y, int first, int last) {
@@ -451,14 +475,23 @@ int main(int argc, char** argv) try {
         hydrography(argv[1],std::stoul(argv[3]),false,argv[4]);
         return 0;
     }
-    if (argc != 4) throw std::invalid_argument("bbn-support-export CACHE hydro DAYS | CACHE hydro-snapshot DAYS DIRECTORY | CACHE hydro-pilot 90 | PACKS check-hydro-pilot EMPTY-CACHE | CACHE terrain-plan WINDOWS | CACHE terrain-inputs WINDOWS | CACHE terrain RUNS | PACKS check-terrain RUNS");
+    if (argc != 4) throw std::invalid_argument("bbn-support-export CACHE hydro DAYS | CACHE hydro-snapshot DAYS DIRECTORY | CACHE hydro-pilot 90 | PACKS check-hydro-pilot EMPTY-CACHE | CACHE terrain-plan WINDOWS | CACHE terrain-inputs WINDOWS | CACHE terrain RUNS | INSTALLED chart-depths DATABASE | PACKS check-terrain RUNS");
     const std::string action = argv[2];
     if (action == "hydro") hydrography(argv[1],std::stoul(argv[3]));
     else if (action == "hydro-pilot" && std::string_view(argv[3]) == "90") hydrography(argv[1],90,true);
     else if (action == "check-hydro-pilot") checkHydroPilot(argv[1],argv[3]);
     else if (action == "terrain-inputs" || action == "terrain-plan")
         terrainInputs(argv[1],argv[3],action == "terrain-inputs");
-    else if (action == "chart-depths") exportChartDepths(argv[1],argv[3]);
+    else if (action == "chart-depths") {
+        exportChartDepths(argv[1],argv[3]);
+        if (Path(argv[1]).parent_path().filename()=="noaa-lakes-rivers") {
+            HeightTile lake;
+            lake.id = {12,1050,1521};
+            lake.elevations.fill(176);
+            lake.provenance.source="Copernicus GLO-30 Public";
+            checkLakeMichigan(lake,argv[3]);
+        }
+    }
     else if (action == "terrain") terrain(argv[1],argv[3]);
     else if (action == "check-terrain") checkTerrain(argv[1],argv[3]);
     else throw std::invalid_argument("Unknown export type");

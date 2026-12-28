@@ -345,7 +345,34 @@ network transfers. A viewport-only snapshot keeps its original boundaries.
 A regional generation refresh affects intersecting tiles. Existing coverage
 remains available through loading, upload and transition.
 
-### NOAA harbor depths
+### Regional chart depths in v3 packs
+
+Each regional 3D build installs the paired vector pack first. It reads the
+active feature generations in all usage bands and stores geographic geometry,
+source fingerprints and sounding references in
+`normalized-terrain-v3/depths.sqlite`. The worldwide 3D base has no paired
+charts. A regional pack works offline even when no vector meshes are visible.
+
+Workers query the spatial index at levels 12 through 17. Above level 12 they
+can subdivide the installed terrain triangles and sample the original chart
+geometry on the finer grid. This preserves nearby soundings that would merge
+on the roughly 300 m projected grid at level 12. The grid spacing at level 17
+is about 9.6 projected metres. Actual detail depends on survey coverage.
+
+Soundings and contours constrain the estimate within charted depth areas.
+Narrow ranges up to 10 m wide can supply an approximate midpoint when nearby
+observations are absent. Exclusions, land and unsurveyed areas mask estimates.
+Community observations are grouped by sounding reference. Unresolved references
+are skipped. Active ENC estimates and detailed regional elevation sources keep
+priority over the packed estimates.
+
+For NOAA Great Lakes charts reporting S-57 datum 25, the packer checks each
+exchange set for an unambiguous low-water plane referenced to IGLD85. A 7 m
+sounding on Lake Michigan with a 176 m plane produces a 169 m bed elevation.
+This can replace a flat positive Copernicus lake surface. These heights are
+approximate visual relief only and cannot establish navigable clearance.
+
+### Live NOAA harbor depths
 
 At CDLOD levels 12 and above, workers read active NOAA S-57 approach,
 harbor and berthing generations from the local feature index. Only metre

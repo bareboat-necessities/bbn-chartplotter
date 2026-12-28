@@ -99,6 +99,13 @@ public:
             }
         }
         const auto input = inventory_.sources(id);
+        if (id.zoom > 12 && id.zoom <= ChartSurface::depthZoom && input.rasters.empty()) {
+            const auto shift = id.zoom - 12;
+            const TerrainTileId parent{12, id.x >> shift, id.y >> shift};
+            if (installedRegionalTerrain(parent)) {
+                if (auto base = installedTerrain(parent)) return overlay(refinePackedTerrain(*base,id));
+            }
+        }
         auto base = world_.load(id, stop);
         if (!base || stop.stop_requested()) return base;
         if (input.rasters.empty()) return overlay(std::move(base));
