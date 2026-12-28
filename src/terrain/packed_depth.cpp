@@ -136,7 +136,8 @@ void exportChartDepths(const fs::path& installed, const fs::path& output) {
         const auto datum = community ? m.depthDatum : "S57:" + m.depthDatum;
         ++cells;
         // Retain local and sloping river observations even when no absolute
-        // bed height can be computed. The reader only samples resolved cells.
+        // bed height can be computed. A local datum can give the reader
+        // relative depths on a land DEM without supplying a vertical offset.
         if (metric) records->replaySourceTypes(classes, ChartRecordLinks::optional,
             [&](const ChartFeature& f, std::size_t) {
                 std::string_view kind = f.sourceType;

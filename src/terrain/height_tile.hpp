@@ -159,6 +159,12 @@ struct HeightTile {
     // Unsigned distance from charted land edges in 1/40 grid intervals.
     // Zero means use elevation for the shoreline, as on a regular DEM.
     std::vector<std::uint8_t> shoreDistances;
+    // Inland charts can use a nonzero water level, e.g. IGLD85.
+    // Only these tiles need a second plane in the GPU texture.
+    std::vector<float> shorePlanes;
+    float shorePlane(std::size_t i) const {
+        return shorePlanes.empty() ? 0 : shorePlanes[i];
+    }
     std::uint8_t shoreDistance(std::size_t i) const {
         return shoreDistances.empty() ? 0 : shoreDistances[i];
     }

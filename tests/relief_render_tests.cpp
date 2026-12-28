@@ -3572,6 +3572,44 @@ void testHarborStepLighting(SDL_Window* window) {
                "A harbor slope lost directional shading at whole or fractional metres");
         expect(std::abs(west.rgba[flat] - east.rgba[flat]) <= 2, "A level harbor bed acquired false shading");
     }
+
+    // The chart edge is a quarter cell south of the dry knot. A mask
+    // painted on the original sloping triangle passes the top-down test
+    // but sinks below the plane as soon as the camera tilts.
+    for (double level : {0., 18.25}) {
+        for (double depth : {2., 8.}) {
+            auto coast = uniformHeightTile(0, TerrainSurface::land);
+            coast->id = id;
+            coast->shoreDistances.resize(coast->elevations.size());
+            if (level) coast->shorePlanes.assign(coast->elevations.size(), static_cast<float>(level));
+            for (int y = -1; y <= HeightTile::intervals + 1; ++y) {
+                for (int x = -1; x <= HeightTile::intervals + 1; ++x) {
+                    const auto i = HeightTile::sampleIndex(x, y);
+                    coast->classification[i] = y <= 16 ? TerrainSurface::land : TerrainSurface::water;
+                    coast->setDisplayElevation(i, y <= 16 ? level : level - depth);
+                    coast->shoreDistances[i] = y == 16 ? 10 : y == 17 ? 30 : 0;
+                }
+            }
+            tiles.push_back(coast);
+            renderer.setTerrainTiles(tiles);
+            tiles.pop_back();
+            View tilted{start, step / 66, 0, 67};
+            tilted.relief.mode = ReliefPresentation::nautical3d;
+            tilted.relief.landExaggeration = 12;
+            tilted.relief.depthExaggeration = 12;
+            const auto image = settledTerrain(renderer, tilted);
+            const Point size{width, height};
+            const ChartCoordinates camera(tilted, size, size);
+            const auto rim = camera.screenAtRelief({start.x, start.y - step * .25}, level);
+            const auto land = [&](int dy) {
+                const auto y = static_cast<int>(rim.y) + dy;
+                expect(y >= 0 && y < height, "Waterline outside frame");
+                const auto i = (y * width + width / 2) * 4;
+                return image.rgba[i] > image.rgba[i + 2];
+            };
+            expect(land(-2) && !land(2), "A tilted shoreline sank below its local water plane");
+        }
+    }
 }
 
 void testCompressedTerrainNormals(SDL_Window* window) {

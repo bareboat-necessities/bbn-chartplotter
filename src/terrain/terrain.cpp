@@ -69,6 +69,7 @@ struct Bathymetry {
     std::vector<Geometry> exclusions;
     std::vector<Geometry> land;
     std::vector<Geometry> barriers;
+    std::vector<Geometry> unsurveyed;
     std::vector<DepthArea> depthAreas;
 };
 
@@ -257,7 +258,7 @@ private:
 };
 
 struct Masks {
-    static constexpr int land = 2, barrier = 3;
+    static constexpr int land = 2, barrier = 3, unsurveyed = 4;
     std::vector<std::int32_t> cover;
     std::vector<std::int32_t> water;
     std::span<const DepthArea> areas;
@@ -310,8 +311,9 @@ Masks rasterize(const Bathymetry& data, const Grid& grid, std::stop_token stop) 
     rasterizer.burn(data.exclusions, 0.0);
 
     auto cover = rasterizer.read();
-    if (!data.land.empty() || !data.barriers.empty()) {
+    if (!data.land.empty() || !data.barriers.empty() || !data.unsurveyed.empty()) {
         rasterizer.clear(0.0);
+        rasterizer.burn(data.unsurveyed, Masks::unsurveyed);
         rasterizer.burn(data.land, Masks::land);
         rasterizer.burn(data.barriers, Masks::barrier);
         const auto mask = rasterizer.read();
@@ -353,16 +355,15 @@ public:
     }
 
     std::optional<double> depthAt(const Grid& grid, const Masks& masks, const DepthArea& area,
-                                  int column, int row, bool requireObservation = false) const {
-        const double radius = requireObservation ? chartedWaterRadius(grid.step)
-                                                : std::clamp(22.0 * grid.step, 200.0, 600.0);
+                                  int column, int row, double searchRadius = 0) const {
+        const double radius = searchRadius ? searchRadius : std::clamp(22.0 * grid.step, 200.0, 600.0);
         // The shortcut is valid only within a continuous depth area.
         const double clearance = (masks.waterClearance[grid.index(column, row)] - 1) * grid.step;
         if (const auto estimate = interpolate(grid, masks, area.depth, grid.x(column), grid.z(row),
                                               radius, clearance * clearance)) {
             return area.depth.clamp(*estimate);
         }
-        if (requireObservation) return std::nullopt;
+        if (searchRadius) return std::nullopt;
         if (area.depth.shallow && area.depth.deep) {
             return (*area.depth.shallow + *area.depth.deep) * 0.5;
         }
@@ -638,7 +639,10 @@ void orderAreas(Bathymetry& bathymetry) {
 
 } // namespace
 
-double chartedWaterRadius(double step) {
+double chartedWaterRadius(double step, bool inland) {
+    // Inland soundings can be hundreds of metres apart. Keep the same
+    // physical search through successive zooms, with bounded mask memory.
+    if (inland) return std::min(1000., 210 * step);
     // The finest level halves the grid interval. Keep the same physical
     // support as level 17 so zooming in does not discard nearby evidence.
     constexpr auto level17Step = chart::worldWidth / (chart::HeightTile::intervals * (1 << 17));
@@ -647,11 +651,12 @@ double chartedWaterRadius(double step) {
 
 void sampleChartedWater(chart::Bounds knots, double step, std::span<const WaterPolygon> polygons,
     std::span<const ChartedWaterSample> observations,
-    const std::function<void(std::size_t, ChartedWaterDepth)>& visit, std::stop_token stop) {
+    const std::function<void(std::size_t, ChartedWaterDepth)>& visit, std::stop_token stop, bool inland) {
     // Include the entire observation search and visibility path on both
     // sides of an edge, even when a neighbour is not resident.
     constexpr int side = chart::HeightTile::side;
-    const int pad = 1 + static_cast<int>(std::ceil(chartedWaterRadius(step) / step));
+    const double radius = chartedWaterRadius(step, inland);
+    const int pad = 1 + static_cast<int>(std::ceil(radius / step));
     const auto margin = pad * step;
     const chart::Bounds window{knots.west - margin, knots.south - margin, knots.east + margin, knots.north + margin};
     const Grid grid{window.west, -window.north, step, side + 2 * pad, side + 2 * pad};
@@ -666,7 +671,17 @@ void sampleChartedWater(chart::Bounds knots, double step, std::span<const WaterP
         case WaterPolygon::Kind::coverage: data.coverage.push_back(std::move(shape)); break;
         case WaterPolygon::Kind::exclusion: data.exclusions.push_back(std::move(shape)); break;
         case WaterPolygon::Kind::land: data.land.push_back(std::move(shape)); break;
-        case WaterPolygon::Kind::barrier: data.barriers.push_back(std::move(shape)); break;
+        case WaterPolygon::Kind::unsurveyed: data.unsurveyed.push_back(std::move(shape)); break;
+        case WaterPolygon::Kind::barrier:
+            // An inland lock wall can be encoded as a depth area ending
+            // at zero with no lower bound. Use its boundary where the
+            // land DEM is already dry. Never interpolate into the area.
+            if (inland && !area.dredged && !area.shallow && area.deep == 0) {
+                data.land.push_back(std::move(shape));
+            } else {
+                data.barriers.push_back(std::move(shape));
+            }
+            break;
         case WaterPolygon::Kind::depth:
             data.depthAreas.push_back({std::move(shape), {area.shallow, area.deep},
                 (b.east - b.west) * (b.north - b.south), area.dredged});
@@ -709,11 +724,14 @@ void sampleChartedWater(chart::Bounds knots, double step, std::span<const WaterP
             if (!masks.cover[i]) continue;
             ChartedWaterDepth depth;
             depth.land = masks.cover[i] == Masks::land;
+            depth.unsurveyed = masks.cover[i] == Masks::unsurveyed;
             if (depth.land || masks.cover[i] == 1) depth.shoreDistance = shore[y * side + x];
             if (masks.isWater(i)) {
                 const auto& area = masks.area(i);
                 depth.observation = soundings[y * side + x];
-                if (!depth.observation) depth.observation = samples.depthAt(grid, masks, area, x + pad, y + pad, true);
+                if (!depth.observation) {
+                    depth.observation = samples.depthAt(grid, masks, area, x + pad, y + pad, radius);
+                }
                 depth.shallow = area.depth.shallow;
                 depth.deep = area.depth.deep;
             }

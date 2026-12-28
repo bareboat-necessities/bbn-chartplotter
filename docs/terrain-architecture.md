@@ -188,8 +188,10 @@ one metre uses the centered derivative to keep gentle slopes visible.
 This also applies to lake beds above the vertical datum. A steep face
 between two flat runs can have zero slope at both ends. In 3D the fragment
 shader uses the displaced triangle to light that face where its slope and
-the interpolated normal disagree. At charted banks the gradient of the
-signed distance helps orient the lighting along the polygon edge.
+the interpolated normal disagree. At charted banks the shader computes the
+signed distance gradient from the same four halo samples. Interpolating the
+gradient across adjacent faces softens stripes along oblique walls. The
+shader blends their light contributions after clamping shadowed faces.
 Source transitions interpolate displaced heights and
 gradients together. Distance morphs ease into both endpoints, and their normals
 account for the changing blend and contraction of odd vertices.
@@ -359,7 +361,8 @@ source fingerprints and sounding references in
 `normalized-terrain-v3/depths.sqlite`. The worldwide 3D base has no paired
 charts. A regional pack works offline even when no vector meshes are visible.
 
-Workers query the spatial index at levels 12 through 18. Above level 12 they
+Workers query the spatial index at levels 12 through 18. Level 11 also
+supports local inland depths on land DEMs. Above level 12 workers
 can subdivide the installed terrain triangles and sample the original chart
 geometry on the finer grid. This preserves nearby soundings that would merge
 on the roughly 300 m projected grid at level 12. The grid spacing halves from
@@ -389,16 +392,49 @@ It supplies no above-water structure height. Within 1.5 grid intervals of
 the original polygon edges, the display tile records the nearest distance
 in fortieths of an interval. The upper six bits of the material byte carry
 this value. The land/water classification supplies the sign. Interpolating
-that distance keeps the material boundary independent of the depth beside
-the bank. The CPU overlay and the Vulkan renderer use the same rule.
-Zero in the distance field retains the DEM's elevation-based crossing.
-A feature between all grid knots can still be missed.
+that distance locates the material boundary independently of the depth
+beside the bank. A color change alone would leave that line part way down
+the slope of a submerged triangle.
+
+Where a chart edge is present, a second shared index layout doubles the
+grid along each axis. The high bit selects this layout. Original vertices
+stay at the even grid positions. Each additional vertex belongs to one
+horizontal, vertical or diagonal triangle edge. When both endpoints have a
+chart distance and the signs differ, the renderer places the vertex at the
+interpolated zero crossing, at the chart's water level. Other added vertices
+collapse onto an endpoint, preserving the original triangle elsewhere.
+The renderer evaluates endpoints after the level-of-detail morph. CPU
+overlays use the same subdivisions and projected heights. A feature between
+all grid knots can still be missed.
+
+A display tile with nonzero reference heights carries an optional second
+block of texture rows. Water color uses depth below the local reference.
+The camera still projects the absolute elevation. The extra rows and shore
+distances are transient and leave the v3 pack format unchanged.
 
 Without nearby observations, a range up to 10 m wide can supply a midpoint
 on a global grid or land DEM. Existing water depths within the range retain
 their variation. Exclusions, charted land and unsurveyed areas mask estimates.
 Community observations are grouped by sounding reference. Unresolved references
-are skipped.
+are skipped except for the local inland display case below.
+
+A metric S-57 cell with local sounding datum 24 and no absolute reference
+can supply **relative visual relief** on a land-only DEM. At each covered
+grid knot the display subtracts depth from the DEM surface, preserving
+variations along a river. Already sampled bathymetry, drying ground and
+previously applied chart depths are ineligible. The search extends up to
+1,000 projected metres to reach sparse inland soundings, with a maximum
+of 210 grid intervals. Land, unsurveyed areas and incompatible depth bands
+still block interpolation. Without nearby observations the display uses
+the midpoint of a charted range up to 20 m wide or the shallow bound for
+wider or open-ended ranges. Unsurveyed water keeps the DEM elevation and
+source with water coloring. No soundings are assigned to that gap. A depth
+area with no lower bound and an upper bound of zero can define the outline
+of an existing dry wall. It remains a barrier and supplies no bed height.
+
+These heights are marked approximate. A coarse DEM can include a bank or
+span a change in pool level at a lock. It cannot establish a local vertical
+datum, current water level, gate geometry or clearance.
 
 For NOAA Great Lakes charts reporting S-57 datum 25, the packer checks each
 exchange set for an unambiguous low-water plane referenced to IGLD85. The

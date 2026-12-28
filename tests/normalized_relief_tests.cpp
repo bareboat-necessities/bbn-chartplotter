@@ -298,6 +298,39 @@ void testLiveDepths(const fs::path& root) {
             "A range midpoint flattened compatible seabed detail or replaced drying ground");
     {
         auto db=sqlite::open(packed.string().c_str(),SQLITE_OPEN_READWRITE);
+        sqlite::execute(db.get(),"UPDATE cells SET plane=NULL,datum='S57:24'; UPDATE shapes SET datum='S57:24';"
+                                 "UPDATE shapes SET b=18.2 WHERE kind='DEPARE'");
+        auto pool = std::make_shared<HeightTile>(*base);
+        pool->contributions.front().source = "Copernicus GLO-30 Public";
+        pool->classification.fill(TerrainSurface::land);
+        pool->elevations.fill(111);
+        pool->setDisplayElevation(index(6,0), 115.25);
+        const auto relative = applyChartDepths(packed,pool);
+        require(relative->displayElevation(index(0,0)) == 104 &&
+                relative->displayElevation(index(6,0)) == 106.25 &&
+                relative->shorePlane(index(6,0)) == 115.25 &&
+                relative->classification[index(32,32)] == TerrainSurface::water &&
+                relative->displayElevation(index(32,32)) <= 104 &&
+                relative->classification[index(4,1)] == TerrainSurface::land &&
+                relative->displayElevation(index(6,6)) == 111 &&
+                relative->classification[index(6,6)] == TerrainSurface::water &&
+                relative->sampleSource(index(6,6)) == 0 &&
+                relative->contributions.back().datum == "S57:24" &&
+                relative->provenance.datumStatus == TerrainDatumStatus::approximate,
+                "A local lake or canal lost its relative bed, island, wide depth area or water level");
+        require(applyChartDepths(packed,base) == base && applyChartDepths(packed,relative) == relative,
+                "Local depths were subtracted from bathymetry or applied a second time");
+        sqlite::execute(db.get(),"UPDATE shapes SET kind='DEPARE',b=0 WHERE kind='UNSARE'");
+        const auto wall = applyChartDepths(packed,pool);
+        require(wall->classification[index(1,6)] == TerrainSurface::land &&
+                wall->displayElevation(index(1,6)) == 111 && wall->shoreDistance(index(1,6)) > 0 &&
+                wall->shorePlane(index(1,6)) == 111,
+                "A zero-bounded inland structure lost its waterline or acquired an invented depth");
+        sqlite::execute(db.get(),"UPDATE shapes SET kind='UNSARE',b=NULL WHERE kind='DEPARE' AND a IS NULL AND b=0");
+        pool->id = {15,16384,16384};
+        require(std::abs(applyChartDepths(packed,pool)->displayElevation(index(27,27)) - 100.9) < 1e-6,
+                "Sparse inland water outside sounding support lost its bounded depth range");
+        sqlite::execute(db.get(),"UPDATE shapes SET b=12 WHERE kind='DEPARE'");
         sqlite::execute(db.get(),"UPDATE cells SET plane=176,datum='S57:25'; UPDATE shapes SET datum='S57:25'");
     }
     auto lake=std::make_shared<HeightTile>(*base);

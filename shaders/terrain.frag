@@ -35,6 +35,7 @@ layout(location = 0) in vec3 slopeNormal;
 layout(location = 1) in float elevation;
 layout(location = 2) in float shoreline;
 layout(location = 3) in vec4 surfacePosition;
+layout(location = 4) in vec2 shoreNormal;
 layout(location = 0) out vec4 color;
 
 vec3 linearToSrgb(vec3 value) {
@@ -44,31 +45,30 @@ vec3 linearToSrgb(vec3 value) {
 
 void main() {
     vec3 normal = normalize(slopeNormal);
-    float bank = 0.0;
+    float sunlight = max(0.0, dot(normal, view.sunDirection));
     if (!shadeChart) {
         // Slope limiting can leave both rims of a vertical step lit as flat.
         // Use the displaced face where it is steep and the normals disagree.
         // Take derivatives before discarding any fragments at the shore.
         vec3 face = cross(dFdx(surfacePosition.xyz), dFdy(surfacePosition.xyz));
-        vec3 coast = vec3(surfacePosition.xy, shoreline * view.step);
-        vec3 edge = cross(dFdx(coast), dFdy(coast));
         if (face.z < 0.0) face = -face;
         face *= inversesqrt(max(dot(face, face), 1e-20));
         float steepness = 1.0 - smoothstep(0.25, 0.82, face.z);
         float difference = 1.0 - smoothstep(0.45, 0.95, dot(normal, face));
-        // Point steep banks along the chart edge instead of alternating
-        // between grid axes on a straight, oblique quay.
-        if (edge.z < 0.0) edge = -edge;
-        edge.xy *= inversesqrt(max(dot(edge.xy, edge.xy), 1e-20));
-        bank = smoothstep(0.85, 1.0, surfacePosition.w) * steepness;
-        float align = bank * smoothstep(0.0, 0.6, dot(face.xy, edge.xy));
-        face.xy = mix(face.xy, edge.xy, align);
-        normal = normalize(mix(normal, face, steepness * (0.55 + 0.32 * align) * difference));
+        // Interpolate chart gradients along the bank. Triangle derivatives
+        // follow individual facets and leave stripes on straight walls.
+        float bank = smoothstep(0.75, 1.0, surfacePosition.w) * steepness;
+        vec2 edge = shoreNormal * inversesqrt(max(dot(shoreNormal, shoreNormal), 1e-20));
+        float align = bank * smoothstep(0.0, 0.1, dot(shoreNormal, shoreNormal));
+        vec3 wallNormal = normalize(vec3(edge, 0.25));
+        float wall = max(0.0, dot(wallNormal, view.sunDirection));
+        float faceLight = max(0.0, dot(face, view.sunDirection));
+        sunlight = mix(sunlight, faceLight, steepness * 0.24 * difference * (1.0 - bank));
+        sunlight = mix(sunlight, wall, 0.44 * align);
     }
     bool land = shoreline > 0.0;
     if ((land && (view.flags & 1u) == 0u) || (!land && (view.flags & 2u) == 0u)) discard;
 
-    float sunlight = max(0.0, dot(normal, view.sunDirection));
     if (shadeChart) {
         // Leave flat areas and chart colors unchanged and darken shaded slopes.
         float shade = 1.0 - view.opacity * view.shading * 0.48 * max(view.sunDirection.z - sunlight, 0.0);
@@ -82,9 +82,6 @@ void main() {
     if ((view.flags & 8u) != 0u && land) {
         albedo = mix(vec3(0.40, 0.58, 0.24), vec3(0.82, 0.75, 0.65), clamp(elevation / 5000.0, 0.0, 1.0));
     }
-    // A steep shoreline spans both materials. Keep the submerged part
-    // close to the seabed color instead of extending the dry palette down.
-    if (land) albedo = mix(albedo, vec3(0.43, 0.56, 0.39), bank * smoothstep(0.0, 0.5, -elevation));
     vec3 shaded = clamp(albedo * mix(1.0, 0.25 + 1.2 * sunlight, view.shading) * view.paletteLight, 0.0, 1.0);
     color = vec4(srgbTarget ? shaded : linearToSrgb(shaded), view.opacity);
 }
