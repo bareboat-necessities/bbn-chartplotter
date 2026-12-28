@@ -59,10 +59,13 @@ public:
 // Extracts the Zstandard frame of a pack into a staging directory. Decoding,
 // hashing and file output have one thread each. A slow card therefore holds
 // up neither the checksums nor the transfer until the bounded queues fill.
+// Another thread passes each complete file to inspect while the page cache
+// still has it. Reading a large pack back later costs as much as writing it.
 class Unpacker {
 public:
+    using Inspect = std::function<void(const std::filesystem::path&, std::stop_token)>;
     Unpacker(std::filesystem::path root, std::uint64_t bytes, std::uint64_t files, std::stop_token stop,
-             std::function<void(std::uint64_t)> progress);
+             std::function<void(std::uint64_t)> progress, Inspect inspect);
     ~Unpacker();
     Unpacker(const Unpacker&) = delete;
     Unpacker& operator=(const Unpacker&) = delete;
@@ -72,7 +75,8 @@ public:
     std::span<char> input();
     void submit(std::size_t size);
     void check();
-    // Waits for the last file and returns the SHA-256 of the decoded stream.
+    // Waits for the last file and its inspection. Returns the SHA-256 of the
+    // decoded stream.
     std::string finish();
 
 private:
@@ -83,19 +87,19 @@ private:
     using Shared = std::shared_ptr<const Block>;
     static std::shared_ptr<Block> allocate(std::size_t capacity);
 
-    // Blocks move through one producer and one consumer.
-    class Queue {
+    // Items move through one producer and one consumer.
+    template<class Item> class Queue {
         std::mutex mutex_;
         std::condition_variable_any changed_;
-        std::deque<Shared> blocks_;
+        std::deque<Item> items_;
         const std::size_t limit_;
         bool closed_{};
 
     public:
         explicit Queue(std::size_t limit) : limit_(limit) {}
-        bool push(Shared block, std::stop_token stop);
+        bool push(Item item, std::stop_token stop);
         // Empty after close() or a stop request.
-        Shared pop(std::stop_token stop);
+        Item pop(std::stop_token stop);
         void close();
     };
 
@@ -103,6 +107,7 @@ private:
     void decode();
     void hash();
     void write();
+    void inspect();
 
     const std::filesystem::path root_;
     const std::uint64_t bytes_, files_;
@@ -112,9 +117,11 @@ private:
     std::mutex failureMutex_;
     std::exception_ptr failure_;
     std::shared_ptr<Block> incoming_;
-    Queue compressed_, hashing_, writing_;
+    Queue<Shared> compressed_, hashing_, writing_;
+    Queue<std::filesystem::path> complete_;
     std::string digest_;
     std::function<void(std::uint64_t)> progress_;
+    Inspect inspect_;
     std::vector<std::jthread> stages_;
 };
 

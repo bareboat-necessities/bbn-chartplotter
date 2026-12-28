@@ -200,7 +200,19 @@ A local amd64 experiment used 1,633 Japan cells and 822,990 records from the sam
 
 Each value is one run and includes the time until all data is on the card. The model is an ext4 image that writes 20 MB/s, reads 39 MB/s and needs about 35 ms to sync a 4 KiB write. The process has 2.5 GB of page cache, about a third of each x86-64 core and no SHA-256 instructions. It is not a substitute for a run on a Raspberry Pi. The USB drive is not modelled, so its reads cost almost nothing.
 
-- **The current installer overlaps extraction with other downloads.** The figures above predate the four-transfer scheduler. Each pack now waits for its own volumes to pass verification. The installer reads each volume directly into the decoder queue. Decoding, hashing and file output have one thread each. The world basemap and selected worldwide relief take priority over regional packs.
+A later series compares extraction before and after it started to overlap the download of the same pack:
+
+| Modelled board and card, network at 20 MB/s | Before | After | Card reads before | Card reads after |
+| --- | ---: | ---: | ---: | ---: |
+| NOAA West charts, 1.95 GB, downloaded, 1 GB of cache | 119 s | 82 s | 2,290 MiB | 55 MiB |
+| NOAA West charts, installed from another drive, 1 GB of cache | 69 s | 51 s | 1,315 MiB | 87 MiB |
+| World 3D, NOAA Pacific and two small packs, downloaded, 2.5 GB of cache | 121 s | 102 s | 440 MiB | 120 MiB |
+
+Each value is one run with both versions side by side. This model writes 40 MB/s and reads 80 MB/s. It does not limit small writes, so a slow microSD card takes longer in both cases. The archives account for about a third of all bytes written. They stay on the card so that an interrupted download can resume.
+
+- **The world basemap no longer holds back the card.** A pack is unpacked from the growing archive if no complete one is waiting. Its bytes are still in the page cache and do not have to be read back.
+- **Databases are checked as they are extracted.** A check at the end reads a pack that is larger than the page cache from the card again.
+- **The current installer overlaps extraction with other downloads.** The figures above predate the four-transfer scheduler. The installer reads each volume directly into the decoder queue. Decoding, hashing, file output and database checks have one thread each. The world basemap and selected worldwide relief take priority over regional packs.
 - **Writing starts at once.** The kernel leaves up to a tenth of the memory unwritten, and then stops the installer until it has caught up. The installer starts the writeback of files of 256 KiB or more itself. Smaller files stay with the kernel, which merges them into larger writes.
 - **The card holds the data before the pack activates.** One `syncfs` call replaces a sync per file. For large prepared packs the final flush overlaps read-only validation. Activation waits for both to succeed. Before, `Activated` appeared up to 13 s before the last write reached the card. A chart pack installed from USB therefore reports its activation later, after 35 s instead of 23 s, although the card finishes at the same time.
 - **Verification reads ahead.** `PRAGMA quick_check` visits most pages of a database from the end to the start, which defeats the readahead of the kernel. If a terrain database no longer fits in the page cache, each 4 KiB page costs one random read. The installer requests the preceding 2 MiB instead. With 600 MB of cache, the check of the terrain database read 33 MB/s instead of 4 MB/s. Pages of the volumes are dropped from the cache early, so that a database is often still cached when its check starts.

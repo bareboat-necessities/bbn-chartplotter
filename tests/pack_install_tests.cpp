@@ -247,13 +247,14 @@ int main() {
                 expect(event.bytesDownloaded <= event.bytesToDownload && event.activeTransfers <= 4,
                        "Invalid multipart progress");
                 if (event.activeTransfers) active = true;
-                if (event.stage == PackInstallStage::waitingForInstall) {
+                if (event.stage == PackInstallStage::waitingForInstall)
                     waited = true;
+                if (event.stage == PackInstallStage::extracting)
                     expect(!event.activeTransfers && event.bytesDownloaded == left && event.bytesToDownload == left,
-                           "Waiting pack did not report the verified transfer");
-                }
+                           "Unpacking did not report the verified transfer");
             }
-            expect(active && waited && events.back().stage == PackInstallStage::cancelled &&
+            // The only pack is unpacked from its first bytes on.
+            expect(active && !waited && events.back().stage == PackInstallStage::cancelled &&
                        !fs::exists(root / pack / ".stage-r1"), "Incomplete cancellation");
             expectAbsent(root, good);
             events.clear();
@@ -319,7 +320,43 @@ int main() {
         expect(resumes == 1 && transferred == total, "Interrupted volume was not resumed");
         expectTree(root, good, files);
 
-        // Reject damaged bytes before they enter the extractor.
+        // Extraction starts before the last volume arrives.
+        {
+            root = fresh();
+            bool seen = false;
+            disturb = [&](std::string&, std::size_t volume, std::uint64_t) {
+                if (volume + 1 != good.volumes.size() || std::exchange(seen, true)) return;
+                const auto file = root / pack / ".stage-r1" / "cells/0/20.bin";
+                for (int i = 0; i < 1000 && !fs::exists(file); ++i)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                expect(fs::exists(file), "Nothing was unpacked during the download");
+            };
+            bbn::packs::Session session{root, nullptr, {}};
+            session.transferLimit = 1; // Volumes arrive in order.
+            bbn::chart::PackRequest request;
+            request.action = bbn::chart::PackAction::install;
+            request.ids = {std::string(pack)};
+            bbn::packs::manage(session, request, false, {}, {});
+            expect(seen, "Last volume was not transferred");
+            expectTree(root, good, files);
+        }
+
+        // A database that fails its check during the download is not installed.
+        {
+            Files broken = files;
+            auto& body = broken["hydro/hydro.sqlite"];
+            std::memset(body.data() + body.size() / 4096 / 2 * 4096, 0xff, 4096);
+            const Pack bad("r1", broken);
+            served = &bad;
+            root = fresh();
+            run(download, false);
+            expectAbsent(root, bad);
+            expect(!fs::exists(root / pack / ".stage-r1"), "Leftover damaged extraction");
+            served = &good;
+        }
+
+        // Damaged bytes may reach the extractor before the volume is checked.
+        // Their files are discarded, and only that volume is transferred again.
         root = fresh();
         disturb = [damaged = false](std::string& piece, std::size_t volume, std::uint64_t at) mutable {
             if (volume == 1 && at > 300'000 && !std::exchange(damaged, true)) piece[0] ^= 1;
