@@ -638,28 +638,63 @@ fs::path oseaCataloguePath(const fs::path& cache, OseaRegion region) {
     return cache / "providers" / openseamap.id / oseaProvider(region).catalogueFile;
 }
 
-std::shared_ptr<ProviderCatalogue> openOseaRegion(OseaRegion region, const fs::path& cache,
-        RefreshPolicy policy, bool offline, std::stop_token stop, const ResourceManager* resources) {
+static std::shared_ptr<ProviderCatalogue> readOseaRegion(OseaRegion region, const fs::path& cache,
+        RefreshPolicy policy, bool offline, std::stop_token stop, const ResourceManager* resources, bool forDownload) {
     // Preserve the upstream grid, logical bands and display envelopes. A
     // catalogue describes the region, availability comes from installed heads.
-    if (offline && !fs::is_regular_file(oseaCataloguePath(cache, region))) {
-        for (const auto& root : vectorPackRoots("osea-")) {
-            const auto path = oseaCataloguePath(root, region);
-            if (fs::is_regular_file(path)) return readCatalogue(oseaProvider(region), path, stop);
+    const auto descriptor = oseaProvider(region);
+    // A mounted snapshot can restore the display, but cannot establish that
+    // an online radius or whole-region download is complete.
+    if (forDownload && !offline)
+        return openRemoteProviderCatalogue(descriptor, cache, policy, false, stop, resources, false);
+    std::exception_ptr failure;
+    const auto read = [&](auto load) -> std::shared_ptr<ProviderCatalogue> {
+        try {
+            return load();
+        } catch (const ResourcePressure&) {
+            throw;
+        } catch (const std::bad_alloc&) {
+            throw;
+        } catch (const std::exception&) {
+            if (stop.stop_requested()) throw;
+            failure = std::current_exception();
+            return {};
         }
+    };
+    auto catalogue = read([&] {
+        return openRemoteProviderCatalogue(descriptor, cache, policy, offline, stop, resources, false);
+    });
+    if (!offline && catalogue) return catalogue;
+    // A missing, stale or damaged cache or a failed online refresh must not
+    // hide installed charts. Each pack has the regional grid, so read it once.
+    for (const auto& root : vectorPackRoots("osea-")) {
+        const auto path = oseaCataloguePath(root, region);
+        if (!fs::is_regular_file(path)) continue;
+        auto packed = read([&] { return readCatalogue(descriptor, path, stop); });
+        if (!packed) continue;
+        if (!catalogue || catalogue->empty()) return packed;
+        catalogue->merge(*packed); // Keep independent local versions on ties.
+        return catalogue;
     }
-    return openRemoteProviderCatalogue(oseaProvider(region), cache, policy, offline, stop, resources, false);
+    if (failure && (!catalogue || catalogue->empty())) std::rethrow_exception(failure);
+    return catalogue;
+}
+
+std::shared_ptr<ProviderCatalogue> openOseaRegion(OseaRegion region, const fs::path& cache,
+        RefreshPolicy policy, bool offline, std::stop_token stop, const ResourceManager* resources) {
+    return readOseaRegion(region, cache, policy, offline, stop, resources, true);
 }
 
 // Regional catalogs have disjoint 15-degree squares and independent refresh
 // state. A missing region should not hide other installed charts.
-std::shared_ptr<ProviderCatalogue> openOseaRegions(const fs::path& cache, RefreshPolicy policy,
-        bool offline, std::stop_token stop, const ResourceManager* resources, const ProviderCatalogue* previous) {
+static std::shared_ptr<ProviderCatalogue> readOseaRegions(const fs::path& cache, RefreshPolicy policy,
+        bool offline, std::stop_token stop, const ResourceManager* resources, const ProviderCatalogue* previous,
+        bool forDownload) {
     auto result = std::make_shared<ProviderCatalogue>();
     std::exception_ptr failure;
     for (const auto region : oseaRegions) {
         try {
-            auto catalogue = openOseaRegion(region, cache, policy, offline, stop, resources);
+            auto catalogue = readOseaRegion(region, cache, policy, offline, stop, resources, forDownload);
             if (!offline || !catalogue->empty()) {
                 result->merge(*catalogue);
                 continue;
@@ -683,6 +718,11 @@ std::shared_ptr<ProviderCatalogue> openOseaRegions(const fs::path& cache, Refres
     return result;
 }
 
+std::shared_ptr<ProviderCatalogue> openOseaRegions(const fs::path& cache, RefreshPolicy policy,
+        bool offline, std::stop_token stop, const ResourceManager* resources, const ProviderCatalogue* previous) {
+    return readOseaRegions(cache, policy, offline, stop, resources, previous, false);
+}
+
 std::shared_ptr<ProviderCatalogue> openProviderDownloadCatalogue(ChartProvider provider, const fs::path& cache,
         RefreshPolicy policy, bool offline, std::stop_token stop, const ResourceManager* resources) {
     if (provider == ChartProvider::brasil) {
@@ -690,7 +730,7 @@ std::shared_ptr<ProviderCatalogue> openProviderDownloadCatalogue(ChartProvider p
         addBrazilRasterSources(*catalogue, cache, true, stop);
         return catalogue;
     }
-    if (provider == ChartProvider::openseamap) return openOseaRegions(cache, policy, offline, stop, resources);
+    if (provider == ChartProvider::openseamap) return readOseaRegions(cache, policy, offline, stop, resources, nullptr, true);
     if (provider == ChartProvider::peru) return openPeruCatalogue(cache, policy, offline, stop, resources, true);
     if (provider == ChartProvider::cm93) return openImportedCatalogue(provider, cache, stop);
     return openRemoteProviderCatalogue(chartProvider(provider), cache, policy, offline, stop, resources, false);

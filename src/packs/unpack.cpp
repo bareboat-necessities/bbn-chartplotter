@@ -11,7 +11,6 @@
 #include <cstring>
 #include <fstream>
 #include <functional>
-#include <limits>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
@@ -30,8 +29,9 @@ constexpr std::size_t decodedBlocks = 8;
 constexpr std::size_t compressedBlock = 256 << 10;
 constexpr std::size_t compressedBlocks = 32;
 constexpr std::uint64_t writebackStep = 8 << 20;
-// The kernel merges smaller files into larger writes than we could request.
-constexpr std::uint64_t smallFile = 256 << 10;
+// Leave sub-MiB chart meshes to the kernel. Forcing each file out as it
+// closes breaks up writes to adjacent files on the card.
+constexpr std::uint64_t smallFile = 1 << 20;
 
 void require(bool ok, const std::string& message) {
     if (!ok) throw std::runtime_error(message);
@@ -56,9 +56,17 @@ public:
     OutputFile(const OutputFile&) = delete;
     OutputFile& operator=(const OutputFile&) = delete;
 
-    void open(const fs::path& path) {
+    void open(const fs::path& path, [[maybe_unused]] std::uint64_t size) {
         file_ = platform::open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0666);
         if (file_ >= 0) {
+#ifdef __linux__
+            // Reserve large databases before competing downloads interleave
+            // their allocations with each writeback window. Use native fallocate
+            // only: emulating it with zero writes would double the card traffic.
+            // Unsupported filesystems still use the normal checked write loop.
+            if (size >= writebackStep && size <= INT64_MAX)
+                (void)::fallocate64(file_, FALLOC_FL_KEEP_SIZE, 0, static_cast<off64_t>(size));
+#endif
             written_ = started_ = 0;
             return;
         }
@@ -120,15 +128,19 @@ class RecordWriter {
     }
     void path() {
         safePath(pending_);
-        // Records are sorted by name. Create each directory once.
+        // Generations share a long directory prefix. Walk only the new
+        // suffix instead of probing each missing ancestor from the leaf.
         const auto slash = pending_.rfind('/');
-        const auto directory = std::string_view(pending_).substr(0, slash == pending_.npos ? 0 : slash);
+        const auto directory = std::string_view(pending_).substr(0, slash == pending_.npos ? 0 : slash + 1);
         if (directory != directory_) {
-            fs::create_directories(root_ / directory);
+            for (auto end = directory.find('/'); end != directory.npos; end = directory.find('/', end + 1)) {
+                if (!directory_.starts_with(directory.substr(0, end + 1)))
+                    fs::create_directory(root_ / directory.substr(0, end));
+            }
             directory_ = directory;
         }
         current_ = root_ / pending_;
-        file_.open(current_);
+        file_.open(current_, remaining_);
         phase_ = Phase::body;
         if (!remaining_) complete();
     }
@@ -221,10 +233,21 @@ VolumeCache::~VolumeCache() {
 
 void VolumeCache::advance(std::size_t size) {
     position_ += size;
-    if (position_ < dropped_ + tail_ + writebackStep) return;
+    // Keep sequential reads queued while the card is servicing output.
+    // Only hint the next window, never the whole archive or a live download.
+    constexpr std::uint64_t window = 2 << 20;
+    const bool prefetch = tail_ == source && position_ >= window && position_ + window >= requested_;
+    const bool release = position_ >= dropped_ + tail_ + writebackStep;
+    if (!prefetch && !release) return;
     // A download creates its file with the first bytes.
     if (file_ < 0) file_ = platform::open(path_, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (file_ < 0) return;
+    if (prefetch) {
+        const auto start = std::max(position_, requested_);
+        platform::readAhead(file_, start, window);
+        requested_ = start + window;
+    }
+    if (!release) return;
     // Revisit the previous window once for pages still under writeback.
     // Rescanning the entire prefix on every advance is quadratic on large volumes.
     const auto start = dropped_ > writebackStep ? dropped_ - writebackStep : 0;
@@ -270,12 +293,12 @@ Unpacker::Unpacker(fs::path root, std::uint64_t bytes, std::uint64_t files, std:
     : root_(std::move(root)), bytes_(bytes), files_(files), canceled_(stop),
       relay_(stop, [this] { halt_.request_stop(); }),
       compressed_(compressedBlocks), hashing_(decodedBlocks), writing_(decodedBlocks),
-      complete_(std::numeric_limits<std::size_t>::max()), progress_(std::move(progress)), inspect_(std::move(inspect)) {
+      complete_(16), progress_(std::move(progress)), inspect_(std::move(inspect)) {
     try {
-        start([this] { decode(); });
-        start([this] { hash(); });
-        start([this] { write(); });
-        start([this] { this->inspect(); });
+        stages_.reserve(3);
+        stages_.push_back(start([this] { decode(); }));
+        stages_.push_back(start([this] { hash(); }));
+        stages_.push_back(start([this] { write(); }));
     } catch (...) {
         halt_.request_stop();
         throw;
@@ -288,8 +311,8 @@ Unpacker::~Unpacker() {
 }
 
 template<class Stage>
-void Unpacker::start(Stage stage) {
-    stages_.emplace_back([this, stage] {
+std::jthread Unpacker::start(Stage stage) {
+    return std::jthread([this, stage] {
         try {
             stage();
         } catch (...) {
@@ -343,8 +366,16 @@ void Unpacker::hash() {
 
 void Unpacker::write() {
     const auto stop = halt_.get_token();
-    // Inspection never holds up the card.
-    RecordWriter records(root_, bytes_, files_, [&](const fs::path& file) { complete_.push(file, stop); });
+    // One writer keeps output sequential. Each of the four feature shards
+    // can have a quick_check in flight, but a single terrain database only
+    // needs one worker. Do not queue thousands of unrelated mesh filenames.
+    const auto limit = std::clamp(std::thread::hardware_concurrency(), 1u, 4u);
+    inspectors_.reserve(limit);
+    RecordWriter records(root_, bytes_, files_, [&](const fs::path& file) {
+        if (!packDatabase(file)) return;
+        if (inspectors_.size() < limit) inspectors_.push_back(start([this] { inspect(); }));
+        complete_.push(file, stop);
+    });
     std::uint64_t written{};
     while (const auto block = writing_.pop(stop)) {
         records.accept({block->data.get(), block->size}, written);
@@ -377,11 +408,16 @@ void Unpacker::check() {
     if (failure_) std::rethrow_exception(failure_);
 }
 
-std::string Unpacker::finish() {
+std::string Unpacker::finishWrites() {
     compressed_.close();
     for (auto& stage : stages_) stage.join();
     check();
     return digest_;
+}
+
+void Unpacker::finishInspections() {
+    for (auto& worker : inspectors_) worker.join();
+    check();
 }
 
 } // namespace bbn::packs

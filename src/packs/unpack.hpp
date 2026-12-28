@@ -37,6 +37,12 @@ public:
 // Throws unless the name is relative, portable and outside the verification index.
 void safePath(std::string_view name);
 
+// Extraction and later verification must check the same set of databases.
+inline bool packDatabase(const std::filesystem::path& path) {
+    const auto extension = path.extension();
+    return extension == ".sqlite" || extension == ".sqlite3";
+}
+
 // Releases the page cache behind a volume that is read or written once. The
 // cache then holds the extracted files until they are verified. Dropping a
 // page also writes it if necessary. A download therefore keeps a longer tail:
@@ -45,7 +51,7 @@ class VolumeCache {
     const std::filesystem::path path_;
     const std::uint64_t tail_;
     int file_{-1};
-    std::uint64_t position_{}, dropped_{};
+    std::uint64_t position_{}, dropped_{}, requested_{};
 
 public:
     static constexpr std::uint64_t source = 16 << 20, download = 256 << 20;
@@ -59,8 +65,8 @@ public:
 // Extracts the Zstandard frame of a pack into a staging directory. Decoding,
 // hashing and file output have one thread each. A slow card therefore holds
 // up neither the checksums nor the transfer until the bounded queues fill.
-// Another thread passes each complete file to inspect while the page cache
-// still has it. Reading a large pack back later costs as much as writing it.
+// Independent SQLite files can be inspected concurrently as soon as they
+// close, while the page cache still holds them.
 class Unpacker {
 public:
     using Inspect = std::function<void(const std::filesystem::path&, std::stop_token)>;
@@ -75,9 +81,10 @@ public:
     std::span<char> input();
     void submit(std::size_t size);
     void check();
-    // Waits for the last file and its inspection. Returns the SHA-256 of the
-    // decoded stream.
-    std::string finish();
+    // After finishWrites the tree can be flushed. Always finishInspections
+    // before publishing it.
+    std::string finishWrites();
+    void finishInspections();
 
 private:
     struct Block {
@@ -87,7 +94,7 @@ private:
     using Shared = std::shared_ptr<const Block>;
     static std::shared_ptr<Block> allocate(std::size_t capacity);
 
-    // Items move through one producer and one consumer.
+    // Single producer. The database queue can have multiple consumers.
     template<class Item> class Queue {
         std::mutex mutex_;
         std::condition_variable_any changed_;
@@ -103,7 +110,7 @@ private:
         void close();
     };
 
-    template<class Stage> void start(Stage stage);
+    template<class Stage> std::jthread start(Stage stage);
     void decode();
     void hash();
     void write();
@@ -122,6 +129,8 @@ private:
     std::string digest_;
     std::function<void(std::uint64_t)> progress_;
     Inspect inspect_;
+    // The writer creates inspectors. Join it first, including on cancellation.
+    std::vector<std::jthread> inspectors_;
     std::vector<std::jthread> stages_;
 };
 

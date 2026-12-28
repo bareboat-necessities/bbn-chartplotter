@@ -524,6 +524,22 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             std::ofstream(au) << imas;
             rejects([&] { readOseaCatalogue(au, {}); });
         }
+        {
+            PackScope viewer(std::make_shared<pack_roots_detail::Registry>());
+            const auto root = regional / "packs/osea-australia-east/v2";
+            const auto published = oseaCataloguePath(root, OseaRegion::australia);
+            fs::create_directories(published.parent_path());
+            std::ofstream(published) << sample;
+            currentPacks()->roots.push_back(root);
+            auto cached = sample;
+            cached["tiles"][0]["id"] = "b4_1512500000_-340000000.osea";
+            cached["tiles"][0]["display"] = {151.25, -34, 151.5, -33.75};
+            std::ofstream(au) << cached;
+            const auto read = [&] { return openOseaRegion(OseaRegion::australia, regional, {}, true, {}, nullptr); };
+            require(read()->size() == 4, "Partial catalogue hid packed Sydney cells");
+            std::ofstream(au) << "truncated catalogue";
+            require(read()->contains("openseamap:b5_1510000000_-340000000"), "Damaged cache hid Sydney pack");
+        }
         std::ofstream(au) << sample;
         std::ofstream(jp) << sample;
         rejects([&] { (void)openOseaRegion(OseaRegion::japan, regional, {}, true, {}, nullptr); });
@@ -1193,7 +1209,45 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             require(select().empty(), "Uninstalled symbol marked available");
             // The shared preparation pool predates this viewer and its pack install.
             PackScope viewer(std::make_shared<pack_roots_detail::Registry>());
-            setPackRoot(root);
+            // An offline viewer has already settled on an empty view. Mount
+            // a pack with its own catalogue without moving the camera.
+            {
+                auto live = sources;
+                live.cacheDirectory = cache / "stationary";
+                // Setup has already installed the base map and its symbols.
+                // Keep atlas rasterization out of the viewport timeout.
+                fs::create_directories(live.cacheDirectory);
+                fs::copy(sources.cacheDirectory / "portrayal", live.cacheDirectory / "portrayal",
+                         fs::copy_options::recursive);
+                live.remoteCells.clear();
+                live.providerCatalogue.reset();
+                live.prefetchNm = 0;
+                live.areaView = ChartViewport{{.1, 50.1, .2, 50.2}, 6};
+                live.area = live.areaView->area;
+                live.optionalAreaCoverage = true;
+                std::ofstream(providerCataloguePath(sources.cacheDirectory, ChartProvider::openseamap)) << catalog;
+                BackgroundLoader loader(workers, live, true, false, 16, false, [] {});
+                const auto waitForView = [&](const char* phase) {
+                    bool visible = false;
+                    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+                    while (std::chrono::steady_clock::now() < deadline) {
+                        if (auto update = loader.take()) {
+                            for (const auto& page : update->charts)
+                                if (page.id() == cell.id() && !page.tiles.empty()) visible = true;
+                            if (update->finished) {
+                                if (!update->error.empty()) throw std::runtime_error(update->error);
+                                return visible;
+                            }
+                        }
+                        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                    }
+                    throw std::runtime_error(std::string("Stationary pack view did not settle ") + phase);
+                };
+                require(!waitForView("before installation"), "Chart visible before pack installation");
+                setPackRoot(root);
+                loader.requestViewport(*live.areaView);
+                require(waitForView("after installation"), "New OSEA pack required a camera move");
+            }
             const auto visible = select();
             require(!cachedChartCoverage(empty, {}).empty(), "Offline pack has no coverage outline");
             auto offline = sources;
@@ -1231,6 +1285,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
                 fs::copy_file(manifest.mesh, previous);
                 publish(previous);
                 require(tileCount() > 0, "Previous label layout lost chart coverage");
+                require(!fs::exists(empty / "pack-portrayal"), "Rebuilt a compatible pack mesh");
                 const auto unknown = previous.parent_path() / (std::string(64, '0') + ".mesh");
                 fs::rename(previous, unknown);
                 publish(unknown);
@@ -1241,6 +1296,19 @@ void run(const fs::path& cache, const fs::path& portrayal) {
                     if (std::string_view(error.what()).find("Incompatible prepared portrayal") == std::string_view::npos) throw;
                 }
                 publish(manifest.mesh);
+            }
+            // The built-in S-57 renderer cannot draw OSEA feature records.
+            // Give a relocated viewer a repair command instead of a key error.
+            {
+                auto basic = offline;
+                basic.cacheDirectory = cache / "without-symbols";
+                basic.catalogue.clear();
+                try {
+                    streamCharts(basic, [](Chart) {});
+                    throw std::runtime_error("Drew an OSEA pack without its required symbols");
+                } catch (const std::runtime_error& error) {
+                    if (std::string_view(error.what()).find("--prepare-catalogue") == std::string_view::npos) throw;
+                }
             }
             setPackRoot({});
             require(visible == std::vector{cell.id()} && select().empty(), "Offline pack lost a cross-edge light");
