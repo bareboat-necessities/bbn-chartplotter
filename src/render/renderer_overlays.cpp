@@ -73,11 +73,11 @@ std::optional<double> sampleOverlayTerrain(const OverlayTerrainPatch& patch, Poi
 
     struct Sample { Point grid; double height, shoreline; };
     const auto surface = [&](const HeightTile& tile, const HeightTile* previous, std::size_t index, double northing) {
-        const auto z = tile.elevations[index];
+        const auto z = tile.displayElevation(index);
         auto height = projection.height(z, northing);
         auto shoreline = terrainShoreline(tile.classification[index], z);
         if (previous) {
-            const auto oldElevation = previous->elevations[index];
+            const auto oldElevation = previous->displayElevation(index);
             const auto factor = static_cast<double>(patch.replacementPhase) / 65535.0;
             height = std::lerp(projection.height(oldElevation, northing), height, factor);
             shoreline = std::lerp(terrainShoreline(previous->classification[index], oldElevation), shoreline, factor);

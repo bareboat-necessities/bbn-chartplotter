@@ -11,6 +11,7 @@
 #include <variant>
 
 #include <array>
+#include <cmath>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
@@ -147,6 +148,23 @@ struct HeightTile {
     float maximumError{}; // Maximum geometric approximation error, in metres.
     TerrainTileProvenance provenance;
     TerrainLandRefinement landRefinement{TerrainLandRefinement::none};
+
+    // Display-only subdivision. Contributors inherited from the coarser
+    // parent precede any chart observations appended on the fine grid.
+    std::uint8_t interpolatedSources{};
+    // Keep the signed fractional part out of the integer DEM cache. The
+    // fourth byte of a terrain texel carries it through to the renderer.
+    std::vector<std::int8_t> residualCentimetres;
+
+    double displayElevation(std::size_t i) const {
+        return elevations[i] + (residualCentimetres.empty() ? 0.0 : residualCentimetres[i] * 0.01);
+    }
+    void setDisplayElevation(std::size_t i, double metres) {
+        elevations[i] = static_cast<std::int16_t>(std::lround(metres));
+        const auto residual = std::lround((metres - elevations[i]) * 100);
+        if (residual && residualCentimetres.empty()) residualCentimetres.resize(elevations.size());
+        if (!residualCentimetres.empty()) residualCentimetres[i] = static_cast<std::int8_t>(residual);
+    }
 
     // Local coordinates put the upper-left interior sample at (0, 0).
     [[nodiscard]] static constexpr std::size_t sampleIndex(int column, int row) {

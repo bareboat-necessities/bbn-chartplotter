@@ -111,7 +111,11 @@ coarse coverage ahead of refinement. The engine uses drawable extent, source
 spacing, surface roughness and shared resource pressure to bound visible
 selection. Visible tiles and covering ancestors remain eligible for
 presentation while distant residency is reclaimed. The renderer uses reusable
-indexes and RGBA8 sampled images.
+indexes and RGBA8 sampled images. The first two channels carry integer
+metres, the third carries surface class and the fourth carries the signed
+centimetre remainder biased by 128. This retains fractional heights from
+chart depths and subdivision through shading, projection and level changes.
+It does not change the stored DEM or imply centimetre survey accuracy.
 
 The projected-error cut compares the settled child with its actual parent's
 normalized triangles. It measures the maximum and RMS elevation residual,
@@ -179,9 +183,9 @@ the viewport height compressor. The latitude scaling varies continuously with th
 projected viewport span to contain polar distortion in basin and worldwide views. Shading uses differences of displaced heights
 in the one-knot halos. Each axis uses a monotonized central slope limiter.
 It sets the slope to zero at a local extremum and caps its magnitude at
-twice the smaller one-sided slope. A flat interval beside a single one-metre
-step uses the centered derivative so integer quantization does not erase
-gentle slopes. A newly resolved
+twice the smaller one-sided slope. A flat interval beside a step of at most
+one metre uses the centered derivative to keep gentle slopes visible.
+A newly resolved
 drop on the far side of a ridge therefore cannot reverse the normal on its
 near slope. This also applies to lake beds above the vertical datum.
 Source transitions interpolate displaced heights and
@@ -360,11 +364,24 @@ on the roughly 300 m projected grid at level 12. The grid spacing at level 17
 is about 9.6 projected metres. Actual detail depends on survey coverage.
 
 Soundings and contours constrain the estimate within charted depth areas.
-Narrow ranges up to 10 m wide can supply an approximate midpoint when nearby
-observations are absent. Exclusions, land and unsurveyed areas mask estimates.
+Subdividing a regional tile preserves its source labels but cannot recover
+the shape of a channel between the parent samples. At finer levels, chart
+observations can refine that interpolated surface regardless of provider.
+Directly sampled regional bathymetry and active ENC estimates keep priority.
+
+At each display knot the shallowest compatible sounding assigned to that
+knot takes precedence over the weighted average. The search for other knots
+stops across land, unsurveyed areas and depth bands incompatible with the
+candidate. A charted land polygon can close a submerged part of the
+interpolated surface at the local water plane. This preserves islands and
+pier footprints even in a finer chart with no additional depth survey.
+It supplies no above-water structure height.
+
+Without nearby observations, a range up to 10 m wide can supply a midpoint
+on a global grid or land DEM. Existing water depths within the range retain
+their variation. Exclusions, charted land and unsurveyed areas mask estimates.
 Community observations are grouped by sounding reference. Unresolved references
-are skipped. Active ENC estimates and detailed regional elevation sources keep
-priority over the packed estimates.
+are skipped.
 
 For NOAA Great Lakes charts reporting S-57 datum 25, the packer checks each
 exchange set for an unambiguous low-water plane referenced to IGLD85. The
@@ -392,9 +409,10 @@ radius. The interpolator uses SOUNDG and DEPCNT inside compatible DEPARE
 and DRGARE ranges. It respects coverage holes, land and unsurveyed areas.
 Without a nearby observation, the underlying depth remains. Where the
 coarse ocean extends underneath charted land the visual shoreline closes
-at sea level. These estimates apply to GEBCO and ETOPO samples only.
-They carry separate approximate attribution and stay out of the persistent
-terrain cache. A new active chart generation invalidates affected tiles.
+at sea level. These estimates apply to GEBCO, ETOPO, land DEMs and
+subdivided regional terrain. They carry separate approximate attribution
+and stay out of the persistent terrain cache. A new active chart generation
+invalidates affected tiles.
 
 Catalogue strokes retain a map-space centerline with at most 1.5 logical
 pixels of width. Projection of their perpendiculars keeps the same limit

@@ -68,6 +68,7 @@ struct Bathymetry {
     std::vector<Geometry> coverage;
     std::vector<Geometry> exclusions;
     std::vector<Geometry> land;
+    std::vector<Geometry> barriers;
     std::vector<DepthArea> depthAreas;
 };
 
@@ -256,10 +257,12 @@ private:
 };
 
 struct Masks {
+    static constexpr int land = 2, barrier = 3;
     std::vector<std::int32_t> cover;
     std::vector<std::int32_t> water;
+    std::span<const DepthArea> areas;
 
-    // Chebyshev distance to the closest non-water node, including the grid exterior.
+    // Chebyshev distance to a different depth area, land or the grid exterior.
     // Saturation only makes the visibility shortcut more conservative.
     std::vector<std::uint8_t> waterClearance;
 
@@ -278,8 +281,11 @@ struct Masks {
                         value = 1;
                     } else {
                         const auto previous = grid.index(x, row - direction);
-                        const int nearest = std::min({waterClearance[previous - 1], waterClearance[previous],
-                            waterClearance[previous + 1], waterClearance[grid.index(x - direction, row)]});
+                        const auto same = [&](std::size_t other) {
+                            return water[index] == water[other] ? int(waterClearance[other]) : 0;
+                        };
+                        const int nearest = std::min({same(previous - 1), same(previous),
+                            same(previous + 1), same(grid.index(x - direction, row))});
                         const auto distance = static_cast<std::uint8_t>(std::min(nearest + 1, 255));
                         value = direction == 1 ? distance : std::min(value, distance);
                     }
@@ -291,6 +297,10 @@ struct Masks {
     bool isWater(std::size_t index) const {
         return cover[index] == 1 && water[index] > 0;
     }
+
+    const DepthArea& area(std::size_t index) const {
+        return areas[static_cast<std::size_t>(water[index] - 1)];
+    }
 };
 
 Masks rasterize(const Bathymetry& data, const Grid& grid, std::stop_token stop) {
@@ -300,14 +310,13 @@ Masks rasterize(const Bathymetry& data, const Grid& grid, std::stop_token stop) 
     rasterizer.burn(data.exclusions, 0.0);
 
     auto cover = rasterizer.read();
-    if (!data.land.empty()) {
+    if (!data.land.empty() || !data.barriers.empty()) {
         rasterizer.clear(0.0);
-        rasterizer.burn(data.land, 1.0);
-        const auto land = rasterizer.read();
+        rasterizer.burn(data.land, Masks::land);
+        rasterizer.burn(data.barriers, Masks::barrier);
+        const auto mask = rasterizer.read();
         for (std::size_t i = 0; i < cover.size(); ++i) {
-            if (cover[i] == 1 && land[i] == 1) {
-                cover[i] = 2;
-            }
+            if (cover[i] == 1 && mask[i]) cover[i] = mask[i];
         }
     }
 
@@ -321,7 +330,7 @@ Masks rasterize(const Bathymetry& data, const Grid& grid, std::stop_token stop) 
         values.push_back(static_cast<double>(values.size() + 1));
     }
     rasterizer.burn(std::move(shapes), values);
-    Masks masks{std::move(cover), rasterizer.read(), {}};
+    Masks masks{std::move(cover), rasterizer.read(), data.depthAreas, {}};
     masks.indexWater(grid, stop);
     return masks;
 }
@@ -347,8 +356,7 @@ public:
                                   int column, int row, bool requireObservation = false) const {
         const double radius = requireObservation ? std::min(22.0 * grid.step, 600.0)
                                                 : std::clamp(22.0 * grid.step, 200.0, 600.0);
-        // Within this square, every cell along the segment to a sounding is water.
-        // Leave one full cell between the shortcut and the first possibly dry node.
+        // The shortcut is valid only within a continuous depth area.
         const double clearance = (masks.waterClearance[grid.index(column, row)] - 1) * grid.step;
         if (const auto estimate = interpolate(grid, masks, area.depth, grid.x(column), grid.z(row),
                                               radius, clearance * clearance)) {
@@ -534,7 +542,10 @@ private:
             if (column < 0 || row < 0 || column >= grid.width || row >= grid.height) {
                 return false;
             }
-            if (!masks.isWater(grid.index(column, row))) return false;
+            const auto i = grid.index(column, row);
+            // Do not blend across a shoal or channel into another patch
+            // of the original depth band on its far side.
+            if (!masks.isWater(i) || !masks.area(i).depth.accepts(sample.value)) return false;
         }
         return true;
     }
@@ -560,7 +571,7 @@ void orderAreas(Bathymetry& bathymetry) {
 
 void sampleChartedWater(chart::Bounds knots, double step, std::span<const WaterPolygon> polygons,
     std::span<const ChartedWaterSample> observations,
-    const std::function<void(std::size_t, std::optional<double>)>& visit, std::stop_token stop, bool boundedAreas) {
+    const std::function<void(std::size_t, ChartedWaterDepth)>& visit, std::stop_token stop) {
     // Include the entire observation search and visibility path on both
     // sides of an edge, even when a neighbour is not resident.
     constexpr int side = chart::HeightTile::side;
@@ -578,7 +589,8 @@ void sampleChartedWater(chart::Bounds knots, double step, std::span<const WaterP
         switch (polygon.kind) {
         case WaterPolygon::Kind::coverage: data.coverage.push_back(std::move(shape)); break;
         case WaterPolygon::Kind::exclusion: data.exclusions.push_back(std::move(shape)); break;
-        case WaterPolygon::Kind::barrier: data.land.push_back(std::move(shape)); break;
+        case WaterPolygon::Kind::land: data.land.push_back(std::move(shape)); break;
+        case WaterPolygon::Kind::barrier: data.barriers.push_back(std::move(shape)); break;
         case WaterPolygon::Kind::depth:
             data.depthAreas.push_back({std::move(shape), {area.shallow, area.deep},
                 (b.east - b.west) * (b.north - b.south), area.dredged});
@@ -590,10 +602,22 @@ void sampleChartedWater(chart::Bounds knots, double step, std::span<const WaterP
     orderAreas(data);
     const auto masks = rasterize(data, grid, stop);
     std::vector<Sample> points;
+    std::array<std::optional<double>, side * side> soundings{};
     const auto first = std::ranges::lower_bound(observations, window.west, {}, &ChartedWaterSample::x);
     for (auto it = first; it != observations.end() && it->x <= window.east; ++it) {
         if (it->y >= window.south && it->y <= window.north) {
             appendSample(points, {it->x, -it->y, it->depth, it->sounding});
+            // Preserve the least charted depth at its nearest display knot.
+            // Otherwise several deeper neighbours can erase a narrow peak
+            // whenever its sounding falls between grid positions.
+            if (!it->sounding) continue;
+            const int x = static_cast<int>(std::floor((it->x - knots.west) / step + .5));
+            const int y = static_cast<int>(std::floor((knots.north - it->y) / step + .5));
+            if (x < 0 || x >= side || y < 0 || y >= side) continue;
+            const auto i = grid.index(x + pad, y + pad);
+            if (!masks.isWater(i) || !masks.area(i).depth.accepts(it->depth)) continue;
+            auto& depth = soundings[y * side + x];
+            if (!depth || it->depth < *depth) depth = masks.area(i).depth.clamp(it->depth);
         }
     }
     const SampleTree samples(std::move(points));
@@ -602,15 +626,14 @@ void sampleChartedWater(chart::Bounds knots, double step, std::span<const WaterP
         for (int x = 0; x < side; ++x) {
             const auto i = grid.index(x + pad, y + pad);
             if (!masks.cover[i]) continue;
-            std::optional<double> depth;
+            ChartedWaterDepth depth;
+            depth.land = masks.cover[i] == Masks::land;
             if (masks.isWater(i)) {
-                const auto& area = data.depthAreas[static_cast<std::size_t>(masks.water[i] - 1)];
-                depth = samples.depthAt(grid, masks, area, x + pad, y + pad, true);
-                // Only use narrow chart ranges for a visual fallback. Avoid
-                // replacing a measured abyssal grid with a broad depth band.
-                if (!depth && boundedAreas && area.depth.shallow && area.depth.deep &&
-                    *area.depth.deep - *area.depth.shallow <= 10)
-                    depth = (*area.depth.shallow + *area.depth.deep) * .5;
+                const auto& area = masks.area(i);
+                depth.observation = soundings[y * side + x];
+                if (!depth.observation) depth.observation = samples.depthAt(grid, masks, area, x + pad, y + pad, true);
+                depth.shallow = area.depth.shallow;
+                depth.deep = area.depth.deep;
             }
             visit(y * side + x, depth);
         }
@@ -667,7 +690,7 @@ bool writeChartedWaterRaster(const std::filesystem::path& path, double gridMetre
         for (int x = 0; x < grid.width; ++x) {
             const auto i = grid.index(x, y);
             if (!masks.isWater(i)) continue;
-            const auto& area = bathymetry.depthAreas[static_cast<std::size_t>(masks.water[i] - 1)];
+            const auto& area = masks.area(i);
             if (const auto depth = samples.depthAt(grid, masks, area, x, y)) {
                 heights[i] = -static_cast<float>(*depth);
                 found = true;

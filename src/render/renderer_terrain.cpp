@@ -56,6 +56,11 @@ bool terrainUsesParentGrid(const TerrainDraw& draw, TerrainLodCamera eye) {
         distanceGuard * terrainLodEnd(draw.id.zoom);
 }
 
+bool sameTerrainSurface(const HeightTile& a, const HeightTile& b) {
+    return a.elevations == b.elevations && a.residualCentimetres == b.residualCentimetres &&
+           a.classification == b.classification;
+}
+
 // Compare the canonical overlap, including one sample on either side of
 // the boundary for symmetric finite differences on both adjacent draws.
 bool terrainBoundaryMatches(const HeightTile& tile, const HeightTile& next, int dx, int dy, bool sameTile = false) {
@@ -71,7 +76,7 @@ bool terrainBoundaryMatches(const HeightTile& tile, const HeightTile& next, int 
         for (int x = x0; x <= x1; ++x) {
             const auto a = HeightTile::sampleIndex(x, y);
             const auto b = HeightTile::sampleIndex(x - shiftX, y - shiftY);
-            if (tile.elevations[a] != next.elevations[b] || tile.classification[a] != next.classification[b]) {
+            if (tile.displayElevation(a) != next.displayElevation(b) || tile.classification[a] != next.classification[b]) {
                 return false;
             }
         }
@@ -522,15 +527,16 @@ std::unique_ptr<Texture> Renderer::Impl::createTerrainTexture(const HeightTile& 
         std::memcpy(terrainIndices_.mapped, indices.data(), sizeof(indices));
     }
     auto* next = texture->staging.mapped;
-    const auto packSample = [&next](std::int16_t elevation, TerrainSurface surface) {
+    const auto packSample = [&next](std::int16_t elevation, TerrainSurface surface, int residual) {
         const auto code = static_cast<std::uint16_t>(static_cast<int>(elevation) + 32768);
         *next++ = static_cast<std::byte>(code & 255);
         *next++ = static_cast<std::byte>(code >> 8);
         *next++ = static_cast<std::byte>(surface);
-        *next++ = std::byte{255};
+        *next++ = static_cast<std::byte>(128 + residual);
     };
     for (std::size_t i = 0; i < tile.elevations.size(); ++i) {
-        packSample(tile.elevations[i], tile.classification[i]);
+        packSample(tile.elevations[i], tile.classification[i],
+                   tile.residualCentimetres.empty() ? 0 : tile.residualCentimetres[i]);
     }
     return texture;
 }
@@ -546,8 +552,7 @@ std::vector<TerrainTileId> Renderer::Impl::terrainReplacementBatch(std::size_t u
         if (resident == terrain_.end() || resident->second.lastDraw == 0 ||
             resident->second.lastDraw != lastTerrainDraw_) continue;
         const auto previous = resident->second.source.lock();
-        if (!previous || previous == tile || (previous->elevations == tile->elevations &&
-            previous->classification == tile->classification)) continue;
+        if (!previous || previous == tile || sameTerrainSurface(*previous, *tile)) continue;
         candidates.try_emplace(id);
     }
     for (auto& [id, candidate] : candidates) {
@@ -729,8 +734,7 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
         if (terrainStartup_ == TerrainStartup::blending && terrainStartupTiles_.contains(id)) continue;
         const auto resident = terrain_.find(id);
         const auto previous = resident == terrain_.end() ? nullptr : resident->second.source.lock();
-        if (previous && (previous == tile || (previous->elevations == tile->elevations &&
-                previous->classification == tile->classification))) {
+        if (previous && (previous == tile || sameTerrainSurface(*previous, *tile))) {
             resident->second.source = tile;
             continue;
         }

@@ -164,17 +164,36 @@ void testLiveDepths(const fs::path& root) {
         feature("osea:Sounding", "spot", "POINT Z (-179.999 0 9)", {{"osea:datum",std::string("MSL")}})
     };
     store.stage({"B3WEST.osea",{},std::string(64,'c')},pacific);
+    auto harbor = pacific;
+    harbor.metadata.cell = "B5WEST";
+    harbor.metadata.usageBand = 5;
+    constexpr auto inlet = "POLYGON ((-179.998 -.002,-179.995 -.002,-179.995 .002,-179.998 .002,-179.998 -.002))";
+    harbor.features = {
+        feature("osea:DataCoverage", "inlet", inlet),
+        feature("osea:LandArea", "pier", "POLYGON ((-179.9963 -.0004,-179.9961 -.0004,"
+                "-179.9961 .0004,-179.9963 .0004,-179.9963 -.0004))"),
+        feature("osea:DepthArea", "channel", inlet, {{"osea:datum",std::string("MSL")},
+                {"DRVAL1",1.},{"DRVAL2",20.}}),
+        // The shoal and deeper sounding share a grid point at both close zooms.
+        feature("osea:Sounding", "shoal", "MULTIPOINT Z ((-179.997062 0 2.35),(-179.99708 0 13),(-179.99690 0 14))",
+                {{"osea:datum",std::string("MSL")}})
+    };
+    store.stage({"B5WEST.osea",{},std::string(64,'d')},harbor);
     {
         auto db = sqlite::open((root/"chart-inventory.sqlite").string().c_str(),SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE);
         sqlite::execute(db.get(),"CREATE TABLE head(collection,identity,active);"
             "CREATE TABLE revision(id,source,member,fingerprint,band);"
-            "INSERT INTO head VALUES('installed','US5DEPTH',1),('installed','openseamap:B3WEST',2)");
+            "INSERT INTO head VALUES('installed','US5DEPTH',1),('installed','openseamap:B3WEST',2),"
+            "('installed','openseamap:B5WEST',3)");
         sqlite::Statement insert(db.get(),"INSERT INTO revision VALUES(1,'US5DEPTH.000','',?,5)");
         insert.bind(1,std::string(64,'a'));
         insert.run();
         sqlite::Statement second(db.get(),"INSERT INTO revision VALUES(2,'B3WEST.osea','',?,3)");
         second.bind(1,std::string(64,'c'));
         second.run();
+        sqlite::Statement third(db.get(),"INSERT INTO revision VALUES(3,'B5WEST.osea','',?,5)");
+        third.bind(1,std::string(64,'d'));
+        third.run();
     }
     exportChartDepths(root,root/"depth-index");
     const auto packed=root/"depths.sqlite";
@@ -188,6 +207,73 @@ void testLiveDepths(const fs::path& root) {
     require(replay->elevations[index(0,0)]==-7 && replay->elevations[index(12,0)]==-11 &&
             replay->elevations[index(6,6)]==-25 && replay->elevations[index(4,1)]==-25,
             "Packed depth replay lost a sounding, contour or barrier");
+    // At the shore the nearest regional knot can be land even though the
+    // chart resolves a channel between knots. A survey sampled directly at
+    // this zoom must still win over a chart estimate.
+    auto shore = std::make_shared<HeightTile>(*base);
+    shore->id = {12,2048,2048};
+    shore->elevations.fill(3);
+    shore->classification.fill(TerrainSurface::land);
+    shore->contributions.front().source = "Copernicus GLO-30 Public";
+    const auto coastGrid = refinePackedTerrain(*shore,base->id);
+    const auto channel = applyChartDepths(packed,coastGrid);
+    require(channel->elevations[index(0,0)] == -7 && channel->elevations[index(12,0)] == -11 &&
+            channel->classification[index(0,0)] == TerrainSurface::water &&
+            channel->elevations[index(4,1)] == 3 && channel->elevations[index(6,6)] == 3,
+            "Coarse shoreline land hid packed water or flooded a barrier");
+    require(surface.apply(coastGrid)->elevations[index(0,0)] == -7,
+            "Coarse shoreline land hid the active sounding");
+
+    auto relief = std::make_shared<HeightTile>(*base);
+    for (auto provider : {"NOAA Coastal Relief Models", "Other regional survey"}) {
+        relief->id = base->id;
+        relief->contributions.front().source = provider;
+        require(applyChartDepths(packed,relief)==relief && surface.apply(relief)==relief,
+                "Detailed regional observations lost priority");
+        relief->id = shore->id;
+        const auto subdivided = refinePackedTerrain(*relief,base->id);
+        const auto active = surface.apply(subdivided);
+        const auto overlay = applyChartDepths(packed,subdivided);
+        require(overlay->classification[index(4,1)] == TerrainSurface::land &&
+                overlay->elevations[index(4,1)] == 0 && active->elevations[index(4,1)] == 0 &&
+                overlay->elevations[index(6,6)] == -25 && active->elevations[index(6,6)] == -25,
+                "A submerged charted island or pier disappeared, or unsurveyed water became land");
+        require(active->elevations[index(0,0)] == -7 && overlay->elevations[index(12,0)] == -11 &&
+                overlay->elevations[index(32,32)] == -25 && applyChartDepths(packed,active)==active,
+                "Subdivided coastal triangles hid observations or lost priority to a range midpoint");
+    }
+
+    relief->id.x = 0;
+    const auto pacificGrid = refinePackedTerrain(*relief,edge->id);
+    require(applyChartDepths(packed,pacificGrid)->elevations[index(6,0)] == -9,
+            "A subdivided regional grid hid an OSEA sounding");
+    for (auto id : {edge->id, TerrainTileId{17,1,65536}}) {
+        const auto harborBed = applyChartDepths(packed,refinePackedTerrain(*relief,id));
+        const auto i = index(id.zoom == 16 ? 17 : 2,0);
+        require(std::abs(harborBed->displayElevation(i) + 2.35) < 1e-6 &&
+                harborBed->contributions.at(harborBed->sampleSource(i)).generation == std::string(64,'d') &&
+                harborBed->displayElevation(index(id.zoom == 16 ? 18 : 4,0)) == -14,
+                "Zooming lost the B5 shoal, averaged it into deeper water or spread it to the next sounding");
+    }
+    {
+        auto db = sqlite::open(packed.string().c_str(),SQLITE_OPEN_READWRITE);
+        sqlite::execute(db.get(),"DELETE FROM shapes WHERE datum!='' AND cell IN "
+                        "(SELECT id FROM cells WHERE name='openseamap:B5WEST')");
+        const auto landOnly = applyChartDepths(packed,pacificGrid);
+        require(landOnly->classification[index(22,0)] == TerrainSurface::land &&
+                landOnly->displayElevation(index(22,0)) == 0 && landOnly->displayElevation(index(17,0)) == -9,
+                "A B5 land-only overlay lost a pier or hid the lower band's nearby sounding");
+    }
+
+    auto slopes = std::make_shared<HeightTile>(*base);
+    slopes->elevations[index(31,32)] = -4;
+    slopes->elevations[index(32,32)] = -9;
+    slopes->classification[index(0,0)] = TerrainSurface::drying;
+    const auto preserved = applyChartDepths(packed,slopes);
+    require(preserved->elevations[index(31,32)] == -4 && preserved->elevations[index(32,32)] == -9 &&
+            preserved->sampleSource(index(31,32)) == 0 && preserved->elevations[index(0,0)] == -25 &&
+            replay->elevations[index(32,32)] == -7,
+            "A range midpoint flattened compatible seabed detail or replaced drying ground");
     {
         auto db=sqlite::open(packed.string().c_str(),SQLITE_OPEN_READWRITE);
         sqlite::execute(db.get(),"UPDATE cells SET plane=176,datum='S57:25'; UPDATE shapes SET datum='S57:25'");
@@ -204,6 +290,7 @@ void testLiveDepths(const fs::path& root) {
             "The fine grid lost its regional terrain between parent knots");
     const auto bed=applyChartDepths(packed,detail);
     require(bed->elevations[index(0,0)]==169 && bed->classification[index(0,0)]==TerrainSurface::water &&
+            bed->elevations[index(4,1)]==176 && bed->classification[index(4,1)]==TerrainSurface::land &&
             bed->elevations[index(6,6)]==detail->elevations[index(6,6)] && bed->contributions.back().datum=="S57:25",
             "Inland bathymetry was referenced to ocean zero or crossed unsurveyed water");
     require(!applyChartDepths(packed,lake,cancelled.get_token()),"Cancelled depth result published");
@@ -252,6 +339,23 @@ void testOccludedSoundings(const fs::path& path) {
             GDT_Float32, 0, 0, nullptr) == CE_None, "could not read the depth visibility fixture");
     require(depths[0] == -7.0F, "an occluded sounding hid the nearest eligible depth");
     require(depths[2] == raster->GetRasterBand(1)->GetNoDataValue(), "an island acquired a charted water depth");
+
+    // The same depth area resumes beyond a submerged ridge. Soundings
+    // from its far side must not leak through the shallow band.
+    using Polygon = harbor::WaterPolygon;
+    const Bounds bounds{0,0,200,200};
+    const std::array polygons{
+        Polygon{Polygon::Kind::coverage,bounds,{coverage,{},{}}},
+        Polygon{Polygon::Kind::depth,bounds,{coverage,0,10}},
+        Polygon{Polygon::Kind::depth,{103,60,106,140},{island,0,2}}};
+    std::ranges::sort(samples,{},&harbor::ChartedWaterSample::x);
+    std::optional<double> near, far;
+    harbor::sampleChartedWater({98,66,166,134},2,polygons,samples,
+        [&](std::size_t i, harbor::ChartedWaterDepth depth) {
+            if (i == HeightTile::sampleIndex(0,16)) near = depth.observation;
+            if (i == HeightTile::sampleIndex(5,16)) far = depth.observation;
+        },{});
+    require(near && std::abs(*near - 7) < 1e-6 && far == 9, "Water interpolation crossed a charted shoal");
 }
 
 void testRasterScanlines(const fs::path& directory) {

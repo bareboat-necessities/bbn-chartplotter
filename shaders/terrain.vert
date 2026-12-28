@@ -40,12 +40,12 @@ layout(location = 0) out vec3 slopeNormal;
 layout(location = 1) out float elevation;
 layout(location = 2) out float shoreline;
 
-vec3 sampleAt(sampler2D tile, ivec2 grid) {
-    return round(texelFetch(tile, grid + ivec2(1), 0).rgb * 255.0);
+vec4 sampleAt(sampler2D tile, ivec2 grid) {
+    return round(texelFetch(tile, grid + ivec2(1), 0) * 255.0);
 }
 
-float metres(vec3 packed) {
-    return packed.x + packed.y * 256.0 - 32768.0;
+float metres(vec4 packed) {
+    return packed.x + packed.y * 256.0 - 32768.0 + (packed.w - 128.0) * 0.01;
 }
 
 float sideAdmission(uint side) {
@@ -79,7 +79,7 @@ struct SurfaceSample {
 };
 
 SurfaceSample surfaceAt(sampler2D tile, ivec2 grid, float northing) {
-    vec3 packed = sampleAt(tile, grid);
+    vec4 packed = sampleAt(tile, grid);
     float z = metres(packed);
     // Elevation gives the distance from the zero contour for standard
     // heightfields. Explicit material always controls the sign, including
@@ -122,10 +122,11 @@ vec3 normalAt(sampler2D tile, ivec2 grid, SurfaceSample center, float step, floa
     vec2 mean = 0.5 * (a + b);
     vec2 bound = min(abs(a), abs(b));
     vec2 slope = (sign(a) + sign(b)) * min(0.5 * abs(mean), bound);
-    // Integer-metre tiles turn gentle slopes into stair steps. When just
-    // one neighbour differs by one quantum, use the centered derivative.
-    // Keep the limiter at actual extrema and beside larger drops.
-    slope = mix(slope, mean, equal(abs(left - z) + abs(right - z), vec2(1.0)));
+    // A small step beside a level run still needs a visible slope. Keep
+    // the limiter at actual extrema and beside drops larger than a metre.
+    vec2 jump = abs(left - z) + abs(right - z);
+    vec2 oneSided = mix(slope, mean, equal(min(abs(left - z), abs(right - z)), vec2(0.0)));
+    slope = mix(slope, oneSided, lessThanEqual(jump, vec2(1.0)));
     return vec3(slope / step, 1.0);
 }
 

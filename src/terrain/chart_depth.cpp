@@ -13,6 +13,7 @@
 #include "core/coordinates.hpp"
 #include "enc/chart_observations.hpp"
 #include "relief/enc_relief_constraints.hpp"
+#include "relief/relief_providers.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "terrain/terrain.hpp"
 #include "terrain/terrain_trace.hpp"
@@ -43,6 +44,23 @@ private:
 
 using Polygon = harbor::WaterPolygon;
 using Observation = harbor::ChartedWaterSample;
+
+// A land DEM can contain the surface of a channel or lake. Like a global
+// grid, it can be refined using either observations or bounded depth areas.
+bool coarseSource(const SharedName& name) {
+    return name.starts_with("GEBCO") || name.starts_with("ETOPO") ||
+        std::ranges::any_of(reliefProviders(), [&](const auto& provider) {
+            return provider.landOnly && name == provider.name;
+        });
+}
+
+// Subdivision preserves attribution but cannot recover details between
+// the parent knots. Only observations may displace those regional samples.
+// Keep directly sampled bathymetry and chart overlays already on this grid.
+bool acceptsChartDepth(const HeightTile& tile, std::size_t source, bool observed) {
+    if (observed && source < tile.interpolatedSources) return true;
+    return coarseSource(source < tile.contributions.size() ? tile.contributions[source].source : tile.provenance.source);
+}
 
 // Kept by the active generation, never written to the worldwide or regional DEM cache.
 struct Observations {
@@ -117,7 +135,9 @@ struct Observations {
             const auto category = number("CATCOV");
             if (category != 1 && category != 2) return;
             polygon.kind = category == 1 ? Polygon::Kind::coverage : Polygon::Kind::exclusion;
-        } else if (type == "LNDARE" || type == "UNSARE") {
+        } else if (type == "LNDARE") {
+            polygon.kind = Polygon::Kind::land;
+        } else if (type == "UNSARE") {
             polygon.kind = Polygon::Kind::barrier;
         } else {
             auto& area = polygon.area;
@@ -234,16 +254,10 @@ ChartSurface::ChartSurface(std::span<const Owner> charts, const std::shared_ptr<
 void ChartSurface::applyDepths(const HeightTile& tile, Bounds area, const Mask& mask,
                                std::shared_ptr<HeightTile>& result, std::stop_token stop) const {
 #ifdef BBN_HAS_FEATURE_DATABASE
-    const auto coarse = [&](std::size_t i) {
-        const auto index = tile.sampleSource(i);
-        const auto& name = index < tile.contributions.size() ? tile.contributions[index].source : tile.provenance.source;
-        return name.starts_with("GEBCO") || name.starts_with("ETOPO");
-    };
-    if (!tile.contributions.empty() && std::ranges::none_of(tile.contributions, [](const auto& entry) {
-        return entry.source.starts_with("GEBCO") || entry.source.starts_with("ETOPO");
-    })) return;
+    if (!tile.interpolatedSources && !tile.contributions.empty() &&
+        std::ranges::none_of(tile.contributions, coarseSource, &TerrainSourceContribution::source)) return;
     const double step = std::ldexp(worldWidth / HeightTile::intervals, -tile.id.zoom);
-    struct Estimate { const Chart* source{}; std::int16_t z{}; TerrainSurface surface{TerrainSurface::water}; };
+    struct Estimate { const Chart* source{}; double z{}; TerrainSurface surface{TerrainSurface::water}; };
     std::array<Estimate, HeightTile::side * HeightTile::side> estimates{};
     for (const auto& cell : cells_) {
         if (!cell.depth) continue;
@@ -254,21 +268,25 @@ void ChartSurface::applyDepths(const HeightTile& tile, Bounds area, const Mask& 
             const auto* data = cell.depth->read(*cell.owner, stop);
             if (!data) continue;
             harbor::sampleChartedWater(local, step, data->polygons, data->points,
-                [&](std::size_t i, std::optional<double> depth) {
+                [&](std::size_t i, harbor::ChartedWaterDepth water) {
+                    const auto depth = water.observation;
                     const Point point{local.west + i % HeightTile::side * step, local.north - i / HeightTile::side * step};
                     if (!cell.bounds.intersects({point.x, point.y, point.x, point.y})) return;
                     // The last covering cell owns this knot, including unsurveyed gaps.
                     estimates[i] = {};
-                    if (mask[i] == Surface::land || mask[i] == Surface::drying) {
+                    const bool land = mask[i] == Surface::land || (mask[i] == Surface::unknown &&
+                        water.land && tile.sampleSource(i) < tile.interpolatedSources);
+                    if (land || mask[i] == Surface::drying) {
                         // An ocean pixel in a coarse grid may continue well
                         // underneath a charted island. Close the visual shore
                         // at sea level instead of dropping back to the seabed.
-                        if (tile.elevations[i] < 0) {
-                            const auto material = mask[i] == Surface::land ? TerrainSurface::land : TerrainSurface::drying;
-                            estimates[i] = {cell.owner.get(), 0, material};
+                        if (tile.displayElevation(i) < 0 || (land && tile.sampleSource(i) < tile.interpolatedSources &&
+                                                              tile.classification[i] != TerrainSurface::land)) {
+                            const auto material = land ? TerrainSurface::land : TerrainSurface::drying;
+                            estimates[i] = {cell.owner.get(), std::max(0.0, tile.displayElevation(i)), material};
                         }
                     } else if (depth) {
-                        estimates[i] = {cell.owner.get(), static_cast<std::int16_t>(-std::lround(*depth))};
+                        estimates[i] = {cell.owner.get(), -*depth};
                     }
                 }, stop);
         } catch (const ResourcePressure&) {
@@ -282,7 +300,7 @@ void ChartSurface::applyDepths(const HeightTile& tile, Bounds area, const Mask& 
     std::size_t changed{}, water{};
     for (std::size_t i = 0; i < estimates.size(); ++i) {
         const auto [source, z, surface] = estimates[i];
-        if (!source || !coarse(i) ||
+        if (!source || !acceptsChartDepth(tile, tile.sampleSource(i), true) ||
             tile.elevations[i] == HeightTile::noData || tile.classification[i] == TerrainSurface::drying) continue;
         if (!result) result = std::make_shared<HeightTile>(tile);
         if (result->sampleSources.empty()) {
@@ -300,7 +318,7 @@ void ChartSurface::applyDepths(const HeightTile& tile, Bounds area, const Mask& 
         if (index < entries.size() && entries[index].sampleCount) --entries[index].sampleCount;
         index = static_cast<std::uint8_t>(entry - entries.begin());
         ++entry->sampleCount;
-        result->elevations[i] = z;
+        result->setDisplayElevation(i, z);
         result->classification[i] = surface;
         ++changed;
         water += surface == TerrainSurface::water;
@@ -323,7 +341,8 @@ namespace {
 struct PackedEstimate {
     std::string name, fingerprint, datum;
     double plane{};
-    std::int16_t height{};
+    double height{};
+    enum class Evidence { range, observation, land } evidence{};
 };
 
 // Cross-check the IGLD85 note against the NOAA lake and station table
@@ -415,19 +434,57 @@ void readDepthWindow(sqlite3* db, const HeightTile& tile, std::span<PackedEstima
             } while (more && keys.integer(0)==id && keys.textView(1)==source.datum && !stop.stop_requested());
             if (source.datum.empty()) {
                 common = data.polygons.size();
-                continue;
+                // A fine community chart can add a pier without adding
+                // any soundings. Its land mask still applies on its own.
+                if ((more && keys.integer(0)==id) || !tile.interpolatedSources ||
+                    std::ranges::none_of(data.polygons, [](const auto& p) { return p.kind == Polygon::Kind::land; })) continue;
             }
             std::ranges::sort(data.points,{},&Observation::x);
             harbor::sampleChartedWater(knots,step,data.polygons,data.points,
-                [&](std::size_t i,std::optional<double> depth) {
+                [&](std::size_t i, harbor::ChartedWaterDepth water) {
+                    auto depth = water.observation;
+                    using Evidence = PackedEstimate::Evidence;
+                    source.evidence = depth ? Evidence::observation : Evidence::range;
+                    // A small island or pier can fall between all of the
+                    // parent grid's knots. Close its submerged footprint at
+                    // the chart plane, without inferring a structure height.
+                    if (water.land && tile.sampleSource(i) < tile.interpolatedSources &&
+                        tile.elevations[i] != HeightTile::noData) {
+                        const auto z = tile.displayElevation(i);
+                        if (z >= source.plane && tile.classification[i] == TerrainSurface::land) {
+                            estimates[i] = {};
+                            return;
+                        }
+                        source.evidence = Evidence::land;
+                        source.height = std::max(source.plane, z);
+                        estimates[i] = source;
+                        return;
+                    }
+                    if (source.datum.empty()) return;
+                    if (!depth && water.shallow && water.deep && *water.deep - *water.shallow <= 10) {
+                        // A narrow band constrains the bed. Only fall back to
+                        // its midpoint if the existing relief contradicts it.
+                        const auto fits = [&](double height) {
+                            const auto d = source.plane - height;
+                            return d >= *water.shallow && d <= *water.deep;
+                        };
+                        const auto& prior = estimates[i];
+                        if (prior.evidence == Evidence::observation && prior.datum == source.datum &&
+                            prior.plane == source.plane && fits(prior.height)) return;
+                        if (tile.classification[i] == TerrainSurface::water && fits(tile.displayElevation(i))) {
+                            estimates[i] = {};
+                            return;
+                        }
+                        depth = (*water.shallow + *water.deep) * .5;
+                    }
                     // Later (more detailed) cells can also mask coarse data.
                     if (!depth || !std::isfinite(*depth) || *depth<0 || *depth>12000) {
                         if (estimates[i].fingerprint!=source.fingerprint) estimates[i]={};
                         return;
                     }
-                    source.height=static_cast<std::int16_t>(std::lround(source.plane-*depth));
+                    source.height=source.plane-*depth;
                     estimates[i]=source;
-                },stop,true);
+                },stop);
         }
     }
 }
@@ -447,11 +504,7 @@ std::shared_ptr<const HeightTile> applyChartDepths(const std::filesystem::path& 
         const auto& sample=estimates[i];
         if (sample.fingerprint.empty() || tile->classification[i]==TerrainSurface::drying) continue;
         const auto old=tile->sampleSource(i);
-        const auto& origin=old<tile->contributions.size()?tile->contributions[old].source:tile->provenance.source;
-        // Preserve better measured regional seabeds. Copernicus can supply
-        // a flat positive lake surface, so a verified low-water plane wins.
-        if (!origin.starts_with("GEBCO") && !origin.starts_with("ETOPO") &&
-            !(sample.plane>0 && origin.starts_with("Copernicus"))) continue;
+        if (!acceptsChartDepth(*tile, old, sample.evidence != PackedEstimate::Evidence::range)) continue;
         if (!output) {
             output=std::make_shared<HeightTile>(*tile);
             if (output->sampleSources.empty())
@@ -469,8 +522,9 @@ std::shared_ptr<const HeightTile> applyChartDepths(const std::filesystem::path& 
         if (old<entries.size() && entries[old].sampleCount) --entries[old].sampleCount;
         output->sampleSources[i]=static_cast<std::uint8_t>(entry-entries.begin());
         ++entry->sampleCount;
-        output->elevations[i]=sample.height;
-        output->classification[i]=TerrainSurface::water;
+        output->setDisplayElevation(i, sample.height);
+        output->classification[i]=sample.evidence == PackedEstimate::Evidence::land ?
+            TerrainSurface::land : TerrainSurface::water;
     }
     if (!output) return tile;
     output->provenance.source=tile->provenance.source.text()+" / chart depths";
@@ -490,6 +544,7 @@ std::shared_ptr<const HeightTile> refinePackedTerrain(const HeightTile& parent, 
     if (id.x / scale != parent.id.x || id.y / scale != parent.id.y) return {};
     auto tile = std::make_shared<HeightTile>(parent);
     tile->id = id;
+    tile->interpolatedSources = static_cast<std::uint8_t>(tile->contributions.size());
     tile->sampleSources.resize(tile->elevations.size());
     for (auto& contribution : tile->contributions) contribution.sampleCount = 0;
     constexpr auto index = HeightTile::sampleIndex;
@@ -505,15 +560,15 @@ std::shared_ptr<const HeightTile> refinePackedTerrain(const HeightTile& parent, 
         tile->sampleSources[i] = source;
         if (source < tile->contributions.size()) ++tile->contributions[source].sampleCount;
         const bool lower = u-a + v-b > 1;
-        const auto p = parent.elevations[index(a+lower,b+lower)];
-        const auto q = parent.elevations[index(a+1,b)];
-        const auto r = parent.elevations[index(a,b+1)];
+        const auto p = parent.displayElevation(index(a+lower,b+lower));
+        const auto q = parent.displayElevation(index(a+1,b));
+        const auto r = parent.displayElevation(index(a,b+1));
         if (p == HeightTile::noData || q == HeightTile::noData || r == HeightTile::noData) {
-            tile->elevations[i] = parent.elevations[nearest];
+            tile->setDisplayElevation(i, parent.displayElevation(nearest));
         } else {
             const double wq = lower ? b+1-v : u-a;
             const double wr = lower ? a+1-u : v-b;
-            tile->elevations[i] = static_cast<std::int16_t>(std::lround(p + (q-p)*wq + (r-p)*wr));
+            tile->setDisplayElevation(i, p + (q-p)*wq + (r-p)*wr);
         }
     }
     tile->maximumError = terrainGeometricError(*tile);

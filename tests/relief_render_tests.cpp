@@ -3515,14 +3515,20 @@ void testHarborStepLighting(SDL_Window* window) {
         tile->id = parent;
         tiles.push_back(tile);
     }
-    // A one-metre change between two level runs is common after rounding
-    // a shallow channel to integer knots. Both endpoints used to go flat.
-    for (int rise : {-1, 1}) {
+    // The fractional cases have identical integer elevation grids. Zoom
+    // in and turn the camera to check the same bank from either side.
+    for (double rise : {-1., 1., -.4, .4}) {
+        const bool fractional = std::abs(rise) < 1;
+        if (fractional) {
+            view.rotation = rise > 0 ? 35 : -120;
+            view.tilt = rise > 0 ? 72 : 54;
+            view.metersPerPixel = step / 78;
+        }
         auto bed = uniformHeightTile(-9, TerrainSurface::water);
         bed->id = id;
         for (int y = -1; y <= HeightTile::intervals + 1; ++y) {
             for (int x = 17; x <= HeightTile::intervals + 1; ++x) {
-                bed->elevations[HeightTile::sampleIndex(x, y)] += rise;
+                bed->setDisplayElevation(HeightTile::sampleIndex(x, y), -9 + rise);
             }
         }
         tiles.push_back(bed);
@@ -3533,11 +3539,17 @@ void testHarborStepLighting(SDL_Window* window) {
         view.relief.lightAzimuth = 90;
         const auto east = settledTerrain(renderer, view);
         expect(renderer.presentedTerrainTile(id, bed.get()), "Harbor bed never reached the display");
-        const auto pixel = [&](int x, int y) { return (y * width + x) * 4 + 2; };
-        const auto bank = pixel(width / 2 + 24, height / 2);
-        const auto flat = pixel(width / 2 - 75, height / 2);
-        expect(rise * (west.rgba[bank] - east.rgba[bank]) > 5,
-               "A one-metre harbor slope lost directional shading");
+        const Point size{width, height};
+        const ChartCoordinates camera(view, size, size);
+        const auto pixel = [&](double offset, double z) {
+            const auto p = camera.screenAtRelief({start.x + offset * step, start.y}, z);
+            expect(p.x >= 0 && p.x < width && p.y >= 0 && p.y < height, "Harbor sample outside frame");
+            return (static_cast<int>(p.y) * width + static_cast<int>(p.x)) * 4 + 2;
+        };
+        const auto bank = pixel(.5, -9 + rise / 2);
+        const auto flat = pixel(-1.3, -9);
+        expect((rise > 0 ? 1 : -1) * (west.rgba[bank] - east.rgba[bank]) > (fractional ? 1 : 5),
+               "A harbor slope lost directional shading at whole or fractional metres");
         expect(std::abs(west.rgba[flat] - east.rgba[flat]) <= 2, "A level harbor bed acquired false shading");
     }
 }

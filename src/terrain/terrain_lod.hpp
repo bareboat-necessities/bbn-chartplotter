@@ -89,18 +89,18 @@ static_assert(terrainLodRetainScale + std::numbers::sqrt2 / terrainLodRangeScale
     const auto fine = HeightTile::sampleIndex(column, row);
     const auto [a, b] = terrainParentKnotEdge(child.id, column, row);
     const bool oddY = row % 2 != 0;
-    if (child.elevations[fine] == HeightTile::noData || parent.elevations[a] == HeightTile::noData ||
-        parent.elevations[b] == HeightTile::noData || child.classification[fine] != parent.classification[a] ||
+    if (child.displayElevation(fine) == HeightTile::noData || parent.displayElevation(a) == HeightTile::noData ||
+        parent.displayElevation(b) == HeightTile::noData || child.classification[fine] != parent.classification[a] ||
         child.classification[fine] != parent.classification[b]) {
         return std::numeric_limits<double>::infinity();
     }
-    if (a == b && child.elevations[fine] == parent.elevations[a]) return 0.0;
+    if (a == b && child.displayElevation(fine) == parent.displayElevation(a)) return 0.0;
 
     const auto north = tileNorth - (row - row % 2) * step;
-    const auto first = projection.height(parent.elevations[a], north);
-    const auto detail = projection.height(child.elevations[fine], tileNorth - row * step);
+    const auto first = projection.height(parent.displayElevation(a), north);
+    const auto detail = projection.height(child.displayElevation(fine), tileNorth - row * step);
     if (a == b) return std::abs(detail - first);
-    const auto second = projection.height(parent.elevations[b], north - 2 * oddY * step);
+    const auto second = projection.height(parent.displayElevation(b), north - 2 * oddY * step);
     return std::abs(detail - std::midpoint(first, second));
 }
 
@@ -141,11 +141,11 @@ terrainSurfaceApproximation(const HeightTile& fine, const HeightTile& coarse) {
     constexpr int last = HeightTile::intervals;
     const double step = std::ldexp(worldWidth / last, -fine.id.zoom);
     const auto measureSurface = [&](const HeightTile& tile, int x0, int y0, int count, double spacing) {
-        const auto elevation = [&](int x, int y) { return tile.elevations[HeightTile::sampleIndex(x, y)]; };
+        const auto elevation = [&](int x, int y) { return tile.displayElevation(HeightTile::sampleIndex(x, y)); };
         for (int y = y0 - 1; y <= y0 + count + 1; ++y) {
             for (int x = x0 - 1; x <= x0 + count + 1; ++x) {
                 const auto i = HeightTile::sampleIndex(x, y);
-                const double sample = tile.elevations[i];
+                const double sample = tile.displayElevation(i);
                 // Preserve the class through both halos and stay on one
                 // exaggeration curve. Keep very shallow water at full detail.
                 if (tile.classification[i] != surface || sample == HeightTile::noData ||
@@ -167,15 +167,15 @@ terrainSurfaceApproximation(const HeightTile& fine, const HeightTile& coarse) {
     if (!measureSurface(fine, 0, 0, last, step) ||
         !measureSurface(coarse, fine.id.x % 2 * (last / 2), fine.id.y % 2 * (last / 2), last / 2, 2 * step)) return {};
     const auto difference = [](const HeightTile& tile, std::size_t i, std::size_t offset) {
-        return tile.elevations[i + offset] - tile.elevations[i - offset];
+        return tile.displayElevation(i + offset) - tile.displayElevation(i - offset);
     };
     double squares{}, maximumSlopeSquare{};
     for (int y = 0; y <= last; ++y) {
         for (int x = 0; x <= last; ++x) {
             const auto [a, b] = terrainParentKnotEdge(fine.id, x, y);
-            const double z0 = coarse.elevations[a];
-            const double z1 = coarse.elevations[b];
-            const auto residual = fine.elevations[HeightTile::sampleIndex(x, y)] - std::midpoint(z0, z1);
+            const double z0 = coarse.displayElevation(a);
+            const double z1 = coarse.displayElevation(b);
+            const auto residual = fine.displayElevation(HeightTile::sampleIndex(x, y)) - std::midpoint(z0, z1);
             result.maximumError = std::max(result.maximumError, std::abs(residual));
             result.maximumParentSpan = std::max(result.maximumParentSpan, std::abs(z0 - z1));
             const auto index = HeightTile::sampleIndex(x, y);
