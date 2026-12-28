@@ -205,7 +205,20 @@ int main(int argc, char **argv) try {
         require(planner.review(*engine, false) && planner.review(*engine, true), "Viewer review failed");
         auto saved = engine->routing().loadRoute("viewer").value();
         require(saved.size() > 2 && saved.front() == request.start, "Viewer saved wrong plan");
+        NavigationState fix;
+        fix.fix = FixQuality::standard;
+        fix.position = request.start;
+        fix.horizontalAccuracyMeters = 0;
+        checked(engine->navigation().update(fix));
+        planner.inspect(*engine, -1, false);
+        planner.inspect(*engine, 0, true);
+        require(engine->navigation().snapshot().route.has_value(), "Viewer did not activate the detour");
         planner.edit(*engine, RoutePlanner::Edit::reverse);
+        require(planner.review(*engine, true), "Editing disabled the session checkpoint");
+        const auto checkpoint = engine->routing().loadPlan("viewer").value();
+        require(!checkpoint.empty() && checkpoint.front().activeLeg == 0 && checkpoint.front().points == saved,
+                "Checkpoint saved the edited draft instead of active guidance");
+        planner.inspect(*engine, 0, true);
         planner.edit(*engine, RoutePlanner::Edit::validate);
         finish();
         require(planner.review(*engine, true) &&

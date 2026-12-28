@@ -86,7 +86,7 @@ bool ViewerUi::tick(Interaction& input, const NavigationState* feed, bool& moved
         if (state.position) {
             auto& p = *state.position;
             update.position = {p.latitude,p.longitude};
-            update.sourceAge = vessel.age(now).value_or(Seconds{});
+            update.sourceAge = std::max(Seconds::zero(), vessel.age(now).value_or(Seconds{}));
             update.timestamp = p.utc ? bbn::chart::UtcTime(*p.utc) :
                 std::chrono::system_clock::now() - std::chrono::duration_cast<bbn::chart::UtcTime::duration>(
                     update.sourceAge);

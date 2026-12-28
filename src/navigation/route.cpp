@@ -407,22 +407,22 @@ void Routing::refreshTrack(bool check) {
     if (s.validity == RouteValidity::current && t.evidence != RouteValidity::current)
         s.validity = t.evidence;
     s.missed = same && prev->missed;
-    bool fresh = s.crossTrackMeters.has_value();
+    const bool fresh = s.crossTrackMeters.has_value();
+    const double radius = target.arrivalRadiusMeters;
+    const bool reliable = fresh && s.validity == RouteValidity::current && !t.suspended &&
+                          s.accuracyMeters && *s.accuracyMeters <= radius;
     bool approach = same && prev->distanceMeters && s.fixTime > prev->fixTime && !prev->suspended &&
                     prev->validity == RouteValidity::current && s.fixTime - prev->fixTime < seconds(10);
     if (fresh) {
         double offset = std::abs(*s.crossTrackMeters);
         s.offTrack = offset > t.warning * (same && prev->offTrack ? .85 : 1.);
-        const double radius = target.arrivalRadiusMeters;
-        const bool reliable =
-            s.validity == RouteValidity::current && !t.suspended && s.accuracyMeters && *s.accuracyMeters <= radius;
         const bool inside = *s.distanceMeters <= radius;
         const bool crossing = approach && *prev->toArrivalLineMeters > 0 && *s.toArrivalLineMeters <= 0;
         s.arrived =
             reliable &&
             ((inside && (t.acceptedArrival || (approach && *prev->distanceMeters > *s.distanceMeters))) ||
              (crossing && offset <= radius));
-        s.missed = s.missed || (s.pastEnd && !s.arrived && (!inside || offset > radius));
+        s.missed = s.missed || (reliable && s.pastEnd && !s.arrived && (!inside || offset > radius));
         if (outside(s) && s.validity == RouteValidity::current)
             s.validity = RouteValidity::revalidationRequired;
         if (s.validity != RouteValidity::current && s.reason.empty())
@@ -492,7 +492,7 @@ void Routing::refreshTrack(bool check) {
             return;
         // Loss of a fix blocks advancement but does not undo an observed
         // arrival. A returning fix must still qualify at this waypoint.
-        if (fresh)
+        if (reliable)
             t.acceptedArrival = s.arrived;
         scene.nav.value.route = s;
     }

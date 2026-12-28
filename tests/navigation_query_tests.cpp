@@ -1899,8 +1899,18 @@ void testRouting(const std::filesystem::path& path) {
                 "Arrival silently completed the route");
         engine->navigation().clearFix().value();
         require(!routing.confirmNextLeg(active->revision,active->leg),"Confirmed arrival without position");
+        auto uncertain=fix;
+        uncertain.timestamp=system_clock::now();
+        uncertain.horizontalAccuracyMeters=1000;
+        engine->navigation().update(uncertain).value();
+        require(!routing.confirmNextLeg(active->revision,active->leg),"Confirmed arrival on an inaccurate fix");
         fix.timestamp=system_clock::now();
         engine->navigation().update(fix).value();
+        // The active profile includes live uncertainty. Wait for the background
+        // evidence check to clear the temporary accuracy restriction.
+        deadline=steady_clock::now()+seconds(3);
+        while(!engine->navigation().snapshot().route->arrived && steady_clock::now()<deadline)
+            std::this_thread::sleep_for(milliseconds(10));
         require(engine->navigation().snapshot().route->arrived,"Lost accepted arrival at stationary waypoint");
         require(!routing.confirmNextLeg(oldRevision,active->leg) &&
                 !routing.confirmNextLeg(active->revision,active->leg+1),"Stale confirmation advanced guidance");
