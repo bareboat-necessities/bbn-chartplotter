@@ -336,19 +336,15 @@ void Unpacker::write() {
     if (!stop.stop_requested()) records.finish();
 }
 
-bool Unpacker::add(const char* data, std::size_t size) {
-    // Transfers arrive in pieces of 16 KiB or less. Queue whole blocks.
-    while (size) {
-        if (!incoming_) incoming_ = allocate(compressedBlock);
-        const auto count = std::min(size, compressedBlock - incoming_->size);
-        std::memcpy(incoming_->data.get() + incoming_->size, data, count);
-        incoming_->size += count;
-        data += count;
-        size -= count;
-        if (incoming_->size == compressedBlock &&
-            !compressed_.push(std::exchange(incoming_, {}), halt_.get_token())) return false;
-    }
-    return !halt_.stop_requested();
+std::span<char> Unpacker::input() {
+    if (!incoming_) incoming_ = allocate(compressedBlock);
+    return {incoming_->data.get(), compressedBlock};
+}
+
+void Unpacker::submit(std::size_t size) {
+    require(incoming_ && size && size <= compressedBlock, "Invalid compressed block");
+    incoming_->size = size;
+    if (!compressed_.push(std::exchange(incoming_, {}), halt_.get_token())) check();
 }
 
 void Unpacker::check() {
@@ -358,7 +354,6 @@ void Unpacker::check() {
 }
 
 std::string Unpacker::finish() {
-    if (incoming_) static_cast<void>(compressed_.push(std::exchange(incoming_, {}), halt_.get_token()));
     compressed_.close();
     for (auto& stage : stages_) stage.join();
     check();

@@ -21,7 +21,7 @@ auto now() {
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-void publish(const fs::path& work, bbn::chart::PackRequest& request) {
+void publish(const fs::path& work, bbn::chart::PackRequest& request, std::string_view mode) {
     const auto path = work / "terrain.sqlite";
     fs::remove(path);
     {
@@ -36,17 +36,29 @@ void publish(const fs::path& work, bbn::chart::PackRequest& request) {
     const std::string runs = "0 0 0 0\n";
     Files files{{"normalized-terrain-v3/pack.sqlite3", readFile(path)},
                 {"normalized-terrain-v3/runs.txt", runs}};
+    // Whichever download finishes first must hit the asynchronous flush.
+    if (mode == "disk" || mode == "recover")
+        files["large.bin"] = std::string(8 << 20, 'x');
     auto packs = json::array();
     for (int i = 0; i < 8; ++i) {
         auto parent = "osea-test-" + std::to_string(i);
-        auto id = parent + "-3d";
+        const bool base = mode == "basemap" && i == 7;
+        auto id = base ? "world-shapes" : parent + "-3d";
+        if (base) {
+            files.clear();
+            for (auto level : {"low", "medium", "high", "full"})
+                files[std::string("basemap/prepared/") + level + "/mesh.sqlite"] = readFile(path);
+        }
         files["tile.bin"] = noise(384 * 1024, i);
         Pack fixture("r1", files, 224 * 1024);
         expect(fixture.volumes.size() == 2, "Expected two volumes");
         auto& m = fixture.manifest;
-        m.update({{"id", id}, {"type", "terrain"}, {"provider", "osea"}, {"charts", parent},
-                  {"terrain_schema", 3}, {"terrain_tiles", 1}, {"maximum_zoom", 0},
-                  {"tiles_per_zoom", json::array({1})}, {"terrain_index_sha256", sha256(runs)}});
+        if (base)
+            m.update({{"id", id}, {"type", "shapes"}, {"provider", "world"}});
+        else
+            m.update({{"id", id}, {"type", "terrain"}, {"provider", "osea"}, {"charts", parent},
+                      {"terrain_schema", 3}, {"terrain_tiles", 1}, {"maximum_zoom", 0},
+                      {"tiles_per_zoom", json::array({1})}, {"terrain_index_sha256", sha256(runs)}});
         for (int j = 0; j < 2; ++j) {
             auto name = id + ".bbnpak.00" + std::to_string(j + 1);
             m["volumes"][j]["name"] = name;
@@ -96,7 +108,7 @@ int main(int argc, char** argv) try {
     if (mode == "serial") session.transferLimit = 1;
     bbn::chart::PackRequest request;
     request.action = bbn::chart::PackAction::install;
-    publish(work, request);
+    publish(work, request, mode);
 
     // Retry through the same browse -> review -> install path as setup.
     std::uint64_t planned{};

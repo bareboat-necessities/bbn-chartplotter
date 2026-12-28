@@ -48,7 +48,8 @@ class Handler(BaseHTTPRequestHandler):
             # Throttle each connection independently. Slightly stagger the
             # completions so overlap with the disk lane is observable.
             chunk = 16384
-            delay = 0.010 + 0.002 * int(name.split("-")[2])
+            # Make the map slower than the optional regions that share its slots.
+            delay = 0.047 if name.startswith("world-shapes.") else 0.010 + 0.002 * int(name.split("-")[2])
             for i in range(offset, len(body), chunk):
                 if i + chunk >= len(body):
                     # Clock immediately before the last send: by the time it
@@ -119,7 +120,14 @@ def run(binary, work, mode):
         if mode != "serial":
             first_finish = min(b for _, b, *_ in spans[:4])
             assert spans[3][0] < first_finish <= spans[4][0], spans
-            assert len({name.split(".")[0] for _, _, name, *_ in spans[:4]}) == 4, spans
+            if mode == "basemap":
+                assert sum(name.startswith("world-shapes.") for _, _, name, *_ in spans[:4]) == 2, spans
+                last_map = max(b for _, b, name, *_ in spans if name.startswith("world-shapes."))
+                assert any(all(b < last_map for _, b, name, *_ in spans if name.startswith(f"osea-test-{i}-"))
+                           for i in range(7)), spans
+                assert report["events"][0][1:] == ["world-shapes", "extract"], report
+            else:
+                assert len({name.split(".")[0] for _, _, name, *_ in spans[:4]}) == 4, spans
         active = None
         intervals = []
         for stamp, pack, event in report["events"]:
@@ -164,6 +172,8 @@ def main(binary):
     print(f"Controlled serial/parallel elapsed ratio {serial / parallel:.2f}")
     with TemporaryDirectory() as work:
         run(binary, Path(work), "stall")
+    with TemporaryDirectory() as work:
+        run(binary, Path(work), "basemap")
     for first, second in [("cancel", "resume"), ("fail", "retry"), ("disk", "recover")]:
         with TemporaryDirectory() as work:
             run(binary, Path(work), first)

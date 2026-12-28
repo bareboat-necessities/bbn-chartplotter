@@ -18,6 +18,7 @@
 #include <cstring>
 #include <numbers>
 #include <fstream>
+#include <future>
 #include <iomanip>
 #include <map>
 #include <set>
@@ -195,18 +196,22 @@ void validate(const Json& m) {
                 count && size && bytes, "Empty or unsupported pack");
     }
 }
-template<class F> void blocks(const fs::path& path, std::stop_token stop, F consume) {
+template<class F,class Buffer> void blocks(const fs::path& path,std::stop_token stop,F consume,Buffer acquire) {
+    std::ifstream file(path,std::ios::binary);
+    while (file) {
+        check(stop);
+        auto buffer=acquire();
+        file.read(buffer.data(),static_cast<std::streamsize>(buffer.size()));
+        if (auto n=file.gcount()) consume(buffer.data(),size_t(n));
+    }
+    require(file.eof() && !file.bad(),"Pack read failed");
+}
+template<class F> void blocks(const fs::path& path,std::stop_token stop,F consume) {
     // Verification can visit tens of thousands of small files. Only touch
     // the bytes read instead of zeroing a full block for each of them.
     constexpr size_t blockSize = 256 << 10;
     auto buffer = std::make_unique_for_overwrite<char[]>(blockSize);
-    std::ifstream file(path,std::ios::binary);
-    while (file) {
-        check(stop);
-        file.read(buffer.get(),blockSize);
-        if (auto n=file.gcount()) consume(buffer.get(),size_t(n));
-    }
-    require(file.eof() && !file.bad(),"Pack read failed");
+    blocks(path,stop,consume,[&]{return std::span(buffer.get(),blockSize);});
 }
 sqlite::Connection openDb(const fs::path& path, int flags, const char* vfs=nullptr) {
     return sqlite::open(reinterpret_cast<const char*>(path.u8string().c_str()),flags,"Open SQLite database",vfs);
@@ -418,6 +423,9 @@ void download(const std::string& url, const fs::path& dest, const Json& part,
 // single installation lane once all its distinct volumes are verified.
 // Never post an entire catalogue or all the parts of one large pack.
 constexpr unsigned maxTransfers=4;
+int installOrder(std::string_view id) {
+    return id=="world-shapes" ? 0 : id=="world-3d" ? 1 : 2;
+}
 struct Transfer {
     Progress meter;
     fs::path parent;
@@ -429,6 +437,7 @@ struct Transfer {
     std::vector<Volume> parts;
     std::size_t posted{}, running{}, verified{};
     std::exception_ptr error;
+    bool basemap() const { return installOrder(meter.event.packId)<2; }
     bool ready() const { return !running && (error || posted==parts.size()); }
 };
 
@@ -487,6 +496,9 @@ class Transfers {
             Transfer* next=nullptr;
             for (auto p:active) {
                 if (p->error || p->posted==p->parts.size()) continue;
+                // Give the required map its parts first. Spare slots still
+                // fetch other packs while the map is in flight.
+                if (p->basemap()) { next=p; break; }
                 if (!next || p->running<next->running) next=p;
             }
             if (!next) break;
@@ -551,7 +563,12 @@ public:
             pending=pending.subspan(1);
         }
         fill();
-        auto ready=[&] {return std::ranges::find_if(active, &Transfer::ready);};
+        auto ready=[&] {
+            // A small region may finish downloading before the basemap.
+            // Preserve the map order at the handoff, not only at admission.
+            if (active.front()->basemap() && !active.front()->ready()) return active.end();
+            return std::ranges::find_if(active, &Transfer::ready);
+        };
         changed.wait(lock,stop.get_token(),[&]{return fatal || ready()!=active.end();});
         check(stop.get_token());
         if (fatal) std::rethrow_exception(fatal);
@@ -590,10 +607,10 @@ void unpack(const Json& m,const fs::path& stage,const fs::path& source,std::stop
             blocks(path,stop,[&](const char* data,size_t n) {
                 if (hash) hash->add(data,n);
                 cache.advance(n);
-                if (!files.add(data,n)) files.check();
+                files.submit(n);
                 meter.event.bytesExtracted=files.extracted();
                 meter.send(Stage::extracting);
-            });
+            },[&]{return files.input();});
             require(!hash || hash->finish()==field(part,"sha256"),"Incorrect volume hash");
         }
         finish(files);
@@ -601,7 +618,6 @@ void unpack(const Json& m,const fs::path& stage,const fs::path& source,std::stop
     out << "Checking " << id << '\n' << std::flush;
     meter.event.bytesExtracted=bytes;
     meter.send(Stage::validating);
-    verifyTree(stage,m,stop,false);
 }
 struct Box { double west=180,south=90,east=-180,north=-90; };
 std::vector<Box> bounds(const Json& m) {
@@ -890,10 +906,19 @@ void install(Registry& registry,Json m,const fs::path& source,bool offline,std::
                 recordRaster(stage);
             } else unpack(m,stage,source,stop,out,meter);
             check(stop);
-            // The registry commit is durable at once. After a power cut it must
-            // not refer to files that had only reached the page cache.
+            // All writers have closed. Flush the staged files while the
+            // read-only database and layout checks can still use cached pages.
+            // Both must succeed before publishing the directory.
+            std::future<void> saving;
+            if (!raster) {
+                if (meter.event.bytesToExtract >= (8ULL<<20))
+                    saving=std::async(std::launch::async,[&storage]{storage.sync();});
+                verifyTree(stage,m,stop,false);
+                check(stop);
+            }
             out << "Saving " << id << '\n' << std::flush;
-            storage.sync();
+            if (saving.valid()) saving.get();
+            else storage.sync();
             fs::rename(stage,dest);
         } catch (...) {
             // Provider imports can resume from their own cache. A partial
@@ -1423,8 +1448,7 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
     out << "Bytes: download " << downloadBytes << ", install " << installed << ", temporary "
         << temporary << ", available " << space << '\n';
     if (!dry) {
-        if(auto it=std::ranges::find(pending,"world-shapes");it!=pending.end())
-            std::rotate(pending.begin(),it,it+1);
+        std::ranges::stable_sort(pending,{},installOrder);
         api::PackReport budget;
         budget.availableBytes=space;
         budget.installationBytes=installed;
@@ -1443,7 +1467,11 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
         }
         // Provider imports own their HTTP session and perform extraction as
         // part of acquisition. Run these alone after the prepared archives.
-        const auto local=std::stable_partition(jobs.begin(),jobs.end(),[](const Transfer& t){return !t.parts.empty();});
+        // A complete revision awaiting activation has no network parts.
+        // Keep such a basemap at the front even in a mixed download batch.
+        const auto local=operation=="download" ?
+            std::stable_partition(jobs.begin(),jobs.end(),[](const Transfer& t){return t.basemap() || !t.parts.empty();}) :
+            jobs.begin();
         auto activate=[&](Transfer& job) {
             auto& meter=job.meter;
             const auto& id=meter.event.packId;
