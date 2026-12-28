@@ -29,8 +29,9 @@ constexpr std::size_t decodedBlocks = 8;
 constexpr std::size_t compressedBlock = 256 << 10;
 constexpr std::size_t compressedBlocks = 32;
 constexpr std::uint64_t writebackStep = 8 << 20;
-// The kernel merges smaller files into larger writes than we could request.
-constexpr std::uint64_t smallFile = 256 << 10;
+// Leave sub-MiB chart meshes to the kernel. Forcing each file out as it
+// closes breaks up writes to adjacent files on the card.
+constexpr std::uint64_t smallFile = 1 << 20;
 
 void require(bool ok, const std::string& message) {
     if (!ok) throw std::runtime_error(message);
@@ -127,11 +128,15 @@ class RecordWriter {
     }
     void path() {
         safePath(pending_);
-        // Records are sorted by name. Create each directory once.
+        // Generations share a long directory prefix. Walk only the new
+        // suffix instead of probing each missing ancestor from the leaf.
         const auto slash = pending_.rfind('/');
-        const auto directory = std::string_view(pending_).substr(0, slash == pending_.npos ? 0 : slash);
+        const auto directory = std::string_view(pending_).substr(0, slash == pending_.npos ? 0 : slash + 1);
         if (directory != directory_) {
-            fs::create_directories(root_ / directory);
+            for (auto end = directory.find('/'); end != directory.npos; end = directory.find('/', end + 1)) {
+                if (!directory_.starts_with(directory.substr(0, end + 1)))
+                    fs::create_directory(root_ / directory.substr(0, end));
+            }
             directory_ = directory;
         }
         current_ = root_ / pending_;

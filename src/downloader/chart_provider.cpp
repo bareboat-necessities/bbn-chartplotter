@@ -652,7 +652,7 @@ std::shared_ptr<ProviderCatalogue> openOseaRegion(OseaRegion region, const fs::p
         } catch (const std::bad_alloc&) {
             throw;
         } catch (const std::exception&) {
-            if (!offline || stop.stop_requested()) throw;
+            if (stop.stop_requested()) throw;
             failure = std::current_exception();
             return {};
         }
@@ -660,9 +660,9 @@ std::shared_ptr<ProviderCatalogue> openOseaRegion(OseaRegion region, const fs::p
     auto catalogue = read([&] {
         return openRemoteProviderCatalogue(descriptor, cache, policy, offline, stop, resources, false);
     });
-    if (!offline) return catalogue;
-    // A missing, stale or damaged cache must not hide a working offline
-    // pack. Each pack carries the regional grid, so read it only once.
+    if (!offline && catalogue) return catalogue;
+    // A missing, stale or damaged cache or a failed online refresh must not
+    // hide installed charts. Each pack has the regional grid, so read it once.
     for (const auto& root : vectorPackRoots("osea-")) {
         const auto path = oseaCataloguePath(root, region);
         if (!fs::is_regular_file(path)) continue;

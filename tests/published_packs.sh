@@ -86,6 +86,12 @@ if downloads | grep .; then
     echo 'The viewer downloaded data other than packs' >&2
     exit 1
 fi
+# Losing the connection before the first online browse must not hide the
+# charts. Isolate the failed refresh status from the next, connected check.
+mkdir "$root/disconnected"
+cp -a "$root/cache/portrayal" "$root/disconnected/"
+show disconnected env HTTPS_PROXY=http://127.0.0.1:1 https_proxy=http://127.0.0.1:1 NO_PROXY= no_proxy= \
+    "$plotter" --cache-dir "$root/disconnected" --packs-dir "$root/packs" --no-relief-auto-download
 show online "$plotter" "${paths[@]}" --no-relief-auto-download
 if find "$root/cache/providers/openseamap/packages" -name '*.pack*' 2>/dev/null | grep .; then
     echo 'The viewer downloaded an installed chart' >&2

@@ -387,4 +387,17 @@ std::size_t oseaWriterBytes(const ChartCompiler& compiler, std::size_t decoderBy
 
 } // namespace chart_loading
 
+bool localGenerationAvailable(const std::filesystem::path& cache, const InventoryRevision& revision) {
+    namespace fs = std::filesystem;
+    if (revision.cell.provider == ChartProvider::openseamap && !chart_loading::currentOseaGeneration(revision))
+        return false;
+    const auto& relative = revision.generationManifest;
+    if (relative.empty() || relative.is_absolute() || std::ranges::find(relative, fs::path("..")) != relative.end())
+        return false;
+    auto manifest = cache / relative;
+    std::error_code error;
+    if (!fs::is_regular_file(manifest, error)) return false;
+    return isRasterProvider(revision.cell.provider) || fs::is_regular_file(manifest.replace_extension(".mesh"), error);
+}
+
 } // namespace chart
