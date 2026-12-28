@@ -573,9 +573,9 @@ void ViewerUi::draw(UiFrame frame, const bbn::chart::StackSummary& plan) {
             fix == navigation::Fix::enhanced || fix == navigation::Fix::degraded)) {
         boat = GeoPoint{p->longitude, p->latitude};
     }
-    const bool covered = piano_.centerChart(frame.view.center) != nullptr;
-    if (covered) dismissed_ = false;
-    if (canSuggestPacks() && !frame.batchMode && !frame.worldOverview && !covered &&
+    if (piano_.centerChart(frame.view.center)) dismissed_ = false;
+    if (canSuggestPacks() && !frame.batchMode && !frame.worldOverview && !frame.official &&
+        !frame.coveragePending && plan.pending.empty() && piano_.missingCoverage(frame.view.center) &&
         frame.logical.x >= 400 && frame.logical.y >= 320 && layers_.display.showsNautical()) {
         auto x=frame.logical.x/2, a=std::min(234.,x-8), y=frame.logical.y-statusHeight()-110;
         hintArea_=Bounds{x-a,y,x+a,y+56};

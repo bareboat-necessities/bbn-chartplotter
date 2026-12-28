@@ -12,6 +12,7 @@
 
 #include <SDL.h>
 
+#include <algorithm>
 #include <limits>
 
 namespace chart {
@@ -33,6 +34,11 @@ public:
     [[nodiscard]] bool current(Point center) const { return center == center_; }
     [[nodiscard]] const ChartStackEntry* centerChart(Point center) const {
         return current(center) && !top_.empty() ? find(top_) : nullptr;
+    }
+    // A sheet can cover the center while its geometry is being replaced.
+    // A stale nonempty stack says nothing about the new camera.
+    [[nodiscard]] bool missingCoverage(Point center) const {
+        return keys_.empty() || (current(center) && std::ranges::none_of(keys_, &ChartStackEntry::available));
     }
     void layout(Point size, double bottomInset, ChartPalette palette, bool allow);
     // Words the hints for a finger.

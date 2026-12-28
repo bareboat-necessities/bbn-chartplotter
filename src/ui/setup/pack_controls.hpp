@@ -2,6 +2,7 @@
 #include "../../ui_widgets/setup_controls.hpp"
 #include <bbn/chart/text_layout.hpp>
 #include <format>
+#include <optional>
 
 namespace chart::app::setup {
 struct PackControls : widgets::SetupControls {
@@ -76,19 +77,25 @@ struct PackControls : widgets::SetupControls {
         return {side, body};
     }
 
-    void ring(Point c, double radius, double ratio, unsigned tint) {
-        auto arc = [&](double value, unsigned color) {
+    void ring(Point c, double radius, std::optional<double> ratio, unsigned tint,
+              std::optional<double> phase = {}) {
+        auto arc = [&](double value, unsigned color, double start = 0.) {
             std::vector<Point> points;
             int n = std::max(1, int(96 * value));
             for (int i = 0; i <= n; ++i)
-                points.push_back(widgets::polar(c, value * 360 * i / n, radius));
+                points.push_back(widgets::polar(c, start + value * 360 * i / n, radius));
             stroke(std::move(points), color, std::min(10., radius * .16));
         };
         arc(1, edge());
-        if (ratio > 0)
-            arc(ratio, tint);
-        label({c.x - radius, c.y - 22, c.x + radius, c.y + 22}, std::format("{}%", int(ratio * 100)),
-              std::min(34., radius * .48), ink, true);
+        if (ratio && *ratio > 0)
+            arc(*ratio, tint);
+        // Activity and measured completion are independent. A slow flush
+        // can move the highlight but never the percentage.
+        if (phase)
+            arc(ratio ? .035 : .21, ratio ? ink : tint, *phase);
+        if (ratio)
+            label({c.x - radius, c.y - 22, c.x + radius, c.y + 22}, std::format("{}%", int(*ratio * 100)),
+                  std::min(34., radius * .48), ink, true);
     }
 };
 } // namespace chart::app::setup

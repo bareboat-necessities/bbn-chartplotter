@@ -24,6 +24,8 @@ class Installation {
     std::mutex mutex;
     std::map<std::string, Event> events;
     std::atomic_bool changed{};
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point lastEvent{};
     std::unique_ptr<api::Engine> engine;
     std::function<void(const Report &)> done;
 
@@ -36,6 +38,10 @@ class Installation {
         engine.reset();
     }
     bool progressChanged() const { return changed.load(); }
+    bool quiet() {
+        std::lock_guard lock(mutex);
+        return !events.empty() && Clock::now() - lastEvent >= std::chrono::seconds(8);
+    }
     auto snapshot() {
         std::lock_guard lock(mutex);
         changed = false;
@@ -62,10 +68,12 @@ class Installation {
             error = running.error().message;
             return;
         }
-        if (!request.preview && (request.action == Action::install || request.action == Action::installMedia)) {
+        if (!request.preview && (request.action == Action::install || request.action == Action::installMedia ||
+                                 request.action == Action::verify)) {
             clear();
             request.onProgress = [this](const Event &e) {
                 std::lock_guard lock(mutex);
+                lastEvent = Clock::now();
                 events[e.packId] = e;
                 changed = true;
             };
@@ -78,7 +86,7 @@ class Installation {
         task = std::move(queued.value());
         done = std::move(success);
     }
-    bool poll() {
+    bool poll(bool discard = false) {
         if (!task)
             return false;
         using enum api::OperationState;
@@ -88,6 +96,8 @@ class Installation {
         auto result = task->result();
         auto callback = std::move(done);
         task.reset();
+        if (discard)
+            return true;
         if (result)
             callback(*result.value());
         else

@@ -217,7 +217,28 @@ template<class F> void blocks(const fs::path& path,std::stop_token stop,F consum
 sqlite::Connection openDb(const fs::path& path, int flags, const char* vfs=nullptr) {
     return sqlite::open(reinterpret_cast<const char*>(path.u8string().c_str()),flags,"Open SQLite database",vfs);
 }
-void integrity(const fs::path& path) {
+// quick_check can spend minutes inside one sqlite3_step on an SD card.
+// Sample page reads on this private connection, without scanning a second time.
+struct DatabaseCheck {
+    sqlite3* db;
+    std::stop_token stop;
+    const std::function<void(U64)>& report;
+    U64 pageSize{};
+    std::exception_ptr failure{};
+    static int tick(void* context) noexcept {
+        auto& scan=*static_cast<DatabaseCheck*>(context);
+        if (scan.stop.stop_requested()) return 1;
+        int pages=0,unused=0;
+        if (scan.pageSize && sqlite3_db_status(scan.db,SQLITE_DBSTATUS_CACHE_MISS,&pages,&unused,0)==SQLITE_OK &&
+            pages>0) {
+            try { scan.report(scan.pageSize*pages); }
+            catch (...) { scan.failure=std::current_exception(); return 1; }
+        }
+        return 0;
+    }
+    ~DatabaseCheck() { sqlite3_progress_handler(db,0,nullptr,nullptr); }
+};
+void integrity(const fs::path& path,std::stop_token stop,const std::function<void(U64)>& progress={}) {
     if (path.extension()!=".sqlite" && path.extension()!=".sqlite3") return;
     char header[16];
     std::ifstream input(path,std::ios::binary);
@@ -242,17 +263,44 @@ void integrity(const fs::path& path) {
             require(layout.row() && layout.integer(0)==4 && !layout.row(),"Wrong feature layout");
         }
     }
-    Statement test(db.get(),"PRAGMA quick_check");
-    require(test.row() && test.textView(0)=="ok" && !test.row(),"Corrupt pack database");
+    DatabaseCheck scan{db.get(),stop,progress};
+    if (progress) {
+        Statement page(db.get(),"PRAGMA page_size");
+        if (page.row()) scan.pageSize=static_cast<U64>(page.integer(0));
+    }
+    sqlite3_progress_handler(db.get(),4096,DatabaseCheck::tick,&scan);
+    try {
+        Statement test(db.get(),"PRAGMA quick_check");
+        require(test.row() && test.textView(0)=="ok" && !test.row(),"Corrupt pack database");
+    } catch (...) {
+        check(stop);
+        if (scan.failure) std::rethrow_exception(scan.failure);
+        throw;
+    }
 }
 
-void verifyTree(const fs::path& root,const Json& m,std::stop_token stop,bool rehash) {
+using VerificationProgress = std::function<void(double)>;
+void verifyTree(const fs::path& root,const Json& m,std::stop_token stop,bool rehash,
+                const VerificationProgress& verified={}) {
+    // Measure the existing verification passes, including the final chart
+    // inventory or terrain index. No additional directory walk or file read.
+    const auto files=m.at("file_count").get<U64>();
+    const auto bytes=m.at("installed_size").get<U64>();
+    const U64 records=m.at("type")=="vector" ? number(m,"chart_count",2000000) :
+                      m.at("type")=="terrain" ? number(m,"terrain_tiles",1ULL<<40) : 0;
+    const auto passes=1+int(rehash)+int(records!=0);
+    U64 inspected=0,hashed=0;
+    auto update=[&](U64 items=0) {
+        if (!verified) return;
+        const double checked=double(inspected)/(bytes+files);
+        verified((checked+(rehash?double(hashed)/bytes:0)+(records?double(items)/records:0))/passes);
+    };
     const auto resolved=fs::canonical(root);
     Hash hash;
     hash.add("BBNPAK1\0",8);
     std::ifstream index(root/".bbn-index",std::ios::binary);
     index.exceptions(std::ios::badbit|std::ios::failbit);
-    for (U64 i=0;i<m.at("file_count").get<U64>();++i) {
+    for (U64 i=0;i<files;++i) {
         check(stop);
         std::uint32_t len{};
         U64 size{};
@@ -264,12 +312,25 @@ void verifyTree(const fs::path& root,const Json& m,std::stop_token stop,bool reh
         safePath(name);
         auto path=root/name;
         require(fs::canonical(path)==resolved/name && fs::file_size(path)==size,"Changed pack file "+name);
-        integrity(path);
+        const auto before=inspected;
+        if (verified && size>=(8ULL<<20)) {
+            integrity(path,stop,[&](U64 read) {
+                // A page can be read more than once; only credit the file once.
+                inspected=before+std::min(size,read);
+                update();
+            });
+        } else integrity(path,stop);
+        inspected=before+size+1;
+        update();
         if (rehash) {
             hash.add(&len,4);
             hash.add(&size,8);
             hash.add(name.data(),len);
-            blocks(path,stop,[&](const char* p,size_t n){hash.add(p,n);});
+            blocks(path,stop,[&](const char* p,size_t n){
+                hash.add(p,n);
+                hashed+=n;
+                update();
+            });
         }
     }
     if (rehash) require(m.at("content_sha256")==hash.finish(),"Pack checksum changed");
@@ -301,8 +362,9 @@ void verifyTree(const fs::path& root,const Json& m,std::stop_token stop,bool reh
                     "Terrain tile outside its index");
             ++levels.at(static_cast<size_t>(z));
             ++count;
+            if (count%256==0) update(count);
         }
-        require(count==runs.size() && count==number(m,"terrain_tiles",1ULL<<40) &&
+        require(count==runs.size() && count==records &&
                 m.at("tiles_per_zoom")==Json(levels), "Incomplete terrain index");
     }
     if (m.at("type")=="hydro") require(fs::is_regular_file(root/"hydro/hydro.sqlite"),"Missing hydro database");
@@ -325,9 +387,9 @@ void verifyTree(const fs::path& root,const Json& m,std::stop_token stop,bool reh
             require(digestText(fingerprint) && manifest.starts_with("dataset-generations/"+fingerprint+meshOrder) &&
                     fs::is_regular_file(root/source) && fs::is_regular_file(root/manifest) &&
                     fs::is_regular_file((root/manifest).replace_extension(".mesh")),"Incomplete chart "+heads.text(0));
-            ++count;
+            update(++count);
         }
-        require(count && count==number(m,"chart_count",2000000),"Inventory count mismatch");
+        require(count && count==records,"Inventory count mismatch");
         for (auto name:{"features.sqlite","chart-inventory.sqlite","features.sqlite.part-0.sqlite",
                         "features.sqlite.part-1.sqlite","features.sqlite.part-2.sqlite","features.sqlite.part-3.sqlite"})
             require(fs::is_regular_file(root/name),"Missing vector database");
@@ -340,6 +402,7 @@ struct Progress {
     using Clock = std::chrono::steady_clock;
     Clock::time_point last{};
     U64 previous{};
+    double validated{};
     void send(Stage stage, std::string message = {}, bool force=false) {
         if (!request || !request->onProgress || request->preview) return;
         auto now = Clock::now();
@@ -359,20 +422,33 @@ struct Progress {
         e.stage=stage;
         e.message=std::move(message);
         if(stage==Stage::installed) e.overallFraction=1;
-        else if(auto total=e.bytesToExtract+e.bytesToDownload)
-            e.overallFraction=std::min(.99,double(e.bytesDownloaded+e.bytesExtracted)/total);
+        else if(auto total=e.workBytes())
+            e.overallFraction=std::min(.99,(e.bytesDownloaded+e.bytesExtracted+validated*e.bytesToExtract)/total);
         request->onProgress(e);
+    }
+    VerificationProgress verification() {
+        if (!request || !request->onProgress) return {};
+        send(Stage::validating);
+        return [this](double fraction) {
+            validated=std::min(1.,fraction);
+            if (!event.workBytes()) event.overallFraction=std::min(.99,validated);
+            send(Stage::validating);
+        };
     }
 };
 // Keep the digest in the transport write path. A completed .part is reusable
 // after an interrupted installation, but must pass the same SHA-256 check.
 void download(const std::string& url, const fs::path& dest, const Json& part,
-              std::stop_token stop, const std::function<void(U64,int)>& report) {
+              std::stop_token stop, const std::function<void(U64,int)>& report,
+              const std::function<void(Stage)>& activity) {
+    bool reconnect=false;
     const auto size=part.at("size").get<U64>();
     for (int attempt=0;;++attempt) {
         check(stop);
         chart::HttpFetchOptions options;
         options.timeoutSeconds=7200;
+        // Leave a stalled connection behind on the next range request.
+        options.closeStalled=reconnect;
         options.receiveBufferBytes=256L << 10;
         options.identityEncoding=true;
         options.checkPayloadSpace=true;
@@ -394,7 +470,10 @@ void download(const std::string& url, const fs::path& dest, const Json& part,
         options.resumeFrom=fs::exists(dest)?fs::file_size(dest):0;
         chart::HttpFetchResult result;
         try {
-            if (options.resumeFrom && options.resumeFrom<=size) blocks(dest,stop,options.onWrite);
+            if (options.resumeFrom && options.resumeFrom<=size) {
+                activity(Stage::checkingSaved);
+                blocks(dest,stop,options.onWrite);
+            }
             if (options.resumeFrom<size) {
                 report(position,1);
                 try { chart::fetchHttps(url,dest,size,stop,options,result); }
@@ -413,6 +492,8 @@ void download(const std::string& url, const fs::path& dest, const Json& part,
             if (result.rangeRefused) fs::remove(dest);
             else if (!dynamic_cast<const chart::RetryableDownloadError*>(&error)) throw;
             if (attempt>=3 || stop.stop_requested()) throw;
+            if (dynamic_cast<const chart::StalledDownload*>(&error)) reconnect=true;
+            activity(Stage::retrying);
             std::mutex mutex;
             std::unique_lock lock(mutex);
             std::condition_variable_any{}.wait_for(lock,stop,500ms*(1<<attempt),[]{return false;});
@@ -483,6 +564,9 @@ class Transfers {
             }
             if (change<=0)
                 std::osyncstream(log) << name << " " << bytes << "/" << part.at("size") << " bytes\n" << std::flush;
+        },[&](Stage stage) {
+            std::lock_guard lock(progressMutex);
+            if (!meter.event.activeTransfers) meter.send(stage);
         });
         std::lock_guard lock(progressMutex);
         if (++pack.verified==pack.parts.size()) {
@@ -582,10 +666,6 @@ public:
 void unpack(const Json& m,const fs::path& stage,const fs::path& source,std::stop_token stop,std::ostream& out,Progress& meter) {
     const auto id=field(m,"id");
     const auto bytes=m.at("installed_size").get<U64>(), count=m.at("file_count").get<U64>();
-    auto finish=[&](Unpacker& files) {
-        meter.send(Stage::extracting);
-        require(files.finish()==field(m,"content_sha256"),"Incomplete or damaged pack");
-    };
     auto volume=[&](const Json& part) {
         auto name=field(part,"name");
         if (source.empty()) return stage.parent_path()/(field(part,"sha256")+".part");
@@ -595,7 +675,12 @@ void unpack(const Json& m,const fs::path& stage,const fs::path& source,std::stop
     };
     {
         meter.send(Stage::extracting);
-        Unpacker files(stage,bytes,count,stop);
+        // The writer owns the meter until join. Compressed input may be
+        // exhausted long before the last decoded blocks reach the card.
+        Unpacker files(stage,bytes,count,stop,[&](U64 written) {
+            meter.event.bytesExtracted=written;
+            meter.send(Stage::extracting);
+        });
         for (const auto& part:m.at("volumes")) {
             out << field(part,"name") << '\n' << std::flush;
             const auto path=volume(part);
@@ -609,12 +694,10 @@ void unpack(const Json& m,const fs::path& stage,const fs::path& source,std::stop
                 if (hash) hash->add(data,n);
                 cache.advance(n);
                 files.submit(n);
-                meter.event.bytesExtracted=files.extracted();
-                meter.send(Stage::extracting);
             },[&]{return files.input();});
             require(!hash || hash->finish()==field(part,"sha256"),"Incorrect volume hash");
         }
-        finish(files);
+        require(files.finish()==field(m,"content_sha256"),"Incomplete or damaged pack");
     }
     out << "Checking " << id << '\n' << std::flush;
     meter.event.bytesExtracted=bytes;
@@ -822,7 +905,7 @@ std::string rasterDigest(const Json& m,const fs::path& path,std::stop_token stop
         hash.add(&size,8);
         blocks(file,stop,[&](const char* p,size_t n){hash.add(p,n);});
     };
-    integrity(path/"chart-inventory.sqlite");
+    integrity(path/"chart-inventory.sqlite",stop);
     auto db=openDb(path/"chart-inventory.sqlite",SQLITE_OPEN_READONLY);
     sqlite::execute(db.get(),"PRAGMA trusted_schema=OFF");
     auto expected = rasterIdentities(m);
@@ -861,10 +944,10 @@ std::string rasterDigest(const Json& m,const fs::path& path,std::stop_token stop
     if (!expected.empty()) throw std::runtime_error("Missing raster chart " + *expected.begin());
     return hash.finish();
 }
-void verify(const Json& m,const fs::path& path,std::stop_token stop) {
+void verify(const Json& m,const fs::path& path,std::stop_token stop,const VerificationProgress& verified={}) {
     if (m.at("type")=="virtual") {
         require(rasterDigest(m,path,stop)==field(m,"local_raster_sha256"),"Raster contents changed");
-    } else verifyTree(path,m,stop,true);
+    } else verifyTree(path,m,stop,true,verified);
 }
 // A crash between the durable registry commit and cleanup can leave
 // authenticated volumes behind. Repeat cleanup on a current-pack retry.
@@ -894,8 +977,9 @@ void install(Registry& registry,Json m,const fs::path& source,bool offline,std::
         m["disk_usage"]=size;
     };
     if (fs::exists(dest)) {
+        meter.send(Stage::validating);
         if (raster) recordRaster(dest);
-        else verify(m,dest,stop);
+        else verify(m,dest,stop,meter.verification());
     } else {
         chart::platform::FilesystemSync storage(parent);
         if (!raster) fs::remove_all(stage);
@@ -915,9 +999,10 @@ void install(Registry& registry,Json m,const fs::path& source,bool offline,std::
             if (!raster) {
                 if (meter.event.bytesToExtract >= (8ULL<<20))
                     saving=std::async(std::launch::async,[&storage]{storage.sync();});
-                verifyTree(stage,m,stop,false);
+                verifyTree(stage,m,stop,false,meter.verification());
                 check(stop);
             }
+            meter.send(Stage::saving);
             out << "Saving " << id << '\n' << std::flush;
             if (saving.valid()) saving.get();
             else storage.sync();
@@ -1350,7 +1435,11 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
                 out << "Skipped outdated " << id << ", update it first\n";
                 continue;
             }
-            verify(m,directory/id/old,stop);
+            Progress meter{request};
+            meter.event.packId=id;
+            verify(m,directory/id/old,stop,meter.verification());
+            meter.event.overallFraction=1.;
+            meter.send(Stage::validating,{},true);
             if (report) report->verified.push_back(id);
             out << "Verified " << id << '\n';
         } else if (operation=="remove") {
@@ -1451,6 +1540,7 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
             }
         }
         out << "Checking IHO S-101 symbol catalogue and palette atlases\n" << std::flush;
+        if (!pending.empty()) plans.at(pending.front()).meter.send(Stage::preparingSymbols);
         ensurePortrayal(media,offline || operation=="verify",stop);
         check(stop);
     };
@@ -1516,6 +1606,7 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
             try {
                 check(stop);
                 if (job.error) std::rethrow_exception(job.error);
+                meter.send(Stage::checkingStorage);
                 budget.availableBytes=fs::space(directory).available;
                 budget.installationBytes=meter.event.bytesToExtract;
                 budget.temporaryBytes=0;

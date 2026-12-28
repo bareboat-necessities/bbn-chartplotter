@@ -26,7 +26,8 @@ struct Radius {
 enum class PackCollection { noaa, europe, japan, australia };
 enum class PackInstallStage {
     queued, resolvingDependencies, checkingStorage, downloading, verifyingDownload, extracting,
-    validating, registering, installed, paused, cancelled, failed, waitingForInstall
+    validating, registering, installed, paused, cancelled, failed, waitingForInstall,
+    checkingSaved, preparingSymbols, saving, retrying
 };
 struct PackInstallProgress {
     std::string packId;
@@ -37,6 +38,9 @@ struct PackInstallProgress {
     std::optional<std::chrono::seconds> remaining;
     std::string message;
     unsigned activeTransfers{};
+    // One download plus two passes over the installed content (extract and
+    // validate). This weights the batch by size, not by elapsed time.
+    [[nodiscard]] std::uint64_t workBytes() const { return bytesToDownload + 2 * bytesToExtract; }
 };
 struct PackCatalogue;
 struct PackRequest {
