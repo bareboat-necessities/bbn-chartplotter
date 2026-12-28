@@ -3298,6 +3298,43 @@ void testGpuHeightTiles(SDL_Window* window) {
     const auto chartedShoreline = settledTerrain(renderer, view);
     expect(!landAt(chartedShoreline, width * 3 / 5) && landAt(chartedShoreline, width * 9 / 10),
            "Explicit drying and land material must take precedence over the sign of height");
+
+    // A polygon edge one quarter of a cell from the wet knot must not
+    // migrate with changes in the charted depth next to the same pier.
+    for (int depth : {2, 30}) {
+        auto pier = std::make_shared<HeightTile>(*coast);
+        pier->shoreDistances.resize(pier->elevations.size());
+        for (std::size_t i = 0; i < pier->elevations.size(); ++i) {
+            const bool land = pier->classification[i] == TerrainSurface::land;
+            pier->elevations[i] = land ? 0 : -depth;
+            pier->shoreDistances[i] = land ? 30 : 10;
+        }
+        renderer.setTerrainTiles({pier});
+        const auto edge = settledTerrain(renderer, view);
+        expect(!landAt(edge, width * 23 / 100) && landAt(edge, width * 27 / 100),
+               "The charted shoreline moved with water depth");
+    }
+}
+
+void testInlandPalette(SDL_Window* window) {
+    using namespace chart;
+    Renderer renderer(window, {.samples = 1});
+    View view{{}, worldWidth / HeightTile::intervals / width, 0, 0};
+    view.relief.mode = ReliefPresentation::exploration;
+    const auto centerColor = [&](TerrainSurface material, std::int16_t heightMetres, float plane) {
+        auto tile = uniformHeightTile(heightMetres, material);
+        if (plane) tile->shorePlanes.assign(tile->elevations.size(), plane);
+        renderer.setTerrainTiles({tile});
+        return pixel(settledTerrain(renderer, view), width / 2, height / 2);
+    };
+    const auto mountain = centerColor(TerrainSurface::land, 4000, 0);
+    expect(mountain != centerColor(TerrainSurface::land, 0, 0) &&
+           mountain == centerColor(TerrainSurface::land, 4000, 4000),
+           "An inland water reference changed the land altitude palette");
+    const auto sea = centerColor(TerrainSurface::water, -7, 0);
+    expect(sea != centerColor(TerrainSurface::water, 169, 0) &&
+           sea == centerColor(TerrainSurface::water, 169, 176),
+           "The inland water palette used absolute elevation instead of chart depth");
 }
 
 void testLakeBedLighting(SDL_Window* window) {
@@ -3515,14 +3552,24 @@ void testHarborStepLighting(SDL_Window* window) {
         tile->id = parent;
         tiles.push_back(tile);
     }
-    // A one-metre change between two level runs is common after rounding
-    // a shallow channel to integer knots. Both endpoints used to go flat.
-    for (int rise : {-1, 1}) {
-        auto bed = uniformHeightTile(-9, TerrainSurface::water);
+    // The fractional cases have identical integer elevation grids. Zoom
+    // in and turn the camera to check the same bank from either side.
+    for (double rise : {-1., 1., -8., 8., -.4, .4}) {
+        // Both rims of a tall wall have a flat neighbour. The wall still
+        // needs directional light while the two horizontal runs stay flat.
+        view.relief.depthExaggeration = std::abs(rise) > 1 ? 40 : 12;
+        const int base = rise < -1 ? -1 : -9;
+        const bool fractional = std::abs(rise) < 1;
+        if (fractional) {
+            view.rotation = rise > 0 ? 35 : -120;
+            view.tilt = rise > 0 ? 72 : 54;
+            view.metersPerPixel = step / 78;
+        }
+        auto bed = uniformHeightTile(base, TerrainSurface::water);
         bed->id = id;
         for (int y = -1; y <= HeightTile::intervals + 1; ++y) {
             for (int x = 17; x <= HeightTile::intervals + 1; ++x) {
-                bed->elevations[HeightTile::sampleIndex(x, y)] += rise;
+                bed->setDisplayElevation(HeightTile::sampleIndex(x, y), base + rise);
             }
         }
         tiles.push_back(bed);
@@ -3533,12 +3580,56 @@ void testHarborStepLighting(SDL_Window* window) {
         view.relief.lightAzimuth = 90;
         const auto east = settledTerrain(renderer, view);
         expect(renderer.presentedTerrainTile(id, bed.get()), "Harbor bed never reached the display");
-        const auto pixel = [&](int x, int y) { return (y * width + x) * 4 + 2; };
-        const auto bank = pixel(width / 2 + 24, height / 2);
-        const auto flat = pixel(width / 2 - 75, height / 2);
-        expect(rise * (west.rgba[bank] - east.rgba[bank]) > 5,
-               "A one-metre harbor slope lost directional shading");
+        const Point size{width, height};
+        const ChartCoordinates camera(view, size, size);
+        const auto pixel = [&](double offset, double z) {
+            const auto p = camera.screenAtRelief({start.x + offset * step, start.y}, z);
+            expect(p.x >= 0 && p.x < width && p.y >= 0 && p.y < height, "Harbor sample outside frame");
+            return (static_cast<int>(p.y) * width + static_cast<int>(p.x)) * 4 + 2;
+        };
+        const auto bank = pixel(.5, base + rise / 2);
+        const auto flat = pixel(-1.3, base);
+        expect((rise > 0 ? 1 : -1) * (west.rgba[bank] - east.rgba[bank]) > (fractional ? 1 : 5),
+               "A harbor slope lost directional shading at whole or fractional metres");
         expect(std::abs(west.rgba[flat] - east.rgba[flat]) <= 2, "A level harbor bed acquired false shading");
+    }
+
+    // The chart edge is a quarter cell south of the dry knot. A mask
+    // painted on the original sloping triangle passes the top-down test
+    // but sinks below the plane as soon as the camera tilts.
+    for (double level : {0., 18.25}) {
+        for (double depth : {2., 8.}) {
+            auto coast = uniformHeightTile(0, TerrainSurface::land);
+            coast->id = id;
+            coast->shoreDistances.resize(coast->elevations.size());
+            if (level) coast->shorePlanes.assign(coast->elevations.size(), static_cast<float>(level));
+            for (int y = -1; y <= HeightTile::intervals + 1; ++y) {
+                for (int x = -1; x <= HeightTile::intervals + 1; ++x) {
+                    const auto i = HeightTile::sampleIndex(x, y);
+                    coast->classification[i] = y <= 16 ? TerrainSurface::land : TerrainSurface::water;
+                    coast->setDisplayElevation(i, y <= 16 ? level : level - depth);
+                    coast->shoreDistances[i] = y == 16 ? 10 : y == 17 ? 30 : 0;
+                }
+            }
+            tiles.push_back(coast);
+            renderer.setTerrainTiles(tiles);
+            tiles.pop_back();
+            View tilted{start, step / 66, 0, 67};
+            tilted.relief.mode = ReliefPresentation::nautical3d;
+            tilted.relief.landExaggeration = 12;
+            tilted.relief.depthExaggeration = 12;
+            const auto image = settledTerrain(renderer, tilted);
+            const Point size{width, height};
+            const ChartCoordinates camera(tilted, size, size);
+            const auto rim = camera.screenAtRelief({start.x, start.y - step * .25}, level);
+            const auto land = [&](int dy) {
+                const auto y = static_cast<int>(rim.y) + dy;
+                expect(y >= 0 && y < height, "Waterline outside frame");
+                const auto i = (y * width + width / 2) * 4;
+                return image.rgba[i] > image.rgba[i + 2];
+            };
+            expect(land(-2) && !land(2), "A tilted shoreline sank below its local water plane");
+        }
     }
 }
 
@@ -4257,6 +4348,7 @@ int main(int argc, char** argv) {
             SDL_CreateWindow("Relief rendering test", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
                              width, height, SDL_WINDOW_VULKAN), SDL_DestroyWindow);
         if (!window) throw std::runtime_error(SDL_GetError());
+        testInlandPalette(window.get());
         testLakeBedLighting(window.get());
         testHarborStepLighting(window.get());
         testTiltedChartPens(window.get());

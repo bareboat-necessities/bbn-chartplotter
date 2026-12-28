@@ -273,6 +273,34 @@ void testSurfaceApproximationBoundsActualDisplacement(TerrainSurface surface, in
            "Unavailable same-generation detail cannot suppress a new source");
 }
 
+void testLimitedSlopeOnExactSubdivision() {
+    const auto coarse = deepWater({11, 100, 10});
+    const auto fine = deepWater({12, 200, 20});
+    // A quadratic sampled on the parent gives identical centered slopes
+    // on both grids after linear subdivision. The shader sees a one-metre
+    // step beside a plateau at child column 2 and a two-metre step at its
+    // parent. Only the former uses the centered slope.
+    for (int y = -1; y <= HeightTile::intervals + 1; ++y) {
+        for (int x = -1; x <= HeightTile::intervals + 1; ++x) {
+            const auto i = HeightTile::sampleIndex(x, y);
+            const auto bed = [](int n) { return -256 + n - n * n; };
+            coarse->elevations[i] = static_cast<std::int16_t>(bed(x));
+            const int left = (x - (x % 2 != 0)) / 2;
+            fine->elevations[i] = static_cast<std::int16_t>(std::midpoint(bed(left), bed((x + 1) / 2)));
+        }
+    }
+    const auto measured = terrainSurfaceApproximation(*fine, *coarse);
+    const double step = std::ldexp(worldWidth / HeightTile::intervals, -fine->id.zoom);
+    expect(measured && measured->maximumError == 0 && measured->maximumSlopeError >= 0.5 / step,
+           "An exact height match hid the slope limiter's lighting change");
+    // -256 + 0.03 and -257 + 0.03 can subtract to slightly more than
+    // one metre in double precision. The decoded texels are 100 cm apart.
+    for (auto& tile : {coarse, fine}) tile->residualCentimetres.assign(tile->elevations.size(), 3);
+    const auto shifted = terrainSurfaceApproximation(*fine, *coarse);
+    expect(shifted && std::abs(shifted->maximumSlopeError - measured->maximumSlopeError) < 1e-10,
+           "A uniform three-centimetre offset changed the one-metre slope cutoff");
+}
+
 void testTiltedPlanarLandPreservesFeatures() {
     constexpr TerrainTileId child{12, 200, 20};
     constexpr TerrainTileId parent{11, 100, 10};
@@ -880,6 +908,7 @@ int main() {
         testSurfaceApproximationBoundsActualDisplacement(TerrainSurface::water, -5000, 1);
         testSurfaceApproximationBoundsActualDisplacement(TerrainSurface::land, 800, 1);
         testSurfaceApproximationBoundsActualDisplacement(TerrainSurface::water, -65, 0);
+        testLimitedSlopeOnExactSubdivision();
         testTiltedPlanarLandPreservesFeatures();
         testProjectedErrorCoarsensVerifiedSubtrees(TerrainSurface::water);
         testProjectedErrorCoarsensVerifiedSubtrees(TerrainSurface::land);

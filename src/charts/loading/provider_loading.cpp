@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/long_path.hpp"
 #include "charts/loading/detail.hpp"
 #include "charts/pack_clip.hpp"
 
@@ -61,7 +62,7 @@ std::optional<Chart> loadPacked(const ChartCompiler& compiler, const PackedChart
         }
     }
     if (usePrepared) {
-        page = cachedChart(manifest.mesh, compiler.resources(), stop, request, nullptr, false);
+        page = cachedChart(platform::extendedPath(manifest.mesh), compiler.resources(), stop, request, nullptr, false);
         if (!page) throw std::runtime_error("Unreadable prepared pack mesh: " + revision.identity);
     } else {
         // Even at default settings, local font metrics can change the atlas.

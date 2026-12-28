@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "platform/long_path.hpp"
 #include "charts/cached_coverage.hpp"
 #include "charts/pack_inventory.hpp"
 #include "downloader/brazil_raster_catalog.hpp"
@@ -191,7 +192,7 @@ private:
 bool installed(const fs::path& cache, const InventoryRevision& revision) {
     if (revision.status == InventoryStatus::withdrawn || revision.status == InventoryStatus::unavailable) return false;
     if (!revision.generationManifest.empty() && !revision.generationManifest.is_absolute() &&
-        regularFile(cache / revision.generationManifest)) return true;
+        regularFile(platform::extendedPath(cache / revision.generationManifest))) return true;
     return !revision.cell.source.empty() && regularFile(revision.cell.source);
 }
 

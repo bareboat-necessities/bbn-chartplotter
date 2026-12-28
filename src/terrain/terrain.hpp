@@ -34,17 +34,27 @@ struct ChartedWaterSample {
 };
 
 struct WaterPolygon {
-    enum class Kind { coverage, exclusion, barrier, depth };
+    enum class Kind { coverage, exclusion, land, barrier, unsurveyed, depth };
     Kind kind;
     chart::Bounds bounds;
     ChartedWaterArea area;
 };
 
-// Visit covered CDLOD knots (including the halo). Null depth means that
-// the chart covers this point but does not support a depth estimate there.
+// Keep range-only evidence separate from observed soundings and contours.
+// A covered barrier or gap has neither an observation nor a range.
+struct ChartedWaterDepth {
+    std::optional<double> observation, shallow, deep;
+    bool land{}, unsurveyed{};
+    std::uint8_t shoreDistance{};
+};
+
+// The spatial query, mask padding and observation search share this radius.
+double chartedWaterRadius(double step, bool inland = false);
+
+// Visit covered CDLOD knots, including the halo.
 void sampleChartedWater(chart::Bounds knots, double step, std::span<const WaterPolygon> polygons,
     std::span<const ChartedWaterSample> observations,
-    const std::function<void(std::size_t, std::optional<double>)>& visit, std::stop_token stop, bool boundedAreas = false);
+    const std::function<void(std::size_t, ChartedWaterDepth)>& visit, std::stop_token stop, bool inland = false);
 
 inline std::filesystem::path chartedWaterFootprint(std::filesystem::path raster) {
     raster += ".wkb";

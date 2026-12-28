@@ -56,6 +56,12 @@ bool terrainUsesParentGrid(const TerrainDraw& draw, TerrainLodCamera eye) {
         distanceGuard * terrainLodEnd(draw.id.zoom);
 }
 
+bool sameTerrainSurface(const HeightTile& a, const HeightTile& b) {
+    return a.elevations == b.elevations && a.residualCentimetres == b.residualCentimetres &&
+           a.classification == b.classification && a.shoreDistances == b.shoreDistances &&
+           a.shorePlanes == b.shorePlanes;
+}
+
 // Compare the canonical overlap, including one sample on either side of
 // the boundary for symmetric finite differences on both adjacent draws.
 bool terrainBoundaryMatches(const HeightTile& tile, const HeightTile& next, int dx, int dy, bool sameTile = false) {
@@ -71,7 +77,8 @@ bool terrainBoundaryMatches(const HeightTile& tile, const HeightTile& next, int 
         for (int x = x0; x <= x1; ++x) {
             const auto a = HeightTile::sampleIndex(x, y);
             const auto b = HeightTile::sampleIndex(x - shiftX, y - shiftY);
-            if (tile.elevations[a] != next.elevations[b] || tile.classification[a] != next.classification[b]) {
+            if (tile.displayElevation(a) != next.displayElevation(b) || tile.classification[a] != next.classification[b] ||
+                tile.shoreDistance(a) != next.shoreDistance(b) || tile.shorePlane(a) != next.shorePlane(b)) {
                 return false;
             }
         }
@@ -498,19 +505,26 @@ std::unique_ptr<Texture> Renderer::Impl::createTerrainTexture(const HeightTile& 
                            "Vulkan terrain descriptor pool creation");
         terrainDescriptors_ = std::move(descriptors);
     }
-    auto texture = createWritableTexture({HeightTile::side, HeightTile::side}, nullptr, priority, terrainDescriptors_, tile.id);
+    const auto rows = HeightTile::side * (tile.shorePlanes.empty() ? 1U : 2U);
+    auto texture = createWritableTexture({HeightTile::side, rows}, nullptr, priority, terrainDescriptors_, tile.id);
     if (!terrainIndices_.buffer) {
-        auto indices = std::array<std::uint16_t, (terrainIndicesPerQuadrant + parentIndicesPerQuadrant) * 4>{};
+        auto indices = std::array<std::uint16_t, (terrainIndicesPerQuadrant + parentIndicesPerQuadrant + shoreIndicesPerQuadrant) * 4>{};
         auto next = indices.begin();
         constexpr auto side = HeightTile::intervals + 1;
-        for (const int stride : {1, 2}) {
+        // The high bit selects a doubled lattice. Even vertices are the
+        // original samples. Odd ones can move along a shared triangle edge
+        // to the charted waterline (see terrain.vert).
+        struct Layout { int stride, factor; };
+        static_assert((2 * side - 1) * (2 * side - 1) <= 0x8000);
+        for (const auto [stride, factor] : {Layout{1, 1}, Layout{2, 1}, Layout{1, 2}}) {
+            const int row = (side - 1) * factor + 1;
             for (int quadrant = 0; quadrant < 4; ++quadrant) {
                 const auto [x0, y0, x1, y1] = terrainGridBounds(quadrant);
-                for (int y = y0; y < y1; y += stride) {
-                    for (int x = x0; x < x1; x += stride) {
-                        const auto nw = y * side + x;
+                for (int y = y0 * factor; y < y1 * factor; y += stride) {
+                    for (int x = x0 * factor; x < x1 * factor; x += stride) {
+                        const auto nw = (factor == 1 ? 0 : 0x8000) + y * row + x;
                         const auto ne = nw + stride;
-                        const auto sw = nw + stride * side;
+                        const auto sw = nw + stride * row;
                         for (int vertex : {nw, ne, sw, ne, sw + stride, sw}) {
                             *next++ = static_cast<std::uint16_t>(vertex);
                         }
@@ -522,15 +536,21 @@ std::unique_ptr<Texture> Renderer::Impl::createTerrainTexture(const HeightTile& 
         std::memcpy(terrainIndices_.mapped, indices.data(), sizeof(indices));
     }
     auto* next = texture->staging.mapped;
-    const auto packSample = [&next](std::int16_t elevation, TerrainSurface surface) {
+    const auto packSample = [&next](std::int16_t elevation, TerrainSurface surface, int residual, unsigned distance) {
         const auto code = static_cast<std::uint16_t>(static_cast<int>(elevation) + 32768);
         *next++ = static_cast<std::byte>(code & 255);
         *next++ = static_cast<std::byte>(code >> 8);
-        *next++ = static_cast<std::byte>(surface);
-        *next++ = std::byte{255};
+        // Two material bits leave six bits for distance to charted land.
+        *next++ = static_cast<std::byte>(static_cast<unsigned>(surface) | (distance << 2));
+        *next++ = static_cast<std::byte>(128 + residual);
     };
     for (std::size_t i = 0; i < tile.elevations.size(); ++i) {
-        packSample(tile.elevations[i], tile.classification[i]);
+        packSample(tile.elevations[i], tile.classification[i],
+                   tile.residualCentimetres.empty() ? 0 : tile.residualCentimetres[i], tile.shoreDistance(i));
+    }
+    for (float plane : tile.shorePlanes) {
+        const auto whole = static_cast<std::int16_t>(std::lround(plane));
+        packSample(whole, TerrainSurface::unknown, static_cast<int>(std::lround((plane - whole) * 100)), 0);
     }
     return texture;
 }
@@ -546,8 +566,7 @@ std::vector<TerrainTileId> Renderer::Impl::terrainReplacementBatch(std::size_t u
         if (resident == terrain_.end() || resident->second.lastDraw == 0 ||
             resident->second.lastDraw != lastTerrainDraw_) continue;
         const auto previous = resident->second.source.lock();
-        if (!previous || previous == tile || (previous->elevations == tile->elevations &&
-            previous->classification == tile->classification)) continue;
+        if (!previous || previous == tile || sameTerrainSurface(*previous, *tile)) continue;
         candidates.try_emplace(id);
     }
     for (auto& [id, candidate] : candidates) {
@@ -654,7 +673,7 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
     const auto uploadLimit = staging ? 24U : maxUploads;
     constexpr std::size_t maxCachedTiles = 384;
     std::size_t uploaded{}, limited{};
-    const auto recordUpload = [&](Clock::time_point started, std::size_t count) {
+    const auto recordUpload = [&](Clock::time_point started, std::size_t count, std::size_t extraPlanes) {
         uploaded += count;
         geometryActivity_.reliefUploads += count;
         // The coordinated cut remains fixed until its final presentation.
@@ -662,7 +681,7 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
         terrainCoverageDirty_ |= terrainStartup_ != TerrainStartup::blending;
         if (options_.profile) {
             profile_.reliefUploads += count;
-            profile_.reliefUploadBytes += count * HeightTile::side * HeightTile::side * 4;
+            profile_.reliefUploadBytes += (count + extraPlanes) * HeightTile::side * HeightTile::side * 4;
             profile_.reliefUpload += millis(Clock::now() - started);
         }
     };
@@ -712,7 +731,11 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
             geometry.texture = std::move(textures[i]);
         }
         startTransition = !batch.empty();
-        if (startTransition) recordUpload(started, batch.size());
+        if (startTransition) {
+            recordUpload(started, batch.size(), std::ranges::count_if(batch, [&](const auto& id) {
+                return !wantedTerrain_.at(id)->shorePlanes.empty();
+            }));
+        }
     }
 
     const auto footprintStarted = terrain_trace::now();
@@ -729,8 +752,7 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
         if (terrainStartup_ == TerrainStartup::blending && terrainStartupTiles_.contains(id)) continue;
         const auto resident = terrain_.find(id);
         const auto previous = resident == terrain_.end() ? nullptr : resident->second.source.lock();
-        if (previous && (previous == tile || (previous->elevations == tile->elevations &&
-                previous->classification == tile->classification))) {
+        if (previous && (previous == tile || sameTerrainSurface(*previous, *tile))) {
             resident->second.source = tile;
             continue;
         }
@@ -785,7 +807,7 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
             ++limited;
             continue;
         }
-        recordUpload(started, 1);
+        recordUpload(started, 1, !tile->shorePlanes.empty());
     }
 
     const auto now = Clock::now();
@@ -946,7 +968,13 @@ std::size_t Renderer::Impl::prepareTerrain(View view, int width, int height) {
             const auto admission = static_cast<std::uint32_t>(std::lround(255.0F * edgeAdmissions[draw.edgeGroups[side]]));
             draw.edgeAdmissions |= admission << (8 * side);
         }
-        draw.parentGrid = terrainUsesParentGrid(draw, eye);
+        const auto hasShore = [](const TerrainGeometry& geometry) {
+            const auto tile = geometry.source.lock();
+            return (tile && !tile->shoreDistances.empty()) ||
+                   (geometry.previous && geometry.previous->source && !geometry.previous->source->shoreDistances.empty());
+        };
+        draw.shoreGrid = hasShore(*draw.geometry) || hasShore(*draw.parent);
+        draw.parentGrid = !draw.shoreGrid && terrainUsesParentGrid(draw, eye);
     }
     if (!chartLimited && !deferredReplacement && limited == 0 && !terrainTransitionPending_ &&
         terrainStartup_ == TerrainStartup::complete) {
@@ -1057,8 +1085,10 @@ std::size_t Renderer::Impl::recordTerrain(VkCommandBuffer commands, View view, V
                                          previousDescriptor(*draw.geometry), previousDescriptor(*draw.parent)};
         vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, terrainLayout_, 0,
                                 descriptors.size(), descriptors.data(), 0, nullptr);
-        const auto stride = draw.parentGrid ? parentIndicesPerQuadrant : terrainIndicesPerQuadrant;
-        const auto offset = draw.parentGrid ? 4 * terrainIndicesPerQuadrant : 0;
+        const auto stride = draw.shoreGrid ? shoreIndicesPerQuadrant :
+            draw.parentGrid ? parentIndicesPerQuadrant : terrainIndicesPerQuadrant;
+        const auto offset = draw.shoreGrid ? 4 * (terrainIndicesPerQuadrant + parentIndicesPerQuadrant) :
+            draw.parentGrid ? 4 * terrainIndicesPerQuadrant : 0;
         const auto quadrant = draw.quadrant == wholeTerrainTile ? 0 : draw.quadrant;
         vkCmdDrawIndexed(commands, terrainIndexCount(draw), 1, offset + quadrant * stride, 0, 0);
         ++recorded;

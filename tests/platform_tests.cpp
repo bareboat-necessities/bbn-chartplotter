@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 #include "platform/files.hpp"
+#include "platform/long_path.hpp"
 #include "cache/cache_file.hpp"
 #include "cache/cache_lock.hpp"
 #include <array>
@@ -21,6 +22,19 @@ int main() {
     if (!platform::mkdtemp(pattern.data())) return 1;
     const fs::path root(pattern);
     try {
+#ifdef _WIN32
+        const auto deep = root / std::string(90, 'a') / "dataset-generations" / std::string(64, 'b') /
+                          "p/18-0123456789abcdef/m" / (std::string(64, 'c') + ".mesh");
+        const auto member = platform::extendedPath(deep);
+        expect(member.native().size() > 260 && member.native().find(L'/') == std::wstring::npos &&
+               member == platform::extendedPath(member), "Invalid extended member path");
+        fs::create_directories(member.parent_path());
+        const auto file = platform::open(member, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW);
+        expect(file >= 0 && platform::close(file) == 0, "Cannot create a long chart member");
+        platform::FileInfo info{};
+        expect(platform::lstat(member, &info) == 0 && S_ISREG(info.st_mode), "Cannot verify a long chart member");
+        fs::remove_all(platform::extendedPath(root / std::string(90, 'a')));
+#endif
         const auto lockPath = root / "new profile" / "provider" / "chart.zip.lock";
         {
             const chart::CacheLock lock(lockPath, {});

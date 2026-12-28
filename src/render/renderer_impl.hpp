@@ -638,6 +638,7 @@ struct TerrainDraw {
     std::uint32_t replacementPhase{65535};
     bool startupBlend{};
     bool parentGrid{};
+    bool shoreGrid{};
     double shift{};
     bool sourceContributes{};
     bool sourceAdmitted{};
@@ -667,6 +668,7 @@ struct OverlayTerrainPatch {
 inline constexpr int wholeTerrainTile = 4;
 inline constexpr std::uint32_t terrainIndicesPerQuadrant = HeightTile::intervals * HeightTile::intervals * 6 / 4;
 inline constexpr std::uint32_t parentIndicesPerQuadrant = terrainIndicesPerQuadrant / 4;
+inline constexpr std::uint32_t shoreIndicesPerQuadrant = terrainIndicesPerQuadrant * 4;
 static_assert(HeightTile::intervals % 4 == 0);
 enum class TerrainEdge : std::uint32_t { natural, collapse, pin };
 enum class TerrainReclaim { inactive, detail, fallback };
@@ -687,7 +689,8 @@ inline TerrainTileId terrainParent(TerrainTileId id) {
 }
 
 inline std::uint32_t terrainIndexCount(const TerrainDraw& draw) {
-    const auto quadrant = draw.parentGrid ? parentIndicesPerQuadrant : terrainIndicesPerQuadrant;
+    const auto quadrant = draw.shoreGrid ? shoreIndicesPerQuadrant :
+        draw.parentGrid ? parentIndicesPerQuadrant : terrainIndicesPerQuadrant;
     return (draw.quadrant == wholeTerrainTile ? 4 : 1) * quadrant;
 }
 

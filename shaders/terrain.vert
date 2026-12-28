@@ -39,13 +39,16 @@ const float lodMorphStart = 0.75;
 layout(location = 0) out vec3 slopeNormal;
 layout(location = 1) out float elevation;
 layout(location = 2) out float shoreline;
+layout(location = 3) out vec4 surfacePosition;
+layout(location = 4) out vec2 shoreNormal;
+layout(location = 5) out float waterPlane;
 
-vec3 sampleAt(sampler2D tile, ivec2 grid) {
-    return round(texelFetch(tile, grid + ivec2(1), 0).rgb * 255.0);
+vec4 sampleAt(sampler2D tile, ivec2 grid) {
+    return round(texelFetch(tile, grid + ivec2(1), 0) * 255.0);
 }
 
-float metres(vec3 packed) {
-    return packed.x + packed.y * 256.0 - 32768.0;
+float metres(vec4 packed) {
+    return packed.x + packed.y * 256.0 - 32768.0 + (packed.w - 128.0) * 0.01;
 }
 
 float sideAdmission(uint side) {
@@ -76,38 +79,67 @@ struct SurfaceSample {
     float projected;
     float elevation;
     float shoreline;
+    float chartEdge;
+    float waterPlane;
+    vec2 shoreGradient;
 };
 
 SurfaceSample surfaceAt(sampler2D tile, ivec2 grid, float northing) {
-    vec3 packed = sampleAt(tile, grid);
+    vec4 packed = sampleAt(tile, grid);
     float z = metres(packed);
     // Elevation gives the distance from the zero contour for standard
     // heightfields. Explicit material always controls the sign, including
     // land below zero and water or drying areas above zero.
     float shorelineValue = z;
-    if (packed.z == 1.0) shorelineValue = max(abs(z), 1.0);
-    if (packed.z == 2.0 || packed.z == 3.0) shorelineValue = -abs(z);
-    return SurfaceSample(projectedHeight(z, mercatorScale(northing)), z, shorelineValue);
+    float material = mod(packed.z, 4.0);
+    float distance = floor(packed.z / 4.0) / 40.0;
+    if (material == 1.0) shorelineValue = max(abs(z), 1.0);
+    if (material >= 2.0) shorelineValue = -abs(z);
+    // Near a charted polygon use its signed distance, independent of the
+    // depth on the wet side. Match terrainShoreline in renderer_overlays.
+    if (distance > 0.0) shorelineValue = material == 1.0 ? distance : -distance;
+    ivec2 size = textureSize(tile, 0);
+    float plane = size.y > size.x ? metres(sampleAt(tile, grid + ivec2(0, size.x))) : 0.0;
+    return SurfaceSample(projectedHeight(z, mercatorScale(northing)), z, shorelineValue, float(distance > 0.0), plane, vec2(0));
 }
 
 SurfaceSample blendSurface(SurfaceSample from, SurfaceSample to, float factor) {
     return SurfaceSample(mix(from.projected, to.projected, factor),
                          mix(from.elevation, to.elevation, factor),
-                         mix(from.shoreline, to.shoreline, factor));
+                         mix(from.shoreline, to.shoreline, factor),
+                         mix(from.chartEdge, to.chartEdge, factor),
+                         mix(from.waterPlane, to.waterPlane, factor),
+                         mix(from.shoreGradient, to.shoreGradient, factor));
 }
 
-float elevationAt(sampler2D tile, ivec2 grid, float fallback) {
-    float elevationValue = metres(sampleAt(tile, grid));
+float signedDistance(vec4 packed) {
+    float distance = floor(packed.z / 4.0) / 40.0;
+    if (distance == 0.0) distance = 1.5;
+    return mod(packed.z, 4.0) == 1.0 ? distance : -distance;
+}
+
+float elevationAt(vec4 packed, float fallback) {
+    float elevationValue = metres(packed);
     return elevationValue == -32768.0 ? fallback : elevationValue;
 }
 
-vec3 normalAt(sampler2D tile, ivec2 grid, SurfaceSample center, float step, float northing) {
+vec3 normalAt(sampler2D tile, ivec2 grid, inout SurfaceSample center, float step, float northing) {
     float z = center.elevation;
     // Differentiate actual displaced samples, including different land and
     // seabed stretches, local scale and the nonlinear height limit.
     float scale = mercatorScale(northing);
-    vec2 left = vec2(elevationAt(tile, grid + ivec2(-1, 0), z), elevationAt(tile, grid + ivec2(0, 1), z));
-    vec2 right = vec2(elevationAt(tile, grid + ivec2(1, 0), z), elevationAt(tile, grid + ivec2(0, -1), z));
+    vec4 w = sampleAt(tile, grid + ivec2(-1, 0));
+    vec4 e = sampleAt(tile, grid + ivec2(1, 0));
+    vec4 s = sampleAt(tile, grid + ivec2(0, 1));
+    vec4 n = sampleAt(tile, grid + ivec2(0, -1));
+    if (center.chartEdge > 0.0) {
+        // Share normals across adjacent bank triangles. Use the same halo
+        // as the height gradient, even across tile boundaries.
+        center.shoreGradient = 0.5 * vec2(signedDistance(w) - signedDistance(e),
+                                           signedDistance(s) - signedDistance(n));
+    }
+    vec2 left = vec2(elevationAt(w, z), elevationAt(s, z));
+    vec2 right = vec2(elevationAt(e, z), elevationAt(n, z));
     float west = projectedHeight(left.x, scale);
     float east = projectedHeight(right.x, scale);
     float north = projectedHeight(right.y, mercatorScale(northing + step));
@@ -122,10 +154,12 @@ vec3 normalAt(sampler2D tile, ivec2 grid, SurfaceSample center, float step, floa
     vec2 mean = 0.5 * (a + b);
     vec2 bound = min(abs(a), abs(b));
     vec2 slope = (sign(a) + sign(b)) * min(0.5 * abs(mean), bound);
-    // Integer-metre tiles turn gentle slopes into stair steps. When just
-    // one neighbour differs by one quantum, use the centered derivative.
-    // Keep the limiter at actual extrema and beside larger drops.
-    slope = mix(slope, mean, equal(abs(left - z) + abs(right - z), vec2(1.0)));
+    // A small step beside a level run still needs a visible slope. Keep
+    // the limiter at actual extrema and beside drops larger than a metre.
+    // Compare in the same centimetre units as the CPU slope bound.
+    vec2 jumpCm = round(100.0 * (abs(left - z) + abs(right - z)));
+    vec2 oneSided = mix(slope, mean, equal(min(abs(left - z), abs(right - z)), vec2(0.0)));
+    slope = mix(slope, oneSided, lessThanEqual(jumpCm, vec2(100.0)));
     return vec3(slope / step, 1.0);
 }
 
@@ -229,15 +263,14 @@ SurfaceKnot startupKnot(ivec2 grid, int intervals, float morph, uint zoom) {
     float c = 1.0 - a - b;
     return SurfaceKnot(SurfaceSample(a * ne.sampleValue.projected + b * sw.sampleValue.projected + c * third.sampleValue.projected,
                                      a * ne.sampleValue.elevation + b * sw.sampleValue.elevation + c * third.sampleValue.elevation,
-                                     a * ne.sampleValue.shoreline + b * sw.sampleValue.shoreline + c * third.sampleValue.shoreline),
+                                     a * ne.sampleValue.shoreline + b * sw.sampleValue.shoreline + c * third.sampleValue.shoreline,
+                                     a * ne.sampleValue.chartEdge + b * sw.sampleValue.chartEdge + c * third.sampleValue.chartEdge, 0.0, vec2(0)),
                        a * ne.normal + b * sw.normal + c * third.normal);
 }
 
-void main() {
-    int knots = textureSize(heights, 0).x - 2;
-    ivec2 grid = ivec2(gl_VertexIndex % knots, gl_VertexIndex / knots);
+SurfaceKnot vertexAt(ivec2 grid, int knots, out vec2 offset) {
     ivec2 knot = view.latticeOrigin + ivec2(grid.x, -grid.y);
-    vec2 offset = view.origin + vec2(knot) * view.step;
+    offset = view.origin + vec2(knot) * view.step;
     float replacement = float((view.flags >> 9u) & 65535u) / 65535.0;
     uint startupZoom = view.patchAdmission >> 24u;
     float distanceWeight = startupZoom > 0u ? replacement : 1.0;
@@ -250,7 +283,7 @@ void main() {
     SurfaceKnot detail = terrainKnot(heights, previousHeights, grid, view.step, northing, detailReplacement,
                                      morph < 1.0);
     SurfaceSample sampleValue = detail.sampleValue;
-    slopeNormal = detail.normal;
+    vec3 normal = detail.normal;
     if (morph > 0.0) {
         ivec2 odd = grid % 2;
         uint childPosition = (view.flags >> 7u) & 3u;
@@ -258,7 +291,7 @@ void main() {
         vec2 parentOffset = view.origin + vec2(knot - ivec2(odd.x, -odd.y)) * view.step;
         SurfaceKnot target = terrainKnot(parentHeights, previousParentHeights, parentGrid, 2.0 * view.step,
                                          view.centerNorthing + parentOffset.y, parentReplacement, true);
-        slopeNormal = morph == 1.0 ? target.normal : normalDuringMorph(slopeNormal, target.normal, offset, odd, morph,
+        normal = morph == 1.0 ? target.normal : normalDuringMorph(normal, target.normal, offset, odd, morph,
                                                                       target.sampleValue.projected - sampleValue.projected,
                                                                       distanceWeight);
         offset = morph == 1.0 ? parentOffset : mix(offset, parentOffset, morph);
@@ -267,7 +300,44 @@ void main() {
     if (startupZoom > 0u && replacement < 1.0) {
         SurfaceKnot root = startupKnot(grid, knots - 1, morph, startupZoom);
         sampleValue = blendSurface(root.sampleValue, sampleValue, replacement);
-        slopeNormal = mix(root.normal, slopeNormal, replacement);
+        normal = mix(root.normal, normal, replacement);
+    }
+    return SurfaceKnot(sampleValue, normal);
+}
+
+void main() {
+    int knots = textureSize(heights, 0).x - 2;
+    bool split = (gl_VertexIndex & 0x8000) != 0;
+    int row = split ? 2 * knots - 1 : knots;
+    int id = gl_VertexIndex & 0x7fff;
+    ivec2 grid = ivec2(id % row, id / row);
+    ivec2 odd = split ? grid % 2 : ivec2(0);
+    if (split) grid /= 2;
+    // A doubly odd vertex lies on the NE-SW diagonal. All incident
+    // triangles evaluate an edge from the same two morphed endpoints.
+    bool diagonal = odd.x + odd.y == 2;
+    vec2 offset;
+    SurfaceKnot a = vertexAt(grid + (diagonal ? ivec2(1, 0) : ivec2(0)), knots, offset);
+    SurfaceSample sampleValue = a.sampleValue;
+    slopeNormal = a.normal;
+    if (any(notEqual(odd, ivec2(0)))) {
+        vec2 end;
+        SurfaceKnot b = vertexAt(grid + (diagonal ? ivec2(0, 1) : odd), knots, end);
+        float sa = a.sampleValue.shoreline, sb = b.sampleValue.shoreline;
+        float support = min(a.sampleValue.chartEdge, b.sampleValue.chartEdge);
+        // Collapse unused edge vertices exactly onto the first endpoint.
+        // This leaves the original triangle intact away from the shoreline.
+        if (support > 0.0 && sa * sb < 0.0) {
+            float t = sa / (sa - sb);
+            offset = mix(offset, end, t);
+            sampleValue = blendSurface(a.sampleValue, b.sampleValue, t);
+            sampleValue.shoreline = 0.0;
+            float plane = sampleValue.waterPlane;
+            float z = projectedHeight(plane, mercatorScale(view.centerNorthing + offset.y));
+            sampleValue.projected = mix(sampleValue.projected, z, support);
+            sampleValue.elevation = mix(sampleValue.elevation, plane, support);
+            slopeNormal = mix(a.normal, b.normal, t);
+        }
     }
     float height = (view.flags & 4u) != 0u ? 0.0 : sampleValue.projected;
     float distance = dot(offset, vec2(-view.right.y, view.right.x));
@@ -275,6 +345,10 @@ void main() {
     float depth = 0.5 + (distance * view.sine - height * view.cosine) * view.depthScale;
     gl_Position = vec4(projected * view.worldToClip, depth, 1.0);
 
+    surfacePosition = vec4(offset, sampleValue.projected, sampleValue.chartEdge);
+    // The fragment selects the palette after interpolating the shore.
     elevation = sampleValue.elevation;
+    waterPlane = sampleValue.waterPlane;
+    shoreNormal = sampleValue.shoreGradient;
     shoreline = sampleValue.shoreline;
 }

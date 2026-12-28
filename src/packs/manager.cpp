@@ -1,4 +1,5 @@
 // Copyright (c) 2026 Mikhail Grushinskiy
+#include "platform/long_path.hpp"
 #include "packs/session.hpp"
 #include "scheduler/scheduler.hpp"
 #include "packs/integrity_vfs.hpp"
@@ -46,6 +47,7 @@ using namespace std::chrono_literals;
 
 constexpr auto base = "https://github.com/bareboat-necessities/bbn-charts-packs/releases/download/";
 using chart::packVersion;
+using chart::platform::extendedPath;
 Session application;
 namespace api = ::bbn::chart;
 void require(bool ok, const std::string& message) {
@@ -297,7 +299,7 @@ void verifyTree(const fs::path& root,const Json& m,std::stop_token stop,bool reh
         const double checked=double(inspected)/(bytes+files);
         verified((checked+(rehash?double(hashed)/bytes:0)+(records?double(items)/records:0))/passes);
     };
-    const auto resolved=fs::canonical(root);
+    const auto resolved=extendedPath(fs::canonical(root));
     Hash hash;
     hash.add("BBNPAK1\0",8);
     std::ifstream index(root/".bbn-index",std::ios::binary);
@@ -312,8 +314,23 @@ void verifyTree(const fs::path& root,const Json& m,std::stop_token stop,bool reh
         std::string name(len,' ');
         index.read(name.data(),len);
         safePath(name);
-        auto path=root/name;
-        require(fs::canonical(path)==resolved/name && fs::file_size(path)==size,"Changed pack file "+name);
+        const auto path=extendedPath(resolved/name);
+#ifdef _WIN32
+        // canonical() can fail on extended paths. Reject every reparse
+        // point, including junctions in the middle of a member name.
+        auto parent=path.parent_path();
+        while (parent!=resolved) {
+            chart::platform::FileInfo info{};
+            require(parent.has_relative_path() && chart::platform::lstat(parent,&info)==0 &&
+                    S_ISDIR(info.st_mode),"Unsafe pack directory "+name);
+            parent=parent.parent_path();
+        }
+        chart::platform::FileInfo info{};
+        require(chart::platform::lstat(path,&info)==0 && S_ISREG(info.st_mode) && U64(info.st_size)==size,
+                "Changed pack file "+name);
+#else
+        require(fs::canonical(path)==path && fs::file_size(path)==size,"Changed pack file "+name);
+#endif
         const auto before=inspected;
         if (!rehash) {
             // Checked in the page cache, see unpack().
@@ -392,8 +409,8 @@ void verifyTree(const fs::path& root,const Json& m,std::stop_token stop,bool reh
             safePath(source);
             safePath(manifest);
             require(digestText(fingerprint) && manifest.starts_with("dataset-generations/"+fingerprint+meshOrder) &&
-                    fs::is_regular_file(root/source) && fs::is_regular_file(root/manifest) &&
-                    fs::is_regular_file((root/manifest).replace_extension(".mesh")),"Incomplete chart "+heads.text(0));
+                    fs::is_regular_file(extendedPath(root/source)) && fs::is_regular_file(extendedPath(root/manifest)) &&
+                    fs::is_regular_file(extendedPath(root/manifest).replace_extension(".mesh")),"Incomplete chart "+heads.text(0));
             update(++count);
         }
         require(count && count==records,"Inventory count mismatch");
@@ -784,7 +801,7 @@ std::future<void> unpack(const Json& m,const fs::path& stage,const fs::path& sou
             lane->settle(job);
             if (!job.discarded) throw;
             // The verified volumes are on disk now. Start over from them.
-            fs::remove_all(stage);
+            fs::remove_all(extendedPath(stage));
             fs::create_directories(stage);
             meter.extracted(0);
         }
@@ -1005,7 +1022,7 @@ public:
             require(token(id) && token(rev) && !fs::is_symlink(directory/id),"Invalid retired pack");
             try {
                 chart::CacheLock lock(directory/id/(rev+".lease"),{},LOCK_EX|LOCK_NB);
-                fs::remove_all(directory/id/rev);
+                fs::remove_all(extendedPath(directory/id/rev));
                 Statement del(db.get(),"DELETE FROM history WHERE id=? AND revision=?");
                 del.bind(1,id); del.bind(2,rev); del.run();
             } catch (const std::system_error& e) {
@@ -1107,7 +1124,7 @@ void install(Registry& registry,Json m,const fs::path& source,bool offline,std::
         else verify(m,dest,stop,meter.verification());
     } else {
         chart::platform::FilesystemSync storage(parent);
-        if (!raster) fs::remove_all(stage);
+        if (!raster) fs::remove_all(extendedPath(stage));
         fs::create_directories(stage);
         try {
             std::future<void> saving;
@@ -1130,7 +1147,7 @@ void install(Registry& registry,Json m,const fs::path& source,bool offline,std::
             // Provider imports can resume from their own cache. A partial
             // decompression cannot, so keep only the authenticated volumes.
             std::error_code ignored;
-            if (!raster) fs::remove_all(stage,ignored);
+            if (!raster) fs::remove_all(extendedPath(stage),ignored);
             throw;
         }
     }

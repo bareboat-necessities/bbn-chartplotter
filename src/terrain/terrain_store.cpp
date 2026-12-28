@@ -37,8 +37,11 @@ constexpr std::uint64_t walLimit = 2ULL << 20;
 constexpr std::size_t maximumBatch = 16;
 constexpr std::size_t maximumTouches = 64;
 constexpr int maximumCertificates = 8192;
+// Older certificates measured only centered differences. Reject them
+// without invalidating the normalized height tiles.
+constexpr std::uint8_t gradientVersion = 2;
 constexpr std::size_t certificateFixedPayloadSize =
-    1 + 7 * sizeof(std::uint64_t) + 3 * sizeof(std::uint32_t) + sizeof(std::uint16_t);
+    2 + 7 * sizeof(std::uint64_t) + 3 * sizeof(std::uint32_t) + sizeof(std::uint16_t);
 constexpr std::size_t sampleCount = HeightTile::side * HeightTile::side;
 constexpr std::size_t basePayloadSize = 3 + sampleCount * 3;
 constexpr std::size_t maximumPayloadSize = basePayloadSize + sampleCount +
@@ -545,7 +548,8 @@ std::optional<TerrainSurfaceApproximation> unpackCertificate(sqlite3_stmt* state
         y != static_cast<std::uint32_t>(id.y) || payloadGeneration != generation) return {};
     std::uint8_t surface{};
     TerrainSurfaceApproximation error;
-    if (!reader.read(surface)) return {};
+    std::uint8_t version{};
+    if (!reader.read(version) || version != gradientVersion || !reader.read(surface)) return {};
     error.surface = static_cast<TerrainSurface>(surface);
     for (const auto field : certificateMeasures) {
         if (!reader.read(error.*field)) return {};
@@ -947,6 +951,7 @@ bool TerrainStore::writeCertificates(std::span<const TerrainCertificateEntry> en
         append(payload, static_cast<std::uint32_t>(entry.id.x));
         append(payload, static_cast<std::uint32_t>(entry.id.y));
         appendText(payload, entry.generation);
+        append(payload, gradientVersion);
         append(payload, static_cast<std::uint8_t>(entry.error.surface));
         for (const auto field : certificateMeasures) append(payload, std::bit_cast<std::uint64_t>(entry.error.*field));
         std::vector<std::uint8_t> encoded(ZSTD_compressBound(payload.size()));

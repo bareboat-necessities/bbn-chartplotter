@@ -68,6 +68,8 @@ struct Bathymetry {
     std::vector<Geometry> coverage;
     std::vector<Geometry> exclusions;
     std::vector<Geometry> land;
+    std::vector<Geometry> barriers;
+    std::vector<Geometry> unsurveyed;
     std::vector<DepthArea> depthAreas;
 };
 
@@ -256,10 +258,12 @@ private:
 };
 
 struct Masks {
+    static constexpr int land = 2, barrier = 3, unsurveyed = 4;
     std::vector<std::int32_t> cover;
     std::vector<std::int32_t> water;
+    std::span<const DepthArea> areas;
 
-    // Chebyshev distance to the closest non-water node, including the grid exterior.
+    // Chebyshev distance to a different depth area, land or the grid exterior.
     // Saturation only makes the visibility shortcut more conservative.
     std::vector<std::uint8_t> waterClearance;
 
@@ -278,8 +282,11 @@ struct Masks {
                         value = 1;
                     } else {
                         const auto previous = grid.index(x, row - direction);
-                        const int nearest = std::min({waterClearance[previous - 1], waterClearance[previous],
-                            waterClearance[previous + 1], waterClearance[grid.index(x - direction, row)]});
+                        const auto same = [&](std::size_t other) {
+                            return water[index] == water[other] ? int(waterClearance[other]) : 0;
+                        };
+                        const int nearest = std::min({same(previous - 1), same(previous),
+                            same(previous + 1), same(grid.index(x - direction, row))});
                         const auto distance = static_cast<std::uint8_t>(std::min(nearest + 1, 255));
                         value = direction == 1 ? distance : std::min(value, distance);
                     }
@@ -291,6 +298,10 @@ struct Masks {
     bool isWater(std::size_t index) const {
         return cover[index] == 1 && water[index] > 0;
     }
+
+    const DepthArea& area(std::size_t index) const {
+        return areas[static_cast<std::size_t>(water[index] - 1)];
+    }
 };
 
 Masks rasterize(const Bathymetry& data, const Grid& grid, std::stop_token stop) {
@@ -300,14 +311,14 @@ Masks rasterize(const Bathymetry& data, const Grid& grid, std::stop_token stop) 
     rasterizer.burn(data.exclusions, 0.0);
 
     auto cover = rasterizer.read();
-    if (!data.land.empty()) {
+    if (!data.land.empty() || !data.barriers.empty() || !data.unsurveyed.empty()) {
         rasterizer.clear(0.0);
-        rasterizer.burn(data.land, 1.0);
-        const auto land = rasterizer.read();
+        rasterizer.burn(data.unsurveyed, Masks::unsurveyed);
+        rasterizer.burn(data.land, Masks::land);
+        rasterizer.burn(data.barriers, Masks::barrier);
+        const auto mask = rasterizer.read();
         for (std::size_t i = 0; i < cover.size(); ++i) {
-            if (cover[i] == 1 && land[i] == 1) {
-                cover[i] = 2;
-            }
+            if (cover[i] == 1 && mask[i]) cover[i] = mask[i];
         }
     }
 
@@ -321,7 +332,7 @@ Masks rasterize(const Bathymetry& data, const Grid& grid, std::stop_token stop) 
         values.push_back(static_cast<double>(values.size() + 1));
     }
     rasterizer.burn(std::move(shapes), values);
-    Masks masks{std::move(cover), rasterizer.read(), {}};
+    Masks masks{std::move(cover), rasterizer.read(), data.depthAreas, {}};
     masks.indexWater(grid, stop);
     return masks;
 }
@@ -344,17 +355,15 @@ public:
     }
 
     std::optional<double> depthAt(const Grid& grid, const Masks& masks, const DepthArea& area,
-                                  int column, int row, bool requireObservation = false) const {
-        const double radius = requireObservation ? std::min(22.0 * grid.step, 600.0)
-                                                : std::clamp(22.0 * grid.step, 200.0, 600.0);
-        // Within this square, every cell along the segment to a sounding is water.
-        // Leave one full cell between the shortcut and the first possibly dry node.
+                                  int column, int row, double searchRadius = 0) const {
+        const double radius = searchRadius ? searchRadius : std::clamp(22.0 * grid.step, 200.0, 600.0);
+        // The shortcut is valid only within a continuous depth area.
         const double clearance = (masks.waterClearance[grid.index(column, row)] - 1) * grid.step;
         if (const auto estimate = interpolate(grid, masks, area.depth, grid.x(column), grid.z(row),
                                               radius, clearance * clearance)) {
-            return area.depth.clamp(estimate->value);
+            return area.depth.clamp(*estimate);
         }
-        if (requireObservation) return std::nullopt;
+        if (searchRadius) return std::nullopt;
         if (area.depth.shallow && area.depth.deep) {
             return (*area.depth.shallow + *area.depth.deep) * 0.5;
         }
@@ -365,11 +374,6 @@ public:
     }
 
 private:
-    struct Estimate {
-        double value;
-        bool exact;
-    };
-
     struct Candidate {
         const Sample* sample;
         double distanceSquared;
@@ -382,12 +386,12 @@ private:
     }
 
     struct Candidates {
-        Candidates(double radius, std::size_t size) : radiusSquared(radius), capacity(size) {}
+        explicit Candidates(double radius) : radiusSquared(radius) {}
 
-        std::array<Candidate, 16> values;
+        static constexpr std::size_t capacity = 16;
+        std::array<Candidate, capacity> values;
         std::size_t count = 0;
         double radiusSquared;
-        std::size_t capacity;
 
         auto end() { return values.begin() + static_cast<std::ptrdiff_t>(count); }
 
@@ -407,50 +411,78 @@ private:
         }
     };
 
-    std::optional<Estimate> interpolate(const Grid& grid, const Masks& masks, const DepthRange& range,
-                                        double x, double z, double radius, double clearSquared) const {
-        const auto nearby = [&](auto first, auto last) -> std::optional<Estimate> {
-            Candidates nearest(radius * radius, 8);
-            search(first, last, 0, x, z, nearest);
-            std::size_t used = 0;
-            const auto value = average(grid, masks, x, z, clearSquared, nearest, used);
-            if (used == 8 || nearest.count < 8 || (value && value->exact)) return value;
-            // A shore or a no-data gap blocked a neighbor. Check the full original
-            // pool for replacements, keeping the same distance and tie order.
-            Candidates extended(radius * radius, 16);
-            search(first, last, 0, x, z, extended);
-            used = 0;
-            return average(grid, masks, x, z, clearSquared, extended, used);
-        };
+    // Fit a plane in coordinates relative to the query knot. Accumulate
+    // the weighted moments in one pass over the visible observations.
+    struct LocalPlane {
+        double weight{}, depth{}, dx{}, dz{};
+        double xx{}, xz{}, zz{}, xDepth{}, zDepth{};
+        double shallow{std::numeric_limits<double>::max()};
+        double deep{std::numeric_limits<double>::lowest()};
+        int count{};
+
+        void add(double x, double z, double value, double w) {
+            ++count;
+            weight += w;
+            depth += w * value;
+            dx += w * x;
+            dz += w * z;
+            xx += w * x * x;
+            xz += w * x * z;
+            zz += w * z * z;
+            xDepth += w * x * value;
+            zDepth += w * z * value;
+            shallow = std::min(shallow, value);
+            deep = std::max(deep, value);
+        }
+
+        std::optional<double> estimate() const {
+            if (!count) return std::nullopt;
+            const double mean = depth / weight;
+            if (count < 3 || shallow == deep) return mean;
+
+            // Center the normal equations at the weighted centroid. A small
+            // trace-relative penalty damps slopes across nearly collinear
+            // contours without depending on grid resolution.
+            const double a = xx - dx * dx / weight;
+            const double b = xz - dx * dz / weight;
+            const double c = zz - dz * dz / weight;
+            const double ridge = 0.01 * (a + c);
+            const double det = (a + ridge) * (c + ridge) - b * b;
+            if (det <= 1e-10) return mean;
+            const double u = xDepth - dx * mean;
+            const double v = zDepth - dz * mean;
+            const double gx = ((c + ridge) * u - b * v) / det;
+            const double gz = ((a + ridge) * v - b * u) / det;
+            // Outside the sampled patch never invent a deeper channel or
+            // a shallower obstruction than the contributing observations.
+            return std::clamp(mean - (gx * dx + gz * dz) / weight, shallow, deep);
+        }
+    };
+
+    std::optional<double> interpolate(const Grid& grid, const Masks& masks, const DepthRange& range,
+                                      double x, double z, double radius, double clearSquared) const {
+        Candidates nearest(radius * radius);
         if (range.shallow || range.deep) {
             const auto& accepted = acceptedBy(range);
-            return nearby(accepted.begin(), accepted.end());
+            search(accepted.begin(), accepted.end(), 0, x, z, nearest);
+        } else {
+            search(points_.begin(), points_.end(), 0, x, z, nearest);
         }
-        return nearby(points_.begin(), points_.end());
-    }
-
-    static std::optional<Estimate> average(const Grid& grid, const Masks& masks, double x, double z,
-                                           double clearSquared, Candidates& nearest, std::size_t& used) {
-        double weightedValue = 0.0;
-        double totalWeight = 0.0;
+        LocalPlane plane;
         const double smoothing = 0.25 * grid.step;
-        for (auto candidate = nearest.values.begin(); candidate != nearest.end() && used < 8; ++candidate) {
+        for (auto candidate = nearest.values.begin(); candidate != nearest.end(); ++candidate) {
             if (candidate->distanceSquared < 1.0e-6) {
-                return Estimate{candidate->sample->value, true};
+                return candidate->sample->value;
             }
             if (candidate->distanceSquared > clearSquared && !visible(grid, masks, x, z, *candidate)) {
                 continue;
             }
             const double importance = candidate->sample->spot ? 2.0 : 1.0;
             const double weight = importance / (candidate->distanceSquared + smoothing * smoothing);
-            weightedValue += candidate->sample->value * weight;
-            totalWeight += weight;
-            ++used;
+            const auto& sample = *candidate->sample;
+            plane.add(sample.x - x, sample.z - z, sample.value, weight);
         }
-        if (totalWeight > 0.0) {
-            return Estimate{weightedValue / totalWeight, false};
-        }
-        return std::nullopt;
+        return plane.estimate();
     }
 
     static const Sample& sampleOf(const Sample& sample) { return sample; }
@@ -534,7 +566,10 @@ private:
             if (column < 0 || row < 0 || column >= grid.width || row >= grid.height) {
                 return false;
             }
-            if (!masks.isWater(grid.index(column, row))) return false;
+            const auto i = grid.index(column, row);
+            // Do not blend across a shoal or channel into another patch
+            // of the original depth band on its far side.
+            if (!masks.isWater(i) || !masks.area(i).depth.accepts(sample.value)) return false;
         }
         return true;
     }
@@ -551,6 +586,52 @@ Geometry decode(std::span<const std::uint8_t> wkb) {
     return Geometry(geometry);
 }
 
+// Interpolate the land mask using distance to its original edges. A knot
+// can share a triangle with a different material at most sqrt(2) steps away.
+// Work in tile-local grid units and only visit knots in that narrow strip.
+class ShoreDistances final : public OGRDefaultGeometryVisitor {
+    static constexpr int side = chart::HeightTile::side;
+    static constexpr double reach = 1.5;
+    chart::Bounds knots_;
+    double step_;
+    std::array<std::uint8_t, side * side> distances_{};
+
+public:
+    ShoreDistances(chart::Bounds knots, double step) : knots_(knots), step_(step) {}
+
+    std::uint8_t operator[](std::size_t i) const { return distances_[i]; }
+
+    void visit(OGRLinearRing* ring) override {
+        const auto point = [&](int i) {
+            return chart::Point{(ring->getX(i) - knots_.west) / step_, (knots_.north - ring->getY(i)) / step_};
+        };
+        for (int i = 1; i < ring->getNumPoints(); ++i) {
+            const auto a = point(i - 1), b = point(i);
+            const auto left = std::max(0., std::ceil(std::min(a.x, b.x) - reach));
+            const auto top = std::max(0., std::ceil(std::min(a.y, b.y) - reach));
+            const auto right = std::min(side - 1., std::max(a.x, b.x) + reach);
+            const auto bottom = std::min(side - 1., std::max(a.y, b.y) + reach);
+            if (left > right || top > bottom) continue;
+            const double dx = b.x - a.x, dy = b.y - a.y;
+            const double length2 = dx * dx + dy * dy;
+            if (!std::isfinite(length2) || length2 == 0) continue;
+            for (int y = static_cast<int>(top); y <= bottom; ++y) {
+                for (int x = static_cast<int>(left); x <= right; ++x) {
+                    const double t = std::clamp(((x - a.x) * dx + (y - a.y) * dy) / length2, 0., 1.);
+                    const double u = x - a.x - t * dx, v = y - a.y - t * dy;
+                    const double d2 = u * u + v * v;
+                    if (d2 > reach * reach) continue;
+                    // Reserve zero for the DEM fallback. Keep the rasterizer's
+                    // land/water decision even on an exact polygon vertex.
+                    const auto d = std::max(1L, std::lround(40 * std::sqrt(d2)));
+                    auto& nearest = distances_[y * side + x];
+                    if (!nearest || d < nearest) nearest = static_cast<std::uint8_t>(d);
+                }
+            }
+        }
+    }
+};
+
 void orderAreas(Bathymetry& bathymetry) {
     std::stable_sort(bathymetry.depthAreas.begin(), bathymetry.depthAreas.end(),
         [](const DepthArea& a, const DepthArea& b) { return a.dredged == b.dredged ? a.area > b.area : !a.dredged; });
@@ -558,13 +639,24 @@ void orderAreas(Bathymetry& bathymetry) {
 
 } // namespace
 
+double chartedWaterRadius(double step, bool inland) {
+    // Inland soundings can be hundreds of metres apart. Keep the same
+    // physical search through successive zooms, with bounded mask memory.
+    if (inland) return std::min(1000., 210 * step);
+    // The finest level halves the grid interval. Keep the same physical
+    // support as level 17 so zooming in does not discard nearby evidence.
+    constexpr auto level17Step = chart::worldWidth / (chart::HeightTile::intervals * (1 << 17));
+    return std::min({600.0, 44 * step, 22 * std::max(step, level17Step)});
+}
+
 void sampleChartedWater(chart::Bounds knots, double step, std::span<const WaterPolygon> polygons,
     std::span<const ChartedWaterSample> observations,
-    const std::function<void(std::size_t, std::optional<double>)>& visit, std::stop_token stop, bool boundedAreas) {
+    const std::function<void(std::size_t, ChartedWaterDepth)>& visit, std::stop_token stop, bool inland) {
     // Include the entire observation search and visibility path on both
     // sides of an edge, even when a neighbour is not resident.
     constexpr int side = chart::HeightTile::side;
-    const int pad = 1 + static_cast<int>(std::ceil(std::min(22.0, 600.0 / step)));
+    const double radius = chartedWaterRadius(step, inland);
+    const int pad = 1 + static_cast<int>(std::ceil(radius / step));
     const auto margin = pad * step;
     const chart::Bounds window{knots.west - margin, knots.south - margin, knots.east + margin, knots.north + margin};
     const Grid grid{window.west, -window.north, step, side + 2 * pad, side + 2 * pad};
@@ -578,7 +670,18 @@ void sampleChartedWater(chart::Bounds knots, double step, std::span<const WaterP
         switch (polygon.kind) {
         case WaterPolygon::Kind::coverage: data.coverage.push_back(std::move(shape)); break;
         case WaterPolygon::Kind::exclusion: data.exclusions.push_back(std::move(shape)); break;
-        case WaterPolygon::Kind::barrier: data.land.push_back(std::move(shape)); break;
+        case WaterPolygon::Kind::land: data.land.push_back(std::move(shape)); break;
+        case WaterPolygon::Kind::unsurveyed: data.unsurveyed.push_back(std::move(shape)); break;
+        case WaterPolygon::Kind::barrier:
+            // An inland lock wall can be encoded as a depth area ending
+            // at zero with no lower bound. Use its boundary where the
+            // land DEM is already dry. Never interpolate into the area.
+            if (inland && !area.dredged && !area.shallow && area.deep == 0) {
+                data.land.push_back(std::move(shape));
+            } else {
+                data.barriers.push_back(std::move(shape));
+            }
+            break;
         case WaterPolygon::Kind::depth:
             data.depthAreas.push_back({std::move(shape), {area.shallow, area.deep},
                 (b.east - b.west) * (b.north - b.south), area.dredged});
@@ -589,11 +692,28 @@ void sampleChartedWater(chart::Bounds knots, double step, std::span<const WaterP
     chart::registerGdalDrivers();
     orderAreas(data);
     const auto masks = rasterize(data, grid, stop);
+    ShoreDistances shore(knots, step);
+    for (const auto& polygon : data.land) {
+        checkStop(stop);
+        polygon->accept(&shore);
+    }
     std::vector<Sample> points;
+    std::array<std::optional<double>, side * side> soundings{};
     const auto first = std::ranges::lower_bound(observations, window.west, {}, &ChartedWaterSample::x);
     for (auto it = first; it != observations.end() && it->x <= window.east; ++it) {
         if (it->y >= window.south && it->y <= window.north) {
             appendSample(points, {it->x, -it->y, it->depth, it->sounding});
+            // Preserve the least charted depth at its nearest display knot.
+            // Otherwise several deeper neighbours can erase a narrow peak
+            // whenever its sounding falls between grid positions.
+            if (!it->sounding) continue;
+            const int x = static_cast<int>(std::floor((it->x - knots.west) / step + .5));
+            const int y = static_cast<int>(std::floor((knots.north - it->y) / step + .5));
+            if (x < 0 || x >= side || y < 0 || y >= side) continue;
+            const auto i = grid.index(x + pad, y + pad);
+            if (!masks.isWater(i) || !masks.area(i).depth.accepts(it->depth)) continue;
+            auto& depth = soundings[y * side + x];
+            if (!depth || it->depth < *depth) depth = masks.area(i).depth.clamp(it->depth);
         }
     }
     const SampleTree samples(std::move(points));
@@ -602,15 +722,18 @@ void sampleChartedWater(chart::Bounds knots, double step, std::span<const WaterP
         for (int x = 0; x < side; ++x) {
             const auto i = grid.index(x + pad, y + pad);
             if (!masks.cover[i]) continue;
-            std::optional<double> depth;
+            ChartedWaterDepth depth;
+            depth.land = masks.cover[i] == Masks::land;
+            depth.unsurveyed = masks.cover[i] == Masks::unsurveyed;
+            if (depth.land || masks.cover[i] == 1) depth.shoreDistance = shore[y * side + x];
             if (masks.isWater(i)) {
-                const auto& area = data.depthAreas[static_cast<std::size_t>(masks.water[i] - 1)];
-                depth = samples.depthAt(grid, masks, area, x + pad, y + pad, true);
-                // Only use narrow chart ranges for a visual fallback. Avoid
-                // replacing a measured abyssal grid with a broad depth band.
-                if (!depth && boundedAreas && area.depth.shallow && area.depth.deep &&
-                    *area.depth.deep - *area.depth.shallow <= 10)
-                    depth = (*area.depth.shallow + *area.depth.deep) * .5;
+                const auto& area = masks.area(i);
+                depth.observation = soundings[y * side + x];
+                if (!depth.observation) {
+                    depth.observation = samples.depthAt(grid, masks, area, x + pad, y + pad, radius);
+                }
+                depth.shallow = area.depth.shallow;
+                depth.deep = area.depth.deep;
             }
             visit(y * side + x, depth);
         }
@@ -667,7 +790,7 @@ bool writeChartedWaterRaster(const std::filesystem::path& path, double gridMetre
         for (int x = 0; x < grid.width; ++x) {
             const auto i = grid.index(x, y);
             if (!masks.isWater(i)) continue;
-            const auto& area = bathymetry.depthAreas[static_cast<std::size_t>(masks.water[i] - 1)];
+            const auto& area = masks.area(i);
             if (const auto depth = samples.depthAt(grid, masks, area, x, y)) {
                 heights[i] = -static_cast<float>(*depth);
                 found = true;
