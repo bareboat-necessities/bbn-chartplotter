@@ -128,10 +128,6 @@ enum class RouteStatus {
     cancelled,
     failed
 };
-enum class RouteValidity {
-    current, beforeDepartureWindow, departureWindowExpired, environmentalDataExpired,
-    chartChanged, profileChanged, insufficientRemainingTime, positionUnavailable, revalidationRequired
-};
 struct RouteIssue {
     RouteStatus status;
     std::string reason;
@@ -142,7 +138,7 @@ struct RouteIssue {
     std::optional<double> requiredMeters{}, availableMeters{}, uncertaintyMeters{};
     std::string datum{};
 };
-enum class RouteId : std::uint64_t {};
+
 struct RouteLeg {
     GeoPosition start, end;
     double distanceNauticalMiles{}, bearingTrue{};
@@ -327,8 +323,17 @@ struct SavedPassage {
     std::optional<double> minimumDepthMeters, minimumUnderKeelClearanceMeters, minimumOverheadClearanceMeters;
     std::optional<std::size_t> activeLeg;
 };
+// Pure projection for playback and planning. Does not establish chart validity.
+RouteNavigationState projectRoute(const RouteCandidate&, std::size_t leg, const NavigationSnapshot&, UtcTime);
+
 class Routing {
 public:
+    // Only a validated result retained by this engine can be activated.
+    Result<void> startGuidance(RouteId, std::size_t leg = 0, RouteDraft labels = {}, double warningMeters = 25);
+    Result<void> suspendGuidance();
+    Result<void> resumeGuidance();
+    Result<void> confirmNextLeg();
+    void stopGuidance();
     Result<RoutingEstimate> estimate(const RoutingRequest &) const;
     Result<QueryTask<RouteSurvey>> coverage(RoutingRequest) const;
     Result<QueryTask<RouteSurvey>> requiredData(RoutingRequest) const;
@@ -389,6 +394,13 @@ public:
 
 private:
     friend class Engine;
+    friend class Navigation;
+    struct Tracker;
+    std::shared_ptr<Tracker> tracker;
+    void refreshTrack(bool checkEvidence = false);
+    void shutdownTracker();
+    Result<void> transition(RouteTransition);
+    Result<std::shared_ptr<const RouteCandidate>> candidate(RouteId) const;
     explicit Routing(Engine &);
     Result<QueryTask<RouteSurvey>> survey(RoutingRequest, bool evaluate) const;
     static RoutingResult evaluateItinerary(Queries &, const RoutingRequest &, const std::vector<GeoPosition> &,
@@ -400,6 +412,7 @@ private:
     RouteValidity evidenceValidity(const RouteCandidate &) const;
     Result<void> storeProfile(std::string_view, const RoutingProfile &, bool activate) const;
     struct History;
+    static std::shared_ptr<History> makeHistory();
     std::shared_ptr<History> history;
     RoutingTask track(Result<Operation>, std::shared_ptr<RoutingResult>) const;
     Engine &engine;

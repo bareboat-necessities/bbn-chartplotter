@@ -12,7 +12,7 @@ struct Routing::History {
     std::mutex mutex;
     std::deque<std::pair<Operation, std::weak_ptr<const RoutingResult>>> entries;
 };
-Routing::Routing(Engine &e) : history(std::make_shared<History>()), engine(e) {}
+std::shared_ptr<Routing::History> Routing::makeHistory() { return std::make_shared<History>(); }
 RoutingTask Routing::track(Result<Operation> op, std::shared_ptr<RoutingResult> data) const {
     if (op) {
         std::lock_guard lock(history->mutex);
@@ -21,6 +21,16 @@ RoutingTask Routing::track(Result<Operation> op, std::shared_ptr<RoutingResult> 
         history->entries.emplace_back(op.value(), data);
     }
     return {std::move(op), std::move(data)};
+}
+Result<std::shared_ptr<const RouteCandidate>> Routing::candidate(RouteId id) const {
+    std::lock_guard lock(history->mutex);
+    for (auto &[op, ref] : history->entries) {
+        if (op.state() != OperationState::completed) continue;
+        if (auto result = ref.lock(); result && result->hasValidatedRoute())
+            for (const auto &item : result->candidates)
+                if (item.id == id) return std::shared_ptr<const RouteCandidate>(result, &item);
+    }
+    return Error{ErrorCode::unavailable, "Recheck this route before activation"};
 }
 Result<RouteLeg> Routing::inspectSegment(RouteId route, size_t index) const {
     std::lock_guard lock(history->mutex);

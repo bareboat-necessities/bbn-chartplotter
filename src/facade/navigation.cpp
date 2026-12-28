@@ -33,10 +33,11 @@ Result<void> Navigation::update(NavigationState s) {
     if (unsigned(s.fix) > unsigned(FixQuality::enhanced) || (s.position && !valid(*s.position)) ||
         (!s.position && s.fix >= FixQuality::standard))
         return bad();
-    return modify(scene, [&](auto& data) {
+    auto result = modify(scene, [&](auto& data) {
         nav::State n;
         if (s.timestamp == UtcTime{})
             s.timestamp = std::chrono::system_clock::now();
+        if (data.value.route && s.timestamp < data.value.state.timestamp) return false;
         if (s.position)
             n.position = nav::Position{
                 s.position->latitude, s.position->longitude,
@@ -69,6 +70,10 @@ Result<void> Navigation::update(NavigationState s) {
         data.value.state = s;
         return true;
     });
+#ifdef BBN_CHART_QUERIES
+    if (result && scene.engine) scene.engine->routing().refreshTrack();
+#endif
+    return result;
 }
 NavigationSnapshot Navigation::snapshot() const {
     auto& data = scene.nav;
@@ -81,11 +86,15 @@ NavigationSnapshot Navigation::snapshot() const {
     return result;
 }
 Result<void> Navigation::clearFix() {
-    return modify(scene, [](auto& data) {
+    auto result = modify(scene, [](auto& data) {
         data.feed.clear();
         data.value.state = {};
         return true;
     });
+#ifdef BBN_CHART_QUERIES
+    if (result && scene.engine) scene.engine->routing().refreshTrack();
+#endif
+    return result;
 }
 Result<void> Navigation::setVessel(Vessel v) {
     for (auto x : {v.lengthMeters, v.beamMeters, v.draftMeters, v.airDraftMeters})
@@ -145,7 +154,11 @@ Result<void> Navigation::setLookAhead(nav::Seconds v) {
 Result<void> Navigation::setFreshness(nav::Seconds v) {
     if (!(v.count() > 0 && v.count() <= 86400))
         return bad();
-    return modify(scene, [&](auto& data) { return data.feed.setFreshness(v); });
+    auto result = modify(scene, [&](auto& data) { return data.feed.setFreshness(v); });
+#ifdef BBN_CHART_QUERIES
+    if (result && scene.engine) scene.engine->routing().refreshTrack();
+#endif
+    return result;
 }
 Result<void> Navigation::setPredictor(nav::Seconds v) {
 #ifdef BBN_CHART_CAMERA_ONLY

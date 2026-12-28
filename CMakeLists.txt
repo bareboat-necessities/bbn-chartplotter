@@ -343,7 +343,7 @@ if(BBN_FEATURE_DATABASE AND SQLite3_FOUND)
     target_sources(chart-data PRIVATE src/terrain/packed_depth.cpp src/charts/feature_inspection.cpp src/navigation/contexts.cpp
         src/navigation/coarse_shore.cpp src/navigation/water.cpp)
     target_compile_definitions(chart-data PRIVATE BBN_HAS_FEATURE_DATABASE)
-    target_sources(ChartEngine PRIVATE src/facade/queries.cpp src/routing/validation.cpp src/routing/planning.cpp src/routing/gpx.cpp src/routing/search.cpp src/routing/storage.cpp)
+    target_sources(ChartEngine PRIVATE src/facade/queries.cpp src/routing/validation.cpp src/routing/planning.cpp src/routing/gpx.cpp src/routing/search.cpp src/routing/storage.cpp src/navigation/route.cpp)
     target_compile_definitions(ChartEngine PUBLIC BBN_CHART_QUERIES)
     target_link_libraries(ChartEngine PRIVATE chart-data chart-feature-store deps::chart-data)
     if(BBN_BUILD_CHARTPLOTTER)

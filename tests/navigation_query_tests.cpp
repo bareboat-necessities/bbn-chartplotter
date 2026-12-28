@@ -1757,6 +1757,64 @@ void testRouting(const std::filesystem::path& path) {
     auto own=engine->routing().calculateTo(points.back()).waitForResult().value();
     require(own->hasValidatedRoute(),"Missing ownship route");
     auto guidance=engine->routing().guidance(own->preferred(),0).value();
+    {
+        using namespace std::chrono;
+        const api::UtcTime noon=sys_days{2026y/December/28}+12h;
+        auto timed=own->preferred();
+        timed.legs.resize(2);
+        auto& one=timed.legs[0];
+        one.start={0,179.99};
+        auto end=geodesicDirect({179.99,0},90,1852);
+        one.end={end.latitude,end.longitude};
+        one.distanceNauticalMiles=1;
+        one.bearingTrue=90;
+        one.waitAfterArrival=api::HoldingOption{one.end,10,noon,noon+4h,10min,"fixture"};
+        auto& two=timed.legs[1];
+        two.start=one.end;
+        two.end={0,end.longitude+.1};
+        two.distanceNauticalMiles=5;
+        two.speedOverGroundKnots=5;
+        timed.distanceNauticalMiles=6;
+        auto sample=engine->navigation().snapshot();
+        sample.state.timestamp=noon;
+        sample.state.speedOverGroundKnots=6;
+        sample.state.position=one.start;
+        sample.state.courseOverGroundTrue=150;
+        auto project=[&]{return api::projectRoute(timed,0,sample,noon);};
+        auto state=project();
+        require(state.waypointEta==noon+20min && state.destinationEta==noon+90min &&
+            std::abs(*state.velocityMadeGoodKnots-3)<1e-5,"12:20 / 13:30 UTC passage timing");
+        sample.state.courseOverGroundTrue=180;
+        require(!project().waypointEta && !project().destinationEta,"Beam reach invented a live ETA");
+        sample.state.courseOverGroundTrue=210;
+        require(std::abs(*project().velocityMadeGoodKnots+3)<1e-5 && !project().waypointEta,"Negative VMG lost");
+        sample.state.position->latitude=.0001;
+        require(*project().crossTrackMeters<-11,"Port XTE");
+        sample.state.position->latitude=-.0001;
+        require(*project().crossTrackMeters>11,"Starboard XTE");
+        sample.stale=true;
+        require(!project().crossTrackMeters && !project().destinationEta,"Stale geometry");
+    }
+    {
+        auto& routing=engine->routing();
+        routing.startGuidance(own->preferred().id).value();
+        auto active=engine->navigation().snapshot().route;
+        require(active && active->leg==0 && active->waypointEta==guidance.arrivalAtWaypoint,"Tracker/guidance disagreement");
+        routing.suspendGuidance().value();
+        require(!routing.confirmNextLeg() && engine->navigation().snapshot().route->suspended,"Silent advance");
+        routing.resumeGuidance().value();
+        auto stale=fix;
+        stale.timestamp-=std::chrono::seconds(1);
+        require(!engine->navigation().update(stale),"Late fix accepted");
+        engine->navigation().clearFix().value();
+        require(!engine->navigation().snapshot().route->distanceMeters && !routing.confirmNextLeg(),"Guiding after loss");
+        fix.timestamp=std::chrono::system_clock::now();
+        engine->navigation().update(fix).value();
+        require(engine->navigation().snapshot().route->distanceMeters.has_value(),"No recovery");
+        routing.stopGuidance();
+        require(!engine->navigation().snapshot().route,"Stopped route retained");
+    }
+
     require(guidance.timeToWaypoint && guidance.velocityMadeGoodKnots.value()>4.99 &&
             std::abs(guidance.crossTrackMeters)<.01,"Guidance did not use fix");
     {

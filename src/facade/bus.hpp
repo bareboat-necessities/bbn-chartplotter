@@ -25,7 +25,7 @@ struct Events::Bus {
 #endif
 #ifdef BBN_CHART_QUERIES
                      ,
-                     FeaturePicked, RouteValidityChanged
+                     FeaturePicked, RouteValidityChanged, RouteNavigationEvent
 #endif
                      >;
     std::mutex mutex;
@@ -100,6 +100,9 @@ struct Events::Bus {
                     if (auto context = std::get_if<ContextUpdated>(&event);
                         context && std::get<ContextUpdated>(current).context != context->context)
                         continue;
+#ifdef BBN_CHART_QUERIES
+                    if (std::holds_alternative<RouteNavigationEvent>(event) && queue.size() < capacity) continue;
+#endif
                     current = std::move(event);
                     return;
                 }
