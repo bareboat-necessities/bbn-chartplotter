@@ -57,15 +57,35 @@ void RoutePlanner::preview(api::Engine &engine, const std::filesystem::path &fil
 }
 
 namespace {
-OverlayPolygon corridorStrip(GeoPoint a, GeoPoint b, double radius) {
-    auto track = geodesicInverse(a, b);
+// Each piece belongs to a single geodesic, with turns already split at the sweep axis.
+// Adjacent pieces meet on a shared cross-section. Only the actual ends have round caps.
+OverlayPolygon corridorStrip(std::span<const GeoPoint> piece, double radius, bool start, bool end,
+                             OverlayPaths &outline) {
+    std::vector<GeoPoint> port, starboard;
+    auto bearing = geodesicInverse(piece[0], piece[1]).initialBearingDegrees;
+    if (start)
+        for (int k = 0; k < 12; ++k)
+            port.push_back(geodesicDirect(piece.front(), bearing + 90 + 15 * k, radius));
+    for (size_t i = 0; i < piece.size(); ++i) {
+        if (i)
+            bearing = geodesicInverse(piece[i - 1], piece[i]).finalBearingDegrees;
+        port.push_back(geodesicDirect(piece[i], bearing - 90, radius));
+        starboard.push_back(geodesicDirect(piece[i], bearing + 90, radius));
+    }
+    if (end)
+        for (int k = 1; k <= 12; ++k)
+            port.push_back(geodesicDirect(piece.back(), bearing - 90 + 15 * k, radius));
+
     OverlayPolygon strip;
-    auto &ring = strip.rings.emplace_back();
-    for (int k = 0; k <= 12; ++k)
-        ring.push_back(geodesicDirect(a, track.initialBearingDegrees + 90 + 15 * k, radius));
-    for (int k = 0; k <= 12; ++k)
-        ring.push_back(geodesicDirect(b, track.finalBearingDegrees - 90 + 15 * k, radius));
-    ring.push_back(ring.front());
+    auto &ring = strip.rings.emplace_back(port);
+    ring.insert(ring.end(), starboard.rbegin() + int(end), starboard.rend());
+    if (!start)
+        ring.push_back(ring.front());
+    // Stroke just the two sides so there is no crossbar at a world-copy boundary.
+    if (!start || !end) {
+        outline.paths.push_back(std::move(port));
+        outline.paths.push_back(std::move(starboard));
+    }
     return strip;
 }
 } // namespace
@@ -103,9 +123,17 @@ void RoutePlanner::draw(bbn::chart::Engine &engine, std::string message, bool pr
                     // A stationary turn still has a swept area, even without a line.
                     if (a == b)
                         leg.paths.push_back({{a.longitude, a.latitude}, {b.longitude, b.latitude}});
-                    for (const auto &piece : leg.paths)
-                        for (size_t k = 1; k < piece.size(); ++k)
-                            add(corridorStrip(piece[k - 1], piece[k], radius), {0x7547239bU, 0x337532c4U, 1, 10});
+                    constexpr auto edge = 0x7547239bU;
+                    OverlayPaths outline;
+                    for (size_t k = 0; k < leg.paths.size(); ++k) {
+                        const auto &piece = leg.paths[k];
+                        bool start = !k || leg.paths[k - 1].back() != piece.front();
+                        bool end = k + 1 == leg.paths.size() || leg.paths[k + 1].front() != piece.back();
+                        auto strip = corridorStrip(piece, radius, start, end, outline);
+                        add(std::move(strip), {start && end ? edge : 0U, 0x337532c4U, 1, 10});
+                    }
+                    if (!outline.paths.empty())
+                        add(std::move(outline), {edge, 0, 1});
                 }
             }
             OverlayStyle style{i == current ? 0xffdf27cbU : 0xff967762U, 0, i == current ? 4. : 2.};
