@@ -93,7 +93,8 @@ void fontCoverage() {
 void openBridgeIcons() {
     for (const char* name : {"sensor-gps-bad", "sensor-gps-full", "sensor-gps-medium", "sensor-gps-low",
                              "satellite-off", "time", "heading-n-up-proposal", "heading-c-up-proposal",
-                             "heading-h-up-proposal", "rotate", "location-generic", "search", "warning-google"}) {
+                             "heading-h-up-proposal", "rotate", "location-generic", "search", "warning-google",
+                             "alarm-pob"}) {
         for (double dpi : {1., 2.}) {
             const auto raster = rasterizeScreenText({{40,40}, name, false, 0, OverlayAnnotation::Style::openBridge},
                                                     24, {dpi,dpi}, nullptr, Priority::visibleChart);
