@@ -77,8 +77,16 @@ int main() {
         expect(finish(*other, other->storage().installedPacks().value())->packs.empty(), "Pack registry leaked");
         auto info = finish(*engine, storage.packInfo(std::string(pack)).value());
         expect(info->packs.size() == 1 && info->packs.front().installedRevision == "r1", "Revision");
-        auto checked = finish(*engine, storage.verifyPack(std::string(pack)).value());
-        expect(checked->verified.size() == 1, "Verification");
+        events.clear();
+        api::PackRequest verify;
+        verify.action = api::PackAction::verify;
+        verify.ids = {std::string(pack)};
+        verify.onProgress = usb.onProgress;
+        auto checked = finish(*engine, storage.packs(verify).value());
+        expect(checked->verified.size() == 1 && !events.empty() &&
+               events.back().stage == api::PackInstallStage::validating &&
+               events.back().overallFraction == 1 && !events.back().bytesDownloaded &&
+               !events.back().bytesExtracted, "Verification progress");
         finish(*engine, storage.removePack(std::string(pack)).value());
         expect(finish(*engine, storage.installedPacks().value())->packs.empty(), "Removal");
         engine->processEvents();

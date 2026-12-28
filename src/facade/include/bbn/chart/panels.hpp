@@ -29,6 +29,7 @@ struct UiFrame {
     bool osmBasemap{};
     StatusContent status{};
     TouchMenuState touch{};
+    bool coveragePending{}; // The current camera has no final coverage result yet.
 };
 
 }

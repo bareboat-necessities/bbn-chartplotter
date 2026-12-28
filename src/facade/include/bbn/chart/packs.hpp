@@ -26,7 +26,8 @@ struct Radius {
 enum class PackCollection { noaa, europe, japan, australia };
 enum class PackInstallStage {
     queued, resolvingDependencies, checkingStorage, downloading, verifyingDownload, extracting,
-    validating, registering, installed, paused, cancelled, failed, waitingForInstall
+    validating, registering, installed, paused, cancelled, failed, waitingForInstall,
+    checkingSaved, preparingSymbols, saving, retrying
 };
 struct PackInstallProgress {
     std::string packId;
@@ -37,6 +38,10 @@ struct PackInstallProgress {
     std::optional<std::chrono::seconds> remaining;
     std::string message;
     unsigned activeTransfers{};
+    // A complete revision left before activation only needs validation.
+    std::uint64_t savedRevisionBytes{};
+    [[nodiscard]] std::uint64_t validationBytes() const { return bytesToExtract + savedRevisionBytes; }
+    [[nodiscard]] std::uint64_t workBytes() const { return bytesToDownload + bytesToExtract + validationBytes(); }
 };
 struct PackCatalogue;
 struct PackRequest {

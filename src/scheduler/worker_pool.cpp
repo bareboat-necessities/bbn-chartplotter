@@ -2,6 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
+#include "charts/pack_context.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "util/gdal_registration.hpp"
 
@@ -57,7 +58,7 @@ WorkerPool::WorkerPool(unsigned workers, std::shared_ptr<ResourceManager> resour
     if (policy == CountPolicy::automaticLimit) scheduler_.reserve(Priority::visibleChart, 1);
     workers_.reserve(size_);
     for (unsigned i = 0; i < size_; ++i) {
-        workers_.emplace_back([this](std::stop_token stop) { scheduler_.work(stop); });
+        workers_.emplace_back([this, mounts=currentPacks()](std::stop_token stop) { PackScope packScope(mounts); scheduler_.work(stop); });
     }
 }
 

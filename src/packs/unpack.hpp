@@ -5,7 +5,6 @@
 
 #include <openssl/evp.h>
 
-#include <atomic>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -62,7 +61,8 @@ public:
 // up neither the checksums nor the transfer until the bounded queues fill.
 class Unpacker {
 public:
-    Unpacker(std::filesystem::path root, std::uint64_t bytes, std::uint64_t files, std::stop_token stop);
+    Unpacker(std::filesystem::path root, std::uint64_t bytes, std::uint64_t files, std::stop_token stop,
+             std::function<void(std::uint64_t)> progress);
     ~Unpacker();
     Unpacker(const Unpacker&) = delete;
     Unpacker& operator=(const Unpacker&) = delete;
@@ -72,7 +72,6 @@ public:
     std::span<char> input();
     void submit(std::size_t size);
     void check();
-    std::uint64_t extracted() const { return written_.load(); }
     // Waits for the last file and returns the SHA-256 of the decoded stream.
     std::string finish();
 
@@ -115,7 +114,7 @@ private:
     std::shared_ptr<Block> incoming_;
     Queue compressed_, hashing_, writing_;
     std::string digest_;
-    std::atomic_uint64_t written_{};
+    std::function<void(std::uint64_t)> progress_;
     std::vector<std::jthread> stages_;
 };
 

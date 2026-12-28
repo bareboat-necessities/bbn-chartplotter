@@ -1,4 +1,5 @@
 #pragma once
+#include "pack_process.hpp"
 #include "../config/profile.hpp"
 #include <bbn/chart/engine.hpp>
 #include <atomic>
@@ -6,6 +7,8 @@
 #include <mutex>
 #include <set>
 #include <sstream>
+#include <future>
+#include <thread>
 namespace chart::app::setup {
 using Action = api::PackAction;
 using Stage = api::PackInstallStage;
@@ -21,21 +24,27 @@ inline Request verifyBase() {
 }
 // Queue owner lives on the SDL thread. Only the event mailbox is shared.
 class Installation {
+    PackProcess process;
+    std::string notice;
+    std::future<api::Result<Report>> result;
     std::mutex mutex;
     std::map<std::string, Event> events;
     std::atomic_bool changed{};
-    std::unique_ptr<api::Engine> engine;
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point lastEvent{};
     std::function<void(const Report &)> done;
 
   public:
-    std::optional<api::PackTask> task;
     std::string error;
-    ~Installation() {
-        if (task)
-            task->operation.cancel();
-        engine.reset();
-    }
+    // Destroyed first. The worker cannot outlive its progress mailbox.
+    std::optional<std::jthread> task;
+
+    explicit Installation(PackProcess handler = {}, std::string_view terms = {}) : process(std::move(handler)), notice(terms) {}
     bool progressChanged() const { return changed.load(); }
+    bool quiet() {
+        std::lock_guard lock(mutex);
+        return !events.empty() && Clock::now() - lastEvent >= std::chrono::seconds(8);
+    }
     auto snapshot() {
         std::lock_guard lock(mutex);
         changed = false;
@@ -46,52 +55,57 @@ class Installation {
         events.clear();
         changed = false;
     }
-    std::string agreement() const { return std::string(engine->storage().noaaAgreement()); }
+    const std::string &agreement() const { return notice; }
     void start(api::EngineOptions options, Request request, std::function<void(const Report &)> success) {
         if (task)
             return;
         error.clear();
-        auto made = api::Engine::create(std::move(options));
-        if (!made) {
-            error = made.error().message;
-            return;
-        }
-        engine = std::move(made.value());
-        auto running = engine->start();
-        if (!running) {
-            error = running.error().message;
-            return;
-        }
-        if (!request.preview && (request.action == Action::install || request.action == Action::installMedia)) {
+        if (!request.preview && (request.action == Action::install || request.action == Action::installMedia ||
+                                 request.action == Action::verify)) {
             clear();
             request.onProgress = [this](const Event &e) {
                 std::lock_guard lock(mutex);
+                lastEvent = Clock::now();
                 events[e.packId] = e;
                 changed = true;
             };
         }
-        auto queued = engine->storage().packs(std::move(request));
-        if (!queued) {
-            error = queued.error().message;
-            return;
-        }
-        task = std::move(queued.value());
+        // Both hosts use the same storage implementation. In the viewer
+        // the supplied process uses the live engine and its pack mounts.
+        // Setup can switch drives, so it creates a scope for that location.
+        auto run = [this, options = std::move(options), request = std::move(request)]
+                   (std::stop_token stop) mutable -> api::Result<Report> {
+            std::ostringstream log;
+            if (process)
+                return process(request, stop, log);
+            auto made = api::Engine::create(std::move(options));
+            if (!made)
+                return made.error();
+            auto &storage = made.value()->storage();
+            notice = storage.noaaAgreement();
+            return storage.processPacks(request, stop, log);
+        };
+        std::packaged_task<api::Result<Report>(std::stop_token)> work(std::move(run));
+        result = work.get_future();
+        task.emplace(std::move(work));
         done = std::move(success);
     }
-    bool poll() {
-        if (!task)
+    bool poll(bool discard = false) {
+        if (!task || result.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
             return false;
-        using enum api::OperationState;
-        auto state = task->operation.state();
-        if (state == queued || state == running || state == paused)
-            return false;
-        auto result = task->result();
-        auto callback = std::move(done);
         task.reset();
-        if (result)
-            callback(*result.value());
-        else
-            error = result.error().message;
+        auto callback = std::move(done);
+        if (discard)
+            return true;
+        try {
+            auto report = result.get();
+            if (report)
+                callback(report.value());
+            else
+                error = report.error().message;
+        } catch (const std::exception &e) {
+            error = e.what();
+        }
         return true;
     }
 };

@@ -4,8 +4,6 @@
 
 #pragma once
 
-#include "charts/pack_context.hpp"
-
 #include <array>
 #include <chrono>
 #include <condition_variable>
@@ -99,7 +97,6 @@ private:
     struct QueuedJob {
         JobId id{};
         Job work;
-        PackContext mounts;
     };
     [[nodiscard]] std::optional<std::size_t> runnable(bool& pressureLimited) const;
     [[nodiscard]] unsigned concurrency() const;

@@ -691,7 +691,10 @@ struct Canvas final : host::MapSession {
                      .official = status.official,
                      .osmBasemap = basemap.usingOsm(),
                      .status = std::move(content),
-                     .touch = touchState()},
+                     .touch = touchState(),
+                     .coveragePending = !status.finished || status.rasterPending ||
+                                        (activation.following() && status.error.empty() &&
+                                         stackCenter != camera.view.center)},
                     activation.plan());
         return true;
     }

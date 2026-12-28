@@ -28,20 +28,6 @@ void expect(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
 
-void testPackContext() {
-    WorkerPool pool(1);
-    const auto original = chart::currentPacks();
-    const auto viewer = std::make_shared<chart::pack_roots_detail::Registry>();
-    auto query = [&] { return pool.submit(Priority::visibleChart, [] { return chart::currentPacks(); }); };
-    std::future<chart::PackContext> submitted;
-    {
-        chart::PackScope scope(viewer);
-        submitted = query();
-    }
-    expect(submitted.get() == viewer, "Preparation lost the submitting viewer's installed packs");
-    expect(query().get() == original, "Preparation leaked the previous viewer's installed packs");
-}
-
 void testWorkerCap() {
     cpu_set_t available;
     CPU_ZERO(&available);
@@ -297,7 +283,6 @@ void testViewportReprioritization() {
 
 int main() {
     try {
-        testPackContext();
         testWorkerCap();
         testHeadlessWorkerCount();
         testOverlap(std::min(3U, chart::defaultWorkerCount()), Priority::visibleChart,

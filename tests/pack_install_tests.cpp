@@ -256,8 +256,14 @@ int main() {
             expect(active && waited && events.back().stage == PackInstallStage::cancelled &&
                        !fs::exists(root / pack / ".stage-r1"), "Incomplete cancellation");
             expectAbsent(root, good);
-            request.onProgress = {};
+            events.clear();
             bbn::packs::manage(session, request, false, {}, {});
+            request.onProgress = {};
+            auto saw = [&](PackInstallStage stage) {
+                return std::ranges::any_of(events, [&](const auto& event) { return event.stage == stage; });
+            };
+            expect(saw(PackInstallStage::checkingSaved) && saw(PackInstallStage::saving) &&
+                   events.back().stage == PackInstallStage::installed, "Missing cached file or disk progress");
             expect(transferred == left && catalogues == reads, "Retry downloaded a verified archive or catalogue");
             expectTree(root, good, files);
             request.preview = true;
