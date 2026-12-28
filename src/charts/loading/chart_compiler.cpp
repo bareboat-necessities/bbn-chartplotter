@@ -67,7 +67,7 @@ bool simplifiedSymbols(const NativePortrayalOptions& portrayal) {
 }
 
 std::string portrayalKey(const NativePortrayalOptions& portrayal, std::string_view layoutDigest,
-                         std::stop_token stop) {
+                         std::stop_token stop, LabelLayout labels) {
     std::ostringstream key;
     key.imbue(std::locale::classic());
     key.precision(std::numeric_limits<double>::max_digits10);
@@ -75,7 +75,10 @@ std::string portrayalKey(const NativePortrayalOptions& portrayal, std::string_vi
     // Formerly an absent override meant two shades for ordinary charts.
     // Separate the new defaults even when the catalogue itself is unchanged.
     key << ":depth-shading-v2";
-    if (!layoutDigest.empty()) key << ":bounded-pens-v2:chart-labels-v2";
+    if (!layoutDigest.empty()) {
+        key << ":bounded-pens-v2";
+        if (labels == LabelLayout::harbor) key << ":chart-labels-v2";
+    }
     const auto append = [&](const auto& value) {
         key << ':';
         if (value) {

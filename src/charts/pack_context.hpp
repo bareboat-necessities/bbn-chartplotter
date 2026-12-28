@@ -4,6 +4,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -13,7 +14,9 @@ namespace pack_roots_detail {
 struct Box { double west, east, south, north; };
 using Extents = std::map<std::filesystem::path, std::vector<Box>>;
 using InventoryEntry = std::pair<std::filesystem::path, std::shared_ptr<InventoryStore>>;
+using Regions = std::map<std::filesystem::path, std::shared_ptr<const std::string>>;
 struct Registry {
+    Regions regions;
     Extents extents;
     std::list<InventoryEntry> inventories;
     std::size_t generation{};

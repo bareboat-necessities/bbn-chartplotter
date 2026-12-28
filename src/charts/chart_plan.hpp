@@ -25,6 +25,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <stop_token>
@@ -67,6 +68,8 @@ struct CoverageCandidate {
     bool pianoOnly{}; // Finer OSEA scales at the center, excluded from automatic coverage.
     std::string cell{}; // S-57 or S-101 cell name and issue date.
     std::string issueDate{};
+    // The same physical OSEA frame can be installed through several packs.
+    std::vector<std::shared_ptr<const std::string>> packRegions{};
 };
 
 // The S-57 and S-101 charts of one cell are never drawn together.

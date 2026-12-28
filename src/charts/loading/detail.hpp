@@ -281,8 +281,9 @@ std::vector<fs::path> localCellUpdates(const fs::path& base);
 
 bool simplifiedSymbols(const NativePortrayalOptions& portrayal);
 
+enum class LabelLayout { original, harbor };
 std::string portrayalKey(const NativePortrayalOptions& portrayal, std::string_view layoutDigest,
-                         std::stop_token stop);
+                         std::stop_token stop, LabelLayout labels = LabelLayout::harbor);
 
 bool chartOneCell(const fs::path& path);
 
@@ -588,7 +589,7 @@ std::optional<Chart> prepareGeneration(const ChartCompiler& compiler, ChartProvi
                                       InitialCell* initial = nullptr);
 
 std::optional<Chart> loadPacked(const ChartCompiler& compiler, const PackedChart& packed,
-                               std::stop_token stop, ChartMeshRequest request, bool warmOnly);
+                               std::stop_token stop, ChartMeshRequest request, bool warmOnly, bool restrictToPack);
 
 std::optional<Chart> loadPublished(const ChartCompiler& compiler, const InventoryRevision& revision,
                                    std::stop_token stop, const ChartMeshRequest& request, bool warmOnly = false);

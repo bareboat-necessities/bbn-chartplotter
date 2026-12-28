@@ -4,6 +4,7 @@
 
 #include "facade/runtime/cached_coverage_overlay.hpp"
 #include "charts/inland_overview.hpp"
+#include "charts/pack_roots.hpp"
 #include "downloader/chart_provider.hpp"
 #include "noaa/noaa_catalog.hpp"
 #include "raster/brazil_chart_inputs.hpp"
@@ -65,7 +66,10 @@ std::vector<fs::file_time_type> cacheStamp(const fs::path& cache) {
 CachedCoverageOverlay::CachedCoverageOverlay(fs::path cache, std::shared_ptr<ResourceManager> resources,
                                              std::uint32_t wakeEvent)
     : cache_(std::move(cache)), resources_(std::move(resources)), wakeEvent_(wakeEvent),
-      worker_([this](std::stop_token stop) { load(stop); }) {}
+      worker_([this, mounts = currentPacks()](std::stop_token stop) {
+          PackScope scope(mounts);
+          load(stop);
+      }) {}
 
 bool CachedCoverageOverlay::update(Renderer& renderer, View view, Point size, bool enabled,
                                    ChartProviderSelection providers, std::shared_ptr<const ChartQuilt> quilt) {
@@ -157,7 +161,7 @@ bool CachedCoverageOverlay::updatePeruHints(Renderer& renderer, View view, Point
 void CachedCoverageOverlay::load(std::stop_token stop) {
     InlandOverview waterways;
     std::vector<fs::file_time_type> stamp;
-    std::size_t previous{};
+    std::size_t previous{}, packs{};
     std::unique_lock lock(mutex_);
     while (changed_.wait(lock, stop, [&] { return active_; })) {
         const auto revision = revision_;
@@ -180,9 +184,11 @@ void CachedCoverageOverlay::load(std::stop_token stop) {
                 deferred = update.deferred;
             } else {
                 auto current = cacheStamp(cache_);
-                if (refresh || current != stamp) {
+                const auto generation = packGeneration();
+                if (refresh || current != stamp || generation != packs) {
                     paths = cachedChartCoverage(cache_, footprint, token, resources_.get(), providers);
                     stamp = std::move(current);
+                    packs = generation;
                 }
             }
         } catch (const std::exception&) {

@@ -55,6 +55,7 @@ struct OseaReadAhead {
 OseaReadAhead oseaReadAhead(const ProviderCatalogue&, const std::filesystem::path& cache,
                             const ChartViewport&, unsigned prefetchNm, std::stop_token,
                             ChartMotion motion = {}, bool online = false);
+bool cachedOseaSource(const std::filesystem::path&, const OseaSlice&, std::stop_token);
 bool cachedOseaSlice(const std::filesystem::path&, const ProviderCell&, std::stop_token);
 bool validOseaRange(const HttpFetchResult&, std::uint64_t, std::uint64_t, std::uint64_t);
 using OseaTransfer = std::function<void(const std::string&, const std::filesystem::path&, std::uint64_t,

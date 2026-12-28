@@ -170,6 +170,29 @@ public:
         if (covered && excluded) {
             covered = handle(GEOSDifference_r(context_.get(), covered.get(), excluded.get()));
         }
+        if (covered && !candidate.packRegions.empty()) {
+            auto mask = handle();
+            for (const auto& region : candidate.packRegions) {
+                auto [it, fresh] = regions_.try_emplace(region.get(), handle());
+                if (fresh) {
+                    auto* reader = GEOSGeoJSONReader_create_r(context_.get());
+                    if (!reader) throw std::runtime_error("Cannot initialize pack coverage reader");
+                    auto shape = handle(GEOSGeoJSONReader_readGeometry_r(context_.get(), reader, region->c_str()));
+                    GEOSGeoJSONReader_destroy_r(context_.get(), reader);
+                    if (!shape) throw std::runtime_error("Invalid chart pack coverage");
+                    // Masks are split at the date line. Include the adjacent copy
+                    // when a viewport wraps through 180 degrees.
+                    for (const auto shift : {0., -360., 360.}) {
+                        if (shift + 180 <= view_.west || shift - 180 >= view_.east) continue;
+                        const auto copy = translated(shape.get(), shift);
+                        merge(it->second, handle(GEOSIntersection_r(context_.get(), copy.get(), viewport_.get())));
+                    }
+                }
+                if (it->second) merge(mask, translated(it->second.get(), 0));
+            }
+            if (!mask) return handle();
+            covered = handle(GEOSIntersection_r(context_.get(), covered.get(), mask.get()));
+        }
         if (!covered || area(covered.get()) <= edgeTolerance) return handle();
         return covered;
     }
@@ -253,6 +276,7 @@ private:
     }
 
     Context context_;
+    mutable std::map<const std::string*, Geometry> regions_;
     Bounds view_;
     Geometry viewport_;
     Geometry gaps_;
@@ -396,7 +420,7 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
     std::vector<const CoverageCandidate*> ordered;
     std::optional<PolygonGaps> exact;
     if (request.viewportPolygon || std::ranges::any_of(candidates, [](const auto& candidate) {
-        return !candidate.polygons.empty();
+        return !candidate.polygons.empty() || !candidate.packRegions.empty();
     })) {
         exact.emplace(request);
     }
@@ -438,7 +462,8 @@ CoverageSelection selectCoverage(const CoverageRequest& request, std::span<const
                 key.name = candidate.name;
                 key.available = candidate.usable;
                 showEdition(key, edition);
-                if (!candidate.polygons.empty()) key.polygon = exact->preview(exactFootprints.at(&candidate).get());
+                if (!candidate.polygons.empty() || !candidate.packRegions.empty())
+                    key.polygon = exact->preview(exactFootprints.at(&candidate).get());
                 result.stack.push_back(std::move(key));
                 if (candidate.usable && candidate.id == request.quilt->reference &&
                     !request.quilt->hidden.contains(candidate.id)) {

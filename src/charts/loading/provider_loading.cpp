@@ -3,6 +3,7 @@
 */
 
 #include "charts/loading/detail.hpp"
+#include "charts/pack_clip.hpp"
 
 namespace chart {
 
@@ -11,7 +12,7 @@ namespace chart_loading {
 // A pack has its own inventory, record order and generation tree. Reuse its
 // exact page directory without touching timestamps or creating per-cell locks.
 std::optional<Chart> loadPacked(const ChartCompiler& compiler, const PackedChart& packed,
-                               std::stop_token stop, ChartMeshRequest request, bool warmOnly) {
+                               std::stop_token stop, ChartMeshRequest request, bool warmOnly, bool restrictToPack) {
     const auto& [root, revision] = packed;
     const auto& cell = revision.cell;
     if (isRasterProvider(cell.provider)) {
@@ -45,13 +46,22 @@ std::optional<Chart> loadPacked(const ChartCompiler& compiler, const PackedChart
         request.metadataOnly = true;
     }
     std::optional<Chart> page;
-    if (manifest.mesh.filename() == digest + ".mesh") {
+    bool usePrepared = manifest.mesh.filename() == digest + ".mesh";
+    if (!usePrepared && config == compiler.defaultConfiguration(stop)) {
+        // The harbor label changes invalidated writable caches, but did not
+        // change the mesh format. Keep the labels in older immutable packs
+        // only when the catalogue, default safety settings and selector match.
+        const auto& catalogue = compiler.vectorPortrayal()->catalogue;
+        if (catalogue) {
+            const auto previous = portrayalKey({}, catalogue->layoutDigest(), stop, LabelLayout::original);
+            usePrepared = manifest.mesh.filename() == fingerprintSources({}, stop, previous + ":" + selector) + ".mesh";
+        }
+        if (!usePrepared) throw std::runtime_error("Incompatible prepared portrayal: " + revision.identity);
+    }
+    if (usePrepared) {
         page = cachedChart(manifest.mesh, compiler.resources(), stop, request, nullptr, false);
         if (!page) throw std::runtime_error("Unreadable prepared pack mesh: " + revision.identity);
     } else {
-        if (config == compiler.defaultConfiguration(stop)) {
-            throw std::runtime_error("Incompatible prepared portrayal: " + revision.identity);
-        }
         // Alternate safety settings reuse the immutable pack records and
         // publish a private mesh in the ordinary cache only.
 #ifdef BBN_HAS_FEATURE_DATABASE
@@ -84,6 +94,25 @@ std::optional<Chart> loadPacked(const ChartCompiler& compiler, const PackedChart
     page->generation = std::move(generation);
     page->portrayalRevision = compiler.portrayalRevision();
     if (community) {
+        if (restrictToPack && !page->tiles.empty()) {
+            // Union only regions with this prepared frame. A shared B1/B2
+            // must not be limited to whichever directory was opened first.
+            std::vector<std::shared_ptr<const std::string>> masks;
+            for (const auto& other : vectorPackRoots("osea-")) {
+                auto mask = packRegionMask(other);
+                if (!mask) continue;
+                if (other != root) {
+                    const auto& b = page->bounds;
+                    if (b.valid() && !packIntersects(other, b.west / metersPerDegree,
+                            toGeographic({0, b.south}).latitude, b.east / metersPerDegree,
+                            toGeographic({0, b.north}).latitude)) continue;
+                    auto peer = packInventory(other)->active("installed", revision.identity, false);
+                    if (!peer || peer->generationManifest.empty() || peer->status != InventoryStatus::prepared) continue;
+                }
+                masks.push_back(std::move(mask));
+            }
+            clipPackPage(*page, masks, stop);
+        }
         page->inventoryId = revision.identity;
         page->sourcePackageVersion = revision.providerFingerprint;
         page->usageBand = chartBandForScale(page->compilationScale);

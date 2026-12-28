@@ -27,13 +27,14 @@ inline void setPackRoot(const std::filesystem::path& directory) {
     namespace fs = std::filesystem;
     std::vector<fs::path> next;
     pack_roots_detail::Extents extents;
+    pack_roots_detail::Regions regions;
     if (!directory.empty() && fs::is_regular_file(directory / "registry.sqlite")) {
         const auto base = fs::canonical(directory);
         const auto name = (base / "registry.sqlite").u8string();
         auto registry = sqlite::open(reinterpret_cast<const char*>(name.c_str()), SQLITE_OPEN_READONLY);
         sqlite3_busy_timeout(registry.get(), 3000);
         sqlite::Statement rows(registry.get(),
-            "SELECT a.id,a.revision,e.w,e.e,e.s,e.north FROM active a "
+            "SELECT a.id,a.revision,e.w,e.e,e.s,e.north,json_extract(a.manifest,'$.coverage') FROM active a "
             "LEFT JOIN footprints f ON a.id=f.id LEFT JOIN extent e ON f.n=e.n "
             "WHERE json_extract(a.manifest,'$.version')=? ORDER BY a.revision DESC,a.id");
         rows.bind(1, packVersion);
@@ -50,11 +51,14 @@ inline void setPackRoot(const std::filesystem::path& directory) {
             if (next.empty() || next.back() != root) {
                 if (!fs::is_directory(root, error) || fs::canonical(root, error) != root) continue;
                 next.push_back(root);
+                if (id.starts_with("osea-") && !id.ends_with("-3d") && !rows.null(6))
+                    regions.emplace(root, std::make_shared<const std::string>(rows.text(6)));
             }
             if (!rows.null(2)) extents[root].push_back({rows.real(2),rows.real(3),rows.real(4),rows.real(5)});
         }
     }
     std::scoped_lock lock(currentPacks()->mutex);
+    currentPacks()->regions.swap(regions);
     currentPacks()->roots.swap(next);
     currentPacks()->extents.swap(extents);
     currentPacks()->inventories.clear();
@@ -64,6 +68,12 @@ inline void setPackRoot(const std::filesystem::path& directory) {
 inline std::size_t packGeneration() {
     std::scoped_lock lock(currentPacks()->mutex);
     return currentPacks()->generation;
+}
+
+inline std::shared_ptr<const std::string> packRegionMask(const std::filesystem::path& root) {
+    std::scoped_lock lock(currentPacks()->mutex);
+    const auto it = currentPacks()->regions.find(root);
+    return it == currentPacks()->regions.end() ? nullptr : it->second;
 }
 
 inline bool packIntersects(const std::filesystem::path& root, double west, double south,

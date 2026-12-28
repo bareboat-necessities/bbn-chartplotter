@@ -34,6 +34,13 @@ void prepareLocalCells(WorkerPool& pool, const ChartCompiler& compiler,
     });
 }
 
+// A writable archive or verified range supplies the whole tile. Only
+// substitute a regional pack for it when the revision also matches.
+static bool independentOseaSource(const ChartSources& sources, const ProviderCell* cell, std::stop_token stop) {
+    return sources.offline && cell && cell->osea &&
+           cachedOseaSource(providerPackagePath(sources.cacheDirectory, *cell), *cell->osea, stop);
+}
+
 template <class EnsureCompiler, class Deliver>
 void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vector<std::string>& cells,
                  std::stop_token stop, bool warmOnly, Priority priority, EnsureCompiler ensureCompiler, Deliver deliver,
@@ -143,14 +150,19 @@ void prepareRemote(WorkerPool& pool, const ChartSources& sources, const std::vec
                     }
                     if (packed) {
                         const auto local = compiler.inventory().active("installed", cell, false);
-                        const bool newer = local && !local->generationManifest.empty() &&
+                        // Offline selection uses the whole installed generation,
+                        // even when the regional pack has a newer edition.
+                        const bool preferLocal = local && !local->generationManifest.empty() &&
+                            ((sources.offline && descriptor && descriptor->osea) ||
                             (descriptor ? (local->providerFingerprint == wanted ||
                                            packed->revision.providerFingerprint != wanted)
                                         : std::pair{updateNumber(local->cell.edition), updateNumber(local->cell.update)} >=
                                           std::pair{updateNumber(packed->revision.cell.edition),
-                                                    updateNumber(packed->revision.cell.update)});
-                        if (!newer) {
-                            auto page = loadPacked(compiler, *packed, token, sources.meshRequest, warmOnly);
+                                                    updateNumber(packed->revision.cell.update)}));
+                        const bool independent = independentOseaSource(sources, descriptor, token);
+                        if (!preferLocal && (!independent || packed->revision.providerFingerprint == wanted)) {
+                            auto page = loadPacked(compiler, *packed, token, sources.meshRequest, warmOnly,
+                                                   sources.offline && !independent);
                             return PreparationResult{.chart = std::move(page), .warmed = warmOnly,
                                 .refreshFailure = download.error ? "Using a prepared pack after a download failure" : ""};
                         }
@@ -316,7 +328,13 @@ std::optional<Chart> ChartLoader::readPreparedPage(const ChartSources& sources, 
         if (stop.stop_requested()) return {};
         const auto head = compiler.inventory().active("installed", id, false);
         if (!head || head->generationManifest.empty()) {
-            if (auto packed = packedChart(id)) return loadPacked(compiler, *packed, stop, request, false);
+            if (auto packed = packedChart(id)) {
+                const auto* cell = remoteProviderCell(sources, id);
+                const bool independent = independentOseaSource(sources, cell, stop);
+                if (independent && packed->revision.providerFingerprint != cell->completeVersion() &&
+                    packed->revision.providerFingerprint != cell->version()) return {};
+                return loadPacked(compiler, *packed, stop, request, false, sources.offline && !independent);
+            }
             return {};
         }
         if (head->cell.provider == ChartProvider::openseamap || head->cell.provider == ChartProvider::cm93) {
@@ -521,6 +539,10 @@ void ChartLoader::stream(const ChartSources& inputSources, const std::function<v
                     std::rethrow_exception(result.error);
                 } catch (const ResourcePressure& error) {
                     if (sources.resourceLimited) sources.resourceLimited(cell, error.what());
+                    throw;
+                } catch (const std::exception& error) {
+                    if (cell.starts_with("openseamap:"))
+                        throw std::runtime_error(std::string(cell) + ": " + error.what());
                     throw;
                 }
             });

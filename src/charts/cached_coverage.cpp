@@ -76,10 +76,24 @@ public:
               {bounds.west, bounds.north}, {bounds.west, bounds.south}});
     }
 
-    void revision(const InventoryRevision& revision) {
+    void revision(const InventoryRevision& revision, const OGRGeometry* region = nullptr) {
         const bool exact = std::ranges::any_of(revision.polygons, [](const auto& part) { return !part.exclusion; });
         if (!exact) {
-            for (const auto bounds : revision.cell.coverage) extent(bounds);
+            for (const auto bounds : revision.cell.coverage) {
+                if (!region) {
+                    extent(bounds);
+                } else if (drawableBounds(bounds) && providerCoverageIntersects(bounds, area_)) {
+                    OGRLinearRing edge;
+                    edge.addPoint(bounds.west, bounds.south);
+                    edge.addPoint(bounds.east, bounds.south);
+                    edge.addPoint(bounds.east, bounds.north);
+                    edge.addPoint(bounds.west, bounds.north);
+                    edge.closeRings();
+                    OGRPolygon box;
+                    box.addRing(&edge);
+                    outline(box, region);
+                }
+            }
             return;
         }
         for (const auto& part : revision.polygons) {
@@ -89,16 +103,29 @@ public:
                     wkbVariantIso) != OGRERR_NONE) continue;
             const std::unique_ptr<OGRGeometry, decltype(&OGRGeometryFactory::destroyGeometry)> geometry(
                 raw, OGRGeometryFactory::destroyGeometry);
-            if (wkbFlatten(geometry->getGeometryType()) != wkbPolygon) continue;
-            const auto& polygon = *geometry->toPolygon();
-            ring(polygon.getExteriorRing());
-            for (int i = 0; i < polygon.getNumInteriorRings(); ++i) ring(polygon.getInteriorRing(i));
+            outline(*geometry, region);
         }
     }
 
     CoveragePaths paths;
 
 private:
+    void outline(const OGRGeometry& geometry, const OGRGeometry* region = nullptr) {
+        if (region) {
+            const OGRGeometryUniquePtr part(geometry.Intersection(region));
+            if (part) outline(*part);
+            return;
+        }
+        const auto type = wkbFlatten(geometry.getGeometryType());
+        if (type == wkbPolygon) {
+            const auto& polygon = *geometry.toPolygon();
+            ring(polygon.getExteriorRing());
+            for (int i = 0; i < polygon.getNumInteriorRings(); ++i) ring(polygon.getInteriorRing(i));
+        } else if (type == wkbMultiPolygon || type == wkbGeometryCollection) {
+            for (const auto* part : *geometry.toGeometryCollection()) outline(*part);
+        }
+    }
+
     void ring(const OGRLinearRing* ring) {
         if (!ring || ring->getNumPoints() < 4) return;
         std::vector<GeoPoint> points;
@@ -194,7 +221,9 @@ CoveragePaths cachedChartCoverage(const fs::path& cache, std::optional<Bounds> f
             described.insert(revision.identity);
         }
     });
-    for (const auto& root : chartPackRoots()) read("prepared packs", [&] {
+    const auto roots = chartPackRoots();
+    for (const auto& root : roots) read("prepared packs", [&] {
+        if (packRegionMask(root)) return;
         for (const auto& revision : packInventory(root)->candidates("installed", footprint.value_or(world))) {
             checkStop(stop);
             if (!providers.contains(revision.cell.provider) || described.contains(revision.identity) ||
@@ -246,7 +275,7 @@ CoveragePaths cachedChartCoverage(const fs::path& cache, std::optional<Bounds> f
                 checkStop(stop);
                 if (described.contains(id)) continue;
                 const auto pack = providerPackagePath(cache, cell);
-                if (!regularFile(pack) && !(cell.osea && cachedOseaSlice(pack, cell, stop))) continue;
+                if (cell.osea ? !cachedOseaSource(pack, *cell.osea, stop) : !regularFile(pack)) continue;
                 described.insert(id);
                 for (const auto bounds : cell.coverage) outlines.extent(bounds);
             }
@@ -263,6 +292,22 @@ CoveragePaths cachedChartCoverage(const fs::path& cache, std::optional<Bounds> f
             for (const auto bounds : cell.coverage) outlines.extent(bounds);
         }
     });
+    // Independent cached copies take precedence. Shared OSEA cells contribute
+    // one clipped portion per installed region, even with identical chart IDs.
+    if (providers.contains(ChartProvider::openseamap)) {
+        for (const auto& root : roots) read("regional packs", [&] {
+            const auto mask = packRegionMask(root);
+            if (!mask) return;
+            const OGRGeometryUniquePtr region(OGRGeometryFactory::createFromGeoJson(mask->c_str()));
+            if (!region) throw std::runtime_error("Invalid chart pack coverage");
+            for (const auto& revision : packInventory(root)->candidates(
+                     "installed", footprint.value_or(world), ChartProvider::openseamap)) {
+                checkStop(stop);
+                if (!described.contains(revision.identity) && installed(root, revision))
+                    outlines.revision(revision, region.get());
+            }
+        });
+    }
     return std::move(outlines.paths);
 }
 

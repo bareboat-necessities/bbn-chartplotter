@@ -792,7 +792,7 @@ struct Wizard : PackControls {
                     else if (files.empty() && folders.empty())
                         row(tr("No charts in this folder"));
                     for (auto &[id, p] : files)
-                        row(tr(localPackLabel(id)), [select, p] { select(p); });
+                        row(ui::packLabel(id, tr(localPackLabel(id))), [select, p] { select(p); });
                     for (auto &p : folders)
                         row("▸   " + utf8(p.filename()), [this, p, importing] { browse(p, importing); });
                     if (hidden)
@@ -920,29 +920,36 @@ struct Wizard : PackControls {
         });
     }
     void terms() {
-        title = "NOAA ENC";
+        title = tr("Read NOAA terms");
         page = 0;
-        auto text = jobs.agreement();
-        sheet = [this, text] {
-            std::istringstream words(text);
-            std::string word, lineText;
-            int max = int((right - left) / 11);
-            while (words >> word) {
-                if (int(lineText.size() + word.size()) > max) {
-                    row(lineText);
-                    lineText.clear();
+        focus = -1;
+        sheet = [this] {
+            // The agreement is prose. Reserve touch-sized rows for the controls.
+            raisedPager = narrow();
+            const double end = bottom - (raisedPager ? 52 : 0);
+            constexpr double pitch = 23;
+            double y = 62;
+            const auto lines = std::max(1, int((end - y - 56) / pitch));
+            // The longest link in the NOAA header occupies 44 columns.
+            const auto lineWidth = std::max(44, int((right - left - 20) / 9));
+            const auto part = widgets::textPage(jobs.agreement(), lineWidth, lines, page);
+            pages = int(part.pages);
+            page = int(part.page);
+            for (const auto &line : part.lines) {
+                if (line.empty()) {
+                    y += 8;
+                    continue;
                 }
-                lineText += word + " ";
+                const bool heading = line == "USER AGREEMENT" ||
+                                     (line.size() > 2 && line[0] >= '1' && line[0] <= '9' && line[1] == '.');
+                text(left + 10, y + pitch / 2, right - left - 20, line, 17, heading ? accent : ink);
+                y += pitch;
             }
-            if (!lineText.empty())
-                row(lineText);
-            row(
-                tr("I accept the NOAA ENC terms"),
-                [this] {
+            if (page + 1 == pages && !jobs.agreement().empty())
+                button({left, end - 48, right, end}, tr("I accept the NOAA ENC terms"), [this] {
                     accepted = true;
                     closeSheet();
-                },
-                true);
+                }, true);
         };
     }
     void toggle(std::string id) {
@@ -1190,7 +1197,7 @@ struct Wizard : PackControls {
 
     static std::string chartName(const api::PackInfo &p) {
         if (p.id == "world-shapes" || p.id == "world-3d" || p.id == "tides-currents")
-            return tr(localPackLabel(p.id));
+            return ui::packLabel(p.id, tr(localPackLabel(p.id)));
         auto name = packName(p);
         if (p.type == "terrain" && !name.starts_with("World 3D")) {
             if (name.ends_with(" 3D"))
@@ -1235,6 +1242,11 @@ struct Wizard : PackControls {
         }
         double width = b.east - b.west - 12;
         bool narrow = width < 355;
+        if (review && !p.name.empty() && p.name != name) {
+            label({b.west, y - 22, b.east - 2, y}, name, narrow ? 16 : 18, tint, false, true);
+            label({b.west, y, b.east - 2, y + 22}, p.name, 15, muted(), false, true);
+            return;
+        }
         int lines = b.north - b.south >= 58 && narrow ? 3 : 2;
         auto wrapped = widgets::textPage(name, size_t(width / (narrow ? 8 : 9)), lines, 0);
         if (wrapped.pages > 1 && !wrapped.lines.empty())
@@ -1352,8 +1364,9 @@ struct Wizard : PackControls {
         }
         text(x, start + 14, width,
              tr(packRegion(p)) + "   ·   " + tr(packProduct(p)) + (cart.relief(p) ? "   ·   " + tr("3D available") : ""), 15, accent);
-        if (bottom - start >= 90 && !p.provider.empty())
-            text(x, start + 37, width, p.provider, 16);
+        const auto publisher = !p.name.empty() && p.name != chartName(p) ? p.name : p.provider;
+        if (bottom - start >= 90 && !publisher.empty())
+            text(x, start + 37, width, publisher, 16);
         if (bottom - start >= 135 && !p.generatedUtc.empty())
             text(x, start + 64, width, tr("Published") + "  " + p.generatedUtc.substr(0, 10), 14);
         bool locked = p.id == "world-shapes" || cart.automatic.contains(p.id) || !packAvailable(p);
@@ -1400,7 +1413,8 @@ struct Wizard : PackControls {
             ++regions[name];
             if ((viewer && viewer->filter != ViewerPacks::Filter::all && viewer->matches(p)) ||
                 (region == name && search.empty()) || (!search.empty() &&
-                 widgets::foldCase(tr(name) + " " + name + " " + p.name + " " + p.id + " " + p.provider).find(search) != std::string::npos))
+                 widgets::foldCase(tr(name) + " " + name + " " + packRegionKey(p) + " " + packName(p) + " " +
+                                   p.name + " " + p.region + " " + p.id + " " + p.provider).find(search) != std::string::npos))
                 products.push_back(&p);
         }
         if (!region.empty() || !search.empty() || (viewer && viewer->filter != ViewerPacks::Filter::all)) {
@@ -1562,7 +1576,7 @@ struct Wizard : PackControls {
                         value = sizeText(event.bytesDownloaded) + " / " + sizeText(event.bytesToDownload);
                     else if (event.bytesToExtract)
                         value += "   ·   " + sizeText(event.bytesExtracted) + " / " + sizeText(event.bytesToExtract);
-                    row(tr(localPackLabel(event.packId)), {}, false, value);
+                    row(ui::packLabel(event.packId, tr(localPackLabel(event.packId))), {}, false, value);
                 }
                 return;
             }
@@ -1658,7 +1672,7 @@ struct Wizard : PackControls {
         tiles(body, int(count), 1, 60, 94, [&](Bounds tile, int i) {
             auto &e = batch.rows[i];
             auto p = cart.find(e.packId);
-            auto name = p ? chartName(*p) : tr(localPackLabel(e.packId));
+            auto name = p ? chartName(*p) : ui::packLabel(e.packId, tr(localPackLabel(e.packId)));
             auto state = e.stage;
             bool fetching = state == Stage::downloading;
             bool disk = BatchProgress::installing(state);
@@ -1805,7 +1819,7 @@ struct Wizard : PackControls {
         }
         for (auto &p : inventory.packs)
             if ((p.type == "vector" || p.type == "virtual") && !p.bounds.empty()) {
-                row(tr("Center") + "   ·   " + p.name, [this, b = p.bounds.front()] {
+                row(tr("Center") + "   ·   " + chartName(p), [this, b = p.bounds.front()] {
                     j["startup"] = {{"latitude", (b.south + b.north) / 2}, {"longitude", (b.east + b.west) / 2}};
                     closeSheet();
                     checkpoint();
@@ -2095,7 +2109,7 @@ struct Wizard : PackControls {
                     });
                 break;
             }
-        if (!custom && (!form || step > 2))
+        if (!rows.empty() && !custom && (!form || step > 2))
             list(x, width, columns);
         if (!dashboard && !form) {
             heading(!sheet && step == 3 && remote && !plan && (inCart || detail.empty()) ? tr(titles[3]) : header);

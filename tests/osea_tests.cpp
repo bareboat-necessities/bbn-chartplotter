@@ -4,7 +4,9 @@
 
 #include "facade/runtime/background_loader.hpp"
 #include "charts/inventory_store.hpp"
+#include "charts/cached_coverage.hpp"
 #include "charts/pack_roots.hpp"
+#include "charts/loading/detail.hpp"
 #include "platform/files.hpp"
 #include <SDL.h>
 #include "cache/cache_lock.hpp"
@@ -1189,10 +1191,88 @@ void run(const fs::path& cache, const fs::path& portrayal) {
                 return chartCellsForViewportAndNearby(view, reach, empty, false, false, true, {}, 0).visible;
             };
             require(select().empty(), "Uninstalled symbol marked available");
+            // The shared preparation pool predates this viewer and its pack install.
+            PackScope viewer(std::make_shared<pack_roots_detail::Registry>());
             setPackRoot(root);
             const auto visible = select();
+            require(!cachedChartCoverage(empty, {}).empty(), "Offline pack has no coverage outline");
+            auto offline = sources;
+            offline.cacheDirectory = empty;
+            offline.remoteCells = visible;
+            const auto tileCount = [&] {
+                std::optional<std::size_t> count;
+                streamCharts(offline, [&](Chart chart) {
+                    require(!count && chart.id() == cell.id(), "Wrong offline pack page");
+                    count = chart.tiles.size();
+                }, {}, {}, &workers);
+                return count.value();
+            };
+            require(tileCount() > 0 && !fs::exists(providerPackagePath(empty, cell).parent_path()),
+                    "Mounted pack required a raw OpenSeaMap archive");
+
+            // A pack prepared before the harbor label change still works
+            // offline. A different key must not bypass the portrayal check.
+            {
+                using namespace chart_loading;
+                const auto& folder = sources.cacheDirectory;
+                const auto head = InventoryStore(folder / "chart-inventory.sqlite", true).active("installed", cell.id(), false);
+                require(head.has_value(), "Missing pack head");
+                const auto manifest = readGenerationManifest(folder, *head);
+                const auto file = folder / head->generationManifest;
+                const auto bundle = folder / generationDirectory / head->cell.fingerprint;
+                const auto publish = [&](const fs::path& mesh) {
+                    writeGenerationManifest(file, bundle, false, manifest.source, mesh, manifest.member, folder);
+                };
+                CatalogueCompiler symbols(folder, portrayal, true, sources.portrayal.palette, {}, false);
+                const auto old = portrayalKey({}, symbols.layoutDigest(), {}, LabelLayout::original);
+                const auto selector = fingerprintSources({}, {}, oseaNormalization);
+                const auto previous = manifest.mesh.parent_path() / (fingerprintSources({}, {}, old + ":" + selector) + ".mesh");
+                require(previous != manifest.mesh, "New charts used the previous label key");
+                fs::copy_file(manifest.mesh, previous);
+                publish(previous);
+                require(tileCount() > 0, "Previous label layout lost chart coverage");
+                const auto unknown = previous.parent_path() / (std::string(64, '0') + ".mesh");
+                fs::rename(previous, unknown);
+                publish(unknown);
+                try {
+                    tileCount();
+                    throw std::runtime_error("Unknown pack portrayal was accepted");
+                } catch (const std::runtime_error& error) {
+                    if (std::string_view(error.what()).find("Incompatible prepared portrayal") == std::string_view::npos) throw;
+                }
+                publish(manifest.mesh);
+            }
             setPackRoot({});
             require(visible == std::vector{cell.id()} && select().empty(), "Offline pack lost a cross-edge light");
+
+            // This packed tile lies outside the test region. Only a separate
+            // full archive in the writable cache can supply it without clipping.
+            sqlite::execute(db.get(), R"(
+                UPDATE active SET manifest='{"version":2,"coverage":{"type":"Polygon",
+                    "coordinates":[[[1,1],[2,1],[1,2],[1,1]]]}}';
+            )");
+            setPackRoot(root);
+            require(cachedChartCoverage(empty, {}).empty(), "Overview shows tiles outside the installed region");
+            require(tileCount() == 0, "Pack supplied geometry beyond its region");
+            const auto independent = providerPackagePath(empty, cell);
+            fs::create_directories(independent.parent_path());
+            fs::copy_file(path, independent);
+            require(tileCount() > 0, "Pack clipped independently cached chart geometry");
+            fs::rename(independent, independent.string() + ".ranges");
+            require(tileCount() > 0, "Pack clipped an independently verified range");
+            setPackRoot({});
+            require(select() == visible, "Offline selection ignored an independently verified range");
+            fs::resize_file(independent.string() + ".ranges", 0);
+            require(select().empty(), "A truncated range supplied offline coverage");
+            setPackRoot(root);
+            require(tileCount() == 0, "A truncated range bypassed the pack boundary");
+            setPackRoot({});
+
+            // A standalone installed generation remains usable across its
+            // entire footprint after raw files have been removed.
+            fs::copy_file(path, independent);
+            require(tileCount() > 0, "Could not prepare independent chart");
+            fs::remove(independent);
 
             // Online, a pack that already holds the advertised depth is shown
             // without another transfer.
@@ -1217,6 +1297,11 @@ void run(const fs::path& cache, const fs::path& portrayal) {
                 version.run();
             }
             require(layered.version() != layered.completeVersion(), "The fixture needs a missing depth file");
+            offline.providerCatalogue = online.providerCatalogue;
+            setPackRoot(root);
+            require(tileCount() > 0, "Newer regional pack hid an independent installed generation");
+            setPackRoot({});
+            sqlite::execute(db.get(), R"(UPDATE active SET manifest='{"version":2}';)");
             setPackRoot(root);
             std::vector<std::string> shown;
             streamCharts(online, [&](Chart chart) { shown.push_back(chart.sourcePackageVersion); });

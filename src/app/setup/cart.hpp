@@ -1,5 +1,6 @@
 #pragma once
 #include <bbn/chart/packs.hpp>
+#include <bbn/chart/language.hpp>
 #include <cctype>
 #include <map>
 #include <set>
@@ -32,7 +33,7 @@ inline std::string collectionLabel(std::string token) {
     return token;
 }
 
-inline std::string packRegion(const api::PackInfo &pack) {
+inline std::string packRegionKey(const api::PackInfo &pack) {
     if (pack.collection == "hydro" || pack.collection == "world" || pack.type == "shapes")
         return "World";
     if (pack.collection == "noaa")
@@ -42,6 +43,11 @@ inline std::string packRegion(const api::PackInfo &pack) {
     if (!pack.collection.empty())
         return collectionLabel(pack.collection);
     return pack.region.empty() ? "Other" : collectionLabel(pack.region);
+}
+
+inline std::string packRegion(const api::PackInfo &pack) {
+    const auto key = packRegionKey(pack);
+    return ui::packLabel(key, key);
 }
 
 inline std::string packProduct(const api::PackInfo &pack) {
@@ -63,10 +69,8 @@ inline std::string packProduct(const api::PackInfo &pack) {
 
 inline std::string packName(const api::PackInfo &pack) {
     if (pack.id == "world-shapes")
-        return "World basemap";
-    if (!pack.name.empty() && pack.name != pack.id)
-        return pack.name;
-    return collectionLabel(pack.id);
+        return ui::packLabel(pack.id, "World basemap");
+    return ui::packLabel(pack.id, pack.name.empty() || pack.name == pack.id ? collectionLabel(pack.id) : pack.name);
 }
 
 // Label local choices without opening every pack on the UI thread. The
