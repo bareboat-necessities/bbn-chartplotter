@@ -247,7 +247,8 @@ void testEnding() {
     bench.update();
     expect(bench.press(SDLK_RETURN) && !bench.mob.active(), "Enter did not end it");
     bench.update();
-    expect(bench.mob.button().valid() && !bench.mob.panel().valid() && bench.ids.size() == 2, "The controls did not go away");
+    // The button is a circle, an icon and a label.
+    expect(bench.mob.button().valid() && !bench.mob.panel().valid() && bench.ids.size() == 3, "The controls did not go away");
     bench.press(SDLK_PAUSE);
     bench.tap(Action::end);
     bench.tap(Action::remove);

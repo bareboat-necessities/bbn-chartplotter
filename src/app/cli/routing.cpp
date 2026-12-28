@@ -52,7 +52,7 @@ int routeCommand(int argc, char **argv) {
             activate = true;
             continue;
         }
-        explicitVessel |= arg.starts_with("--minimum-") && arg != "--minimum-water-level";
+        explicitVessel |= (arg.starts_with("--minimum-") && arg != "--minimum-water-level") || arg == "--cross-track-limit";
         explicitMode |= arg == "--routing-mode";
         if (arg == "--accept-noaa-enc") {
             request.acceptNoaaAgreement = true;

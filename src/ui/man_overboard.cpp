@@ -433,7 +433,11 @@ OverlayBatch ManOverboard::drawControls() {
     if (button_.valid()) {
         const auto side = button_.east - button_.west;
         paint.box(button_, {ink.redInk, held(Action::mark) ? ink.pressed : ink.red, 2}, 107, side * 0.5);
-        paint.text(button_.center(), "MOB", side - 8, side * 0.31, ink.redInk, 108);
+        const auto middle = button_.center();
+        // The circle is narrower toward its edge, so the icon and its label stay close to the middle.
+        paint.add(OverlayAnnotation{{middle.x, middle.y - side * 0.1}, "alarm-pob", false, 0, OverlayAnnotation::Style::openBridge},
+                  {ink.redInk, 0, 1, side * 0.54}, 108);
+        paint.text({middle.x, middle.y + side * 0.27}, "MOB", side - 14, side * 0.23, ink.redInk, 108);
     }
     if (panel_.valid()) {
         paint.box(panel_, {ink.red, ink.base, 2}, 107, 8);
