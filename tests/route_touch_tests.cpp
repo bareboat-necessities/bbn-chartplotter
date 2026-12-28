@@ -105,6 +105,7 @@ int main() try {
         MeasureTool ruler;
         ruler.setOpen(true);
         ruler.layout(frame);
+        auto drawing = ruler.draw();
         ruler.presented({});
         auto button = ruler.control(MeasureTool::Action::makeRoute);
         require(button.east - button.west >= 48 && button.north - button.south >= 48, "Small Make route control");
@@ -118,8 +119,51 @@ int main() try {
         }
         require(ruler.takeRoute() && !ruler.open(), "Make route lost");
         planner.convert(*engine, ruler.points());
+        GeodesicView paths;
+        paths.update(frame.view, size);
+        const auto &points = planner.draft().points;
+        require(paths.route(std::array{points[0].position, points[1].position}) ==
+                    std::get<OverlayPaths>(drawing->chart.upsert.front().geometry),
+                "Make route changed the ruler path");
         planner.edit(*engine, app::RoutePlanner::Edit::removeLast);
         require(planner.draft().points.size() + 1 == ruler.points().size(), "Edited ruler in place");
+
+        // The shortest path between these equal-latitude points bends well north of the chord.
+        const GeoPoint west{-50, 60}, east{50, 60};
+        frame.view = {toProjected({0, 60}), 14'000'000 / size.x, 0, 0};
+        planner.convert(*engine, std::array{west, east});
+        planner.layout(surface, frame);
+        const ChartCoordinates camera(frame.view, size, size);
+        auto leg = geodesicInverse(west, east);
+        auto middle = geodesicDirect(west, leg.initialBearingDegrees, leg.distanceMetres / 2);
+        tap({size.x / 2, size.y / 2});
+        surface.find("Add"); // The old chord must not select the leg.
+        tap(camera.screenAtGeo(middle));
+        auto plus = surface.find("+");
+        finger(SDL_FINGERDOWN, plus);
+        finger(SDL_FINGERMOTION, {plus.x, plus.y + 12});
+        require(std::ranges::count_if(surface.batch.upsert, [](const auto &item) {
+                    auto path = std::get_if<OverlayScreenPath>(&item.geometry);
+                    return path && !path->closed && path->points.size() > 2;
+                }) == 2, "Drag preview did not curve both legs");
+        planner.cancel();
+        planner.layout(surface, frame);
+        tap(surface.find("Insert"));
+        const auto &edited = planner.draft().points;
+        require(edited.size() == 3 && std::abs(edited[1].position.latitude - middle.latitude) < .001,
+                "Insert missed the geodesic midpoint");
+
+        // A short Pacific crossing splits at the map edges when centred on Greenwich.
+        frame.view = {{0, 0}, worldWidth / size.x, 0, 0};
+        planner.convert(*engine, std::array{GeoPoint{170, 0}, GeoPoint{-170, 0}});
+        planner.layout(surface, frame);
+        tap({size.x / 2, size.y / 2});
+        surface.find("Add");
+        frame.view.center = toProjected({180, 0});
+        frame.view.metersPerPixel /= 10;
+        planner.layout(surface, frame);
+        tap({size.x / 2, size.y / 2});
+        surface.find("Insert");
     }
     engine->shutdown();
     return 0;
