@@ -113,7 +113,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $archive = Get-ChildItem dist/bbn-chartplotter-windows-amd64-*.zip
           if ($archive.Count -ne 1) { throw "Expected one Windows archive" }
-          $test = Join-Path $env:RUNNER_TEMP 'BBN portable test'
+          $test = Join-Path $env:RUNNER_TEMP 'CHART_API portable test'
           Expand-Archive -LiteralPath $archive.FullName -DestinationPath $test
           $root = Join-Path $test 'bbn-chartplotter'
           $bin = Join-Path $root 'bin'
@@ -207,7 +207,7 @@ jobs:
           if ($gdal.Count -ne 1) { throw "Expected one GDAL, found: $($gdal.FullName -join ', ')" }
           # Use the real default cache path of a fresh profile, including spaces.
           # Do not create the cache directories here: chartplotter must do that.
-          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'BBN fresh profile'
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'CHART_API fresh profile'
           $cache = Join-Path $env:LOCALAPPDATA 'bbn-chartplotter/cache'
           if (Test-Path $cache) { throw "Expected an empty chart cache" }
           $null = Invoke-ChartApi 'chartplotter' @('--prepare-catalogue')
