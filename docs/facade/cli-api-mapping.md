@@ -35,6 +35,20 @@ Configuration rows name EngineOptions members in the same order as the flags. Th
 | `--download-pack` `--download-pack-region` `--download-packs-bbox` `--download-packs-radius` `--download-packs-noaa-usa` `--download-packs-osea-australia` `--download-packs-osea-europe` `--download-packs-osea-japan` `--with-3d` `--with-shapes` `--with-tides-currents` | Storage for pack selection and transfers |
 | `--install-pack` `--install-pack-dir` `--verify-pack` `--verify-packs` `--remove-pack` `--update-pack` `--update-packs` `--prune-packs` `--dry-run` `--accept-noaa-enc` | Storage for pack installation, verification, consent and maintenance |
 
+## Routing and GPX previews
+
+The [routing CLI](../../src/app/cli/routing.cpp) has a separate parser in builds with chart queries. Put the routing command first. Pass values as separate arguments. See the [command examples](../routing.md#generate-a-passage) and [index operations](../routing.md#data-selection-and-preparation).
+
+| Command | Engine operation |
+| --- | --- |
+| `--route-from LON,LAT` with `--route-to LON,LAT` | `Routing::calculate` with an optional ordered list of via points |
+| `--validate-route FILE` | Read GPX points and call `Routing::validatePassage` |
+| `--prepare-routing WEST,SOUTH,EAST,NORTH` or `--prepare-routing-radius LON,LAT,NM` | `Routing::prepare` for a bounding box |
+| `--prepare-routing-cached [options]` or `--prepare-routing [options]` without bounds | `Routing::prepareCached` |
+| `--routing-status [options]` or `--verify-routing [options]` | `Routing::indexStatus` with verification disabled or enabled |
+
+The standalone viewer handles [GPX snapshot previews](../user-guide.md#preview-a-gpx-route) separately. It revalidates the supplied points against local data using the selected routing profile.
+
 ## Action and job fields
 
 | CLI group | Typed entry point |

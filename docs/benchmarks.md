@@ -52,8 +52,6 @@ Select `osea-japan-full`, `osea-australia`, `osea-europe` or `noaa-usa` in Regio
 
 [Paired four-worker ARM64 run](https://github.com/bareboat-necessities/bbn-chartplotter/actions/runs/50380101587/job/155430141933) over all 19,281 European OSEA cells compared the same download on a hosted Linux runner. Cold preparation fell from 569.79 to 505.87 seconds and warm verification from 28.55 to 25.84 seconds. Cold process output fell from 72.3 to 39.9 GiB. The two runs matched on mesh hashes, 7,496,953 records, spatial counts and six text searches.
 
-Regional vector preparation also offers full Europe OSEA and NOAA USA downloads without performance limits.
-
 [18 December 2026 measurements](https://github.com/bareboat-necessities/bbn-chartplotter/actions/runs/50341702838) from commit `10e12c4` used separate four-core x86-64 runners with Debian Trixie. Each row represents one run, before geometry schema creation was combined with the first write. Cache sizes include source packages. These runs used fresh application caches without flushing the OS page cache.
 
 | Collection | Cells ready | Download | Cold | Warm | Final cache |
@@ -256,7 +254,7 @@ Low through High total about 155 MB compressed. Full adds about 634 MB compresse
 | Workload | Reports |
 | --- | --- |
 | Chart preparation, viewer memory and frame times | [Chart memory](compact-memory/README.md) and [cached package results](compact-memory/preparation.csv) |
-| Feature database and European chart storage | [Storage measurements](feature-storage.md) and [OSEA 4 workload](feature-storage.md#reproduce-the-osea-4-workload) |
+| Feature database and European chart storage | [Storage measurements](feature-storage.md) and [OSEA product verification](openseamap.md#verify-the-published-charts) |
 | Raster scaling | [Zoom and pan replay](raster-scaling.md#motion-replay) and [timing and storage](raster-scaling.md#timing-and-storage) |
 | Chart detail by scale | [Matched views and frame measurements](scale-portrayal-validation.md) |
 | Terrain rendering | [Renderer replay](terrain-benchmarks.md), [land and shelf detail](terrain-surface-benchmarks.md) and [software Vulkan results](terrain-final-software-validation.md) |

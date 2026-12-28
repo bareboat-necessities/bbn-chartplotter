@@ -1,10 +1,10 @@
 # Navigation supplied by the host
 
-Call navigation().update with a NavigationState, including a fix quality and a UTC timestamp. A missing timestamp uses the receipt time. Speed is in knots, headings and courses are degrees clockwise from north, magnetic variation is positive east, and horizontal accuracy is in metres. Vessel dimensions and offsets are metres. Positive antenna offsets lie forward and to starboard of the vessel center. The outline uses those offsets when heading and dimensions are available.
+See the [working example](../../examples/navigation-feed/main.cpp). Call `navigation().update()` with a `NavigationState`, including a fix quality and a UTC timestamp. A missing timestamp uses the receipt time. Speed is in knots, headings and courses are degrees clockwise from north, magnetic variation is positive east, and horizontal accuracy is in metres. Vessel dimensions and offsets are metres. Positive antenna offsets lie forward and to starboard of the vessel center. The outline uses those offsets when heading and dimensions are available.
 
 `Vessel::antennaElevationMeters` measures the GPS antenna relative to the vessel’s waterline. Positive values are above water, negative values are below, and zero is exactly at the waterline. Leave the field unset if unknown. It is independent of air draft, horizontal fix coordinates and altitude above a geodetic datum.
 
-The feed rejects invalid coordinates, nonfinite fields, negative speeds and older position times. A repeated timestamp does not refresh the freshness clock. The default stale timeout is ten seconds. clearFix resets the time watermark and retains the last known good position. snapshot returns a copy and computes age on the caller's clock. Check stale and fix before using position. The gray last-known symbol is historical.
+The feed rejects invalid coordinates, nonfinite fields, negative speeds and older position times. A repeated timestamp does not refresh the freshness clock. The default stale timeout is ten seconds. clearFix resets the time watermark and retains the last known good position. snapshot returns a copy and computes age on the caller's clock. Check `snapshot.stale`, `snapshot.state.fix` and `snapshot.state.position` before using the coordinates. The gray last-known symbol is historical.
 
 Call setOrientation to choose north, course, heading or manual rotation. The native orientation filter preserves rotation if it lacks the required data. For course up it requires a fresh fix and at least 0.5 m/s of speed. Heading uses true heading, with magnetic heading plus variation as fallback. Smoothing, predictor and look-ahead take chrono durations. Following a vessel moves the view at the next update. centerOnBoat is a one-time camera action and returns unavailable without a current fix. Use setRangeRings with radii in metres.
 
@@ -38,3 +38,9 @@ Check both operation errors and result issues. Supply a full request for
 [environmental planning](../routing/environmental-routing.md). If chart or
 vessel settings change, rerun the [validity checks](../routing/route-validation.md).
 The host selects the active leg and must explicitly accept any replacement.
+
+## Follow a validated passage
+
+Call `routing.startGuidance(candidate.id, activeLeg)` with the zero-based leg index. Read `engine->navigation().snapshot().route` after position updates. It contains the active revision, leg, target, fix status and validity. Positive cross-track distance is to starboard. Live arrival estimates depend on closing speed and can disappear when the fix expires. Keep the planned arrival separate.
+
+Subscribe to `RouteNavigationEvent` for transitions. If `historyLost` is set, read a fresh snapshot. After the operator reviews arrival and any required hold, pass the reviewed revision and leg to `routing.confirmNextLeg(revision, leg)`. The host can suspend, resume or stop guidance. See [tracking limits](../routing.md#storage-viewer-and-guidance).

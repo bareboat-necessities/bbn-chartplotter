@@ -9,20 +9,22 @@ the official-chart coverage cases. The full suite transfers about 791 MB of comp
 OSM source data per architecture for the April 2024 catalogue and needs free space
 for source copies, prepared generations, and all build products.
 
+The [comparison script](../tools/compare_osm_basemap.py) defines the following views and expected levels for a complete installation.
+
 | View | Requested BBN scale | Coverage or rendering exercised |
 | --- | ---: | --- |
 | Worldwide | 1:111,000,000 | Low, Natural Earth, and an installation with only full prepared |
-| Open Atlantic | 1:6,000,000 | Low and uniform unknown-depth water |
-| North Sea | 1:7,200,000 | Low coastline |
-| Helsinki | 1:580,000 | Medium, day, dusk, and night |
+| Open Atlantic | 1:6,000,000 | Medium and uniform unknown-depth water |
+| North Sea | 1:7,200,000 | Medium coastline |
+| Helsinki | 1:580,000 | High, day, dusk, and night |
 | Stockholm archipelago | 1:185,000 | High and small islands |
-| Amsterdam and IJmuiden | 1:660,000 | Medium, coastal outline and inland-water limits |
+| Amsterdam and IJmuiden | 1:660,000 | High, coastal outline and inland-water limits |
 | Venice Lido coast | 1:7,500 | Full shoreline, islands, and coastal water channels |
-| Melbourne and Port Phillip Bay | 1:187,000 | High, with a second rotated and tilted view |
-| Fiji near the antimeridian | 1:560,000 | Medium, wrapping, with a second rotated and tilted view |
-| New York Harbor | 1:115,000 | High, then overlapping NOAA ENC; separate tilted ENC and relief view |
-| Allegheny River | 1:45,000 | High and official USACE inland ENC |
-| Callao Harbor | 1:45,000 | High and official DIHIDRONAV raster |
+| Melbourne and Port Phillip Bay | 1:187,000 | High, with a rotated and tilted view at 1:165,000 |
+| Fiji near the antimeridian | 1:560,000 | High, wrapping, with a second rotated and tilted view |
+| New York Harbor | 1:115,000 | High with and without NOAA ENC overlap, plus a tilted High relief view at 1:88,000 |
+| Allegheny River | 1:45,000 | Full and official USACE inland ENC |
+| Callao Harbor | 1:45,000 | Full and official DIHIDRONAV raster |
 
 BBN records the actual EPSG:3857 viewport extent and selected level for each
 capture. The OpenCPN job uses those extents to configure its Mercator camera and

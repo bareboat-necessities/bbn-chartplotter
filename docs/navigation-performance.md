@@ -14,7 +14,14 @@ The R-tree must drive the station join. Letting SQLite start with the product in
 
 [Live NOAA integration](https://github.com/bareboat-necessities/bbn-chartplotter/actions/runs/50396724406) retrieved 3502 tide and 4448 current catalogue records, including separate bins, and reopened eight 576-sample files offline. The process took 3.93 seconds and peaked at 40848 KiB RSS. SQLite occupied 1155072 bytes after close and each file 9216 bytes. [Local harmonic comparison](https://github.com/bareboat-necessities/bbn-chartplotter/actions/runs/50398328271) at The Battery returned 0.00471 m RMS and 0.01327 m maximum absolute difference across 576 points against NOAA predictions. This checks one location and date range only.
 
-### New York Harbor spatial queries
+## New York Harbor spatial queries
+
+The internal [query benchmark](../examples/navigation.cpp) needs a build with the feature database enabled and an index covering New York Harbor. The optional benchmark run repeats each synchronous lookup 100 times.
+
+```sh
+cmake --build build --target navigation-example
+build/navigation-example "$CACHE/features.sqlite" --benchmark
+```
 
 The [regional run](https://github.com/bareboat-necessities/bbn-chartplotter/actions/runs/50400431588) and [filtered run](https://github.com/bareboat-necessities/bbn-chartplotter/actions/runs/50403916166) used hosted Linux arm64 runners, a Release build and 40.700° N, 74.014° W. The example opened features.sqlite after chart preparation. The first call can benefit from the OS page cache. Subsequent times cover 100 calls at the same coordinate. The first four rows recompute geometry every time. The last two reuse a completed result after checking database revisions.
 

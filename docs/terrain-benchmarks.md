@@ -1,6 +1,8 @@
 # Terrain redesign benchmarks
 
-## Current-main baseline
+These measurements span several implementations. Use the [terrain architecture](terrain-architecture.md) for current behavior and [integrated replay](#integrated-renderer-replay) for end-to-end measurements.
+
+## Baseline at 2df48d8
 
 The baseline is commit `2df48d80a5ac8e8265a2129f8173e3b7b6d2dddc` on Debian 13 amd64, GCC 14.2 and GDAL 3.10.3. The executor reports an AMD EPYC 9V74 and roughly 9.7 GiB of RAM. Vulkan captures use Mesa llvmpipe with LLVM 19.1.7 through Xvfb. Physical Raspberry Pi 4 and 5 measurements remain pending.
 

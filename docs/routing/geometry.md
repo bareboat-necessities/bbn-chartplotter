@@ -26,6 +26,12 @@ Current-aware requests, turns over 1 km radius or tangent and large vessels
 use the existing all-heading fallback. Search and planning surveys may still
 overestimate the required width.
 
+## Display and editing
+
+The route editor and ruler use the same [WGS84 path sampler](../../src/ui/geodesic_view.hpp). The viewer resamples as the view changes and handles paths that cross the date line. Tap selection, waypoint insertion and drag previews follow the displayed path. The extra display vertices never become waypoints.
+
+The viewer draws a shaded strip along the sampled leg or maneuver axis. Adjacent samples share a cross-section so they meet without overlapping round caps. This display approximation is separate from the engine’s swept-footprint checks.
+
 ## Synthetic captures
 
 BBN rendered the following SQLite test fixtures with the offscreen SDL
@@ -41,8 +47,7 @@ adapter and software Vulkan. These are synthetic regression evidence.
 
 Run the capture instructions in [Routing](../routing.md) with the additional
 fixture names `narrow` and `turn`. Use the island fixture for `direct` and
-`viewer`. Shading shows overlapping validation capsules. The straight
-extensions cover the bow and stern.
+`viewer`. The captures show the corridor around the track. The straight extensions cover the bow and stern.
 
 For multi-leg routes with positive minimum turning radius the viewer draws
 the center track through the fillet when sweep geometry is available. The

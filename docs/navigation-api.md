@@ -1,24 +1,45 @@
-# Publishing navigation snapshots
+# Supply a vessel position to BBN
 
-Include `navigation/state.hpp` with src on your C++20 include path. See [the synthetic publisher](../tests/navigation_state_tests.cpp). NavigationState owns one vessel. Use set for full replacements, update for short edits and clear to start a new stream. Reset individual optionals to invalidate them. Set valid to false while retaining the last position to indicate loss. A supplied coordinate pair is treated as valid unless explicitly invalidated.
+The standalone viewer has no live GPS input. An embedding application reads its own position source and submits fixes through the [Chart Engine SDK](facade/getting-started.md). Link `BBN::ChartEngine` and include `<bbn/chart/chartplotter.hpp>`. The engine tracks one own vessel.
 
-Use WGS84 decimal degrees, bearings clockwise in [0,360), variation positive east, SI dimensions and antenna displacement from vessel center. UTC is optional Unix milliseconds. Pass ageAtReceipt for delayed fixes. Local expiry uses steady time, ten seconds by default. Older UTC samples fail atomically. Repeating the same UTC does not refresh an existing fix. Use set for fresh identical untimed fixes. For rendering, keep the previous snapshot when tryRead returns false. Update callbacks run under the writer lock and must never call back into the service.
+## Try a synthetic fix
 
-The [man overboard](user-guide.md#man-overboard) button marks the position of this feed. It also needs heading, or course and speed, to show which way to turn.
+From a full source checkout with the [build dependencies](development.md), run the [navigation-feed example](../examples/navigation-feed/main.cpp). It prints the last known position without opening a window or downloading charts.
 
-Pass a pointer to your NavigationState as the third argument to chart::app::show. Keep it alive until show returns. The viewer tries to acquire the latest sample at least once per event loop while visible. Without a publisher it uses the normal SDL idle wait.
-
-Build the [embedding example](../examples/navigation.cpp) with `cmake --build build --target navigation-example` on a feature database build. Run `build/navigation-example cache/features.sqlite` against a prepared New York Harbor database. The optional `--benchmark` flag repeats each synchronous query 100 times outside the viewer. The first call includes lazy initialization and can still hit the OS page cache. The viewer's two-minute shore timer is independent of this explicit benchmark.
-
-Use display requests on the same NavigationState supplied to the viewer. A newer request for a setting supersedes its previous value. Manual interaction remains effective until the application reissues that particular request. Closing an open Layers menu applies pending changes. Clearing the vessel state leaves display preferences intact.
-
-```cpp
-using namespace chart::navigation;
-NavigationState feed;
-feed.setOrientationMode(Mode::course);
-feed.setDisplayTiming(Seconds{0.35}, Seconds{30});
-feed.setFollowOwnship(true);
-feed.setOverlayVisible(Overlay::accuracy, true);
+```sh
+cmake -S . -B build -DBBN_BUILD_EXAMPLES=ON
+cmake --build build --target navigation-feed
+./build/examples/navigation-feed/navigation-feed
 ```
 
-Smoothing accepts zero to 60 seconds. Zero changes orientation immediately. Look-ahead accepts zero to 3600 seconds. Zero centers the boat and turns off look-ahead. Display requests do not refresh position timestamps.
+For a running engine, set the vessel dimensions once and submit a complete `NavigationState` for each update. The sample below uses a synthetic position and the current UTC time.
+
+```cpp
+#include <bbn/chart/chartplotter.hpp>
+#include <chrono>
+
+void publishExample(bbn::chart::Engine& engine) {
+    using namespace bbn::chart;
+    auto& nav = engine.navigation();
+    nav.setVessel({.lengthMeters = 10, .beamMeters = 3,
+                   .antennaForwardMeters = 1, .draftMeters = 1.2}).value();
+    nav.update({.position = GeoPosition{40.6892, -74.0445},
+                .speedOverGroundKnots = 6.7,
+                .courseOverGroundTrue = 125.3,
+                .headingTrue = 128,
+                .fix = FixQuality::differential,
+                .timestamp = std::chrono::system_clock::now()}).value();
+}
+```
+
+`GeoPosition` takes **latitude, longitude** in degrees. The CLI uses longitude first. Set the fix quality explicitly. Its default is `absent`. For delayed data, pass the original UTC timestamp and the known `sourceAge` as a duration. Repeating a timestamp does not renew the fix. Handle a rejected update before using the snapshot.
+
+## Loss of position and guidance
+
+Report loss with `FixQuality::lost`. Use `clearFix()` to reset the feed when changing sources. Check `snapshot().state.fix`, the position and `stale` before using a fix. The default timeout is ten seconds. The retained `lastKnown` position is historical.
+
+The owner thread advances the view with `rendering().update()` and delivers events with `processEvents()`. See [orientation, following and context queries](facade/navigation.md), [fix indicators](navigation-overlays.md) and [man overboard](user-guide.md#man-overboard).
+
+During active guidance, `snapshot().route` contains the current leg and available estimates. Check its validity and optional fields before displaying cross-track error, velocity made good or arrival times. See [guidance and leg confirmation](routing.md#storage-viewer-and-guidance).
+
+For the separate internal database benchmark, see [navigation measurements](navigation-performance.md#new-york-harbor-spatial-queries).

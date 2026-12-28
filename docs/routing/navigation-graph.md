@@ -19,7 +19,7 @@ A triangle or portal by itself never proves coverage or adequate clearance.
 ## Limits
 
 Preparation skips polygons above 2 MiB, invalid shapes and edges crossing the
-longitude wrap. Legacy visibility search still supports wrapped routes.
+longitude wrap. The visibility graph supports wrapped routes.
 Sparse loading is bounded to 100,000 triangles and approximately 62,000
 nodes per planning window. Only the 64 nearest connector candidates at each
 endpoint are tested. These approximations can miss passages. An unsuccessful

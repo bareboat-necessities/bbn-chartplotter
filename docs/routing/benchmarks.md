@@ -113,7 +113,7 @@ It is only for controlled benchmark processes.
 
 ```sh
 c++ -std=c++20 -O2 -fPIC -shared tests/routing_sqlite_trace.cpp -lsqlite3 -o trace.so
-LD_PRELOAD="$PWD/trace.so" build/chartplotter --offline --verify-routing --cache-dir caches/usace
+LD_PRELOAD="$PWD/trace.so" build/chartplotter --verify-routing --offline --cache-dir caches/usace
 ```
 
 ## Generated reference comparisons

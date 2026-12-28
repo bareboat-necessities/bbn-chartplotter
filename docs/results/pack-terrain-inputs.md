@@ -1,6 +1,6 @@
 # Regional terrain input tests, 22 December 2026
 
-In the earlier [East](https://github.com/bareboat-necessities/bbn-charts-packs/actions/runs/51000870383/job/157459283253) and [North](https://github.com/bareboat-necessities/bbn-charts-packs/actions/runs/51000870383/job/157459283262) generation jobs, individual NOAA and GEBCO requests continued up to the 350-minute limit. The new bulk paths apply during prepared-pack generation. Interactive transfers still request individual tiles.
+In the earlier [East](https://github.com/bareboat-necessities/bbn-charts-packs/actions/runs/51000870383/job/157459283253) and [North](https://github.com/bareboat-necessities/bbn-charts-packs/actions/runs/51000870383/job/157459283262) generation jobs, individual NOAA and GEBCO requests continued up to the 350-minute limit. These tests cover bulk source acquisition during generation. For the current division between regional terrain and chart depth references, see [Pack v5](../terrain-architecture.md#regional-chart-depths-in-pack-v5). Interactive transfers still request individual tiles.
 
 ## GEBCO 2026
 
@@ -30,6 +30,6 @@ During bulk generation a temporary directory holds only the [NOAA GeoTIFF volume
 | 9 (2023) | 202,896,430 | 13,500 × 7,200 | 256 × 256 |
 | 10 (2023) | 638,578,812 | 27,000 × 18,000 | 256 × 256 |
 
-The metadata check used HTTP ranges for the directories of all five archives. For the failed East tile `10/311/388`, a separate local test also fetched all five required rows of compressed blocks from volume 1. The resulting crop and the retried [DAP2 request](https://www.ngdc.noaa.gov/thredds/dodsC/crm/cudem/crm_vol1_2023.nc.dods?z%5B2250:6:3330%5D%5B22740:6:24144%5D) produced identical 106,086-byte GeoTIFFs with SHA-256 `1d6e4dbeeea9878d6c6c25edcc2bc81dfe032db4b754dca030f0d6e6a72940be`. Full archive transfers and full regional generation still need CI verification.
+The metadata check used HTTP ranges for the directories of all five archives. For the failed East tile `10/311/388`, a separate local test also fetched all five required rows of compressed blocks from volume 1. The resulting crop and the retried [DAP2 request](https://www.ngdc.noaa.gov/thredds/dodsC/crm/cudem/crm_vol1_2023.nc.dods?z%5B2250:6:3330%5D%5B22740:6:24144%5D) produced identical 106,086-byte GeoTIFFs with SHA-256 `1d6e4dbeeea9878d6c6c25edcc2bc81dfe032db4b754dca030f0d6e6a72940be`. This test did not measure full archive transfers or regional generation.
 
 Local native relief and NOAA CRM tests passed, including offline NetCDF and sparse GeoTIFF fixtures. These are source-access tests only. Do not use this data for navigation or safety at sea.

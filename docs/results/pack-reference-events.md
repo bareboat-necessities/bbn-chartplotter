@@ -1,5 +1,7 @@
 # NOAA reference station event checks
 
+This report covers the snapshot exporter. The [offline station pack](../packs.md#offline-tides-and-currents) uses harmonics and calculates predictions on demand.
+
 On 22 December 2026 the [90-day export diagnostic](https://github.com/bareboat-necessities/bbn-charts-packs/blob/980cfd8b798185ec8172b95e352463fe21cc4917/docs/results/forecast-963.md) had seven NOAA references with complete regular predictions but no supplementary event series. An optional viewer request could hide a network, decoding or file error from the batch exporter.
 
 Snapshot generation now applies the existing event window validation and disjoint date retries to reference stations too. A confirmed denial must cover the entire date range and every segment. An unresolved HTTP error, partial reply or malformed sequence fails the export. A separate SQLite table, `reference_event_denials`, records the reason when only the extrema or slack product is unavailable. The station retains its time series. Live requests and offline readers continue to use their existing tables.
