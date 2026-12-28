@@ -4,11 +4,15 @@ These are unmodified captures of the SDL and Vulkan viewer on Linux. The [origin
 
 ## Plan a passage
 
-The English and Spanish menus use the same embedded OpenBridge symbols. The red man-overboard action stays available on the menu. On the chart the separate MOB button moves above the route panel.
+The English, Spanish and Arabic menus use the same embedded OpenBridge symbols. The red man-overboard action stays available on the menu. On the chart the separate MOB button moves above the route panel.
 
 | 800 × 480 · English | 360 × 640 · Spanish |
 | --- | --- |
 | ![Main menu](captures/menu-day.png) | ![Menú](captures/menu-es-day.png) |
+
+| Arabic · Main menu at dusk | Arabic · Route actions at dusk |
+| --- | --- |
+| ![Arabic touch menu](captures/menu-ar.png) | ![Arabic route actions](captures/route-ar.png) |
 
 **M** opens the ruler. **Make route** copies its points. Alternatively open **Routes**, add positions on the chart, or use **More → Routes → Island** in the playback fixture. Dragging the chart does not place a point. Turn off Add before selecting a point or leg.
 
@@ -63,6 +67,6 @@ build/route-viewer --offline --basemap-only --no-basemap --no-relief \
   --view -.016,-.009,.016,.009 --size 800x480 --palette day --language en
 ```
 
-For portrait use `--view -.017,-.030,.017,.030 --size 360x640 --language es`. Start the playback with `--palette day`, `--palette dusk` or `--palette night` so the synthetic water and land use the matching palette. While the host runs, creating a file named `simulate-loss` in its working directory interrupts the replay fix. Moving that file away restores it. The host writes its synthetic profile and Island draft to `replay.sqlite` in the fixture cache.
+For portrait use `--view -.017,-.030,.017,.030 --size 360x640 --language es`. For the Arabic menus use `--language ar --palette dusk`. Start the playback with `--palette day`, `--palette dusk` or `--palette night` so the synthetic water and land use the matching palette. While the host runs, creating a file named `simulate-loss` in its working directory interrupts the replay fix. Moving that file away restores it. The host writes its synthetic profile and Island draft to `replay.sqlite` in the fixture cache.
 
 The fixture reports a stationary test position with injected course and speed. It exercises the console and loss recovery. The navigation tests separately replay movement, expiry, arrival and the 12:20 / 13:30 UTC timing case.
