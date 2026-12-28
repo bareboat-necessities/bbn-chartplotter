@@ -121,7 +121,9 @@ The projected-error cut compares the settled child with its actual parent's
 normalized triangles. It measures the maximum and RMS elevation residual,
 the largest parent-edge height span, and the largest gradient deviation.
 The comparison includes boundary knots and the samples used for halo
-gradients. The match is cached for the two immutable tile instances and
+gradients. It checks both centered differences and the shader's limited
+slopes. Even an exact linear subdivision can change the lighting beside
+a flat shoulder. The match is cached for the two immutable tile instances and
 computed by the preparation worker when its parent is already available.
 An out-of-order parent can complete the comparison during selection. The
 match is invalidated on either instance's replacement.
@@ -149,7 +151,9 @@ use the existing CDLOD parent morph and shared-edge rules.
 A bounded table in the normalized cache stores child-to-parent residuals
 independently of the compressed heightfields. It records raw maximum and
 RMS residuals, parent-edge height spans, elevation bounds, class, and
-gradient bounds. Each record covers the measured same-source pair,
+gradient bounds. Older records that only measured centered differences
+are ignored without invalidating the underlying heightfields. Each record
+covers the measured same-source pair,
 including its halos. Interactive preparation publishes records from
 existing worker comparisons. Headless preparation also compares complete
 resident pairs after the requested hierarchy finishes. Neither path

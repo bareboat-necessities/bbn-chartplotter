@@ -166,8 +166,17 @@ terrainSurfaceApproximation(const HeightTile& fine, const HeightTile& coarse) {
     };
     if (!measureSurface(fine, 0, 0, last, step) ||
         !measureSurface(coarse, fine.id.x % 2 * (last / 2), fine.id.y % 2 * (last / 2), last / 2, 2 * step)) return {};
-    const auto difference = [](const HeightTile& tile, std::size_t i, std::size_t offset) {
-        return tile.displayElevation(i + offset) - tile.displayElevation(i - offset);
+    // Match normalAt in terrain.vert. Even exact subdivision can change
+    // the limiter at a flat shoulder or at the one-metre threshold.
+    const auto slopes = [](const HeightTile& tile, std::size_t i, std::size_t offset) {
+        const double z = tile.displayElevation(i);
+        const double a = z - tile.displayElevation(i - offset);
+        const double b = tile.displayElevation(i + offset) - z;
+        const double mean = (a + b) * 0.5;
+        const double bound = 2 * std::min(std::abs(a), std::abs(b));
+        const double limited = bound == 0 && std::abs(a) + std::abs(b) <= 1 ? mean :
+                               a * b <= 0 ? 0 : std::clamp(mean, -bound, bound);
+        return std::pair{mean, limited};
     };
     double squares{}, maximumSlopeSquare{};
     for (int y = 0; y <= last; ++y) {
@@ -180,8 +189,11 @@ terrainSurfaceApproximation(const HeightTile& fine, const HeightTile& coarse) {
             result.maximumParentSpan = std::max(result.maximumParentSpan, std::abs(z0 - z1));
             const auto index = HeightTile::sampleIndex(x, y);
             const auto slopeError = [&](std::size_t offset) {
-                return (0.5 * difference(fine, index, offset) -
-                        0.125 * (difference(coarse, a, offset) + difference(coarse, b, offset))) / step;
+                const auto child = slopes(fine, index, offset);
+                const auto first = slopes(coarse, a, offset);
+                const auto second = slopes(coarse, b, offset);
+                return std::max(std::abs(child.first - 0.25 * (first.first + second.first)),
+                                std::abs(child.second - 0.25 * (first.second + second.second))) / step;
             };
             const auto dx = slopeError(1);
             const auto dy = slopeError(HeightTile::side);
@@ -206,8 +218,6 @@ terrainProjectedApproximation(TerrainTileId child, const TerrainSurfaceApproxima
     const auto bounds = terrainTileBounds(child);
     const auto step = (bounds.east - bounds.west) / HeightTile::intervals;
     constexpr auto inverseRadius = (2 * std::numbers::pi) / worldWidth;
-    const auto south = bounds.south - 2 * step;
-    const auto north = bounds.north + 2 * step;
     const auto nearest = std::max({0.0, bounds.south - 2 * step, -bounds.north - 2 * step});
     const auto farthest = std::min(worldWidth / 2, std::max(-bounds.south, bounds.north) + 2 * step);
     const auto minimumScale = std::lerp(1.0, std::cosh(nearest * inverseRadius), projection.latitudeWeight);
@@ -234,31 +244,20 @@ terrainProjectedApproximation(TerrainTileId child, const TerrainSurfaceApproxima
     const auto curvature = compressionDerivative * second + compressionCurvature * first * first;
     const auto heightScale = exaggeration * compressionDerivative * maximumScale;
     const auto heightScaleRange = heightScale - exaggeration * minimumDerivative * minimumScale;
-    const auto geographicDerivative = [&](double y) {
-        return projection.latitudeWeight * inverseRadius *
-            std::sinh(std::clamp(y * inverseRadius, -std::numbers::pi, std::numbers::pi));
-    };
-    const auto lower = south < -worldWidth / 2 || north > worldWidth / 2 ? std::min(0.0, geographicDerivative(south)) :
-                                                                         geographicDerivative(south);
-    const auto upper = south < -worldWidth / 2 || north > worldWidth / 2 ? std::max(0.0, geographicDerivative(north)) :
-                                                                         geographicDerivative(north);
-    const auto nearMagnitude = exaggeration * minimumDerivative * error.minimumMagnitude;
-    const auto farMagnitude = exaggeration * compressionDerivative * error.maximumMagnitude;
-    const auto latitudeScaleRange = std::max(upper * nearMagnitude, upper * farMagnitude) -
-                                    std::min(lower * nearMagnitude, lower * farMagnitude);
+    const auto latitudeSlope = scaleDerivative * exaggeration * compressionDerivative * error.maximumMagnitude;
     // Maximum channel derivative of the unlit ramps in terrain.frag. The
     // underlying elevation is affine on both lattices, so the knot residual
     // also bounds the difference between their interpolated elevations.
     const auto albedoDerivative = land ? (error.minimumMagnitude >= 5000 ? 0.0 : 0.42 / 5000.0) :
         (error.minimumMagnitude >= 80 ? 0.0 : 0.22 / (2 * std::sqrt(80 * error.minimumMagnitude)));
-    // A centered shader difference integrates the height and latitude
-    // derivatives along the segment between two halo samples. Separate
-    // common derivative coefficients from their maximum variation over
-    // the pair. Interpolation of the parent's gradients is affine.
+    // A limited slope changes by at most twice the larger perturbation
+    // of its one-sided differences. Compare both grids with the midpoint
+    // height derivative. Each side differs by at most half its range plus
+    // the north-south contribution of the varying Mercator scale.
+    const auto perturbation = 0.5 * heightScaleRange * error.maximumSlope;
     return {
         heightScale * error.maximumError + curvature / 8,
-        heightScale * error.maximumSlopeError +
-        std::hypot(heightScaleRange * error.maximumSlope, heightScaleRange * error.maximumSlope + latitudeScaleRange),
+        heightScale * error.maximumSlopeError + 4 * std::hypot(perturbation, perturbation + latitudeSlope),
         albedoDerivative * error.maximumError,
     };
 }
