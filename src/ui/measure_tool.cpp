@@ -415,16 +415,9 @@ bool MeasureTool::handle(const SDL_Event& event, const View& view) {
 
 OverlayBatch MeasureTool::drawChart() {
     OverlayBatch batch;
-    if (visible_) {
-        const auto viewport = displayedSize(frame_.view, frame_.size);
-        const auto scale = frame_.view.metersPerPixel;
-        if (refinedPalette_ != frame_.palette || !refined_.valid() || scale < refinedScale_ * 0.7 ||
-            scale > refinedScale_ * 2 || !refined_.contains(viewportBounds(frame_.view, viewport))) {
-            refined_ = viewportBounds(frame_.view, viewport, std::max(viewport.x, viewport.y) * 0.75);
-            refinedScale_ = scale;
-            refinedPalette_ = frame_.palette;
-            for (auto& path : paths_) path.ends.reset();
-        }
+    if (visible_ && (geodesics_.update(frame_.view, frame_.size) || refinedPalette_ != frame_.palette)) {
+        refinedPalette_ = frame_.palette;
+        for (auto& path : paths_) path.ends.reset();
     }
     const auto count = visible_ ? legs_.size() : 0;
     const auto remove = [&](std::size_t leg) {
@@ -440,17 +433,15 @@ OverlayBatch MeasureTool::drawChart() {
         const std::pair ends{leg.from, leg.to};
         if (paths_[i].ends == ends) continue;
         paths_[i].ends = ends;
-        // 0.35 px at this scale stays below half a pixel until the next refinement.
-        const GeodesicPathOptions options{.tolerance = 0.35 * refinedScale_, .focus = refined_};
-        const auto pieces = geodesicPieces(leg.from, leg.to, options);
-        if (pieces.empty()) {
+        const auto line = geodesics_.leg(leg.from, leg.to);
+        if (line.paths.empty()) {
             remove(i);
             continue;
         }
         const auto add = [&](OverlayId id, std::uint32_t stroke, double width, int z) {
             auto& item = batch.upsert.emplace_back();
             item.id = id;
-            item.geometry = OverlayPaths{pieces};
+            item.geometry = line;
             item.style = {stroke, 0, width};
             item.policy = {.pickable = false, .zOrder = z};
         };

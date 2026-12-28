@@ -45,6 +45,7 @@ void RoutePlanner::preview(api::Engine &engine, const std::filesystem::path &fil
     if (!outcome)
         throw std::runtime_error(outcome.error().message);
     result = outcome.value();
+    geodesics.update(engine.actions().view(), engine.actions().viewport());
     if (result->hasValidatedRoute()) {
         if (engine.routing().needsRevalidation(result->preferred()))
             throw std::runtime_error("Route changed during snapshot validation");
@@ -55,12 +56,51 @@ void RoutePlanner::preview(api::Engine &engine, const std::filesystem::path &fil
     }
 }
 
+namespace {
+// Each piece belongs to a single geodesic, with turns already split at the sweep axis.
+// Adjacent pieces meet on a shared cross-section. Only the actual ends have round caps.
+OverlayPolygon corridorStrip(std::span<const GeoPoint> piece, double radius, bool start, bool end,
+                             OverlayPaths &outline) {
+    std::vector<GeoPoint> port, starboard;
+    auto bearing = geodesicInverse(piece[0], piece[1]).initialBearingDegrees;
+    if (start)
+        for (int k = 0; k < 12; ++k)
+            port.push_back(geodesicDirect(piece.front(), bearing + 90 + 15 * k, radius));
+    for (size_t i = 0; i < piece.size(); ++i) {
+        if (i)
+            bearing = geodesicInverse(piece[i - 1], piece[i]).finalBearingDegrees;
+        port.push_back(geodesicDirect(piece[i], bearing - 90, radius));
+        starboard.push_back(geodesicDirect(piece[i], bearing + 90, radius));
+    }
+    if (end)
+        for (int k = 1; k <= 12; ++k)
+            port.push_back(geodesicDirect(piece.back(), bearing - 90 + 15 * k, radius));
+
+    OverlayPolygon strip;
+    auto &ring = strip.rings.emplace_back(port);
+    ring.insert(ring.end(), starboard.rbegin() + int(end), starboard.rend());
+    if (!start)
+        ring.push_back(ring.front());
+    // Stroke just the two sides so there is no crossbar at a world-copy boundary.
+    if (!start || !end) {
+        outline.paths.push_back(std::move(port));
+        outline.paths.push_back(std::move(starboard));
+    }
+    return strip;
+}
+} // namespace
+
 void RoutePlanner::draw(bbn::chart::Engine &engine, std::string message, bool preview) {
     using namespace bbn::chart;
     OverlayBatch batch;
     auto add = [&](OverlayGeometry geometry, OverlayStyle style) {
         batch.upsert.push_back(
             {base + batch.upsert.size(), std::move(geometry), style, {.pickable = false, .zOrder = 100}});
+    };
+    auto addLine = [&](std::span<const Position> points, OverlayStyle style) {
+        auto line = geodesics.route(points);
+        if (!line.paths.empty())
+            add(std::move(line), style);
     };
     const bool underway = guiding && live && active && (page == Page::console || page == Page::summary);
     const auto &displayed = underway ? active : result;
@@ -71,49 +111,50 @@ void RoutePlanner::draw(bbn::chart::Engine &engine, std::string message, bool pr
         const auto &routes = displayed->candidates;
         for (size_t j = routes.size(); j > 0; --j) {
             auto i = (current + j - 1) % routes.size();
-            OverlayPolyline line;
             const auto &route = routes[i];
             const bool fillet = route.vessel.minimumTurningRadiusMeters > 0 && route.sweepAxis.size() > 2;
-            for (auto p : fillet ? route.sweepAxis : route.waypoints)
-                line.points.push_back({p.longitude, p.latitude});
-            if (fillet) {
-                // Bow and stern extensions describe the sweep only.
-                auto a = route.waypoints.front(), b = route.waypoints.back();
-                line.points.front() = {a.longitude, a.latitude};
-                line.points.back() = {b.longitude, b.latitude};
-            }
             if (i == current) {
-                const auto &candidate = routes[i];
-                const auto &axis = candidate.sweepAxis.empty() ? candidate.waypoints : candidate.sweepAxis;
+                const auto &axis = route.sweepAxis.empty() ? route.waypoints : route.sweepAxis;
                 for (size_t part = 1; part < axis.size(); ++part) {
-                    double radius = candidate.sweepAxis.empty() ? candidate.corridorRadiusMeters
-                                                                : candidate.sweepRadiiMeters.at(part - 1);
-                    GeoPoint a{axis[part - 1].longitude, axis[part - 1].latitude},
-                        b{axis[part].longitude, axis[part].latitude};
-                    auto track = geodesicInverse(a, b);
-                    OverlayPolygon strip;
-                    auto &ring = strip.rings.emplace_back();
-                    for (int k = 0; k <= 12; ++k)
-                        ring.push_back(geodesicDirect(a, track.initialBearingDegrees + 90 + 15 * k, radius));
-                    for (int k = 0; k <= 12; ++k)
-                        ring.push_back(geodesicDirect(b, track.finalBearingDegrees - 90 + 15 * k, radius));
-                    ring.push_back(ring.front());
-                    add(std::move(strip), {0x7547239bU, 0x337532c4U, 1, 10});
+                    double radius = route.sweepAxis.empty() ? route.corridorRadiusMeters
+                                                            : route.sweepRadiiMeters.at(part - 1);
+                    auto a = axis[part - 1], b = axis[part];
+                    auto leg = geodesics.route(std::array{a, b});
+                    // A stationary turn still has a swept area, even without a line.
+                    if (a == b)
+                        leg.paths.push_back({{a.longitude, a.latitude}, {b.longitude, b.latitude}});
+                    constexpr auto edge = 0x7547239bU;
+                    OverlayPaths outline;
+                    for (size_t k = 0; k < leg.paths.size(); ++k) {
+                        const auto &piece = leg.paths[k];
+                        bool start = !k || leg.paths[k - 1].back() != piece.front();
+                        bool end = k + 1 == leg.paths.size() || leg.paths[k + 1].front() != piece.back();
+                        auto strip = corridorStrip(piece, radius, start, end, outline);
+                        add(std::move(strip), {start && end ? edge : 0U, 0x337532c4U, 1, 10});
+                    }
+                    if (!outline.paths.empty())
+                        add(std::move(outline), {edge, 0, 1});
                 }
             }
-            add(line, {i == current ? 0xffdf27cbU : 0xff967762U, 0, i == current ? 4. : 2.});
+            OverlayStyle style{i == current ? 0xffdf27cbU : 0xff967762U, 0, i == current ? 4. : 2.};
+            if (fillet) {
+                // Bow and stern extensions describe the sweep only.
+                auto turns = route.sweepAxis;
+                turns.front() = route.waypoints.front();
+                turns.back() = route.waypoints.back();
+                addLine(turns, style);
+            } else
+                addLine(route.waypoints, style);
             if (i == current) {
-                if (underway && live->leg < routes[i].legs.size()) {
-                    auto &leg = routes[i].legs[live->leg];
-                    OverlayPolyline active;
-                    active.points = {{leg.start.longitude, leg.start.latitude},
-                                     {leg.end.longitude, leg.end.latitude}};
-                    add(active, {0xff338020U, 0, 6.});
+                if (underway && live->leg < route.legs.size()) {
+                    const auto &leg = route.legs[live->leg];
+                    addLine(std::array{leg.start, leg.end}, {0xff338020U, 0, 6.});
                 }
                 // Arc chords and hull extensions are not route points.
                 if (!fillet)
-                    for (auto p : line.points)
-                        add(OverlaySymbol{p, 0, OverlayGlyph::diamond}, {0xff441144U, 0xffffceffU, 1, 10});
+                    for (auto p : route.waypoints)
+                        add(OverlaySymbol{{p.longitude, p.latitude}, 0, OverlayGlyph::diamond},
+                            {0xff441144U, 0xffffceffU, 1, 10});
                 if (preview && message.empty())
                     message =
                         std::format("Plan {}/{}   {:.2f} NM   min depth {:.1f} m   UKC {:.1f} m", i + 1,
@@ -122,12 +163,7 @@ void RoutePlanner::draw(bbn::chart::Engine &engine, std::string message, bool pr
             }
         }
     } else {
-        if (preview || editor.points().size() > 1) {
-            OverlayPolyline line;
-            for (auto p : editor.points())
-                line.points.push_back({p.longitude, p.latitude});
-            add(std::move(line), {0xff2233ccU, 0, 4.});
-        }
+        addLine(editor.points(), {0xff2233ccU, 0, 4.});
         if (result && !result->issues.empty() && result->issues.front().position) {
             auto p = *result->issues.front().position;
             add(OverlaySymbol{{p.longitude, p.latitude}, 0, OverlayGlyph::cross}, {0xff1414ebU, 0, 4, 22});
