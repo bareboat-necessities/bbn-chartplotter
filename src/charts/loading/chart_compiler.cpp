@@ -75,7 +75,7 @@ std::string portrayalKey(const NativePortrayalOptions& portrayal, std::string_vi
     // Formerly an absent override meant two shades for ordinary charts.
     // Separate the new defaults even when the catalogue itself is unchanged.
     key << ":depth-shading-v2";
-    if (!layoutDigest.empty()) key << ":bounded-pens-v2";
+    if (!layoutDigest.empty()) key << ":bounded-pens-v2:chart-labels-v2";
     const auto append = [&](const auto& value) {
         key << ':';
         if (value) {
