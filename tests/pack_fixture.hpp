@@ -62,7 +62,7 @@ std::string noise(std::size_t size, std::uint64_t state) {
     }
     return text;
 }
-std::string database(const fs::path& path) {
+[[maybe_unused]] std::string database(const fs::path& path) {
     fs::remove(path);
     {
         const auto text = path.u8string();

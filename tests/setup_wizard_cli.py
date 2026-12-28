@@ -40,8 +40,12 @@ def launch(binary, work, title):
                     raise AssertionError(f"Expected {title} on launch, got {log.read_text()}")
                 time.sleep(.05)
             # A window manager may resize the window as soon as it opens.
-            for width in (640, 800):
-                xdo("windowsize", "--sync", window, width, 480)
+            for width, height in [(360, 640), (480, 800), (640, 360), (1024, 600),
+                                  (1280, 720), (1920, 1080), (800, 480)]:
+                xdo("windowsize", "--sync", window, width, height)
+                time.sleep(.15)
+                if f"{width}x{height}" not in xdo("getwindowgeometry", window):
+                    raise AssertionError(f"Setup refused {width}x{height}")
             time.sleep(.5)
             if process.poll() is not None:
                 raise AssertionError(f"Setup closed after a resize: {log.read_text()}")
@@ -125,7 +129,18 @@ def exercise(binary, work):
         enter(tap, "10")
         checkpoint(file, 2, antennaElevationMeters=3.048, **saved["vessel"])
         tap(655, 442)
-        checkpoint(file, 3, antennaElevationMeters=3.048, **saved["vessel"])
+        saved = checkpoint(file, 3, antennaElevationMeters=3.048, **saved["vessel"])
+        assert saved["setup"]["selected"] == ["world-shapes"]
+
+    # Offline startup must retain saved catalogue choices even before a new
+    # catalogue can be fetched. Exercise the keyboard as well as touch targets.
+    saved["setup"].update(selected=["future-region", "world-shapes"], autoRelief=True)
+    file.write_text(json.dumps(saved))
+    with launch(binary, work, "Charts and storage"):
+        xdo("key", "Escape")
+        restored = checkpoint(file, 2, **saved["vessel"])
+        assert restored["setup"]["selected"] == ["future-region", "world-shapes"]
+        assert restored["setup"]["autoRelief"] is True
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ struct SetupControls {
     OverlayBlock block{1000};
     OverlayPainter paint{1000};
     double w{}, h{}, left{}, right{}, top{}, bottom{};
-    unsigned bg = color(9, 29, 43), card = color(24, 56, 74), ink = color(241, 249, 252), accent = color(85, 222, 200);
+    unsigned bg = color(7, 24, 40), card = color(22, 51, 72), ink = color(241, 249, 252), accent = color(70, 226, 199);
     std::vector<Control> controls;
     std::vector<Row> rows;
     int page{}, pages{}, focus = -1;
@@ -54,24 +54,45 @@ struct SetupControls {
         page = std::clamp(page + dir, 0, pages - 1);
         focus = -1;
     }
+    void text(double x, double y, double width, std::string value, double size = 16, unsigned tint = 0) {
+        paint.text({x, y}, std::move(value), width, size, tint ? tint : ink, 5, true);
+    }
+    void icon(Point center, std::string name, double size, unsigned tint) {
+        paint.add(OverlayAnnotation{center, std::move(name), false, 0, OverlayAnnotation::Style::openBridge},
+                  {tint, 0, 1, size}, 5);
+    }
+    void bar(double x, double y, double width, double ratio, unsigned tint, double height = 6) {
+        paint.box({x, y, x + width, y + height}, {0, card, 0}, 2, height / 2);
+        if (ratio > 0)
+            paint.box({x, y, x + std::max(height, width * std::min(1., ratio)), y + height}, {0, tint, 0}, 3,
+                      height / 2);
+    }
+    int paginate(int total, double stride) {
+        int count = std::max(1, int((bottom - top) / stride));
+        pages = std::max(1, (total + count - 1) / count);
+        page = std::clamp(page, 0, pages - 1);
+        return count;
+    }
     void footer(std::string back, Click prev, std::string next, Click advance) {
-        double half = (right - left - 148) / 2;
-        auto place = [&](double x, double width) {
-            return rtl ? Bounds{right - x - width, h - 64, right - x, h - 8}
-                       : Bounds{left + x, h - 64, left + x + width, h - 8};
+        double width = right - left, gap = pages > 1 ? 112 : 8;
+        double start = std::min(190., (width - gap) * .42);
+        auto place = [&](double x, double span) {
+            return rtl ? Bounds{right - x - span, h - 60, right - x, h - 8}
+                       : Bounds{left + x, h - 60, left + x + span, h - 8};
         };
         if (prev)
-            button(place(0, half), back, prev);
+            button(place(0, start), back, prev);
         if (pages > 1) {
-            button(place(half + 6, 64), rtl ? "▶" : "◀", [this] { turn(-1); });
-            button(place(half + 78, 64), rtl ? "◀" : "▶", [this] { turn(1); });
+            button(place(start + 6, 47), rtl ? "▶" : "◀", [this] { turn(-1); });
+            button(place(start + 59, 47), rtl ? "◀" : "▶", [this] { turn(1); });
         }
         if (advance)
-            button(place(half + 148, half), next, advance, true);
+            button(place(start + gap, width - start - gap), next, advance, true);
     }
     void begin(Point size) {
         controls.clear();
         rows.clear();
+        pages = 1;
         paint = block.painter();
         w = size.x;
         h = size.y;

@@ -3,6 +3,7 @@
 #include "view.hpp"
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <vector>
 namespace bbn::chart {
 enum class PackAction {
@@ -25,7 +26,7 @@ struct Radius {
 enum class PackCollection { noaa, europe, japan, australia };
 enum class PackInstallStage {
     queued, resolvingDependencies, checkingStorage, downloading, verifyingDownload, extracting,
-    validating, registering, installed, paused, cancelled, failed
+    validating, registering, installed, paused, cancelled, failed, waitingForInstall
 };
 struct PackInstallProgress {
     std::string packId;
@@ -35,7 +36,9 @@ struct PackInstallProgress {
     std::optional<double> overallFraction;
     std::optional<std::chrono::seconds> remaining;
     std::string message;
+    unsigned activeTransfers{};
 };
+struct PackCatalogue;
 struct PackRequest {
     PackAction action{PackAction::installed};
     std::vector<std::string> ids, regions;
@@ -44,9 +47,12 @@ struct PackRequest {
     std::vector<Radius> radii;
     std::vector<std::filesystem::path> media;
     bool matchingTerrain{}, shapes{}, tidesCurrents{}, preview{}, acceptNoaaAgreement{}, allInstalled{};
-    // Invoked on the storage worker. Copy events before posting to a UI thread.
+    // Invoked serially by storage and transfer workers. Copy events before posting to a UI thread.
     std::function<void(const PackInstallProgress&)> onProgress{};
     bool ensurePortrayal{};
+    // Pass the available or preview report's snapshot to install the exact
+    // published revisions reviewed by the user. Other actions ignore it.
+    std::shared_ptr<const PackCatalogue> catalogue{};
 };
 struct PackInfo {
     std::string id, name, type, region, collection, revision, installedRevision, terrain;
@@ -57,11 +63,24 @@ struct PackInfo {
     bool installedExpired{}, offerExpired{};
     // WGS84 MultiPolygon in longitude, latitude order. The first ring is exterior.
     std::vector<std::vector<std::vector<Point>>> coverage;
+    std::string provider;
+    // Bytes still to fetch after accounting for the local revision and partial volumes.
+    // Absent if no estimate is available.
+    std::optional<std::uint64_t> remainingBytes;
 };
 struct PackReport {
     bool requiresNoaaAgreement{};
     std::vector<PackInfo> packs;
     std::vector<std::string> activated, removed, verified;
     std::uint64_t availableBytes{}, downloadBytes{}, installationBytes{}, temporaryBytes{};
+
+    std::shared_ptr<const PackCatalogue> catalogue{};
+
+    [[nodiscard]] bool fitsStorage() const {
+        constexpr std::uint64_t reserve = 16ULL << 20;
+        return (!installationBytes && !temporaryBytes) ||
+               (availableBytes > reserve && installationBytes < availableBytes - reserve &&
+                temporaryBytes < availableBytes - reserve - installationBytes);
+    }
 };
 } // namespace bbn::chart
