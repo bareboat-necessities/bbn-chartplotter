@@ -155,6 +155,7 @@ double parse(std::string s, double min = 0, double max = 1e6) {
 struct Wizard : PackControls {
     Profile &profile;
     Json &j;
+    Json lastSaved;
     fs::path file;
     api::JobRequest original;
     Overrides flags;
@@ -199,7 +200,12 @@ struct Wizard : PackControls {
         j["setup"]["step"] = std::min(step, 3);
         j["setup"]["selected"] = selected;
         j["setup"]["autoRelief"] = autoRelief;
-        profile.save(file);
+        // Preview, installation and verification share a restart point.
+        // Don't sync the profile and its directory again for identical state.
+        if (lastSaved != j) {
+            profile.save(file);
+            lastSaved = j;
+        }
     }
     void closeSheet() {
         hold.reset();
@@ -1877,6 +1883,7 @@ bool wizard(Profile &profile, const fs::path &file, const api::JobRequest &job, 
     const bool trace = std::getenv("BBN_STATUS_TRACE") != nullptr;
     int lastStep = -1;
     bool dirty = true;
+    Uint32 lastFrame{};
     while (!ui.quit) {
         if (ui.jobs.poll())
             dirty = true;
@@ -1884,7 +1891,12 @@ bool wizard(Profile &profile, const fs::path &file, const api::JobRequest &job, 
             ui.showDetails();
             dirty = true;
         }
+        // Coalesce callbacks from all transfer lanes. Input and terminal
+        // state changes still paint immediately, even on a stalled SD card.
+        if (ui.jobs.task && ui.jobs.progressChanged() && SDL_GetTicks() - lastFrame >= 200)
+            dirty = true;
         if (dirty) {
+            lastFrame = SDL_GetTicks();
             ui.draw(windowSize(window.get()));
             if (ui.focus >= 0 && ui.focus < int(ui.controls.size()))
                 ui.paint.box(ui.controls[ui.focus].area, {ui.ink, 0, 3}, 6, 8);
@@ -1919,8 +1931,7 @@ bool wizard(Profile &profile, const fs::path &file, const api::JobRequest &job, 
                 ui.message = e.what();
             }
             dirty = true;
-        } else
-            dirty |= bool(ui.jobs.task);
+        }
     }
     return ui.finished;
 }

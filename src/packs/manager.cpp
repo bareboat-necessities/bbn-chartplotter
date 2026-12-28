@@ -196,12 +196,15 @@ void validate(const Json& m) {
     }
 }
 template<class F> void blocks(const fs::path& path, std::stop_token stop, F consume) {
-    std::vector<char> buffer(256*1024);
+    // Verification can visit tens of thousands of small files. Only touch
+    // the bytes read instead of zeroing a full block for each of them.
+    constexpr size_t blockSize = 256 << 10;
+    auto buffer = std::make_unique_for_overwrite<char[]>(blockSize);
     std::ifstream file(path,std::ios::binary);
     while (file) {
         check(stop);
-        file.read(buffer.data(),buffer.size());
-        if (auto n=file.gcount()) consume(buffer.data(),size_t(n));
+        file.read(buffer.get(),blockSize);
+        if (auto n=file.gcount()) consume(buffer.get(),size_t(n));
     }
     require(file.eof() && !file.bad(),"Pack read failed");
 }
@@ -364,6 +367,7 @@ void download(const std::string& url, const fs::path& dest, const Json& part,
         check(stop);
         chart::HttpFetchOptions options;
         options.timeoutSeconds=7200;
+        options.receiveBufferBytes=256L << 10;
         options.identityEncoding=true;
         options.checkPayloadSpace=true;
         require(!fs::is_symlink(dest) && (!fs::exists(dest) ||
@@ -506,7 +510,10 @@ class Transfers {
 public:
     Transfers(unsigned capacity,std::ostream& output):network(capacity),limit(capacity),log(output) {
         for (unsigned i=0;i<limit;++i)
-            workers.emplace_back([this](std::stop_token token){network.work(token);});
+            workers.emplace_back([this](std::stop_token token) {
+                chart::platform::lowerThreadPriority();
+                network.work(token);
+            });
     }
     ~Transfers() {
         stop.request_stop();

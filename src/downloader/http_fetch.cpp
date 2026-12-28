@@ -150,12 +150,20 @@ void fetchHttps(const std::string& url, const fs::path& destination, std::uint64
         throw std::invalid_argument("Cannot resume a download and request explicit byte ranges");
     }
     if (destination.has_parent_path()) fs::create_directories(destination.parent_path());
+    // Curl still delivers small callbacks even with a large receive buffer.
+    // Coalesce sequential writes, with a bounded buffer that outlives fclose.
+    const auto bufferSize = std::clamp(options.receiveBufferBytes, 0L, 128L << 10);
+    std::unique_ptr<char[]> buffer;
+    if (bufferSize && limit >= static_cast<std::uint64_t>(bufferSize))
+        buffer = std::make_unique_for_overwrite<char[]>(bufferSize);
     const auto closeFile = [](std::FILE* handle) { std::fclose(handle); };
     std::unique_ptr<std::FILE, decltype(closeFile)> file(
         chart::platform::openStream(destination, options.resumeFrom > 0 ? "ab" : "wb"), closeFile);
     if (!file) {
         throw std::system_error(errno, std::generic_category(), "Open download file " + destination.string());
     }
+    if (buffer)
+        (void)std::setvbuf(file.get(), buffer.get(), _IOFBF, bufferSize);
     std::array<char, CURL_ERROR_SIZE> error{};
     DownloadSink sink{.file = file.get(), .limit = limit - options.resumeFrom, .directory = {}, .spaceError = {}, .options = &options};
     if (options.checkPayloadSpace) {

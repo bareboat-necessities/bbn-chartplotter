@@ -275,6 +275,9 @@ Unpacker::~Unpacker() {
 template<class Stage>
 void Unpacker::start(Stage stage) {
     stages_.emplace_back([this, stage] {
+        // Leave the UI runnable when all three stages and multiple volume
+        // transfers compete for a small number of cores.
+        platform::lowerThreadPriority();
         try {
             stage();
         } catch (...) {
