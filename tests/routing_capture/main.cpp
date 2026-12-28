@@ -114,6 +114,10 @@ int main(int argc, char **argv) try {
         heading = "Missing chart coverage    /    Destination rejected";
         label = "";
     }
+    // These comparisons isolate whether the direct track is admissible.
+    // Balanced mode may prefer deeper water even for a legal crossing.
+    if (compare)
+        request.mode = other.mode = RoutingMode::shortestDistance;
     request.alternatives = maneuver || compare || scenario == "channel" ? 1 : 2;
     auto task = e->routing().calculate(request);
     checked(renderer.update());
