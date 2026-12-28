@@ -1189,10 +1189,41 @@ void run(const fs::path& cache, const fs::path& portrayal) {
                 return chartCellsForViewportAndNearby(view, reach, empty, false, false, true, {}, 0).visible;
             };
             require(select().empty(), "Uninstalled symbol marked available");
+            // The shared preparation pool predates this viewer and its pack install.
+            PackScope viewer(std::make_shared<pack_roots_detail::Registry>());
             setPackRoot(root);
             const auto visible = select();
+            auto offline = sources;
+            offline.cacheDirectory = empty;
+            offline.remoteCells = visible;
+            std::size_t fromPack{};
+            streamCharts(offline, [&](Chart chart) {
+                require(!chart.tiles.empty() && chart.id() == cell.id(), "Wrong offline pack page");
+                ++fromPack;
+            }, {}, {}, &workers);
+            require(fromPack == 1 && !fs::exists(providerPackagePath(empty, cell).parent_path()),
+                    "Mounted pack required a raw OpenSeaMap archive");
             setPackRoot({});
             require(visible == std::vector{cell.id()} && select().empty(), "Offline pack lost a cross-edge light");
+
+            // This packed tile lies outside the test region. Only a separate
+            // full archive in the writable cache can supply it without clipping.
+            sqlite::execute(db.get(), R"(
+                UPDATE active SET manifest='{"version":2,"coverage":{"type":"Polygon",
+                    "coordinates":[[[1,1],[2,1],[1,2],[1,1]]]}}';
+            )");
+            setPackRoot(root);
+            const auto tileCount = [&] {
+                std::optional<std::size_t> count;
+                streamCharts(offline, [&](Chart chart) { count = chart.tiles.size(); }, {}, {}, &workers);
+                return count.value();
+            };
+            require(tileCount() == 0, "Pack supplied geometry beyond its region");
+            const auto independent = providerPackagePath(empty, cell);
+            fs::create_directories(independent.parent_path());
+            fs::copy_file(path, independent);
+            require(tileCount() > 0, "Pack clipped independently cached chart geometry");
+            setPackRoot({});
 
             // Online, a pack that already holds the advertised depth is shown
             // without another transfer.
@@ -1202,6 +1233,7 @@ void run(const fs::path& cache, const fs::path& portrayal) {
             slice->depthBytes = 1;
             auto online = sources;
             online.offline = false;
+            online.refreshCachedCells = true; // Also check the download threads' pack context.
             online.cacheDirectory = cache / "online";
             const auto packages = providerPackagePath(online.cacheDirectory, cell).parent_path();
             slice->depthPath = packages / (slice->depthSha256 + ".depth.pack");

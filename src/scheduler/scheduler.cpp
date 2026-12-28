@@ -72,26 +72,28 @@ std::optional<Scheduler::JobId> Scheduler::tryPostTracked(Priority priority, Job
         // chart, relief, and catalogue work while bounding producer mistakes.
         if (queued >= 4 * static_cast<std::size_t>(workers_) + 16) return std::nullopt;
         id = ++nextJobId_;
-        queues_[static_cast<std::size_t>(priority)].push_back({id, std::move(job)});
+        // The application can create its pool before the viewer mounts packs.
+        // Capture the submitting engine, including for jobs queued by another job.
+        queues_[static_cast<std::size_t>(priority)].push_back({id, std::move(job), currentPacks()});
     }
     changed_->notify_one();
     return id;
 }
 
 bool Scheduler::cancelQueued(JobId job) {
-    Job removed;
+    QueuedJob removed;
     {
         const std::lock_guard lock(mutex_);
         for (auto& queue : queues_) {
             const auto found = std::ranges::find(queue, job, &QueuedJob::id);
             if (found == queue.end()) continue;
-            removed = std::move(found->work);
+            removed = std::move(*found);
             queue.erase(found);
             break;
         }
     }
-    if (removed) changed_->notify_all();
-    return static_cast<bool>(removed);
+    if (removed.work) changed_->notify_all();
+    return static_cast<bool>(removed.work);
 }
 
 bool Scheduler::prioritize(JobId job, Priority priority) {
@@ -158,7 +160,7 @@ void Scheduler::work(std::stop_token stop) {
         });
         if (gated) --waitingForCapacity_;
         if (!next) return;
-        auto job = std::move(queues_[*next].front().work);
+        auto job = std::move(queues_[*next].front());
         queues_[*next].pop_front();
         ++running_[*next];
         peakRunning_ = std::max(peakRunning_, std::accumulate(running_.begin(), running_.end(), 0U));
@@ -166,7 +168,8 @@ void Scheduler::work(std::stop_token stop) {
         const auto started = std::chrono::steady_clock::now();
         const auto previous = std::exchange(scheduler_detail::runningPriority, static_cast<Priority>(*next));
         try {
-            job();
+            PackScope scope(std::move(job.mounts));
+            job.work();
         } catch (const std::exception& failure) {
             std::osyncstream(std::cerr) << "Background job failed: " << failure.what() << '\n';
         } catch (...) {

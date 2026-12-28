@@ -61,9 +61,9 @@ void verifyBytes(std::istream& input, std::uint64_t length, std::string_view exp
     while (length) {
         checkStop(stop);
         const auto size = std::min<std::uint64_t>(length, buffer.size());
-        if (!input.read(buffer.data(), size) || (output && !output->write(buffer.data(), size))) {
-            throw std::runtime_error("Incomplete OpenSeaMap transfer");
-        }
+        if (!input.read(buffer.data(), size)) throw std::runtime_error("Incomplete OpenSeaMap transfer");
+        if (output && !output->write(buffer.data(), size))
+            throw std::runtime_error("Cannot write OpenSeaMap data");
         if (!EVP_DigestUpdate(hash.get(), buffer.data(), size)) throw std::runtime_error("SHA-256 failed");
         length -= size;
     }
@@ -474,7 +474,8 @@ ProviderCell extractOseaTile(const fs::path& pack, const ProviderCell& cell, con
     if (!cell.osea) throw std::runtime_error("Missing OpenSeaMap tile descriptor");
     const auto& slice = *cell.osea;
     std::ifstream in(fs::exists(pack) ? pack : fs::path(pack.string() + ".ranges"), std::ios::binary);
-    in.seekg(slice.offset);
+    if (!in) throw std::runtime_error("Cannot open cached OpenSeaMap archive or range");
+    if (!in.seekg(slice.offset)) throw std::runtime_error("Cannot seek to cached OpenSeaMap tile");
     std::ofstream out(target, std::ios::binary);
     verifyBytes(in, slice.length, hexDigest(cell.osea->digest), stop, &out);
     out.close();

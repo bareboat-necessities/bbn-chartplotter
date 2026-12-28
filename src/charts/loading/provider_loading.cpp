@@ -12,7 +12,7 @@ namespace chart_loading {
 // A pack has its own inventory, record order and generation tree. Reuse its
 // exact page directory without touching timestamps or creating per-cell locks.
 std::optional<Chart> loadPacked(const ChartCompiler& compiler, const PackedChart& packed,
-                               std::stop_token stop, ChartMeshRequest request, bool warmOnly, bool offline) {
+                               std::stop_token stop, ChartMeshRequest request, bool warmOnly, bool restrictToPack) {
     const auto& [root, revision] = packed;
     const auto& cell = revision.cell;
     if (isRasterProvider(cell.provider)) {
@@ -85,7 +85,7 @@ std::optional<Chart> loadPacked(const ChartCompiler& compiler, const PackedChart
     page->generation = std::move(generation);
     page->portrayalRevision = compiler.portrayalRevision();
     if (community) {
-        if (offline && !page->tiles.empty()) {
+        if (restrictToPack && !page->tiles.empty()) {
             // Union only regions with this prepared frame. A shared B1/B2
             // must not be limited to whichever directory was opened first.
             std::vector<std::shared_ptr<const std::string>> masks;
