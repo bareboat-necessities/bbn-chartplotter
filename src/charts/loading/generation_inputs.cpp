@@ -394,10 +394,18 @@ bool localGenerationAvailable(const std::filesystem::path& cache, const Inventor
     const auto& relative = revision.generationManifest;
     if (relative.empty() || relative.is_absolute() || std::ranges::find(relative, fs::path("..")) != relative.end())
         return false;
-    auto manifest = cache / relative;
+    const auto manifest = cache / relative;
     std::error_code error;
     if (!fs::is_regular_file(manifest, error)) return false;
-    return isRasterProvider(revision.cell.provider) || fs::is_regular_file(manifest.replace_extension(".mesh"), error);
+    if (isRasterProvider(revision.cell.provider)) return true;
+    // Pruning retires old record orders without rewriting their manifests.
+    // loadPublished resolves the current mesh from the feature index and
+    // can rebuild it when the published source is still present.
+    try {
+        return fs::is_regular_file(chart_loading::readGenerationManifest(cache, revision).source, error);
+    } catch (const std::runtime_error&) {
+        return false;
+    }
 }
 
 } // namespace chart

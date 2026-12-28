@@ -232,6 +232,9 @@ int main() try {
     inspect(initial);
     run(initial, {"--offline", "--verify-packs"});
     expect(portrayalChecks == 2, "Pack verification requested symbols");
+    run(initial, {"--offline", "--remove-pack", "tides-currents"});
+    run(initial, batch);
+    expect(portrayalChecks == 2, "An independent tide install requested symbols for a current chart");
     fs::rename(initial, moved);
     inspect(moved);
     run(moved, {"--offline", "--verify-packs"});

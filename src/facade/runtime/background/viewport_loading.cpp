@@ -332,8 +332,10 @@ void BackgroundLoader::Session::updateViewport(std::unique_lock<UpdateMutex>& lo
     std::vector<std::string> needed;
     {
         const auto now = Clock::now();
-        // A failed download is no reason to defer a newly installed chart.
-        if (providers.packRevision != packGeneration()) retryAfter.clear();
+        // The provider refresh may see a newer activation than this pass.
+        // Keep the retry generation separate so the next pass still clears it.
+        const auto generation = packGeneration();
+        if (std::exchange(retryPackRevision, generation) != generation) retryAfter.clear();
         else std::erase_if(retryAfter, [&](const auto& entry) { return entry.second <= now; });
     }
     try {

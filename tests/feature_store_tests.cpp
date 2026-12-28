@@ -11,6 +11,7 @@
 #include "charts/charts.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/inventory_store.hpp"
+#include "charts/pack_inventory.hpp"
 #include "enc/basic_enc/symbols.hpp"
 #include "enc/feature_model.hpp"
 #include "enc/feature_model_codec.hpp"
@@ -3291,6 +3292,13 @@ void testReissuedPickReplay(const std::filesystem::path& root) {
     require(!fs::exists(oldDefault) && !fs::exists(oldDepth7) &&
             std::ranges::all_of(manifests, [](const auto& file) { return fs::is_regular_file(file); }),
             "pruning kept a superseded mesh or lost an active manifest");
+    for (const auto& file : manifests) {
+        InventoryRevision head;
+        head.cell.fingerprint = version.fingerprint;
+        head.generationManifest = file.lexically_relative(sources.cacheDirectory);
+        require(localGenerationAvailable(sources.cacheDirectory, head),
+                "pruning a historical mesh hid its reindexed generation");
+    }
     std::size_t meshes = 0;
     for (const auto& file : fs::recursive_directory_iterator(bundle / preparedMeshDirectory)) {
         if (file.path().extension() == ".mesh") ++meshes;
