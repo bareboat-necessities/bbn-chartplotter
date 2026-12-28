@@ -13,7 +13,7 @@ The first interactive launch opens Setup. The six steps at the top show your pro
 
 For file sizes, free space or transfer speed, press and hold **Your cart** or the download summary. You can also right-click, press **I**, or choose **Details** at review. Tap **Back** to return.
 
-Choose **Import from files** to install packs from your home folder, a mounted drive or another folder. Select a `*.manifest.json` file for one pack, or **Import all packs in this folder** for several. Keep the [manifest, numbered volumes and trusted IHO archive](packs.md) together. On a fresh offline system the shared archive must be available as `Signed101_PC_2.1.0.zip`. Provider-only raster manifests still require online access. An offline installation needs prepared volumes.
+Choose **Import from files** to use charts already on your device or an external drive. Open the folder where you saved the charts. Tap a chart name or **All charts in this folder**. Review the list and tap **Install**. Leave the files together so Setup can find all the parts. See [preparing files for offline use](packs.md#usb-and-offline-use) if you need to prepare a drive.
 
 ## Settings and automation
 

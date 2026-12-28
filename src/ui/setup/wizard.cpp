@@ -53,7 +53,7 @@ std::string tr(std::string_view key) {
         {"Choose a starting view", {"Elige la vista inicial", "Startansicht wählen"}},
         {"Add regional charts or keep the basemap.", {"Añade cartas regionales o usa el mapa mundial.", "Regionale Karten hinzufügen oder Weltkarte verwenden."}},
         {"Choose files with the world basemap.", {"Elige archivos con el mapa mundial.", "Dateien mit Weltkarte auswählen."}},
-        {"Choose a pack file or folder", {"Elige un archivo o carpeta", "Paketdatei oder Ordner wählen"}},
+        {"Find charts on this device", {"Buscar cartas en este dispositivo", "Karten auf diesem Gerät suchen"}},
         {"Search", {"Buscar", "Suchen"}},
         {"selected", {"seleccionados", "ausgewählt"}},
         {"Welcome aboard", {"Bienvenido a bordo", "Willkommen an Bord"}},
@@ -110,8 +110,13 @@ std::string tr(std::string_view key) {
         {"External drives", {"Unidades externas", "Externe Laufwerke"}},
         {"Up one folder", {"Subir una carpeta", "Eine Ebene höher"}},
         {"Other folders", {"Otras carpetas", "Andere Ordner"}},
-        {"Enter path", {"Escribir ruta", "Pfad eingeben"}},
-        {"Import all packs in this folder", {"Importar todos los paquetes de esta carpeta", "Alle Pakete im Ordner importieren"}},
+        {"No charts in this folder", {"No hay cartas en esta carpeta", "Keine Karten in diesem Ordner"}},
+        {"Use this folder", {"Usar esta carpeta", "Diesen Ordner verwenden"}},
+        {"Default folder", {"Carpeta predeterminada", "Standardordner"}},
+        {"Choose a folder", {"Elige una carpeta", "Ordner auswählen"}},
+        {"World 3D relief", {"Relieve 3D mundial", "Weltweites 3D-Relief"}},
+        {"Tides and currents", {"Mareas y corrientes", "Gezeiten und Strömungen"}},
+        {"All charts in this folder", {"Importar todos los paquetes de esta carpeta", "Alle Pakete im Ordner importieren"}},
         {"Relative to hull", {"Desde el casco", "Vom Rumpf"}},
         {"Relative to midship", {"Desde el centro", "Von der Schiffsmitte"}},
         {"Under-keel clearance", {"Margen bajo la quilla", "Abstand unter Kiel"}},
@@ -215,7 +220,8 @@ struct Wizard : PackControls {
     std::set<std::string> selected;
     bool autoRelief{}, inCart{};
     std::string region, detail;
-    fs::path media;
+    using LocalFiles = std::map<std::string, fs::path>;
+    std::vector<fs::path> media;
     Report inventory, catalogue;
     std::optional<Report> plan;
     bool remote{}, verified{}, verifying{}, disconnected{};
@@ -287,7 +293,7 @@ struct Wizard : PackControls {
         std::error_code ec;
         disconnected = repair && !fs::is_directory(directory(config), ec);
         if (disconnected) {
-            message = "Reconnect storage or choose a directory";
+            message = "Reconnect storage or choose a folder";
             return;
         }
         jobs.start(config, {}, [this](auto &report) { inventory = catalogue = report; });
@@ -794,8 +800,9 @@ struct Wizard : PackControls {
     }
     void browse(fs::path dir, bool importing) {
         std::error_code ec;
-        const bool locations = importing && dir.empty();
-        std::vector<fs::path> folders, files;
+        const bool locations = dir.empty();
+        std::vector<fs::path> folders;
+        auto files = std::make_shared<LocalFiles>();
         if (!locations) {
             dir = fs::absolute(dir);
             while (!fs::is_directory(dir, ec) && dir.has_parent_path() && dir != dir.parent_path())
@@ -803,23 +810,33 @@ struct Wizard : PackControls {
             for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
                 auto p = it->path();
                 if (it->is_directory(ec)) {
-                    if (!importing || !utf8(p.filename()).starts_with('.'))
+                    if (!utf8(p.filename()).starts_with('.'))
                         folders.push_back(p);
                 } else if (importing && utf8(p).ends_with(".manifest.json"))
-                    files.push_back(p);
+                    files->emplace(utf8(p.stem().stem()), p);
             }
             std::ranges::sort(folders);
-            std::ranges::sort(files);
         }
         page = 0;
-        title = locations ? tr("Import from files")
-                          : utf8(importing && dir.has_filename() ? dir.filename() : dir);
+        title = locations ? tr(importing ? "Import from files" : "Choose a folder")
+                          : dir.has_filename() ? utf8(dir.filename()) : tr("Other folders");
+#ifndef _WIN32
+        if (dir == "/media")
+            title = tr("External drives");
+#endif
         sheet = [this, dir, importing, locations, folders = std::move(folders), files = std::move(files)] {
-            auto select = [this, importing](fs::path p) {
+            auto select = [this, importing, dir, files](fs::path p) {
                 closeSheet();
                 if (importing) {
-                    media = p;
-                    preview();
+                    media = {p};
+                    if (p == dir) {
+                        preview();
+                        return;
+                    }
+                    auto base = files->find("world-shapes");
+                    if (!hasBase() && base != files->end() && p != base->second)
+                        media.push_back(base->second);
+                    preview(autoRelief ? files : nullptr);
                 } else {
                     j["storage"]["packDirectory"] = utf8(p);
                     repair = false;
@@ -833,22 +850,25 @@ struct Wizard : PackControls {
                 auto home = std::getenv("HOME");
 #endif
                 if (home && *home)
-                    row(tr("Home folder"), [this, root = fs::path(home)] { browse(root, true); });
+                    row(tr("Home folder"), [this, root = fs::path(home), importing] { browse(root, importing); });
 #ifndef _WIN32
-                row(tr("External drives"), [this] { browse("/media", true); });
-                row(tr("Other folders"), [this] { browse("/", true); });
+                row(tr("External drives"), [this, importing] { browse("/media", importing); });
+                row(tr("Other folders"), [this, importing] { browse("/", importing); });
 #endif
-            } else if (!importing || !files.empty())
-                row(importing ? tr("Import all packs in this folder") : "Use this directory",
-                    [select, dir] { select(dir); }, true);
-            row(tr("Enter path"), [this, select, dir] {
-                edit("Path", utf8(dir), false, [select](auto s) {
-                    if (!s.empty())
-                        select(path(s));
-                });
-            });
-            if (!locations && dir != dir.parent_path())
-                row("↑   " + tr("Up one folder"), [this, dir, importing] { browse(dir.parent_path(), importing); });
+            } else {
+                if (!importing)
+                    row(tr("Use this folder"), [select, dir] { select(dir); }, true);
+                else if (files->size() > 1)
+                    row(tr("All charts in this folder"), [select, dir] { select(dir); }, true);
+                else if (files->empty() && folders.empty())
+                    row(tr("No charts in this folder"));
+                for (auto &[id, p] : *files)
+                    row(tr(localPackLabel(id)), [select, p] { select(p); });
+                for (auto &p : folders)
+                    row("▸   " + utf8(p.filename()), [this, p, importing] { browse(p, importing); });
+                if (dir != dir.parent_path())
+                    row("↑   " + tr("Up one folder"), [this, dir, importing] { browse(dir.parent_path(), importing); });
+            }
 #ifdef _WIN32
             for (char drive = 'A'; drive <= 'Z'; ++drive) {
                 fs::path root = std::string(1, drive) + ":/";
@@ -857,10 +877,6 @@ struct Wizard : PackControls {
                     row(utf8(root), [this, root, importing] { browse(root, importing); });
             }
 #endif
-            for (auto &p : files)
-                row(utf8(p.filename()), [select, p] { select(p); });
-            for (auto &p : folders)
-                row("▸   " + utf8(p.filename()), [this, p, importing] { browse(p, importing); });
         };
     }
     void catalogueRequest(bool review = false) {
@@ -880,7 +896,7 @@ struct Wizard : PackControls {
         Request r;
         if (!media.empty()) {
             r.action = Action::installMedia;
-            r.media.push_back(media);
+            r.media = media;
         } else {
             r.action = Action::install;
             if (remote) {
@@ -897,7 +913,7 @@ struct Wizard : PackControls {
         r.acceptNoaaAgreement = accepted;
         return r;
     }
-    void preview() {
+    void preview(std::shared_ptr<const LocalFiles> nearby = {}) {
         accepted = false;
         plan.reset();
         if (media.empty() && hasBase() && selected.size() == 1 && !autoRelief && !remote && !repair) {
@@ -931,7 +947,22 @@ struct Wizard : PackControls {
         }
         auto r = request();
         r.preview = true;
-        jobs.start(config, r, [this](auto &result) {
+        jobs.start(config, r, [this, nearby](auto &result) {
+            // Use publisher links from the preview, never guess a terrain ID.
+            if (nearby) {
+                auto originalCount = media.size();
+                for (auto &pack : result.packs) {
+                    if (pack.terrain.empty())
+                        continue;
+                    auto it = nearby->find(pack.terrain);
+                    if (it != nearby->end() && std::ranges::find(media, it->second) == media.end())
+                        media.push_back(it->second);
+                }
+                if (media.size() > originalCount) {
+                    preview();
+                    return;
+                }
+            }
             plan = result;
             page = 0;
         });
@@ -1275,7 +1306,7 @@ struct Wizard : PackControls {
         if (!fits || !includesBase()) {
             label({body.west, body.south, body.east, body.south + 32},
                   !fits ? "Not enough space. Remove packs or change drive."
-                        : "Choose media with the required world basemap.",
+                        : "Choose a folder with the world basemap.",
                   15, warning());
             body.south += 36;
         }
@@ -1453,6 +1484,8 @@ struct Wizard : PackControls {
             return "Storage full. Free space or choose another drive.";
         if (reason.find("cancel") != std::string::npos)
             return "Cancelled. Retry to reuse saved data.";
+        if (!media.empty() && step == 3)
+            return "Could not open these charts. Check the folder.";
         if (reason.find("hash") != std::string::npos || reason.find("checksum") != std::string::npos ||
             reason.find("damaged") != std::string::npos)
             return "Damaged data. Retry to check the files again.";
@@ -1636,20 +1669,18 @@ struct Wizard : PackControls {
     }
     void packs() {
         if (disconnected) {
-            row(utf8(directory(config)));
             row("Reconnect and check storage", [this] { inspect(); }, true);
             if (!flags.directory)
-                row("Choose a different directory", [this] { browse(directory(config), false); });
+                row("Choose another folder", [this] { browse({}, false); });
             return;
         }
         if (!config.network.offline)
             row(tr("Browse catalogue"), [this] { catalogueRequest(); }, !hasBase(), tr("Choose chart regions"));
         row(tr("Import from files"), [this] { browse({}, true); }, config.network.offline && !hasBase(),
-            tr("Choose a pack file or folder"));
+            tr("Find charts on this device"));
         auto path = directory(config);
-        auto storage = path.filename().empty() ? utf8(path) : utf8(path.filename());
-        row(tr("Storage"), flags.directory ? Click{} : Click([this] { browse(directory(config), false); }),
-            false, flags.directory ? utf8(path) : storage);
+        auto storage = config.storage.packDirectory.empty() ? tr("Default folder") : utf8(path.filename());
+        row(tr("Storage"), flags.directory ? Click{} : Click([this] { browse({}, false); }), false, storage);
         if (hasBase())
             row("Verify installation", [this] { verify(); });
         if (repair && !inventory.packs.empty() &&
@@ -1928,9 +1959,9 @@ struct Wizard : PackControls {
                    : config.network.packsOnly ? "Packs only for this session"
                                               : "Online for this session";
         if (step == 3 && disconnected)
-            info = "Reconnect storage or choose a directory";
+            info = "Reconnect storage or choose a folder";
         if (step == 4 && verifying && jobs.task && jobs.task->operation.state() != api::OperationState::paused)
-            info = tr("Verifying") + "   ·   " + tr("World basemap") + " + IHO";
+            info = tr("Verifying") + "   ·   " + tr("World basemap");
         if (step == 3 && repair && !remote && !plan && info.empty())
             info = "Repair installation";
         if (!jobs.error.empty())
