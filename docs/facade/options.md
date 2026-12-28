@@ -6,7 +6,7 @@ Use Options::defaults() or an EngineOptions value. Coordinates are geographic de
 auto& options = engine->options();
 auto settings = options.snapshot();
 settings.network.offline = true;
-settings.portrayal.depthShades = bbn::chart::DepthShades::four;
+settings.portrayal.depthShades = chart_api::chart::DepthShades::four;
 auto changes = options.preview(settings);
 if (changes) {
     auto applied = options.apply(std::move(settings));

@@ -4,9 +4,9 @@
 
 #pragma once
 
-#include <bbn/chart/camera.hpp>
-#include <bbn/chart/engine.hpp>
-#include <bbn/chart/adapters/window_scale.hpp>
+#include <chart_api/chart/camera.hpp>
+#include <chart_api/chart/engine.hpp>
+#include <chart_api/chart/adapters/window_scale.hpp>
 #include "../ui_widgets/pointer.hpp"
 
 #include <SDL.h>
@@ -52,9 +52,9 @@ class Interaction {
 public:
     Interaction(SDL_Window* window, chart::Bounds home, bool exactView, bool fixedSnapshot,
                 std::optional<chart::View> savedHome, double initialRotation, double initialTilt,
-                bool reliefEnabled, chart::ReliefStyle reliefStyle, bbn::chart::EngineOptions config = {})
+                bool reliefEnabled, chart::ReliefStyle reliefStyle, chart_api::chart::EngineOptions config = {})
         : window_(window), home_(home), savedHome_(savedHome), initialRotation_(initialRotation),
-          initialTilt_(initialTilt), engine_(bbn::chart::Engine::create(std::move(config)).value()),
+          initialTilt_(initialTilt), engine_(chart_api::chart::Engine::create(std::move(config)).value()),
           exactView_(exactView), fixedSnapshot_(fixedSnapshot) {
         if (auto result=engine_->start(); !result) throw std::runtime_error(result.error().message);
         navigation_.setReliefStyle(reliefStyle);
@@ -143,7 +143,7 @@ public:
     }
 
     // The logical pixels changed, not the window.
-    bbn::chart::Engine& engine() {return *engine_;}
+    chart_api::chart::Engine& engine() {return *engine_;}
     void rescale() { navigation_.setViewport(windowSize(window_)); }
     void track(View view) { navigation_.restore(view, navigation_.viewport()); }
     chart::View view() const { return navigation_.view(); }
@@ -362,8 +362,8 @@ private:
     std::optional<chart::View> savedHome_;
     double initialRotation_, initialTilt_;
     std::function<double(const chart::View&)> homeEnlargement_;
-    std::unique_ptr<bbn::chart::Engine> engine_;
-    bbn::chart::Actions& navigation_ = engine_->actions();
+    std::unique_ptr<chart_api::chart::Engine> engine_;
+    chart_api::chart::Actions& navigation_ = engine_->actions();
     bool exactView_{};
     bool fixedSnapshot_{};
     Uint8 dragButton_{};

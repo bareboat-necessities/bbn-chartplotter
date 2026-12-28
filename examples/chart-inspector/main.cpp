@@ -1,6 +1,6 @@
-#include <bbn/chart/chartplotter.hpp>
+#include <chart_api/chart/chartplotter.hpp>
 #include <iostream>
-using namespace bbn::chart;
+using namespace chart_api::chart;
 int main(int argc, char** argv) {
     if (argc != 3) {
         std::cerr << "Usage: chart-inspector features.sqlite name\n";

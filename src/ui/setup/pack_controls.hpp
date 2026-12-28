@@ -1,6 +1,6 @@
 #pragma once
 #include "../../ui_widgets/setup_controls.hpp"
-#include <bbn/chart/text_layout.hpp>
+#include <chart_api/chart/text_layout.hpp>
 #include <format>
 #include <optional>
 

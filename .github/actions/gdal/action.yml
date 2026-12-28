@@ -7,7 +7,7 @@ inputs:
     default: ''
 outputs:
   root:
-    description: The directory to give to CMake as BBN_GDAL_ROOT
+    description: The directory to give to CMake as CHART_API_GDAL_ROOT
     value: ${{ steps.name.outputs.root }}
 
 runs:
@@ -22,11 +22,11 @@ runs:
       run: |
         libraries=
         if [[ $RUNNER_OS == Windows ]]; then
-          platform=windows-amd64 root=C:/bbn-gdal
+          platform=windows-amd64 root=C:/chart_api-gdal
           libraries=$(ls "$CONDA_ENV/conda-meta" | grep -E '^(expat|geos|geotiff|json-c|libcurl|libdeflate|liblzma|libnetcdf|libsqlite|libtiff|libzlib|openjpeg|proj|zstd)-[0-9]')
           echo "$libraries"
         else
-          platform=trixie-$(dpkg --print-architecture) root=/opt/bbn-gdal
+          platform=trixie-$(dpkg --print-architecture) root=/opt/chart_api-gdal
         fi
         echo "root=$root" >> "$GITHUB_OUTPUT"
         echo "key=gdal-$platform-$({ cat tools/build_gdal.sh; printf %s "$libraries"; } | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"

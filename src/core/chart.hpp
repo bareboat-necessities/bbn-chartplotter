@@ -1,12 +1,12 @@
 #pragma once
-#include "facade/include/bbn/chart/map_types.hpp"
+#include "facade/include/chart_api/chart/map_types.hpp"
 /*
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
 #pragma once
 
-#include "facade/include/bbn/chart/view.hpp"
+#include "facade/include/chart_api/chart/view.hpp"
 #include "core/chart_layers.hpp"
 #include "core/tile_vertices.hpp"
 #include "core/scale_visibility.hpp"

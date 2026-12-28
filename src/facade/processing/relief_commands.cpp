@@ -13,7 +13,7 @@
 #include "charts/cached_preparation.hpp"
 #include "charts/cache_pruning.hpp"
 #include "charts/charts.hpp"
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
 #include "charts/feature_store.hpp"
 #endif
 #include "core/navigation.hpp"

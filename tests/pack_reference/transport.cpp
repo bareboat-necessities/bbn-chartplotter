@@ -26,7 +26,7 @@ void check(bool ok,const char* message) {
 }
 std::string execute(const std::vector<std::string>& args,bool success=true) {
     std::ostringstream out;
-    if((bbn::packs::run(args,out)==0)!=success) throw std::runtime_error("Unexpected management result "+out.str());
+    if((chart_api::packs::run(args,out)==0)!=success) throw std::runtime_error("Unexpected management result "+out.str());
     return out.str();
 }
 }
@@ -91,7 +91,7 @@ int main() try {
           "Test working directory too long for the simulated download");
     check(!fs::exists(root),"Use a fresh test directory");
     manifest=json::parse(std::ifstream("reference/noaa-east.manifest.json"));
-    bbn::packs::configure(root,nullptr);
+    chart_api::packs::configure(root,nullptr);
     execute({"--download-pack","noaa-east","--offline"},false);
     check(!catalogues && !bodies,"Offline command contacted the network");
     execute({"--download-packs-bbox","-74.2,40.6,-74,40.8","--dry-run"});
@@ -245,7 +245,7 @@ int main() try {
     manifest["download_bytes"]=-1;
     execute(plan,false);
     manifest["download_bytes"]=247737112;
-    bbn::packs::configure(root,[](const std::string&,const fs::path& stage,std::ostream&,std::stop_token) {
+    chart_api::packs::configure(root,[](const std::string&,const fs::path& stage,std::ostream&,std::stop_token) {
         auto db=sqlite::open(reinterpret_cast<const char*>((stage/"chart-inventory.sqlite").u8string().c_str()),
                              SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE);
         sqlite::execute(db.get(),R"(

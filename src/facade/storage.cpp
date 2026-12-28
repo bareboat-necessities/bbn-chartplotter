@@ -10,8 +10,8 @@
 #include "scene.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "storage_job.hpp"
-#include <bbn/chart/engine.hpp>
-namespace bbn::chart {
+#include <chart_api/chart/engine.hpp>
+namespace chart_api::chart {
 namespace {
 namespace native = ::chart;
 namespace cli = native::app::cli;
@@ -250,4 +250,4 @@ Result<CacheTask> Storage::cacheStatus() {
 Result<CacheTask> Storage::pruneCache() {
     return run({Maintenance::pruneCache});
 }
-} // namespace bbn::chart
+} // namespace chart_api::chart

@@ -3,14 +3,14 @@
 */
 
 #pragma once
-#include "facade/include/bbn/chart/processing.hpp"
+#include "facade/include/chart_api/chart/processing.hpp"
 
 #include "charts/basemap_sources.hpp"
 #include "charts/charts.hpp"
 #include "relief/relief_providers.hpp"
 #include "relief/world_relief.hpp"
 #include "render/renderer.hpp"
-#include <bbn/chart/touch_mode.hpp>
+#include <chart_api/chart/touch_mode.hpp>
 
 #include <filesystem>
 #include <optional>
@@ -19,7 +19,7 @@
 
 namespace chart::app {
 
-struct Options : bbn::chart::BatchOptions {
+struct Options : chart_api::chart::BatchOptions {
     std::filesystem::path packDirectory;
     chart::ChartSources sources;
     // The pack manager and the IHO catalogue may use the network. All else is offline.

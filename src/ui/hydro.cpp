@@ -1,8 +1,8 @@
-#include <bbn/chart/language.hpp>
+#include <chart_api/chart/language.hpp>
 #include "navigation_layout.hpp"
 #include "viewer_ui.hpp"
-#include <bbn/chart/prediction.hpp>
-#include <bbn/chart/civil_time.hpp>
+#include <chart_api/chart/prediction.hpp>
+#include <chart_api/chart/civil_time.hpp>
 #include <format>
 
 namespace chart::app {

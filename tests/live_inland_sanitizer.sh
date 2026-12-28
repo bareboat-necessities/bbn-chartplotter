@@ -16,8 +16,8 @@ if [[ -n "$seed_root" ]]; then
         fi
     done
 fi
-if [[ -n "${BBN_LIVE_SANITIZER_OUTPUT:-}" ]]; then
-    work_dir=$BBN_LIVE_SANITIZER_OUTPUT
+if [[ -n "${CHART_API_LIVE_SANITIZER_OUTPUT:-}" ]]; then
+    work_dir=$CHART_API_LIVE_SANITIZER_OUTPUT
     mkdir -- "$work_dir"
 else
     work_dir=$(mktemp -d)

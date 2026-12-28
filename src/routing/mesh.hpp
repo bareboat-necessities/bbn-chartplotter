@@ -7,7 +7,7 @@
 #include <cmath>
 #include <bit>
 
-namespace bbn::chart::routing {
+namespace chart_api::chart::routing {
 // Each record connects the three edge midpoints of a constrained triangle.
 // Neighbouring triangles therefore share the same node. Coordinates are
 // signed 1e-7 degree integers in little endian, independent of host ABI.
@@ -84,4 +84,4 @@ inline std::vector<std::uint8_t> triangulate(sqlite::Bytes bytes, std::stop_toke
     }
     return out;
 }
-} // namespace bbn::chart::routing
+} // namespace chart_api::chart::routing

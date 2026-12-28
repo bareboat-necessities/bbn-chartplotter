@@ -205,7 +205,7 @@ void clipsIslandCoverageAndChecksResponse(const fs::path& directory) {
 } // namespace
 
 int main() {
-    const auto directory = fs::temp_directory_path() / ("bbn-noaa-crm-tests-" + std::to_string(getpid()));
+    const auto directory = fs::temp_directory_path() / ("chart_api-noaa-crm-tests-" + std::to_string(getpid()));
     try {
         fs::create_directories(directory);
         coversNortheastHarbors(directory);

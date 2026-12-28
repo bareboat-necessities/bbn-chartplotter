@@ -8,7 +8,7 @@
 #include <charconv>
 #include <format>
 #include <numbers>
-namespace bbn::chart {
+namespace chart_api::chart {
 namespace native = ::chart;
 namespace hydro = native::hydro;
 namespace nav = native::navigation;
@@ -729,4 +729,4 @@ ContextInfo Queries::read(Context which) const {
 ContextInfo Navigation::context(Context which) const {
     return scene.queries.read(which);
 }
-} // namespace bbn::chart
+} // namespace chart_api::chart

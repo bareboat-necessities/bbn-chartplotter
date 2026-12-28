@@ -8,7 +8,7 @@ source_dir=$(cd "$(dirname "$0")" && pwd)
 [[ $digest =~ ^[a-f0-9]{64}$ ]]
 printf '%s  %s\n' "$digest" "$artifact/manifests.sha256" | sha256sum --check -
 (cd "$artifact" && sha256sum --check manifests.sha256)
-work=$(mktemp -d "$target/.bbn-verification-XXXXXXXX")
+work=$(mktemp -d "$target/.chart_api-verification-XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 cmake -S "$source_dir" -B "$work/build" -DCMAKE_BUILD_TYPE=Release
 cmake --build "$work/build" --target pack-reader --parallel 2

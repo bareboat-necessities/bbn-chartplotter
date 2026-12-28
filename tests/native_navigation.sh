@@ -12,7 +12,7 @@ elif [[ $# -gt 2 ]]; then
 fi
 
 # Status assertions below match English viewer labels.
-export LC_ALL=C.UTF-8 BBN_STATUS_TRACE=1
+export LC_ALL=C.UTF-8 CHART_API_STATUS_TRACE=1
 work=$(mktemp -d)
 cache="$work/cache"
 log="$work/plotter.log"

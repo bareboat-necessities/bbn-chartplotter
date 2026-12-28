@@ -5,8 +5,8 @@
 #include "runtime.hpp"
 #include <algorithm>
 namespace chart::app::cli {
-Options resolve(bbn::chart::JobRequest request) {
-    namespace api = bbn::chart;
+Options resolve(chart_api::chart::JobRequest request) {
+    namespace api = chart_api::chart;
     const bool explicitShades = request.explicitShades;
     const bool nativeOptions = request.nativeOptions;
     const bool explicitCatalogueAge = request.explicitCatalogueAge;

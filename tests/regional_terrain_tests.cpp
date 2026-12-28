@@ -60,7 +60,7 @@ void expect(bool condition, const char* message) {
 class FixtureDirectory {
 public:
     FixtureDirectory() {
-        auto pattern = (fs::temp_directory_path() / "bbn-regional-heightfield-XXXXXX").string();
+        auto pattern = (fs::temp_directory_path() / "chart_api-regional-heightfield-XXXXXX").string();
         expect(::mkdtemp(pattern.data()), "Cannot create regional terrain fixture directory");
         path = std::move(pattern);
     }

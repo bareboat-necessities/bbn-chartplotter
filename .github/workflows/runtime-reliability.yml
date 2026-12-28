@@ -56,17 +56,17 @@ jobs:
       - name: Build instrumented fixtures
         id: instrumented-build
         env:
-          BBN_SANITIZER: ${{ matrix.sanitizer }}
+          CHART_API_SANITIZER: ${{ matrix.sanitizer }}
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DCMAKE_CXX_COMPILER=clang++-21 -DBBN_SANITIZER="$BBN_SANITIZER"
-          if [[ "$BBN_SANITIZER" == thread ]]; then
+            -DCMAKE_CXX_COMPILER=clang++-21 -DCHART_API_SANITIZER="$CHART_API_SANITIZER"
+          if [[ "$CHART_API_SANITIZER" == thread ]]; then
             cmake --build build --parallel 4 --target scheduler-tests feature-store-tests \
               feature-inspection-tests chart-inventory-tests enc-features-tests normalized-relief-tests \
               basemap-sources-tests basemap-mesh-tests basemap-runtime-tests world-relief-tests \
               terrain-engine-tests terrain-store-tests terrain-source-tests regional-terrain-tests native-world-raster-tests \
               pack-install-tests
-          elif [[ "$BBN_SANITIZER" == none ]]; then
+          elif [[ "$CHART_API_SANITIZER" == none ]]; then
             cmake --build build --parallel 4 --target relief-render-tests chartplotter basemap-mesh-tests
           else
             cmake --build build --parallel 4
@@ -93,7 +93,7 @@ jobs:
       - name: Validate Vulkan chart, relief, raster and overlay fixtures
         if: matrix.sanitizer != 'thread'
         env:
-          BBN_SANITIZER: ${{ matrix.sanitizer }}
+          CHART_API_SANITIZER: ${{ matrix.sanitizer }}
           SDL_VIDEODRIVER: x11
           DBUS_SESSION_BUS_ADDRESS: 'disabled:'
           DBUS_SYSTEM_BUS_ADDRESS: 'disabled:'
@@ -110,7 +110,7 @@ jobs:
           export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
           test -r "$VK_DRIVER_FILES"
           repetitions=1
-          if [[ "$BBN_SANITIZER" == none ]]; then repetitions=3; fi
+          if [[ "$CHART_API_SANITIZER" == none ]]; then repetitions=3; fi
           for ((iteration=0; iteration<repetitions; ++iteration)); do
             timeout 120s xvfb-run -a -s '-screen 0 1280x800x24 -noreset' \
               build/relief-render-tests 2>&1 | tee -a "$work_dir/vulkan.log"
@@ -188,7 +188,7 @@ jobs:
         run: |
           test "$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse HEAD)" = "$SOURCE_REVISION"
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DCMAKE_CXX_COMPILER=clang++-19 -DBUILD_TESTING=OFF -DBBN_SANITIZER=address-undefined
+            -DCMAKE_CXX_COMPILER=clang++-19 -DBUILD_TESTING=OFF -DCHART_API_SANITIZER=address-undefined
           cmake --build build --parallel 2 --target chartplotter
           mkdir -p replay/bin
           install -m 755 build/chartplotter replay/bin/chartplotter

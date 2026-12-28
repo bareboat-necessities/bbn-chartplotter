@@ -1,3 +1,3 @@
 #pragma once
 #include "hydro/hydro.hpp"
-#include "facade/include/bbn/chart/prediction.hpp"
+#include "facade/include/chart_api/chart/prediction.hpp"

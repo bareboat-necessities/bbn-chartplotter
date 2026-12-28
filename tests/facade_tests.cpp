@@ -1,11 +1,11 @@
 #include <atomic>
-#include <bbn/chart/chartplotter.hpp>
+#include <chart_api/chart/chartplotter.hpp>
 #include <future>
 #include <iostream>
 #include <set>
 #include <stdexcept>
 #include <thread>
-using namespace bbn::chart;
+using namespace chart_api::chart;
 #define CHECK(x)                                                                                                       \
     do {                                                                                                               \
         if (!(x))                                                                                                      \

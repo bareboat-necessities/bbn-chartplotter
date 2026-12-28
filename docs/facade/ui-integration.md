@@ -4,9 +4,9 @@ The rendering adapter borrows the host window. The engine owns the Vulkan surfac
 
 ## Custom UI
 
-Build examples/custom-ui with the installed SDK. Pass a local chart path as its first argument or run it with the offline basemap. The toolbar controls zoom, orientation and layer visibility. The demo supplies a simulated vessel and moving target, handles chart picks and uses subscriptions to update status. Set BBN_DEMO_FRAMES to a positive number for a bounded rendering smoke test.
+Build examples/custom-ui with the installed SDK. Pass a local chart path as its first argument or run it with the offline basemap. The toolbar controls zoom, orientation and layer visibility. The demo supplies a simulated vessel and moving target, handles chart picks and uses subscriptions to update status. Set CHART_API_DEMO_FRAMES to a positive number for a bounded rendering smoke test.
 
-For the optional [UI Widgets Depot](https://github.com/bareboat-necessities/ui-widgets-depot) backend, configure the sample with `-DBBN_WITH_UWD=ON -DBBN_UWD_SOURCE_DIR=/path/to/ui-widgets-depot`. An installed uwd CMake package also works if it supplies uwd::vulkan. The sample prepares resources outside the chart pass, draws host controls in the existing subpass and releases resources while the device is idle. Keep the context alive through release. See [Vulkan composition](vulkan-integration.md).
+For the optional [UI Widgets Depot](https://github.com/bareboat-necessities/ui-widgets-depot) backend, configure the sample with `-DCHART_API_WITH_UWD=ON -DCHART_API_UWD_SOURCE_DIR=/path/to/ui-widgets-depot`. An installed uwd CMake package also works if it supplies uwd::vulkan. The sample prepares resources outside the chart pass, draws host controls in the existing subpass and releases resources while the device is idle. Keep the context alive through release. See [Vulkan composition](vulkan-integration.md).
 
 ## Example index
 
@@ -37,6 +37,6 @@ Build these examples with chart queries enabled. They use the same headless engi
 
 ## Reference panel integration
 
-For the desktop workflow use bbn/chart/adapters/session.hpp. Create a SessionPlan from validated settings. Use its home, saved view and window settings to initialize the camera. Call open once with the matching engine and a Vulkan SDL window. It returns a MapSession. The session drives that attachment instead of a separate renderFrame loop. Assign PanelHost callbacks individually for custom controls. Default callbacks leave automatic quilting active and do no panel drawing.
+For the desktop workflow use chart_api/chart/adapters/session.hpp. Create a SessionPlan from validated settings. Use its home, saved view and window settings to initialize the camera. Call open once with the matching engine and a Vulkan SDL window. It returns a MapSession. The session drives that attachment instead of a separate renderFrame loop. Assign PanelHost callbacks individually for custom controls. Default callbacks leave automatic quilting active and do no panel drawing.
 
 Use waitMilliseconds to bound SDL waits. Process input, dispatch queued engine events, call beginFrame, update display settings and advance, then present as needed. A true present result ends a finite capture sequence. Panel arguments are borrowed for the synchronous call. The quilt callback must return a non-null stable snapshot. Retain any returned centerChart pointer through status construction. Keep panel objects alive during calls, close the session, destroy inspectors and the session, then shut down the engine and destroy the window. For a new MFD the minimal-viewer loop is the smaller starting point.

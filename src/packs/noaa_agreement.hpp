@@ -2,7 +2,7 @@
 
 #include <string_view>
 
-namespace bbn::packs {
+namespace chart_api::packs {
 // NOAA ENC_ROOT/USERAGREEMENT.TXT, original SHA-256
 // 27b503af0727216809c8cc9cd73a8895073f43535f4e1bdba8b0b14c599f848f.
 // Whitespace normalized and registered marks displayed as (R) for portable text.
@@ -60,4 +60,4 @@ While NOAA has accuracy standards for each step in the data collection and chart
 
 NOAA ENC(R) is a registered trademark of the National Oceanic and Atmospheric Administration.
 )NOAA";
-} // namespace bbn::packs
+} // namespace chart_api::packs

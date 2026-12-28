@@ -1,13 +1,13 @@
 # Supply a vessel position to BBN
 
-The standalone viewer has no live GPS input. An embedding application reads its own position source and submits fixes through the [Chart Engine SDK](facade/getting-started.md). Link `BBN::ChartEngine` and include `<bbn/chart/chartplotter.hpp>`. The engine tracks one own vessel.
+The standalone viewer has no live GPS input. An embedding application reads its own position source and submits fixes through the [Chart Engine SDK](facade/getting-started.md). Link `CHART_API::ChartEngine` and include `<chart_api/chart/chartplotter.hpp>`. The engine tracks one own vessel.
 
 ## Try a synthetic fix
 
 From a full source checkout with the [build dependencies](development.md), run the [navigation-feed example](../examples/navigation-feed/main.cpp). It prints the last known position without opening a window or downloading charts.
 
 ```sh
-cmake -S . -B build -DBBN_BUILD_EXAMPLES=ON
+cmake -S . -B build -DCHART_API_BUILD_EXAMPLES=ON
 cmake --build build --target navigation-feed
 ./build/examples/navigation-feed/navigation-feed
 ```
@@ -15,11 +15,11 @@ cmake --build build --target navigation-feed
 For a running engine, set the vessel dimensions once and submit a complete `NavigationState` for each update. The sample below uses a synthetic position and the current UTC time.
 
 ```cpp
-#include <bbn/chart/chartplotter.hpp>
+#include <chart_api/chart/chartplotter.hpp>
 #include <chrono>
 
-void publishExample(bbn::chart::Engine& engine) {
-    using namespace bbn::chart;
+void publishExample(chart_api::chart::Engine& engine) {
+    using namespace chart_api::chart;
     auto& nav = engine.navigation();
     nav.setVessel({.lengthMeters = 10, .beamMeters = 3,
                    .antennaForwardMeters = 1, .draftMeters = 1.2}).value();

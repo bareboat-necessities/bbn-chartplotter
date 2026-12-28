@@ -5,7 +5,7 @@
 #include "../ui/viewer_ui.hpp"
 #include "host.hpp"
 #include "config/profile.hpp"
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
 #include "../ui/route/planner.hpp"
 #endif
 #include <SDL_vulkan.h>
@@ -14,7 +14,7 @@
 
 namespace chart::app {
 namespace {
-namespace host = bbn::chart::sdl;
+namespace host = chart_api::chart::sdl;
 // Returns the sizes that remain relative to the new scale of the window.
 FittedMagnification applyMagnification(SDL_Window* window, const Magnification& magnification, double displayScale) {
     int width{}, height{};
@@ -43,7 +43,7 @@ struct ViewerState {
     bool markPending = false;    // The disk may not agree yet.
     std::chrono::steady_clock::time_point nextMarkSave{};
     static constexpr std::chrono::seconds markRetry{2};
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
     RoutePlanner planner{};
     bool planInput(const SDL_Event& event, Point size) {
         const auto mods = event.type == SDL_KEYDOWN ? event.key.keysym.mod : SDL_GetModState();
@@ -253,13 +253,13 @@ struct ViewerState {
             dirty = true;
             return;
         }
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
         if (event.type == SDL_MOUSEMOTION && ui.contexts && !options.touchCrosshair && !event.motion.state) {
             const auto view = chart::presentationView(interaction.view(), layers.display);
             if (size.x > 0 && size.y > 0) {
                 const auto p = ChartCoordinates(view, size, size)
                                    .projectedAtScreen({double(event.motion.x), double(event.motion.y)});
-                ui.contexts->submit(bbn::chart::Context::cursor,
+                ui.contexts->submit(chart_api::chart::Context::cursor,
                                     std::abs(p.y) <= worldWidth / 2 ? std::optional{toGeographic(p)} : std::nullopt);
             }
         }
@@ -268,14 +268,14 @@ struct ViewerState {
             closeSafetyInput();
         else if (!ui.menuOpen() && handleSafetyInput(event))
             return;
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
         if (planInput(event,size)) { dirty=true;return; }
 #endif
         if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_FOCUS_LOST)
             dirty = true;
         const auto magnification = layers.magnification;
         const auto input = ui.handle(event, size, interaction);
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
         if (auto p=std::exchange(planner.locate,{})) {
             auto view=interaction.view();
             view.center=toProjected({p->longitude,p->latitude});
@@ -361,7 +361,7 @@ struct ViewerState {
             auto wait = session.waitMilliseconds(visible, ui.nightShown());
             if (visible && (feed || ui.orientation.moving))
                 wait = ui.orientation.moving ? 16 : 40;
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
             if (planner.pending()) wait=std::min(50,wait.value_or(50));
             else if (planner.reviewing()) wait=std::min(1000,wait.value_or(1000));
 #endif
@@ -383,7 +383,7 @@ struct ViewerState {
     void run() {
         while (running) {
             interaction.engine().processEvents();
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
             dirty |= planner.finish(interaction.engine());
 #endif
             keepManOverboard();
@@ -463,7 +463,7 @@ TouchMode touchModeOn(SDL_Window* window, double scale, TouchMode requested) {
 
 } // namespace
 
-bool show(bbn::chart::sdl::SessionPlan plan, navigation::NavigationState* feed,
+bool show(chart_api::chart::sdl::SessionPlan plan, navigation::NavigationState* feed,
           const setup::Profile* profile, const std::filesystem::path& routePreview) {
     const auto& options = plan.settings;
     const Sdl sdl;
@@ -507,7 +507,7 @@ bool show(bbn::chart::sdl::SessionPlan plan, navigation::NavigationState* feed,
     const auto inspectEvent = SDL_RegisterEvents(1);
     if (inspectEvent == static_cast<Uint32>(-1))
         throw std::runtime_error("Could not register ENC inspection events");
-    bbn::chart::Inspector inspector(
+    chart_api::chart::Inspector inspector(
         interaction.engine().rendering(), options.pickTolerance,
         [inspectEvent] {
             SDL_Event event{};
@@ -547,7 +547,7 @@ bool show(bbn::chart::sdl::SessionPlan plan, navigation::NavigationState* feed,
         .draw = [&](UiFrame frame, const auto& summary) { ui.draw(std::move(frame), summary); },
         .reportVisibility = [&](const auto& report, Point point) { ui.reportVisibility(report, point); }};
     ViewerState state{options, window, interaction, ui, layers, *session, feed, scale, fitted.symbols, automaticScale};
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
     ui.planner=&state.planner;
     if (!routePreview.empty())
         state.planner.preview(interaction.engine(), routePreview);
@@ -556,7 +556,7 @@ bool show(bbn::chart::sdl::SessionPlan plan, navigation::NavigationState* feed,
 #endif
     if (rasterHome)
         interaction.setHomeEnlargement([&](const chart::View& home) { return state.homeEnlargement(home); }, false);
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
     if (!options.batchMode) {
         ui.geoEvent = SDL_RegisterEvents(1);
         const auto path = options.configuration.storage.featureDatabase.empty()
@@ -597,7 +597,7 @@ bool show(bbn::chart::sdl::SessionPlan plan, navigation::NavigationState* feed,
         ui.vessel.state.beamMetres=vessel.beamMeters;
         ui.vessel.state.antennaForwardMetres=vessel.antennaForwardMeters;
         ui.vessel.state.antennaStarboardMetres=vessel.antennaStarboardMeters;
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
         // Routing treats numeric zero allowances as confirmed. Do not
         // promote blank wizard fields to explicit routing instructions.
         const auto& margins = profile->data.at("routing");

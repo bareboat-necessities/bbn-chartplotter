@@ -15,7 +15,7 @@ to a development build. It does not change the installed application.
 ```sh
 git apply tools/vector_motion_profile.patch
 cmake -S . -B build-motion -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG" -DBBN_FEATURE_DATABASE=ON
+  -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG" -DCHART_API_FEATURE_DATABASE=ON
 cmake --build build-motion --target chartplotter
 git apply -R tools/vector_motion_profile.patch
 

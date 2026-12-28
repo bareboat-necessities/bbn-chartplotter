@@ -26,7 +26,7 @@
 
 namespace chart {
 
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
 namespace {
 
 class ProjectWater final : public OGRDefaultGeometryVisitor {
@@ -214,7 +214,7 @@ struct Observations {
 
 class ChartDepth {
 public:
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
     explicit ChartDepth(std::shared_ptr<ResourceManager> resources) : resources_(std::move(resources)) {}
 
     const Observations* read(const Chart& chart, std::stop_token stop) {
@@ -276,7 +276,7 @@ ChartSurface::ChartSurface(std::span<const Owner> charts, const std::shared_ptr<
         const auto bounds = chart->meshPage ? chart->meshPage->region : chart->bounds;
         if (!bounds.valid()) continue;
         std::shared_ptr<ChartDepth> depth;
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
         if (chart->generation && !chart->generation->featureDatabase().empty() &&
             (chart->name.starts_with("US4") || chart->name.starts_with("US5") || chart->name.starts_with("US6"))) {
             const auto reuse = [&](const auto& cells) {
@@ -299,7 +299,7 @@ ChartSurface::ChartSurface(std::span<const Owner> charts, const std::shared_ptr<
 
 void ChartSurface::applyDepths(const HeightTile& tile, Bounds area, const Mask& mask,
                                std::shared_ptr<HeightTile>& result, std::stop_token stop) const {
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
     if (!tile.interpolatedSources && !tile.contributions.empty() &&
         std::ranges::none_of(tile.contributions, coarseSource, &TerrainSourceContribution::source)) return;
     const double step = std::ldexp(worldWidth / HeightTile::intervals, -tile.id.zoom);
@@ -385,7 +385,7 @@ void ChartSurface::applyDepths(const HeightTile& tile, Bounds area, const Mask& 
 #endif
 }
 
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
 namespace {
 struct PackedEstimate {
     std::string name, fingerprint, datum;

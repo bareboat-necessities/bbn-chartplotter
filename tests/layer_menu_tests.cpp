@@ -8,7 +8,7 @@
 #include "ui/navigation_layout.hpp"
 #include "ui/viewer_layers.hpp"
 #include "ui/viewer_ui.hpp"
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
 #include "ui/route/planner.hpp"
 #endif
 
@@ -255,7 +255,7 @@ void testMagnification() {
     expect(rememberedMagnification(saved, run, {2}) == Magnification{2}, "A new magnification was not saved whole");
 
     const auto directory = std::filesystem::temp_directory_path() /
-        ("bbn-magnification-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        ("chart_api-magnification-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     expect(!readMagnification(directory), "Read a magnification that was never saved");
     for (const Magnification saved : {Magnification{1.75}, Magnification{1.5, 3., 1.25}, Magnification{}}) {
         writeMagnification(directory, saved);
@@ -884,13 +884,13 @@ void testLayersOnPhoneInLandscape() {
 
 // Geographic information adds one tile before Settings. The fixture has
 // neither a vessel position nor an original raster sheet.
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
 constexpr int baseSettingsTile = 17;
 #else
 constexpr int baseSettingsTile = 16;
 #endif
 // Routes follows the ruler. Settings, Full screen, Man overboard and Exit end the grid.
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
 constexpr int routeTile = 3, magnificationTile = 4, settingsTile = baseSettingsTile + 1;
 #else
 constexpr int magnificationTile = 3, settingsTile = baseSettingsTile;
@@ -930,7 +930,7 @@ void testViewerUiByTouch() {
     };
     // The viewer intercepts settings and routing shortcuts before ViewerUi.
     bool settingsRequested = false;
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
     RoutePlanner planner;
     ui.planner = &planner;
 #endif
@@ -942,7 +942,7 @@ void testViewerUiByTouch() {
                     settingsRequested = true;
                     continue;
                 }
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
                 const auto key=typed->key.keysym;
                 if ((key.mod & KMOD_CTRL) && (key.mod & KMOD_ALT)) {
                     if (key.sym == SDLK_q) ui.openRoutes(interaction.engine());
@@ -970,7 +970,7 @@ void testViewerUiByTouch() {
     tap(menu);
     tap(tile(settingsTile, menuTiles));
     expect(settingsRequested && !ui.touchControls().menuOpen(), "Settings did not request setup by finger");
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
     tap(menu);
     tap(tile(routeTile, menuTiles));
     expect(planner.open(), "Routes could not be opened by finger");
@@ -1082,7 +1082,7 @@ void testViewerUiManOverboard() {
     layers.follow = true;
     tap(mob.button().center());
     expect(mob.mark() && mob.mark()->position == boat && !layers.follow, "One tap did not mark the boat");
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
     RoutePlanner planner;
     ui.planner = &planner;
     planner.show(interaction.engine());

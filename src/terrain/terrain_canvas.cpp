@@ -34,7 +34,7 @@ namespace {
 
 double projectedErrorPixels() {
     constexpr double defaultPixels = 0.25;
-    const auto* value = std::getenv("BBN_TERRAIN_PROJECTED_ERROR_PIXELS");
+    const auto* value = std::getenv("CHART_API_TERRAIN_PROJECTED_ERROR_PIXELS");
     if (!value) return defaultPixels;
     const std::string_view text(value);
     const auto end = text.data() + text.size();
@@ -97,7 +97,7 @@ public:
             const auto hi = toGeographic({bounds.east,bounds.north});
             if (!packIntersects(chart,lo.longitude,lo.latitude,hi.longitude,hi.latitude)) return worldTile();
             auto active = overlay(std::move(base));
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
             try {
                 return applyChartDepths(chart/"depths.sqlite",std::move(active),stop);
             } catch (const std::exception&) {

@@ -12,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-namespace bbn::chart::routing::compact {
+namespace chart_api::chart::routing::compact {
 using Buffer = std::vector<std::uint8_t>;
 using View = std::span<const std::uint8_t>;
 using Point = std::array<double, 2>;
@@ -278,4 +278,4 @@ inline std::optional<Buffer> restoreMesh(View src, View data, std::int64_t count
     require(data.empty() && digest(out) == expected);
     return out;
 } catch (Invalid &) { return {}; }
-} // namespace bbn::chart::routing::compact
+} // namespace chart_api::chart::routing::compact

@@ -4,7 +4,7 @@
 
 #include "core/daylight.hpp"
 #include "render/renderer_impl.hpp"
-#include "facade/include/bbn/chart/layers.hpp"
+#include "facade/include/chart_api/chart/layers.hpp"
 #include "render/window_scale.hpp"
 
 namespace chart {
@@ -132,7 +132,7 @@ std::size_t Renderer::Impl::recordChart(const Frame& frame, std::uint32_t image,
     render.renderArea = {{0, 0}, extent_};
     render.clearValueCount = hasDepth ? 2U + multisampled : 1U;
     render.pClearValues = clear.data();
-    const bbn::chart::vulkan::Frame host{physical_,device_,renderPass_,format_,samples_,commands,extent_,
+    const chart_api::chart::vulkan::Frame host{physical_,device_,renderPass_,format_,samples_,commands,extent_,
                                          static_cast<unsigned>(frameIndex_),framesInFlight};
     if (composition_.prepare) composition_.prepare(composition_.context,host);
     vkCmdBeginRenderPass(commands, &render, VK_SUBPASS_CONTENTS_INLINE);
@@ -156,7 +156,7 @@ std::size_t Renderer::Impl::recordChart(const Frame& frame, std::uint32_t image,
             draws += recordBackground(commands, view, basis, width, height, coastline, false);
             chartTiles = native.subspan(coastlineTileCount_);
         }
-        constexpr unsigned rasterLayer = 1u << unsigned(bbn::chart::Layer::rasterCharts);
+        constexpr unsigned rasterLayer = 1u << unsigned(chart_api::chart::Layer::rasterCharts);
         if (!chartRasterDraws_.empty()) {
             const auto before = draws;
             vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, rasterPipeline_);

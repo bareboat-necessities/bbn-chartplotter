@@ -7,8 +7,8 @@ Configure cacheDirectory, packDirectory, featureDatabase and catalogue through E
 Call storage().availablePacks(), installedPacks(), packInfo(id) or checkForUpdates(). A successful submission returns a PackTask. Retain the task and use its operation ID to match completion. On success task.result() contains an immutable shared PackReport. The report distinguishes offered and installed revisions, expiration and coverage. The general packs(request) call also supports regions, overlapping boxes, geodesic radii, collections and matching terrain, shapes or station data.
 
 ```cpp
-bbn::chart::PackRequest request;
-request.action = bbn::chart::PackAction::install;
+chart_api::chart::PackRequest request;
+request.action = chart_api::chart::PackAction::install;
 request.radii.push_back({{40.6892, -74.0445}, 20});
 request.matchingTerrain = true;
 request.preview = true;

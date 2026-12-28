@@ -1,6 +1,6 @@
 #pragma once
 
-#include <bbn/chart/drawing.hpp>
+#include <chart_api/chart/drawing.hpp>
 #include <algorithm>
 #include <span>
 #include <utility>
@@ -30,7 +30,7 @@ class GeodesicView {
         return {geodesicPieces(from, to, options)};
     }
 
-    [[nodiscard]] OverlayPaths route(std::span<const bbn::chart::GeoPosition> points) const {
+    [[nodiscard]] OverlayPaths route(std::span<const chart_api::chart::GeoPosition> points) const {
         OverlayPaths line;
         for (size_t i = 1; i < points.size(); ++i) {
             auto a = points[i - 1], b = points[i];

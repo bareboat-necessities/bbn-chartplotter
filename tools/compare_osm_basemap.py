@@ -32,8 +32,8 @@ EXTENT_PATTERN = re.compile(r"^Snapshot EPSG:3857 extent ([\d.,+eE-]+)$", re.M)
 FRAME_PATTERN = re.compile(r"^Profile: (.+)$", re.M)
 OPENCPN_READY = re.compile(r"OpenCPN Initialized in")
 OPENCPN_MERCATOR_FACTOR = 0.9996
-BBN_DAY_LAND = (224, 210, 173)
-BBN_DAY_WATER = (147, 181, 204)
+CHART_API_DAY_LAND = (224, 210, 173)
+CHART_API_DAY_WATER = (147, 181, 204)
 OPENCPN_DAY_LAND = (170, 175, 80)
 OPENCPN_DAY_WATER = (170, 195, 240)
 
@@ -199,7 +199,7 @@ def snapshot(viewer, cache, output, view, available, *, stamp=None, online=False
         if view.ocean:
             if not uniform:
                 raise RuntimeError(f"Open ocean must be uniform away from the attribution in {target}")
-            if active != "natural-earth" and tuple(lo for lo, _ in extrema) != BBN_DAY_WATER:
+            if active != "natural-earth" and tuple(lo for lo, _ in extrema) != CHART_API_DAY_WATER:
                 raise RuntimeError(f"Open ocean must use the unknown-depth basemap water color in {target}")
     return {
         **asdict(view), "id": name, "input_extent_lonlat": view.bounds(), "image_size": SIZE,
@@ -214,7 +214,7 @@ def snapshot(viewer, cache, output, view, available, *, stamp=None, online=False
 def preparation_benchmark(viewer, cache, output, jobs):
     source = cache / "basemap"
     output_path = output / "logs"
-    with tempfile.TemporaryDirectory(prefix="bbn-basemap-cold-", dir=cache.parent) as work:
+    with tempfile.TemporaryDirectory(prefix="chart_api-basemap-cold-", dir=cache.parent) as work:
         working_cache = Path(work)
         (working_cache / "basemap").mkdir()
         shutil.copy2(source / "manifest.json", working_cache / "basemap")
@@ -314,7 +314,7 @@ def capture_reference(viewer, version, config_version, retry_wait, cache, direct
     longitude = math.degrees((west + east) / (2 * MERCATOR_RADIUS))
     scale = SIZE[0] / ((east - west) * OPENCPN_MERCATOR_FACTOR)
     source, checksums = shape_input(cache, frame["active_resolution"])
-    with tempfile.TemporaryDirectory(prefix="bbn-opencpn-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="chart_api-opencpn-") as temporary:
         config = Path(temporary)
         shapes = config / "shapefiles"
         shapes.mkdir()
@@ -414,7 +414,7 @@ def verify_reference(source, reference, frame, selected_level):
     return record
 
 
-def compare_surface_pixels(bbn, reference):
+def compare_surface_pixels(chart_api, reference):
     # Sample colors well away from toolbars. Match only flat palette colors so
     # coast antialiasing and OpenCPN controls do not count as mismatches.
     def surface(rgb, land, water):
@@ -430,7 +430,7 @@ def compare_surface_pixels(bbn, reference):
     reference_land = 0
     for y in range(48, SIZE[1] - 60, 3):
         for x in range(60, SIZE[0] - 100, 3):
-            native = surface(bbn.getpixel((x, y)), BBN_DAY_LAND, BBN_DAY_WATER)
+            native = surface(chart_api.getpixel((x, y)), CHART_API_DAY_LAND, CHART_API_DAY_WATER)
             upstream = surface(reference.getpixel((x, y)), OPENCPN_DAY_LAND, OPENCPN_DAY_WATER)
             count += 1
             if native and upstream:
@@ -454,14 +454,14 @@ def compare_reference(root, cache, output, view, frame):
     if not path.exists():
         return False
     record = verify_reference(cache, path, frame, frame["active_resolution"])
-    with Image.open(output / frame["image"]) as bbn, Image.open(path) as reference:
+    with Image.open(output / frame["image"]) as chart_api, Image.open(path) as reference:
         if reference.size != SIZE or reference.format != "PNG":
             raise RuntimeError(f"OpenCPN viewport crop must be PNG {SIZE}")
         comparison = Image.new("RGB", (2 * SIZE[0] + 8, SIZE[1] + 52), "#e9edf0")
-        surface = compare_surface_pixels(bbn.convert("RGB"), reference.convert("RGB"))
+        surface = compare_surface_pixels(chart_api.convert("RGB"), reference.convert("RGB"))
         if not surfaces_agree(surface):
             raise RuntimeError(f"OpenCPN comparison diverged geographically for {view.id}: {surface}")
-        comparison.paste(bbn, (0, 26))
+        comparison.paste(chart_api, (0, 26))
         comparison.paste(reference, (SIZE[0] + 8, 26))
         labels = ImageDraw.Draw(comparison)
         labels.text((8, 7), f"BBN Chartplotter · {view.title} · {view.level}", fill="#192726")
@@ -577,7 +577,7 @@ def main():
     fallback_view = BASEMAP_VIEWS[0]
     views.append(snapshot(viewer, cache, output, fallback_view, (), stamp="worldwide-natural-earth", disable=True))
     if "full" in available:
-        with tempfile.TemporaryDirectory(prefix="bbn-basemap-full-only-", dir=cache.parent) as temporary:
+        with tempfile.TemporaryDirectory(prefix="chart_api-basemap-full-only-", dir=cache.parent) as temporary:
             partial = Path(temporary)
             full = partial / "basemap" / "prepared" / "full"
             full.mkdir(parents=True)

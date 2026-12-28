@@ -85,8 +85,8 @@ Install the same native GEBCO source in `$cache` for both builds. Run with the s
 ```sh
 view=$(python3 -c 'from tools.render_world_relief import Case; print(Case("uyuni", -67.56, -20.14, 11).view_argument())')
 for threshold in 0.1 0.25 0.5 1 2; do
-  BBN_TERRAIN_PROJECTED_ERROR_PIXELS="$threshold" \
-    BBN_TERRAIN_TRACE="uyuni-$threshold.json" LP_NUM_THREADS=2 \
+  CHART_API_TERRAIN_PROJECTED_ERROR_PIXELS="$threshold" \
+    CHART_API_TERRAIN_TRACE="uyuni-$threshold.json" LP_NUM_THREADS=2 \
     taskset -c 4-6 "$candidate" --offline --basemap-only --relief-providers gebco \
       --cache-dir "$cache" "$view" --size 640x400 --tilt 65 --rotation 0 \
       --prefetch-nm 0 --prepare-jobs 2 --profile --frames 32 \

@@ -2,12 +2,12 @@
 #include "cache/cache_lock.hpp"
 #include <numbers>
 #include <mutex>
-#ifdef BBN_TCD
+#ifdef CHART_API_TCD
 #include <tcd.h>
 #endif
 
 namespace chart::hydro {
-#ifdef BBN_TCD
+#ifdef CHART_API_TCD
 namespace {
 using namespace std::chrono;
 struct Constituent {
@@ -87,7 +87,7 @@ unsigned prepareHarmonics(const std::filesystem::path& cache, const std::filesys
 }
 #else
 unsigned prepareHarmonics(const std::filesystem::path&, const std::filesystem::path&, Request) {
-    throw std::runtime_error("Build with libtcd and -DBBN_TCD=ON to read TCD harmonics");
+    throw std::runtime_error("Build with libtcd and -DCHART_API_TCD=ON to read TCD harmonics");
 }
 #endif
 }

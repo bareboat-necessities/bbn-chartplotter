@@ -306,8 +306,8 @@ and use the frame IDs to join `renderer_frame`, `terrain_gpu_render_us`,
 
 ```sh
 for threshold in 0 0.25 0.5 1 2; do
-  BBN_TERRAIN_PROJECTED_ERROR_PIXELS="$threshold" \
-  BBN_TERRAIN_TRACE="abyssal-$threshold.json" LP_NUM_THREADS=2 \
+  CHART_API_TERRAIN_PROJECTED_ERROR_PIXELS="$threshold" \
+  CHART_API_TERRAIN_TRACE="abyssal-$threshold.json" LP_NUM_THREADS=2 \
   chartplotter --offline --basemap-only --cache-dir "$cache" \
     --view=-147.5410326087,4.9426119600,-147.2964673913,5.0948791558 \
     --size 640x400 --tilt 65 --rotation 0 --prefetch-nm 0 \
@@ -600,7 +600,7 @@ git archive 7bf67b5 src | tar -xf - -C "$old"
 c++ -std=c++20 -O3 -DNDEBUG -I"$old/src" tools/benchmark_normalized_terrain.cpp \
   "$old/src/terrain/terrain_store.cpp" "$old/src/util/zstd_codec.cpp" \
   -lsqlite3 -lzstd -o "$runs/old"
-c++ -std=c++20 -O3 -DNDEBUG -DBBN_BENCHMARK_BATCH -Isrc tools/benchmark_normalized_terrain.cpp \
+c++ -std=c++20 -O3 -DNDEBUG -DCHART_API_BENCHMARK_BATCH -Isrc tools/benchmark_normalized_terrain.cpp \
   src/terrain/{terrain_store,terrain_trace}.cpp src/util/zstd_codec.cpp -lsqlite3 -lzstd -o "$runs/current"
 for run in 1 2 3 4 5 6 7; do
   "$runs/old" "$runs/old-$run.sqlite" 3000
@@ -962,8 +962,8 @@ against the reviewed checkout at `7bf67b5`.
 
 ```sh
 g++ -std=c++20 -O3 -DNDEBUG -Isrc \
-    "-DBBN_BUILD_TERRAIN_GRID_PATH=\"$PWD/assets/gebco-2026-coarse.nc\"" \
-    '-DBBN_PROJ_DATA_DIR="/usr/share/proj"' \
+    "-DCHART_API_BUILD_TERRAIN_GRID_PATH=\"$PWD/assets/gebco-2026-coarse.nc\"" \
+    '-DCHART_API_PROJ_DATA_DIR="/usr/share/proj"' \
     $(pkg-config --cflags gdal libzstd sqlite3 libcrypto) \
     "$bench_source" src/terrain/{terrain_source,world_elevation_raster,terrain_store,terrain_trace}.cpp \
     src/scheduler/scheduler.cpp src/util/{gdal_registration,zstd_codec,cache_file}.cpp \
@@ -988,7 +988,7 @@ trailing worker count of `1`, `2`, `4` or `8`.
 
 ## Terrain presentation tracing
 
-Set `BBN_TERRAIN_TRACE` to a fresh output path to record an interactive or
+Set `CHART_API_TERRAIN_TRACE` to a fresh output path to record an interactive or
 headless process. The executable writes Chrome Trace Event JSON on exit.
 Spans carry canonical tile IDs where available and event loop frame numbers
 on the canvas and Vulkan thread. The recorder bounds its memory by recording
@@ -997,7 +997,7 @@ when measuring a particular transition. The disabled path does not read
 clocks, allocate a trace buffer, or write a file.
 
 ```sh
-BBN_TERRAIN_TRACE="$PWD/new-york-warm.json" chartplotter --offline --basemap-only \
+CHART_API_TERRAIN_TRACE="$PWD/new-york-warm.json" chartplotter --offline --basemap-only \
   --cache-dir "$warm_cache" --view=-74.2484714674,40.4643931548,-73.7593410326,40.6965747047 \
   --size 640x400 --tilt 65 --rotation 0 --prefetch-nm 0 --prepare-jobs 2 --profile --frames 30
 python3 tools/analyze_terrain_trace.py new-york-warm.json
@@ -1272,10 +1272,10 @@ of aggregate elapsed time.
 
 ### Consecutive Vulkan frames
 
-`BBN_TERRAIN_FRAME_CAPTURE` writes each presented chart canvas frame as
+`CHART_API_TERRAIN_FRAME_CAPTURE` writes each presented chart canvas frame as
 uncompressed RGBA8 from the Vulkan swapchain. Filenames encode consecutive
 sequence numbers and pixel dimensions. Use an empty directory. Set
-`BBN_TERRAIN_TRACE` as well to correlate each readback with its frame trace.
+`CHART_API_TERRAIN_TRACE` as well to correlate each readback with its frame trace.
 Readback adds a fence wait and file output to each frame. Run it separately
 from timing measurements.
 
@@ -1449,7 +1449,7 @@ traces in separate launches to attribute startup and settled work.
 LP_NUM_THREADS=2 taskset -c 0-3 python3 tools/benchmark_world_relief.py candidate/chartplotter final-timing \
   --reference before/chartplotter --paired-source-dir "$regional_seed" \
   --view hawaii --view new-york-regional --size 640x400 --tilt 65 --runs 5 --frames 60 --timing-only
-BBN_TERRAIN_TRACE=hawaii.json candidate/chartplotter --offline --basemap-only --cache-dir "$warm_cache" \
+CHART_API_TERRAIN_TRACE=hawaii.json candidate/chartplotter --offline --basemap-only --cache-dir "$warm_cache" \
   --view=-157.4065217391,18.3130678873,-153.4934782609,20.6187320927 \
   --size 640x400 --tilt 65 --prefetch-nm 0 --prepare-jobs 2 --profile --frames 60
 python3 tools/analyze_terrain_trace.py hawaii.json

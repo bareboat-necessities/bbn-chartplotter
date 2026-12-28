@@ -1,6 +1,6 @@
 #include "scene.hpp"
 #include <numbers>
-namespace bbn::chart {
+namespace chart_api::chart {
 namespace {
 bool valid(Point p) {
     return std::isfinite(p.x) && std::isfinite(p.y);
@@ -401,4 +401,4 @@ Result<void> Actions::execute(ActionId id, const Argument& arg) {
     }
     return {};
 }
-} // namespace bbn::chart
+} // namespace chart_api::chart

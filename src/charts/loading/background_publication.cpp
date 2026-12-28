@@ -8,7 +8,7 @@ namespace chart {
 
 namespace chart_loading {
 
-#ifdef BBN_BACKGROUND_PUBLICATION
+#ifdef CHART_API_BACKGROUND_PUBLICATION
 
 namespace {
 

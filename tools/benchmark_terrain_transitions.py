@@ -126,7 +126,7 @@ def record(binary, cache, case, sweep, output, capture, replacement=None, consec
     replacement_range = None
     dump = output / "vulkan-frames"
     terrain_trace = output / "terrain-trace.json"
-    env = dict(os.environ, BBN_TERRAIN_FRAME_CAPTURE=str(dump), BBN_TERRAIN_TRACE=str(terrain_trace)) if consecutive else None
+    env = dict(os.environ, CHART_API_TERRAIN_FRAME_CAPTURE=str(dump), CHART_API_TERRAIN_TRACE=str(terrain_trace)) if consecutive else None
     with logfile.open("w", encoding="utf-8") as log:
         print(shlex.join(map(str, command)), file=log, flush=True)
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=env)

@@ -9,7 +9,7 @@
 #include <algorithm>
 #include <new>
 
-namespace bbn::packs {
+namespace chart_api::packs {
 namespace chart = ::chart;
 namespace {
 
@@ -84,7 +84,7 @@ const char* integrityVfs() {
         stateOffset = (base->szOsFile + alignment - 1) / alignment * alignment;
         static sqlite3_vfs vfs = *base;
         vfs.pNext = nullptr;
-        vfs.zName = "bbn-integrity";
+        vfs.zName = "chart_api-integrity";
         vfs.szOsFile = stateOffset + static_cast<int>(sizeof(Scan));
         vfs.xOpen = openFile;
         return sqlite3_vfs_register(&vfs, 0) == SQLITE_OK ? vfs.zName : nullptr;
@@ -92,9 +92,9 @@ const char* integrityVfs() {
     return name;
 }
 
-} // namespace bbn::packs
+} // namespace chart_api::packs
 #else
-namespace bbn::packs {
+namespace chart_api::packs {
 const char* integrityVfs() { return nullptr; }
-} // namespace bbn::packs
+} // namespace chart_api::packs
 #endif

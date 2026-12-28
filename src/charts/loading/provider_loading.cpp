@@ -72,7 +72,7 @@ std::optional<Chart> loadPacked(const ChartCompiler& compiler, const PackedChart
         if (manifest.mesh != (root / revision.generationManifest).replace_extension(".mesh") ||
             !isCacheDigest(manifest.mesh.stem().string()))
             throw std::runtime_error("Incompatible prepared portrayal: " + revision.identity);
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
         // Name the directory after this reader's mesh version, because the pack may use an older one.
         const auto packOrder = order.filename().string();
         const auto variant = compiler.cacheDirectory() / "pack-portrayal" / cell.fingerprint /
@@ -270,7 +270,7 @@ std::optional<Chart> previewOseaPage(const ChartSources& sources, const ChartCom
         const auto compile = [&] {
             compiler.compileToCache(tile, records, workspace, mesh, workspace / "areas.sqlite", false, stop, true);
         };
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
         const auto writerBytes = oseaWriterBytes(compiler, decoderBytes, largestGeometry);
         work.shrink(preparationWorkspaceBytes + writerBytes);
         const auto write = [&] {

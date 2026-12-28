@@ -3,7 +3,7 @@
 Save the Subscription returned by subscribe. A temporary disconnects at the end of the expression.
 
 ```cpp
-auto subscription = engine->events().subscribe<bbn::chart::ViewChanged>(
+auto subscription = engine->events().subscribe<chart_api::chart::ViewChanged>(
     [&](const auto& event) { updateScale(event.view.metersPerPixel); });
 engine->processEvents();
 subscription.disconnect();

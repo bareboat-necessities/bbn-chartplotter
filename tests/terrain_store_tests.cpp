@@ -57,7 +57,7 @@ void compactAttribution() {
 class FixtureDirectory {
 public:
     FixtureDirectory() {
-        auto path = (fs::temp_directory_path() / "bbn-terrain-store-XXXXXX").string();
+        auto path = (fs::temp_directory_path() / "chart_api-terrain-store-XXXXXX").string();
         expect(::mkdtemp(path.data()), "Cannot create terrain store fixture directory");
         path_ = std::move(path);
     }

@@ -1,15 +1,15 @@
 #pragma once
 #include "../measure_tool.hpp"
 #include <algorithm>
-#include <bbn/chart/chartplotter.hpp>
-#include <bbn/chart/coordinates.hpp>
-#include <bbn/chart/language.hpp>
-#include <bbn/chart/presentation.hpp>
+#include <chart_api/chart/chartplotter.hpp>
+#include <chart_api/chart/coordinates.hpp>
+#include <chart_api/chart/language.hpp>
+#include <chart_api/chart/presentation.hpp>
 #include <format>
 #include <functional>
 
 namespace chart::app {
-namespace api = bbn::chart;
+namespace api = chart_api::chart;
 class RoutePlanner {
     using Position = api::GeoPosition;
     api::RouteEditor editor;

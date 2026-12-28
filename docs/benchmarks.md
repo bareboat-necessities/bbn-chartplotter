@@ -228,7 +228,7 @@ Compare CPU update and projection times, frame time, rebuilt meshes and vertices
 ## Basemap installation
 
 ```sh
-cache=$(mktemp -d "$HOME/bbn-basemap.XXXXXXXX")
+cache=$(mktemp -d "$HOME/chart_api-basemap.XXXXXXXX")
 echo "$cache"
 chartplotter --cache-dir "$cache" --install-basemap all --profile
 chartplotter --cache-dir "$cache" --basemap-status

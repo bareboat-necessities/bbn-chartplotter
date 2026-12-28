@@ -23,7 +23,7 @@
 #include <stdexcept>
 #include <vector>
 
-#ifdef BBN_TERRAIN_HDF5
+#ifdef CHART_API_TERRAIN_HDF5
 #include <hdf5.h>
 
 #include <bit>
@@ -46,7 +46,7 @@ int modulo(std::int64_t value, int modulus) {
     return remainder < 0 ? remainder + modulus : remainder;
 }
 
-#ifdef BBN_TERRAIN_HDF5
+#ifdef CHART_API_TERRAIN_HDF5
 
 constexpr int nativeColumns = 86400;
 constexpr int nativeRows = 43200;
@@ -111,7 +111,7 @@ bool preadAll(int fd, std::span<std::byte> output, chart::platform::Offset offse
 } // namespace
 
 struct WorldElevationRaster::NativeRows {
-#ifdef BBN_TERRAIN_HDF5
+#ifdef CHART_API_TERRAIN_HDF5
     ~NativeRows() { if (fd >= 0) chart::platform::close(fd); }
     NativeRows() = default;
     NativeRows(const NativeRows&) = delete;
@@ -235,7 +235,7 @@ struct WorldElevationRaster::NativeRows {
 
 WorldElevationRaster::WorldElevationRaster(const fs::path& path) {
     constexpr unsigned flags = GDAL_OF_RASTER | GDAL_OF_READONLY;
-#ifdef BBN_TERRAIN_HDF5
+#ifdef CHART_API_TERRAIN_HDF5
     chart::platform::FileInfo status{};
     if (chart::platform::stat(path, &status) != 0 || !S_ISREG(status.st_mode)) {
         throw std::runtime_error("World relief grid is unavailable");
@@ -264,7 +264,7 @@ WorldElevationRaster::WorldElevationRaster(const fs::path& path) {
         data.reset(static_cast<GDALDataset*>(GDALOpenEx(chart::platform::narrow(name).c_str(), flags, tiff ? tiffDriver : netcdfDriver,
                      nullptr, nullptr)));
     };
-#ifdef BBN_TERRAIN_HDF5
+#ifdef CHART_API_TERRAIN_HDF5
     std::shared_ptr<NativeRows> pinned;
     if (!tiff && status.st_size >= nativePayloadBytes) {
         pinned = NativeRows::pin(path);
@@ -319,7 +319,7 @@ WorldElevationRaster::WorldElevationRaster(const fs::path& path) {
     }
     elevation_ = band;
     if (!(band->GetMaskFlags() & (GMF_ALL_VALID | GMF_NODATA))) mask_ = band->GetMaskBand();
-#ifdef BBN_TERRAIN_HDF5
+#ifdef CHART_API_TERRAIN_HDF5
     const auto* doi = data->GetMetadataItem("NC_GLOBAL#identifier_product_doi");
     const auto* nameOfBand = elevation_->GetMetadataItem("NETCDF_VARNAME");
     if (pinned && !mask_ && columns == nativeColumns && rows == nativeRows &&
@@ -351,7 +351,7 @@ bool WorldElevationRaster::read(int column, int row, int width, int height, floa
         if (stop.stop_requested()) return false;
         const auto x = modulo(static_cast<std::int64_t>(column) + copied, columns);
         const auto count = std::min(columns - x, width - copied);
-#ifdef BBN_TERRAIN_HDF5
+#ifdef CHART_API_TERRAIN_HDF5
         if (positionalReads_) {
             const auto started = terrain_trace::now();
             if (!nativeFile_->read(columns, rows, x, row, count, height, output + copied, pitch, stop)) return false;

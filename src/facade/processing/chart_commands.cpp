@@ -13,7 +13,7 @@
 #include "charts/cached_preparation.hpp"
 #include "charts/cache_pruning.hpp"
 #include "charts/charts.hpp"
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
 #include "charts/feature_store.hpp"
 #endif
 #include "core/navigation.hpp"
@@ -33,7 +33,7 @@
 #include "scheduler/resource_manager.hpp"
 #include "terrain/terrain_canvas.hpp"
 #include "terrain/terrain_store.hpp"
-#include <bbn/chart/magnification.hpp>
+#include <chart_api/chart/magnification.hpp>
 #include "platform/files.hpp"
 #ifdef _WIN32
 #include <SDL.h>

@@ -511,8 +511,8 @@ uses sea level in nautical 3D.
 ```cpp
 auto applied = engine->overlays().apply({
     .upsert = {{.id = 701,
-                .geometry = bbn::chart::OverlayPoint{{-155.60, 19.48}},
-                .policy = {.depth = bbn::chart::OverlayDepth::terrain}}},
+                .geometry = chart_api::chart::OverlayPoint{{-155.60, 19.48}},
+                .policy = {.depth = chart_api::chart::OverlayDepth::terrain}}},
     .remove = {},
 });
 ```

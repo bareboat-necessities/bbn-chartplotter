@@ -1,7 +1,7 @@
 #include "bus.hpp"
 #include <cmath>
 #include <type_traits>
-namespace bbn::chart {
+namespace chart_api::chart {
 namespace {
 template <class T> OptionValue value(const T& v) {
     if constexpr (std::is_same_v<T, bool>)
@@ -239,4 +239,4 @@ Result<Changes> Options::replace(const std::function<void(EngineOptions&)>& edit
     }
     return changes;
 }
-} // namespace bbn::chart
+} // namespace chart_api::chart

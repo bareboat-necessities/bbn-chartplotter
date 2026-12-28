@@ -44,7 +44,7 @@
 #include "cache/cache_paths.hpp"
 #include "cache/source_fingerprint.hpp"
 
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
 #include "charts/feature_store.hpp"
 #endif
 
@@ -305,7 +305,7 @@ class ChartCompiler {
         // profile or catalogue change recompiles the same generation.
         bool bulkPreparation{};
         fs::path featureDatabase;
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
         std::optional<FeatureStore> featureStore;
         std::optional<FeatureStore> featureReader;
 #endif
@@ -359,7 +359,7 @@ public:
                          const fs::path& mesh, const fs::path& areaPath, bool indexedRecords, std::stop_token stop,
                          bool preview = false) const;
 
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
     bool beginInitialImport() const {
         vector_->featureReader.reset();
         return featureStore()->beginInitialImport();
@@ -403,7 +403,7 @@ struct InitialCell {
     CoveragePartSource coverage;
     InventoryRevision revision;
     std::vector<InventoryObservation> observations;
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
     // Absent when the feature index already existed. Each cell then commits
     // separately, and the group sync makes those commits durable.
     const FeatureStore::GroupWriter* write{};
@@ -430,8 +430,8 @@ struct ChartIndex {
 
 class OvertakenPublications;
 
-#if defined(BBN_HAS_FEATURE_DATABASE) && defined(__linux__)
-#define BBN_BACKGROUND_PUBLICATION 1
+#if defined(CHART_API_HAS_FEATURE_DATABASE) && defined(__linux__)
+#define CHART_API_BACKGROUND_PUBLICATION 1
 // Publishes the new cells of one background batch in groups. Workers
 // build each cell in a private directory and commit its rows without a WAL
 // sync. A separate thread flushes and activates finished cells together, as
@@ -647,14 +647,14 @@ struct ChartLoader::Impl {
     const Purpose purpose;
     std::optional<ChartCompiler> compiler;
     std::shared_ptr<const VectorPortrayal> sharedPortrayal;
-#ifdef BBN_BACKGROUND_PUBLICATION
+#ifdef CHART_API_BACKGROUND_PUBLICATION
     // Uses the compiler until its destructor returns.
     OvertakenPublications overtaken;
 #endif
 
     // Null where background cells are published one by one.
     OvertakenPublications* groupedPublication() {
-#ifdef BBN_BACKGROUND_PUBLICATION
+#ifdef CHART_API_BACKGROUND_PUBLICATION
         return &overtaken;
 #else
         return nullptr;

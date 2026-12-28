@@ -1,13 +1,13 @@
 #include <SDL.h>
 #include "../../src/ui/route/planner.hpp"
 #include <thread>
-#include <bbn/chart/adapters/sdl.hpp>
-#include <bbn/chart/chartplotter.hpp>
+#include <chart_api/chart/adapters/sdl.hpp>
+#include <chart_api/chart/chartplotter.hpp>
 #include <ogr_geometry.h>
 #include <iostream>
-#include <bbn/chart/coordinates.hpp>
+#include <chart_api/chart/coordinates.hpp>
 
-using namespace bbn::chart;
+using namespace chart_api::chart;
 template <class T> void checked(Result<T> result) {
     if (!result)
         throw std::runtime_error(result.error().message);

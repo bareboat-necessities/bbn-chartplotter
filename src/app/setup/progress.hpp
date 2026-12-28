@@ -1,5 +1,5 @@
 #pragma once
-#include <bbn/chart/packs.hpp>
+#include <chart_api/chart/packs.hpp>
 #include <algorithm>
 #include <map>
 
@@ -9,13 +9,13 @@ inline constexpr const char *stageNames[] = {
     "Queued", "Preparing charts", "Checking storage", "Downloading", "Verifying", "Unpacking",
     "Validating", "Installing", "Installed", "Paused", "Cancelled", "Failed", "Ready to install",
     "Checking saved files", "Preparing chart symbols", "Saving to disk", "Retrying download"};
-static_assert(std::size(stageNames) == int(bbn::chart::PackInstallStage::retrying) + 1);
+static_assert(std::size(stageNames) == int(chart_api::chart::PackInstallStage::retrying) + 1);
 
 // Derive the display from the latest event per pack. Progress is a snapshot,
 // not a sum of callbacks (attempts may restart after a range refusal).
 struct BatchProgress {
-    using Event = bbn::chart::PackInstallProgress;
-    using Stage = bbn::chart::PackInstallStage;
+    using Event = chart_api::chart::PackInstallProgress;
+    using Stage = chart_api::chart::PackInstallStage;
     std::uint64_t received{}, total{};
     double rate{};
     unsigned installed{}, active{}, queued{};

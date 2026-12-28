@@ -9,7 +9,7 @@ int main(int argc, char** argv) try {
     if (argc != 2) return 2;
     auto db = sqlite::open(argv[1], SQLITE_OPEN_READONLY);
     auto start = std::chrono::steady_clock::now();
-    const auto [outlines, triangles] = bbn::chart::routing::compact::counts(db.get(), true);
+    const auto [outlines, triangles] = chart_api::chart::routing::compact::counts(db.get(), true);
     auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
     sqlite::Statement totals(db.get(), "SELECT count(*),sum(length(outline)),sum(length(mesh)) FROM geometry");
     if (!totals.row()) return 1;

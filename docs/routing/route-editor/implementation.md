@@ -56,7 +56,7 @@ A lost fix removes live geometry and predictions from the console. The planned t
 Build with SQLite, chart queries, the SDL adapter, Vulkan viewer and tests enabled. The playback program is an optional test target. Run from the repository root using a fresh temporary directory. On Linux the following commands use the active display.
 
 ```sh
-cmake -S . -B build -DBBN_FEATURE_DATABASE=ON
+cmake -S . -B build -DCHART_API_FEATURE_DATABASE=ON
 cmake --build build --parallel 4
 cmake --build build --target route-viewer --parallel 4
 test_root=$(mktemp -d)

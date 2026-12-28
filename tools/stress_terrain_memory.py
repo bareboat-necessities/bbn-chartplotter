@@ -416,8 +416,8 @@ def main():
         parser.error("--resize-to must use a different size from --size")
     if not args.plotter.is_file() or any(not path.is_file() for path in args.replacement_grid):
         parser.error("the executable and each replacement grid must exist")
-    if os.environ.get("BBN_TERRAIN_TRACE") or os.environ.get("BBN_TERRAIN_FRAME_CAPTURE"):
-        parser.error("unset BBN_TERRAIN_TRACE and BBN_TERRAIN_FRAME_CAPTURE before a memory run")
+    if os.environ.get("CHART_API_TERRAIN_TRACE") or os.environ.get("CHART_API_TERRAIN_FRAME_CAPTURE"):
+        parser.error("unset CHART_API_TERRAIN_TRACE and CHART_API_TERRAIN_FRAME_CAPTURE before a memory run")
     args.plotter = args.plotter.resolve()
     args.cache_dir = args.cache_dir.resolve()
     args.cache_dir.mkdir(parents=True, exist_ok=True)

@@ -2,15 +2,15 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include <bbn/chart/language.hpp>
+#include <chart_api/chart/language.hpp>
 #include "inspection_model.hpp"
 #include "scene.hpp"
-#include <bbn/chart/inspector.hpp>
+#include <chart_api/chart/inspector.hpp>
 #include "scheduler/worker_pool.hpp"
-#include <bbn/chart/text_layout.hpp>
+#include <chart_api/chart/text_layout.hpp>
 #include "core/raster.hpp"
 
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
 #include "charts/dataset_generation.hpp"
 #include "enc/osea.hpp"
 #include "enc/s101_text.hpp"
@@ -44,7 +44,7 @@ std::string location(GeoPoint point) {
     return formatted.str();
 }
 
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
 std::string featureLabel(const InspectionResult& inspection, const InspectionRecord& record) {
     const auto& feature = record.feature;
     auto result = known(readableType(feature.type.empty() ? feature.sourceType : feature.type), 80);
@@ -201,7 +201,7 @@ std::string formatInspection(const InspectionResult& result, bool profile) {
 InspectorModel::InspectorModel(double tolerance, std::shared_ptr<ResourceManager> resources,
                                        WorkerPool* workers, std::function<void()> wake, bool profile)
     : tolerance_(tolerance) {
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
     resources_ = std::move(resources);
     if (workers) {
         inspection_ = std::make_unique<FeatureInspector>(*workers, resources_, std::move(wake),
@@ -217,7 +217,7 @@ InspectorModel::InspectorModel(double tolerance, std::shared_ptr<ResourceManager
 #endif
 }
 
-void InspectorModel::select(bbn::chart::Presentation& renderer, Point logical, bool finger) {
+void InspectorModel::select(chart_api::chart::Presentation& renderer, Point logical, bool finger) {
     constexpr double fingerReach = 16;
     // Repeated taps land a few pixels apart, but mean the same objects.
     if (finger && previousPosition_ &&
@@ -245,7 +245,7 @@ void InspectorModel::select(bbn::chart::Presentation& renderer, Point logical, b
     describe(renderer);
 }
 
-bool InspectorModel::track(bbn::chart::Presentation& renderer, Point logical) {
+bool InspectorModel::track(chart_api::chart::Presentation& renderer, Point logical) {
     auto selected = dynamic_cast<Renderer&>(renderer).pick(logical, tolerance_);
     const bool same = std::ranges::equal(selection_.overlays, selected.overlays, {}, &OverlayHit::id, &OverlayHit::id) &&
         std::ranges::equal(selection_.chartFeatures, selected.chartFeatures, [](const auto& a, const auto& b) {
@@ -263,15 +263,15 @@ bool InspectorModel::track(bbn::chart::Presentation& renderer, Point logical) {
 
 void InspectorModel::viewMoved() { previousPosition_.reset(); }
 
-void InspectorModel::inspect(bbn::chart::Presentation& renderer) { describe(renderer); }
+void InspectorModel::inspect(chart_api::chart::Presentation& renderer) { describe(renderer); }
 
-void InspectorModel::next(bbn::chart::Presentation& renderer, bool full) {
+void InspectorModel::next(chart_api::chart::Presentation& renderer, bool full) {
     if (!count()) return;
     index_ = (index_ + 1) % count();
     describe(renderer, full);
 }
 
-void InspectorModel::clear(bbn::chart::Presentation& renderer) {
+void InspectorModel::clear(chart_api::chart::Presentation& renderer) {
     cancelInspection();
     selection_ = {};
     previousPosition_.reset();
@@ -280,7 +280,7 @@ void InspectorModel::clear(bbn::chart::Presentation& renderer) {
     renderer.applyOverlayBatch({{}, {highlightId}});
 }
 
-void InspectorModel::highlight(bbn::chart::Presentation& renderer, OverlayGeometry geometry) {
+void InspectorModel::highlight(chart_api::chart::Presentation& renderer, OverlayGeometry geometry) {
     const auto admission = renderer.applyOverlayBatch({{{highlightId, std::move(geometry),
         {color(216, 29, 143), 0, 3, 15},
         {.pickable = false, .zOrder = 50, .depth = OverlayDepth::seaLevel}}}, {}});
@@ -291,7 +291,7 @@ void InspectorModel::highlight(bbn::chart::Presentation& renderer, OverlayGeomet
 
 void InspectorModel::cancelInspection() {
     std::string{}.swap(details_);
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
     if (inspection_) inspection_->cancel();
     requested_ = 0;
     selectedRecord_.reset();
@@ -302,7 +302,7 @@ void InspectorModel::cancelInspection() {
 }
 
 bool InspectorModel::hasMoreAssociations() const {
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
     return associationPage_ && associationPage_->next.has_value();
 #else
     return false;
@@ -310,7 +310,7 @@ bool InspectorModel::hasMoreAssociations() const {
 }
 
 bool InspectorModel::moreAssociations() {
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
     if (hasMoreAssociations() && inspection_->page(*associationPage_, *associationPage_->next)) {
         label_ = featureLabel_ + " | Loading associations…";
         return true;
@@ -320,7 +320,7 @@ bool InspectorModel::moreAssociations() {
 }
 
 void InspectorModel::refreshDetails() {
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
     const auto primary = selectedRecord_ ? std::string_view(selectedRecord_->presentation) : std::string_view{};
     const auto linked = associationPage_ ? std::string_view(associationPage_->presentation) : std::string_view{};
     const auto size = primary.size() + linked.size();
@@ -339,8 +339,8 @@ void InspectorModel::refreshDetails() {
 #endif
 }
 
-bool InspectorModel::update(bbn::chart::Presentation& renderer) {
-#ifdef BBN_HAS_FEATURE_DATABASE
+bool InspectorModel::update(chart_api::chart::Presentation& renderer) {
+#ifdef CHART_API_HAS_FEATURE_DATABASE
     if (!inspection_) return false;
     auto result = inspection_->take();
     if (!result || result->request != requested_) return false;
@@ -382,8 +382,8 @@ bool InspectorModel::update(bbn::chart::Presentation& renderer) {
 #endif
 }
 
-void InspectorModel::describe(bbn::chart::Presentation& renderer, bool full) {
-#ifndef BBN_HAS_FEATURE_DATABASE
+void InspectorModel::describe(chart_api::chart::Presentation& renderer, bool full) {
+#ifndef CHART_API_HAS_FEATURE_DATABASE
     static_cast<void>(full);
 #endif
     cancelInspection();
@@ -417,14 +417,14 @@ void InspectorModel::describe(bbn::chart::Presentation& renderer, bool full) {
     }
     const auto& hit = selection_.chartFeatures[index_ - selection_.overlays.size()];
     label_ = ui::tr("ENC selected") + position;
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
     if (inspection_) {
         if (full) label_ += " | " + ui::tr("Inspecting…");
         selectionPosition_ = position;
     }
 #endif
     highlight(renderer, OverlayPoint{hit.position});
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
     if (inspection_) {
         std::optional<InspectionSounding> sounding;
         if (hit.sounding) sounding = InspectionSounding{hit.sounding->position, hit.sounding->encodedDepth, {}};
@@ -436,7 +436,7 @@ void InspectorModel::describe(bbn::chart::Presentation& renderer, bool full) {
 
 } // namespace chart
 
-namespace bbn::chart {
+namespace chart_api::chart {
 struct Inspector::Impl : ::chart::InspectorModel {
     using InspectorModel::InspectorModel;
 };

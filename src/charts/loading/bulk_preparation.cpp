@@ -11,7 +11,7 @@ static std::size_t cachedDecoderBytes(const ChartSources& sources, const std::st
     return cell && cell->osea ? oseaSliceReservation(cell->osea->length, cell->osea->depthBytes) : 0;
 }
 
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
 #ifdef __linux__
 static bool groupSyncAvailable() {
     // Earlier kernels cannot report writeback errors from syncfs.
@@ -164,7 +164,7 @@ void ChartLoader::warmCached(const ChartSources& sources, std::span<const ChartI
     const bool parallelIndexReads = impl_->pool.size() > 1 &&
         ((sources.meshRequest.verifyFrames && priority == Priority::visibleChart) ||
          (priority == Priority::nearbyChart && impl_->purpose == Purpose::display));
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
     const bool initial = parallelIndexReads && impl_->purpose == Purpose::preparation && local.empty() &&
         remote.size() >= 64 && sources.featureDatabase.empty() &&
         !fs::exists(sources.cacheDirectory / "features.sqlite") &&
@@ -181,7 +181,7 @@ void ChartLoader::warmCached(const ChartSources& sources, std::span<const ChartI
     cached.offline = true;
     cached.meshRequest = {};
     cached.meshRequest.verifyFrames = sources.meshRequest.verifyFrames;
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
     // Keep callbacks outside the retry boundary. A failed group can have
     // durable feature rows, but only activated cells may report success.
     // NOAA archives can contain many coverage parts and larger records.
@@ -302,7 +302,7 @@ void ChartLoader::warmCached(const ChartSources& sources, std::span<const ChartI
     const auto decoder = [&](std::size_t index) {
         return limitDecoders && index >= local.size() ? cachedDecoderBytes(cached, remote[index - local.size()]) : 0;
     };
-#ifdef BBN_BACKGROUND_PUBLICATION
+#ifdef CHART_API_BACKGROUND_PUBLICATION
     // Another lane or process holds these cells. Wait for them only after
     // every cell of this batch is published and unlocked.
     std::vector<std::string> busy;
@@ -355,7 +355,7 @@ void ChartLoader::warmCached(const ChartSources& sources, std::span<const ChartI
         return true;
     }, [&](std::size_t index, PreparationResult result) {
         memory.release(decoder(index));
-#ifdef BBN_BACKGROUND_PUBLICATION
+#ifdef CHART_API_BACKGROUND_PUBLICATION
         if (publication) publication->deliver(published);
         if (result.staged) return true;
         if (!result.warmed && !result.error) {
@@ -368,7 +368,7 @@ void ChartLoader::warmCached(const ChartSources& sources, std::span<const ChartI
         }
         return true;
     });
-#ifdef BBN_BACKGROUND_PUBLICATION
+#ifdef CHART_API_BACKGROUND_PUBLICATION
     if (publication) {
         batch.wait();
         publication->finish(published, stop);

@@ -1,8 +1,8 @@
-#include <bbn/chart/chartplotter.hpp>
+#include <chart_api/chart/chartplotter.hpp>
 #include <iostream>
 #include <stdexcept>
 #include <thread>
-using namespace bbn::chart;
+using namespace chart_api::chart;
 #define CHECK(x)                                                                                                       \
     do {                                                                                                               \
         if (!(x))                                                                                                      \
@@ -79,7 +79,7 @@ int main() {
     CHECK(l.toggle(Layer::soundings));
     CHECK(l.status(Layer::soundings).requested);
     CHECK(engine->options().snapshot().display.soundings);
-#ifndef BBN_CHART_CAMERA_ONLY
+#ifndef CHART_API_CHART_CAMERA_ONLY
     auto providers = l.providers();
     CHECK(std::ranges::find(providers, "noaa", &ProviderInfo::id) != providers.end());
     GeoPosition path[]{{0, 179}, {0, -179}, {0, -178}};

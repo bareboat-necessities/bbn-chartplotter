@@ -1,22 +1,22 @@
 #include <SDL.h>
 #include <array>
-#include <bbn/chart/adapters/vulkan.hpp>
-#include <bbn/chart/chartplotter.hpp>
+#include <chart_api/chart/adapters/vulkan.hpp>
+#include <chart_api/chart/chartplotter.hpp>
 #include <cstdlib>
 #include <format>
 #include <iostream>
-#ifdef BBN_WITH_UWD
+#ifdef CHART_API_WITH_UWD
 #include <uwd/painter.hpp>
 #include <uwd/vulkan_renderer.hpp>
 #endif
-using namespace bbn::chart;
+using namespace chart_api::chart;
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 constexpr int width = 960, height = 600, bar = 56;
 constexpr std::array labels{"Zoom +", "Zoom -", "North up", "Heading", "Depths", "Lights", "Follow"};
 constexpr int step = width / int(labels.size());
 
-#ifdef BBN_WITH_UWD
+#ifdef CHART_API_WITH_UWD
 struct Toolbar {
     uwd::DrawList list;
     std::unique_ptr<uwd::VulkanRenderer> renderer;
@@ -74,7 +74,7 @@ int main(int argc, char** argv) try {
         SDL_DestroyWindow);
     if (!window)
         throw std::runtime_error(SDL_GetError());
-#ifdef BBN_WITH_UWD
+#ifdef CHART_API_WITH_UWD
     Toolbar toolbar;
 #endif
     EngineOptions o;
@@ -99,11 +99,11 @@ int main(int argc, char** argv) try {
         auto title = std::format("Harbor | simulated navigation | {:.1f} m/px", render.metersPerPixel());
         SDL_SetWindowTitle(window.get(), title.c_str());
     });
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
     auto selected =
         e->events().subscribe<FeaturePicked>([&](auto& hit) { status = hit.id.type + " " + hit.id.sourceId; });
 #endif
-#ifdef BBN_WITH_UWD
+#ifdef CHART_API_WITH_UWD
     render.attach(vulkan::windowTarget(window.get(), {&toolbar, Toolbar::prepare, Toolbar::draw, Toolbar::release}))
         .value();
     render.setViewport({0, bar, width, height - bar}).value();
@@ -163,7 +163,7 @@ int main(int argc, char** argv) try {
         Pixel point{double(x), double(y)};
         auto p = render.screenToGeo(point);
         status = std::format("{:.5f}, {:.5f}", p.latitude, p.longitude);
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
         auto result = e->queries().pick(point);
         if (!result)
             status = result.error().message;
@@ -171,7 +171,7 @@ int main(int argc, char** argv) try {
     };
     auto tick = Clock::now();
     unsigned seconds{};
-    const auto limit = std::getenv("BBN_DEMO_FRAMES");
+    const auto limit = std::getenv("CHART_API_DEMO_FRAMES");
     while (!limit || render.statistics().presented < std::stoul(limit)) {
         if (Clock::now() >= tick) {
             auto delta = std::fmod(seconds++ * .00004, .012);
@@ -201,7 +201,7 @@ int main(int argc, char** argv) try {
             throw std::runtime_error(updated.error().message);
         if (render.needsFrame())
             render.renderFrame().value();
-#ifdef BBN_WITH_UWD
+#ifdef CHART_API_WITH_UWD
         if (toolbar.error)
             std::rethrow_exception(toolbar.error);
 #endif

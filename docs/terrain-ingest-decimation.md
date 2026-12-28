@@ -104,14 +104,14 @@ The five paired Vulkan captures were byte-identical and synchronization validati
 
 ## Reproduce
 
-Extract windows from the full 15 arc-second GEBCO 2026 ice-surface elevation NetCDF. The tool also runs its four synthetic fixtures on each invocation. Compile without `BBN_PLANAR_COMPARE_ZSTD` and `-lzstd` for the raw-payload and CPU comparison. [GEBCO 2026 attribution](../assets/GEBCO-NOTICE.md)
+Extract windows from the full 15 arc-second GEBCO 2026 ice-surface elevation NetCDF. The tool also runs its four synthetic fixtures on each invocation. Compile without `CHART_API_PLANAR_COMPARE_ZSTD` and `-lzstd` for the raw-payload and CPU comparison. [GEBCO 2026 attribution](../assets/GEBCO-NOTICE.md)
 
 ```sh
 gdal_translate -q -of XYZ -srcwin 7691 20267 257 257 GEBCO_2026.nc pacific-abyssal.xyz
 gdal_translate -q -of XYZ -srcwin 7627 19915 257 257 GEBCO_2026.nc pacific-seamount.xyz
 gdal_translate -q -of XYZ -srcwin 5811 16699 257 257 GEBCO_2026.nc hawaii-coast.xyz
 gdal_translate -q -of XYZ -srcwin 5763 16763 257 257 GEBCO_2026.nc mauna-loa.xyz
-c++ -std=c++20 -O3 -DBBN_PLANAR_COMPARE_ZSTD tools/benchmark_planar_elevation.cpp -lzstd -o /tmp/benchmark-planar-elevation
+c++ -std=c++20 -O3 -DCHART_API_PLANAR_COMPARE_ZSTD tools/benchmark_planar_elevation.cpp -lzstd -o /tmp/benchmark-planar-elevation
 /tmp/benchmark-planar-elevation pacific-abyssal.xyz pacific-seamount.xyz hawaii-coast.xyz mauna-loa.xyz
 python3 tools/benchmark_planar_stencil.py --compare-zstd \
   pacific-abyssal.xyz pacific-seamount.xyz hawaii-coast.xyz mauna-loa.xyz

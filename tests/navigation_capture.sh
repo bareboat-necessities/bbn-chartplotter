@@ -69,11 +69,11 @@ if [[ ${GITHUB_REF_NAME:-} == nav/readability || ${GITHUB_REF_NAME:-} == nav/imp
     timeout 180 build/chartplotter --cache-dir cache --chart-provider noaa --area=-74.05,40.64,-73.96,40.76 --prepare-only --no-relief
     harbor=-74.04,40.66,-73.98,40.74
     run_view day 1280x800 "$harbor" --chart-provider noaa
-    BBN_LOST=1 run_view lost 800x480 "$harbor" --chart-provider noaa --palette night
-    BBN_STALE=1 run_view stale 1280x800 "$harbor" --chart-provider noaa --palette dusk
-    BBN_ABSENT=1 run_view absent 1280x800 "$harbor" --chart-provider noaa --palette night
-    BBN_ENHANCED=1 run_view zoom 800x480 -74.016,40.698,-74.012,40.702 --chart-provider noaa --rotation 30 --tilt 25
-    BBN_WEAK=1 run_view warning 800x480 -74.015,40.699,-74.013,40.701 --chart-provider noaa
+    CHART_API_LOST=1 run_view lost 800x480 "$harbor" --chart-provider noaa --palette night
+    CHART_API_STALE=1 run_view stale 1280x800 "$harbor" --chart-provider noaa --palette dusk
+    CHART_API_ABSENT=1 run_view absent 1280x800 "$harbor" --chart-provider noaa --palette night
+    CHART_API_ENHANCED=1 run_view zoom 800x480 -74.016,40.698,-74.012,40.702 --chart-provider noaa --rotation 30 --tilt 25
+    CHART_API_WEAK=1 run_view warning 800x480 -74.015,40.699,-74.013,40.701 --chart-provider noaa
     run_view extreme 800x480 -74.0144,40.6996,-74.0136,40.7004 --chart-provider noaa
     for name in day lost stale absent zoom warning extreme course heading units notice panel; do test -s "evidence/$name.png"; done
     exit 0
@@ -82,7 +82,7 @@ timeout 90 build/chartplotter --cache-dir cache --download-tides --download-curr
 timeout 150 build/chartplotter --cache-dir cache --chart-provider noaa --area=-74.05,40.64,-73.96,40.76 --prepare-only --no-relief || true
 run_view harbor 1280x800 -74.04,40.66,-73.98,40.74 --chart-provider noaa
 run_view zoom 800x480 -74.016,40.698,-74.012,40.702 --chart-provider noaa --rotation 30 --tilt 25
-BBN_LOST=1 run_view night 800x480 -74.04,40.66,-73.98,40.74 --chart-provider noaa --palette night
+CHART_API_LOST=1 run_view night 800x480 -74.04,40.66,-73.98,40.74 --chart-provider noaa --palette night
 run_view currents 1280x800 -74.08,40.59,-73.94,40.77 --chart-provider noaa
 run_view overview 1280x800 -74.05,40.64,-73.96,40.76 --basemap-only --no-basemap
 test -f evidence/overview.png

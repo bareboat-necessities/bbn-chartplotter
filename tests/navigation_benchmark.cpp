@@ -23,7 +23,7 @@ template<class F> void measure(const char* name, int n, F run) {
 }
 int main() {
     auto cache = std::filesystem::temp_directory_path() /
-        std::format("bbn-bench-{}",steady_clock::now().time_since_epoch().count());
+        std::format("chart_api-bench-{}",steady_clock::now().time_since_epoch().count());
     navigation::NavigationState api;
     navigation::State state{};
     state.position = navigation::Position{40.7,-74};

@@ -2,12 +2,12 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include <bbn/chart/language.hpp>
+#include <chart_api/chart/language.hpp>
 #include "touch_crosshair.hpp"
 #include "selection_inspector.hpp"
-#include <bbn/chart/text_layout.hpp>
-#include <bbn/chart/drawing.hpp>
-#include <bbn/chart/adapters/window_scale.hpp>
+#include <chart_api/chart/text_layout.hpp>
+#include <chart_api/chart/drawing.hpp>
+#include <chart_api/chart/adapters/window_scale.hpp>
 
 #include <SDL.h>
 
@@ -76,7 +76,7 @@ void TouchCrosshair::setViewport(Point size, double bottomInset) {
     redraw_ = true;
 }
 
-void TouchCrosshair::invalidate(bbn::chart::Presentation& renderer, SelectionInspector& inspector, bool moved) {
+void TouchCrosshair::invalidate(chart_api::chart::Presentation& renderer, SelectionInspector& inspector, bool moved) {
     if (!enabled_) return;
     pending_ = true;
     havePresented_ = false;
@@ -91,7 +91,7 @@ void TouchCrosshair::invalidate(bbn::chart::Presentation& renderer, SelectionIns
     redraw_ = true;
 }
 
-void TouchCrosshair::activate(CrosshairButton button, bbn::chart::Presentation& renderer, SelectionInspector& inspector) {
+void TouchCrosshair::activate(CrosshairButton button, chart_api::chart::Presentation& renderer, SelectionInspector& inspector) {
     // A successful batch admission does not guarantee that the later CPU
     // rasterization and GPU upload of each label succeeded.
     if (!controlsReady_) return;
@@ -130,7 +130,7 @@ void TouchCrosshair::activate(CrosshairButton button, bbn::chart::Presentation& 
     redraw_ = true;
 }
 
-bool TouchCrosshair::handle(const SDL_Event& event, bbn::chart::Presentation& renderer, SelectionInspector& inspector) {
+bool TouchCrosshair::handle(const SDL_Event& event, chart_api::chart::Presentation& renderer, SelectionInspector& inspector) {
     if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
         cancelGesture();
         return false;
@@ -247,7 +247,7 @@ CrosshairPointerResult CrosshairPointer::handle(const SDL_Event& event, const Cr
     return {};
 }
 
-bool TouchCrosshair::presented(bbn::chart::Presentation& renderer, SelectionInspector& inspector) {
+bool TouchCrosshair::presented(chart_api::chart::Presentation& renderer, SelectionInspector& inspector) {
     if (!visible()) return false;
     const bool ready = !overlays_.empty() && !overlays_.missing(renderer.unavailableUi());
     const bool readinessChanged = ready != controlsReady_;
@@ -277,7 +277,7 @@ bool TouchCrosshair::presented(bbn::chart::Presentation& renderer, SelectionInsp
     return true;
 }
 
-void TouchCrosshair::draw(bbn::chart::Presentation& renderer, const SelectionInspector& inspector) {
+void TouchCrosshair::draw(chart_api::chart::Presentation& renderer, const SelectionInspector& inspector) {
     if (!redraw_) return;
     redraw_ = false;
     // Changed controls are enabled only after all of this batch's overlays

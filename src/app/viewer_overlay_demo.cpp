@@ -7,7 +7,7 @@
 #include "../ui/selection_inspector.hpp"
 #include "../ui/touch_crosshair.hpp"
 #include "../ui/viewer_interaction.hpp"
-#include <bbn/chart/adapters/sdl.hpp>
+#include <chart_api/chart/adapters/sdl.hpp>
 
 #include <algorithm>
 #include <array>
@@ -22,7 +22,7 @@ namespace chart::app {
 
 namespace {
 
-void runOverlayBenchmark(bbn::chart::Engine& engine, const OverlayDemo& options, chart::View view) {
+void runOverlayBenchmark(chart_api::chart::Engine& engine, const OverlayDemo& options, chart::View view) {
     using namespace chart;
     constexpr OverlayId ownshipId = 1, firstTarget = 100, rasterId = 2000;
     constexpr int trackPoints = 100000, targetCount = 1000;
@@ -153,14 +153,14 @@ void showOverlayDemo(const OverlayDemo& options) {
     if (!window) throw std::runtime_error(SDL_GetError());
     setWindowScale(window.get(), fitMagnification({options.magnify.value_or(1)}, options.uiScale.value_or(1),
                                                   {double(options.width), double(options.height)}).window);
-    bbn::chart::Inspector inspector(options.pickTolerance);
+    chart_api::chart::Inspector inspector(options.pickTolerance);
     TouchCrosshair crosshair(options.touchCrosshair);
     Interaction interaction(window.get(), options.home, options.exactView,
                             !options.snapshot.empty(), {}, options.rotation.value_or(0), options.tilt.value_or(0),
                             options.reliefEnabled, options.reliefStyle,options.config);
 
     auto& engine=interaction.engine();
-    auto attached=engine.rendering().attach(bbn::chart::sdl::overlayTarget(window.get()));
+    auto attached=engine.rendering().attach(chart_api::chart::sdl::overlayTarget(window.get()));
     if(!attached)throw std::runtime_error(attached.error().message);
     auto& renderer=*engine.rendering().presentation();
     if (options.overlayBenchmark) {
@@ -245,7 +245,7 @@ void showOverlayDemo(const OverlayDemo& options) {
         bool drawn{};
         if(capture) {
             auto saved=engine.rendering().snapshot(options.snapshot);
-            if(!saved && saved.error().code!=bbn::chart::ErrorCode::unavailable) throw std::runtime_error(saved.error().message);
+            if(!saved && saved.error().code!=chart_api::chart::ErrorCode::unavailable) throw std::runtime_error(saved.error().message);
             drawn=bool(saved);
         } else {
             auto frame=engine.rendering().renderFrame();

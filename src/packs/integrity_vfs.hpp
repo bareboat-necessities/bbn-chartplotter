@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Mikhail Grushinskiy
 #pragma once
 
-namespace bbn::packs {
+namespace chart_api::packs {
 
 // A SQLite VFS for integrity checks. A check visits each B-tree from its last
 // page to its first. Kernel readahead follows forward reads only, so every page
@@ -10,4 +10,4 @@ namespace bbn::packs {
 // else is the default VFS. Returns null, the default, where hints have no effect.
 const char* integrityVfs();
 
-} // namespace bbn::packs
+} // namespace chart_api::packs

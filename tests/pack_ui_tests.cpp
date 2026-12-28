@@ -1,7 +1,7 @@
 // Exercise the SDL panel and worker without a Vulkan device or network.
 #include "packs/noaa_agreement.hpp"
-#include <bbn/chart/palette.hpp>
-#include <bbn/chart/drawing.hpp>
+#include <chart_api/chart/palette.hpp>
+#include <chart_api/chart/drawing.hpp>
 #include "ui/pack_manager.hpp"
 
 #include <SDL.h>
@@ -29,7 +29,7 @@ void expect(bool condition, const char* message) {
 }
 } // namespace
 
-namespace api = bbn::chart;
+namespace api = chart_api::chart;
 api::Result<api::PackReport> process(const api::PackRequest& args, std::stop_token stop, std::ostream&) {
     using enum api::PackAction;
     expect(stop.stop_possible(), "Missing cancellation flag");
@@ -84,7 +84,7 @@ api::Result<api::PackReport> process(const api::PackRequest& args, std::stop_tok
 }
 
 // Inspect the actual overlays submitted by the shared setup screens.
-struct TestCanvas final : bbn::chart::ScreenCanvas {
+struct TestCanvas final : chart_api::chart::ScreenCanvas {
     chart::OverlayBatchResult applyUiBatch(chart::OverlayBatch batch) override;
 };
 chart::OverlayBatchResult TestCanvas::applyUiBatch(OverlayBatch batch) {
@@ -157,7 +157,7 @@ void checkMap() {
 }
 
 void exercise() {
-    app::PackManager panel(false,process,bbn::packs::noaaAgreement);
+    app::PackManager panel(false,process,chart_api::packs::noaaAgreement);
     TestCanvas renderer;
     Point size{800, 480};
     auto draw = [&] {
@@ -262,7 +262,7 @@ void exercise() {
         dropEast();
         expect(buttons.contains("USER AGREEMENT"), "Missing agreement heading");
         expect(std::ranges::any_of(textLines, [](const auto &line) {
-            return line.text.find(bbn::packs::noaaAgreementUrl) != std::string::npos;
+            return line.text.find(chart_api::packs::noaaAgreementUrl) != std::string::npos;
         }), "Split NOAA agreement link");
         SDL_Event next{};
         next.type = SDL_KEYDOWN;
@@ -285,7 +285,7 @@ void exercise() {
             std::erase_if(text, [](char c) { return c == ' ' || c == '\n'; });
             return text;
         };
-        expect(compact(shown) == compact(std::string(bbn::packs::noaaAgreement)),
+        expect(compact(shown) == compact(std::string(chart_api::packs::noaaAgreement)),
                "Agreement pages lost, duplicated or changed text");
     };
     size = {360, 640};

@@ -1,9 +1,9 @@
 #pragma once
-#include <bbn/chart/engine.hpp>
+#include <chart_api/chart/engine.hpp>
 #include <map>
 #include <array>
 
-namespace bbn::chart::routing {
+namespace chart_api::chart::routing {
 std::span<const std::filesystem::path> observedPacks(const Observations &);
 using Mesh = std::vector<std::array<GeoPosition, 3>>;
 Result<void> prepareGeometry(Observations &, const StorageOptions &, std::stop_token, Mesh * = nullptr);
@@ -25,4 +25,4 @@ std::optional<RouteIssue> exclusion(const Feature &, const RoutingProfile &, con
 RoutingResult validate(Queries &, const std::vector<GeoPosition> &, const RoutingProfile &, std::stop_token,
                        const RoutingRequest * = nullptr, bool endpoint = false, const StorageOptions *cache = nullptr,
                        bool allHeadings = false);
-} // namespace bbn::chart::routing
+} // namespace chart_api::chart::routing

@@ -171,7 +171,7 @@ void ChartCompiler::prepareVector(const ChartSources& sources, std::stop_token s
     checkStop(stop);
     auto vector = std::make_unique<VectorResources>();
     vector->bulkPreparation = purpose == ChartLoader::Purpose::preparation;
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
     vector->featureDatabase = sources.featureDatabase.empty() ? cacheDirectory_ / "features.sqlite" :
         fs::absolute(sources.featureDatabase).lexically_normal();
     FeatureStore::Options writer{.resources = resources_, .inventory = cacheDirectory_ / "chart-inventory.sqlite",
@@ -247,7 +247,7 @@ void ChartCompiler::prepareVector(const ChartSources& sources, std::stop_token s
     }
 #endif
     if (!vectorPortrayal_) prepareVectorPortrayal(sources, stop, purpose);
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
     if (parallelIndexReads) {
         // SQLite WAL lets bulk jobs look up exact versions while another cell is being indexed.
         try {

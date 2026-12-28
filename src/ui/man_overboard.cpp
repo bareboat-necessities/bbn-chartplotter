@@ -2,8 +2,8 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include <bbn/chart/graticule.hpp>
-#include <bbn/chart/language.hpp>
+#include <chart_api/chart/graticule.hpp>
+#include <chart_api/chart/language.hpp>
 #include "man_overboard.hpp"
 #include "measure_tool.hpp"
 #include "../ui_widgets/panel_colors.hpp"

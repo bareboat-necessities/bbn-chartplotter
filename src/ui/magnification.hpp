@@ -1,2 +1,2 @@
 #pragma once
-#include <bbn/chart/magnification.hpp>
+#include <chart_api/chart/magnification.hpp>

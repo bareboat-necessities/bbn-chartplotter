@@ -1,8 +1,8 @@
 #include "core/coordinates.hpp"
-#include <bbn/chart/measurement.hpp>
+#include <chart_api/chart/measurement.hpp>
 #include <stdexcept>
 
-namespace bbn::chart {
+namespace chart_api::chart {
 Result<Leg> measureLeg(GeoPosition from, GeoPosition to) {
     try {
         ::chart::GeoPoint a{from.longitude, from.latitude}, b{to.longitude, to.latitude};
@@ -35,4 +35,4 @@ Result<GeoPosition> destination(GeoPosition p, double bearing, double distance) 
         return Error{ErrorCode::invalidArgument, error.what()};
     }
 }
-} // namespace bbn::chart
+} // namespace chart_api::chart

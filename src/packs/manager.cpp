@@ -27,7 +27,7 @@
 #include <syncstream>
 #include <thread>
 
-namespace bbn::chart {
+namespace chart_api::chart {
 // Only the reviewed products and revisions. Consent and storage are always rechecked.
 struct PackCatalogue {
     bool media{};
@@ -36,7 +36,7 @@ struct PackCatalogue {
 };
 }
 
-namespace bbn::packs {
+namespace chart_api::packs {
 namespace chart = ::chart;
 namespace {
 namespace fs = std::filesystem;
@@ -49,7 +49,7 @@ constexpr auto base = "https://github.com/bareboat-necessities/bbn-charts-packs/
 using chart::packVersion;
 using chart::platform::extendedPath;
 Session application;
-namespace api = ::bbn::chart;
+namespace api = ::chart_api::chart;
 void require(bool ok, const std::string& message) {
     if (!ok) throw std::runtime_error(message);
 }
@@ -1854,4 +1854,4 @@ int run(const std::vector<std::string>& args,std::ostream& out,const std::atomic
         return 1;
     }
 }
-} // namespace bbn::packs
+} // namespace chart_api::packs

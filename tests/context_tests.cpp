@@ -10,7 +10,7 @@ int main(int argc,char** argv) {
     std::mutex mutex;
     std::condition_variable signal;
     auto path = std::filesystem::temp_directory_path() /
-        ("bbn-context-" + std::to_string(Clock::now().time_since_epoch().count()) + ".sqlite");
+        ("chart_api-context-" + std::to_string(Clock::now().time_since_epoch().count()) + ".sqlite");
     Contexts contexts(path,[&] {
         std::lock_guard lock(mutex);
         signal.notify_all();

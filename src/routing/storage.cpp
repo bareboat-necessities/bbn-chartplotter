@@ -12,7 +12,7 @@
 #include <cmath>
 #include <format>
 
-namespace bbn::chart {
+namespace chart_api::chart {
 namespace {
 namespace fs = std::filesystem;
 fs::path userFile(const StorageOptions &o) {
@@ -970,4 +970,4 @@ Result<void> prepareGeometry(Observations &data, const StorageOptions &settings,
     }
 }
 } // namespace routing
-} // namespace bbn::chart
+} // namespace chart_api::chart

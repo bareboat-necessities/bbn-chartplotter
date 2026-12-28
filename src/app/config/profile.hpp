@@ -1,13 +1,13 @@
 #pragma once
-#include <bbn/chart/navigation.hpp>
-#include <bbn/chart/processing.hpp>
-#ifdef BBN_CHART_QUERIES
-#include <bbn/chart/routing.hpp>
+#include <chart_api/chart/navigation.hpp>
+#include <chart_api/chart/processing.hpp>
+#ifdef CHART_API_CHART_QUERIES
+#include <chart_api/chart/routing.hpp>
 #endif
 #include <nlohmann/json.hpp>
 
 namespace chart::app::setup {
-namespace api = bbn::chart;
+namespace api = chart_api::chart;
 namespace fs = std::filesystem;
 using Json = nlohmann::json;
 std::string utf8(const fs::path &);
@@ -22,7 +22,7 @@ struct Profile {
     static Profile read(const fs::path &);
     void save(const fs::path &) const;
     api::Vessel vessel() const;
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
     api::RoutingProfile routing() const;
 #endif
     bool complete() const { return data.at("setup").at("completed"); }

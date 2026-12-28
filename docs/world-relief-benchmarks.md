@@ -423,13 +423,13 @@ The repeated comparison kept the adaptive 72-row policy. No
 new native format or full-size source copy was needed.
 
 Build the source harness with the same options as the Trixie build.
-Build a control without `-DBBN_TERRAIN_HDF5` to measure the GDAL raster
+Build a control without `-DCHART_API_TERRAIN_HDF5` to measure the GDAL raster
 reader with the same preparation pipeline.
 
 ```sh
-c++ -std=c++20 -O3 -DNDEBUG -Isrc -DBBN_TERRAIN_HDF5 \
-  "-DBBN_BUILD_TERRAIN_GRID_PATH=\"$PWD/assets/gebco-2026-coarse.nc\"" \
-  '-DBBN_PROJ_DATA_DIR="/usr/share/proj"' \
+c++ -std=c++20 -O3 -DNDEBUG -Isrc -DCHART_API_TERRAIN_HDF5 \
+  "-DCHART_API_BUILD_TERRAIN_GRID_PATH=\"$PWD/assets/gebco-2026-coarse.nc\"" \
+  '-DCHART_API_PROJ_DATA_DIR="/usr/share/proj"' \
   $(pkg-config --cflags gdal libzstd sqlite3 libcrypto hdf5-serial) \
   tools/benchmark_world_source.cpp \
   src/terrain/{terrain_source,world_elevation_raster,terrain_store,terrain_trace}.cpp \
@@ -463,10 +463,10 @@ and checks its page residency. Omit it to leave OS cache state intact.
 The Linux random-advice control adds
 `posix_fadvise(fd, 0, 0, POSIX_FADV_RANDOM)` after native layout validation
 in the standalone reader build.
-Set `BBN_TERRAIN_TRACE` for profiling runs. The
+Set `CHART_API_TERRAIN_TRACE` for profiling runs. The
 `world_native_positional_read` spans count requested native bytes.
 Leave tracing disabled for timing comparisons. To regenerate the
-packaged bootstrap, point `BBN_BUILD_TERRAIN_GRID_PATH` at a temporary
+packaged bootstrap, point `CHART_API_BUILD_TERRAIN_GRID_PATH` at a temporary
 copy of the raw GEBCO coarse asset in a directory without a bootstrap
 database. Run the harness with a fresh cache and `--bootstrap`, then
 checkpoint and compact its normalized database. It must contain five

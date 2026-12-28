@@ -2,10 +2,10 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include <bbn/chart/language.hpp>
+#include <chart_api/chart/language.hpp>
 #include "status_bar.hpp"
 #include "../ui_widgets/overlay_painter.hpp"
-#include <bbn/chart/text_layout.hpp>
+#include <chart_api/chart/text_layout.hpp>
 
 #include <SDL.h>
 

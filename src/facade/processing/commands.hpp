@@ -17,7 +17,7 @@ struct BasemapSourceProgress;
 namespace app::cli {
 
 extern const std::string_view usage;
-Options resolve(bbn::chart::JobRequest);
+Options resolve(chart_api::chart::JobRequest);
 void prepare(const Options& options, WorkerPool& preparation, std::stop_token stop = {}, const std::function<void(double)>& reportProgress = {});
 void downloadCharts(const Options& options, std::stop_token stop = {}, const std::function<void(double)>& reportProgress = {});
 int runReliefCommand(const Options& options, std::stop_token stop, const std::function<void(double)>& notify);

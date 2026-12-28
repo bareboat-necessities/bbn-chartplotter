@@ -1,12 +1,12 @@
 #pragma once
-#include <bbn/chart/packs.hpp>
-#include <bbn/chart/language.hpp>
+#include <chart_api/chart/packs.hpp>
+#include <chart_api/chart/language.hpp>
 #include <cctype>
 #include <map>
 #include <set>
 
 namespace chart::app::setup {
-namespace api = bbn::chart;
+namespace api = chart_api::chart;
 
 inline bool packCurrent(const api::PackInfo &pack) {
     return !pack.outdated && !pack.installedExpired && !pack.installedRevision.empty() &&

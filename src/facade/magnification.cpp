@@ -2,7 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include <bbn/chart/magnification.hpp>
+#include <chart_api/chart/magnification.hpp>
 #include "cache/cache_file.hpp"
 
 #include <fstream>

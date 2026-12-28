@@ -2,7 +2,7 @@
 #include "scene.hpp"
 #include <climits>
 #include <numbers>
-namespace bbn::chart {
+namespace chart_api::chart {
 namespace {
 namespace nav = ::chart::navigation;
 Error bad() {
@@ -73,7 +73,7 @@ Result<void> Navigation::update(NavigationState s) {
         data.value.state = s;
         return true;
     });
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
     if (result && scene.engine) scene.engine->routing().refreshTrack();
 #endif
     return result;
@@ -94,7 +94,7 @@ Result<void> Navigation::clearFix() {
         data.value.state = {};
         return true;
     });
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
     if (result && scene.engine) scene.engine->routing().refreshTrack();
 #endif
     return result;
@@ -143,7 +143,7 @@ Result<void> Navigation::setSmoothing(nav::Seconds v) {
     });
 }
 Result<void> Navigation::setLookAhead(nav::Seconds v) {
-#ifdef BBN_CHART_CAMERA_ONLY
+#ifdef CHART_API_CHART_CAMERA_ONLY
     if (v.count() != 0)
         return Error{ErrorCode::unsupported, "Look ahead requires PROJ"};
 #endif
@@ -158,13 +158,13 @@ Result<void> Navigation::setFreshness(nav::Seconds v) {
     if (!(v.count() > 0 && v.count() <= 86400))
         return bad();
     auto result = modify(scene, [&](auto& data) { return data.feed.setFreshness(v); });
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
     if (result && scene.engine) scene.engine->routing().refreshTrack();
 #endif
     return result;
 }
 Result<void> Navigation::setPredictor(nav::Seconds v) {
-#ifdef BBN_CHART_CAMERA_ONLY
+#ifdef CHART_API_CHART_CAMERA_ONLY
     if (v.count() != 0)
         return Error{ErrorCode::unsupported, "Predictor requires PROJ"};
 #endif
@@ -260,7 +260,7 @@ void detail::Scene::navigate(OverlayBatch& batch) {
             add(OverlaySymbol{position, bearing}, true);
             if (style.accuracy && live && state.accuracyMetres && *state.accuracyMetres > 0)
                 add(OverlayCircle{position, *state.accuracyMetres});
-#ifndef BBN_CHART_CAMERA_ONLY
+#ifndef CHART_API_CHART_CAMERA_ONLY
             if (live && nav.predictor.count() > 0 && state.speedMetresPerSecond && *state.speedMetresPerSecond > 0 &&
                 state.courseTrue)
                 add(OverlayPolyline{
@@ -304,4 +304,4 @@ void detail::Scene::navigate(OverlayBatch& batch) {
     }
     this->changed(before, false);
 }
-} // namespace bbn::chart
+} // namespace chart_api::chart

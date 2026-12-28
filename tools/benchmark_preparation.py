@@ -222,7 +222,7 @@ def main():
     if args.work_dir.resolve().is_relative_to(args.cache_dir.resolve()):
         parser.error("choose a temporary workspace outside the input cache")
     for jobs in worker_counts:
-        with tempfile.TemporaryDirectory(prefix="bbn-prep-", dir=args.work_dir.resolve()) as folder:
+        with tempfile.TemporaryDirectory(prefix="chart_api-prep-", dir=args.work_dir.resolve()) as folder:
             benchmark(args, Path(folder), jobs)
 
 

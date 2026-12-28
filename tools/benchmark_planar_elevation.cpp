@@ -16,7 +16,7 @@
 #include <string_view>
 #include <vector>
 
-#ifdef BBN_PLANAR_COMPARE_ZSTD
+#ifdef CHART_API_PLANAR_COMPARE_ZSTD
 #include <zstd.h>
 #endif
 
@@ -362,7 +362,7 @@ double milliseconds(Clock::time_point since) {
     return std::chrono::duration<double, std::milli>(Clock::now() - since).count();
 }
 
-#ifdef BBN_PLANAR_COMPARE_ZSTD
+#ifdef CHART_API_PLANAR_COMPARE_ZSTD
 std::size_t compressedBytes(std::span<const std::uint8_t> payload) {
     Payload compressed(ZSTD_compressBound(payload.size()));
     const auto bytes = ZSTD_compress(compressed.data(), compressed.size(), payload.data(), payload.size(),
@@ -373,7 +373,7 @@ std::size_t compressedBytes(std::span<const std::uint8_t> payload) {
 #endif
 
 void benchmark(std::string_view name, const Heights& heights) {
-#ifdef BBN_PLANAR_COMPARE_ZSTD
+#ifdef CHART_API_PLANAR_COMPARE_ZSTD
     const std::array denseNodes{Candidate{}};
     const std::array dense{Tag::exact};
     const auto denseBytes = compressedBytes(encode(denseNodes, dense, heights, {}));
@@ -410,7 +410,7 @@ void benchmark(std::string_view name, const Heights& heights) {
                       << sampleCount - plan.omitted << ',' << payload.size() << ',' << results.height << ','
                       << std::sqrt(results.squaredHeight / sampleCount) << ',' << results.difference << ','
                       << scanMs << ',' << integralMs << ',' << fitMs << ',' << encodeMs << ',' << decodeMs;
-#ifdef BBN_PLANAR_COMPARE_ZSTD
+#ifdef CHART_API_PLANAR_COMPARE_ZSTD
             std::cout << ',' << denseBytes << ',' << compressedBytes(payload);
 #endif
             std::cout << '\n';
@@ -425,7 +425,7 @@ int main(int argc, char** argv) {
         std::cout << "crop,mode,height_limit_m,difference_limit_m_per_sample,plane_blocks,exact_points,payload_bytes,"
                      "max_error_m,rms_error_m,max_difference_error_m_per_sample,scan_ms,integral_setup_ms,"
                      "integral_fit_ms,encode_ms,decode_ms";
-#ifdef BBN_PLANAR_COMPARE_ZSTD
+#ifdef CHART_API_PLANAR_COMPARE_ZSTD
         std::cout << ",dense_zstd_bytes,payload_zstd_bytes";
 #endif
         std::cout << '\n';

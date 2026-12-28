@@ -1,8 +1,8 @@
 #include <SDL.h>
-#include <bbn/chart/adapters/sdl.hpp>
-#include <bbn/chart/chartplotter.hpp>
+#include <chart_api/chart/adapters/sdl.hpp>
+#include <chart_api/chart/chartplotter.hpp>
 #include <iostream>
-using namespace bbn::chart;
+using namespace chart_api::chart;
 int main(int argc, char** argv) {
     SDL_SetMainReady();
     if (SDL_Init(SDL_INIT_VIDEO))

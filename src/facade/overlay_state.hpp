@@ -1,10 +1,10 @@
 #pragma once
-#include <bbn/chart/overlays.hpp>
+#include <chart_api/chart/overlays.hpp>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
 
-namespace bbn::chart::detail {
+namespace chart_api::chart::detail {
 struct OverlayState {
     struct Group {
         std::string name;
@@ -27,4 +27,4 @@ struct OverlayState {
     static constexpr size_t limit = 100000;
     OverlayBatch take(double denominator, double angle, bool visible);
 };
-} // namespace bbn::chart::detail
+} // namespace chart_api::chart::detail

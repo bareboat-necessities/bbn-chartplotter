@@ -29,7 +29,7 @@ void require(bool value, const char* message) {
 class Directory {
 public:
     Directory() {
-        auto pattern = (fs::temp_directory_path() / "bbn-basemap-mesh-XXXXXX").string();
+        auto pattern = (fs::temp_directory_path() / "chart_api-basemap-mesh-XXXXXX").string();
         if (!::mkdtemp(pattern.data())) throw std::runtime_error("Cannot create basemap test directory");
         path = pattern;
     }

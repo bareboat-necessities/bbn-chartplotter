@@ -19,7 +19,7 @@ uses the public facade and a data-only engine. Set the active profile once
 after [configuring a vessel](../routing/vessel-profiles.md).
 
 ```cpp
-auto created = bbn::chart::Engine::create(options);
+auto created = chart_api::chart::Engine::create(options);
 if (!created) throw std::runtime_error(created.error().message);
 auto engine = std::move(created).value();
 engine->start().value();

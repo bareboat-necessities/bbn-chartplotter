@@ -17,7 +17,7 @@ using Clock = std::chrono::steady_clock;
 using TimePoint = Clock::time_point;
 
 inline const char* outputPath() noexcept {
-    static const auto* path = std::getenv("BBN_TERRAIN_TRACE");
+    static const auto* path = std::getenv("CHART_API_TERRAIN_TRACE");
     return path;
 }
 

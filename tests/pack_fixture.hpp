@@ -49,7 +49,7 @@ void writeFile(const fs::path& path, std::string_view text) {
     expect(bool(output), "Cannot write " + path.string());
 }
 std::string sha256(std::string_view text) {
-    bbn::packs::Hash hash;
+    chart_api::packs::Hash hash;
     hash.add(text.data(), text.size());
     return hash.finish();
 }

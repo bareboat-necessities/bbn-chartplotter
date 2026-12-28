@@ -1,5 +1,5 @@
 #include <atomic>
-#include <bbn/chart/chartplotter.hpp>
+#include <chart_api/chart/chartplotter.hpp>
 #include <cassert>
 #include <chrono>
 #include <cmath>
@@ -7,7 +7,7 @@
 #include <limits>
 #include <stdexcept>
 #include <thread>
-using namespace bbn::chart;
+using namespace chart_api::chart;
 using namespace std::chrono_literals;
 #define CHECK(x)                                                                                                       \
     do {                                                                                                               \

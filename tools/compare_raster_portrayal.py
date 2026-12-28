@@ -61,7 +61,7 @@ def brazil_reference(case, bounds, target, logs):
 
 def peru_reference(case, bounds, target, logs):
     url = f"{PERU_ARCHIVES}/BSB_{case.number}.rar"
-    with TemporaryDirectory(prefix="bbn-raster-reference-") as work:
+    with TemporaryDirectory(prefix="chart_api-raster-reference-") as work:
         directory = Path(work)
         archive = directory / "chart.rar"
         source = directory / case.kap_member

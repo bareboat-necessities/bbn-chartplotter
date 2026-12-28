@@ -59,12 +59,12 @@ jobs:
         id: pack
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-          cmake --build build -j "$(nproc)" --target feature-store-tests terrain-store-tests hydro-tests basemap-mesh-tests chartplotter bbn-support-export compact-routing-tests
+          cmake --build build -j "$(nproc)" --target feature-store-tests terrain-store-tests hydro-tests basemap-mesh-tests chartplotter chart_api-support-export compact-routing-tests
           build/compact-routing-tests
           build/feature-store-tests --pack-reference noaa-east
           build/chartplotter --prepare-routing-cached --offline --cache-dir "$PWD/noaa-east"
           build/chartplotter --verify-routing --offline --cache-dir "$PWD/noaa-east"
-          build/bbn-support-export "$PWD/noaa-east" chart-depths "$PWD/noaa-east/depths.sqlite"
+          build/chart_api-support-export "$PWD/noaa-east" chart-depths "$PWD/noaa-east/depths.sqlite"
           build/terrain-store-tests --pack-reference noaa-east-3d
           build/hydro-tests --pack-reference tides-currents
           build/basemap-mesh-tests --pack-reference world-shapes
@@ -121,7 +121,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: universal-reference
-          path: ${{ runner.temp }}/bbn/reference
+          path: ${{ runner.temp }}/chart_api/reference
       - name: Verify identical manifest and consume on Linux
         if: runner.os == 'Linux'
         run: |
@@ -130,7 +130,7 @@ jobs:
           sudo apt-get install -y libcurl4-openssl-dev libssl-dev libsqlite3-dev libzstd-dev nlohmann-json3-dev
           cmake -S tests/pack_reference -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build -j "$(nproc)"
-          cd "$RUNNER_TEMP/bbn"
+          cd "$RUNNER_TEMP/chart_api"
           echo "$MANIFEST_SHA256  reference/manifests.sha256" | sha256sum -c -
           (cd reference && sha256sum -c manifests.sha256)
           "$GITHUB_WORKSPACE/build/pack-reader"
@@ -156,7 +156,7 @@ jobs:
             "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
             '-DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}'
           cmake --build build --config Release -j $env:NUMBER_OF_PROCESSORS
-          Set-Location "$env:RUNNER_TEMP/bbn"
+          Set-Location "$env:RUNNER_TEMP/chart_api"
           $actual = (Get-FileHash -Algorithm SHA256 reference/manifests.sha256).Hash
           if ($actual -ne $env:MANIFEST_SHA256) { throw 'Wrong pack' }
           foreach ($line in Get-Content reference/manifests.sha256) {

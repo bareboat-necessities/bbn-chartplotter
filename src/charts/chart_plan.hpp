@@ -175,7 +175,7 @@ struct ActiveChart {
 };
 
 struct ActivePlan {
-    operator bbn::chart::StackSummary() const;
+    operator chart_api::chart::StackSummary() const;
     std::uint64_t generation{};
     unsigned targetBand{};
     // Paint order, bottom first. Ties never depend on arrival order.

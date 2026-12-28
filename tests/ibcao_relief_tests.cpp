@@ -54,7 +54,7 @@ void multipartRangesMustMatchBeforeCopying() {
 class Fixture {
 public:
     Fixture() {
-        auto path = (fs::temp_directory_path() / "bbn-ibcao-test-XXXXXX").string();
+        auto path = (fs::temp_directory_path() / "chart_api-ibcao-test-XXXXXX").string();
         const auto* created = mkdtemp(path.data());
         if (!created) throw std::runtime_error("Cannot stage IBCAO test files");
         directory = created;

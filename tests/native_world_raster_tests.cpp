@@ -64,7 +64,7 @@ struct TemporaryDirectory {
     fs::path path;
 
     TemporaryDirectory() {
-        auto pattern = (fs::temp_directory_path() / "bbn-native-world-XXXXXX").string();
+        auto pattern = (fs::temp_directory_path() / "chart_api-native-world-XXXXXX").string();
         if (!::mkdtemp(pattern.data())) throw std::runtime_error("Cannot create native raster test directory");
         path = pattern;
     }

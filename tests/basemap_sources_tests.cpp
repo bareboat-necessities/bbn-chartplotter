@@ -67,7 +67,7 @@ void require(bool condition, std::string_view message) {
 struct Scratch {
     fs::path directory;
     Scratch() {
-        auto name = (fs::temp_directory_path() / "bbn-basemap-source-XXXXXX").string();
+        auto name = (fs::temp_directory_path() / "chart_api-basemap-source-XXXXXX").string();
         require(mkdtemp(name.data()) != nullptr, "Cannot create fixture directory");
         directory = name;
     }

@@ -3,7 +3,7 @@
 */
 #include "platform/files.hpp"
 #include "downloader/downloads.hpp"
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
 #include "cache/cache_paths.hpp"
 #include "charts/dataset_generation.hpp"
 #include "charts/feature_store.hpp"
@@ -55,7 +55,7 @@ int main(int argc, char** argv) {
             std::cout << "Downloaded and validated " << archive << " and joined download worker" << std::endl;
             return 0;
         }
-#ifdef BBN_HAS_FEATURE_DATABASE
+#ifdef CHART_API_HAS_FEATURE_DATABASE
         if (argc == 3 && std::string_view(argv[1]) == "--verify-noaa-cache") {
             const auto cache = std::filesystem::path(argv[2]);
             const chart::InventoryStore inventory(cache / "chart-inventory.sqlite");

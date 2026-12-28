@@ -29,7 +29,7 @@ void expect(bool condition, const char* message) {
 struct Scratch {
     fs::path root;
     Scratch() {
-        auto path = (fs::temp_directory_path() / "bbn-cache-XXXXXX").string();
+        auto path = (fs::temp_directory_path() / "chart_api-cache-XXXXXX").string();
         if (!mkdtemp(path.data())) throw std::runtime_error("Cannot create cache directory");
         root = path;
     }

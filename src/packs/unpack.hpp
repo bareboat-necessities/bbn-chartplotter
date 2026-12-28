@@ -22,7 +22,7 @@
 #include <utility>
 #include <vector>
 
-namespace bbn::packs {
+namespace chart_api::packs {
 
 // Incremental SHA-256.
 class Hash {
@@ -134,4 +134,4 @@ private:
     std::vector<std::jthread> stages_;
 };
 
-} // namespace bbn::packs
+} // namespace chart_api::packs

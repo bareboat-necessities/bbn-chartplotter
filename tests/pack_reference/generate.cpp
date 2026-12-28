@@ -121,8 +121,8 @@ void metadata(const fs::path& catalog, const fs::path& cache, const fs::path& ta
         {"safety_profile", {{"shallow_contour", 5}, {"safety_depth", 30}, {"safety_contour", 30}, {"deep_contour", 30}}}
     });
     if (id=="noaa-east" || id=="noaa-east-3d")
-        meta["sources"]["noaa"]={{"terms_url",bbn::packs::noaaAgreementUrl},
-                                 {"terms_sha256",bbn::packs::noaaAgreementSha256}};
+        meta["sources"]["noaa"]={{"terms_url",chart_api::packs::noaaAgreementUrl},
+                                 {"terms_sha256",chart_api::packs::noaaAgreementSha256}};
     if (id=="noaa-east-3d") {
         meta["terrain_tiles"]=5;
         meta["maximum_zoom"]=1;

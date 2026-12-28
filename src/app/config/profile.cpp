@@ -1,5 +1,5 @@
 #include "profile.hpp"
-#include <bbn/chart/language.hpp>
+#include <chart_api/chart/language.hpp>
 #include <fstream>
 #include <cstdlib>
 #include <cmath>
@@ -62,7 +62,7 @@ api::Vessel Profile::vessel() const {
             number(j, "airDraftMeters"),
             number(j, "antennaElevationMeters", true)};
 }
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
 api::RoutingProfile Profile::routing() const {
     auto v = vessel();
     auto &r = data.at("routing");

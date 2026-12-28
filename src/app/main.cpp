@@ -1,27 +1,27 @@
 /*
   Copyright (c) 2026 Mikhail Grushinskiy
 */
-#include <bbn/chart/language.hpp>
+#include <chart_api/chart/language.hpp>
 #include "cli/arguments.hpp"
 #include "host.hpp"
 #include "../ui/setup/wizard.hpp"
 #include <SDL.h>
-#include <bbn/chart/console.hpp>
+#include <chart_api/chart/console.hpp>
 #include <iostream>
 namespace {
-namespace api = bbn::chart;
+namespace api = chart_api::chart;
 std::filesystem::path utf8Path(std::string_view name) {
     return std::u8string_view(reinterpret_cast<const char8_t *>(name.data()), name.size());
 }
 
 } // namespace
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
 int routeCommand(int, char **);
 #endif
 int main(int argc, char **argv) {
     try {
         api::initializeRuntime();
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
         if (argc > 1 &&
             (std::string_view(argv[1]) == "--validate-route" || std::string_view(argv[1]) == "--route-from" ||
              std::string_view(argv[1]) == "--prepare-routing" ||
@@ -72,7 +72,7 @@ int main(int argc, char **argv) {
             }
             flags.language |= arg == "--language";
             flags.depth |= arg == "--sounding-units";
-#ifdef BBN_CHART_QUERIES
+#ifdef CHART_API_CHART_QUERIES
             if (arg == "--snapshot-route") {
                 if (!routePreview.empty() || (arg.size() == input.size() && ++i >= argc))
                     throw std::invalid_argument("Expected one --snapshot-route GPX file");

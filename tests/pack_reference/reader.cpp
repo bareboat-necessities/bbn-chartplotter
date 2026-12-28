@@ -210,17 +210,17 @@ int main() try {
     auto run = [&](const fs::path& root, const std::vector<std::string>& args) {
         // Exercise the viewer's catalogue fingerprint gate without distributing
         // an IHO archive or downloading palettes in the offline reader test.
-        bbn::packs::configure(root, nullptr, [&](const fs::path& source, bool offline, std::stop_token) {
+        chart_api::packs::configure(root, nullptr, [&](const fs::path& source, bool offline, std::stop_token) {
             expect(offline && source.filename() == "reference", "Unexpected symbol dependency source");
             ++portrayalChecks;
         });
-        expect(bbn::packs::run(args, std::cout) == 0, "Pack management operation failed");
+        expect(chart_api::packs::run(args, std::cout) == 0, "Pack management operation failed");
     };
     const fs::path initial = "installed";
     const fs::path moved = u8"移動 charts";
-    bbn::packs::configure(initial,nullptr);
+    chart_api::packs::configure(initial,nullptr);
     std::ostringstream refusal;
-    expect(bbn::packs::run({"--offline","--install-pack-dir","reference"},refusal)==3,
+    expect(chart_api::packs::run({"--offline","--install-pack-dir","reference"},refusal)==3,
            "Local installation did not request NOAA assent");
     expect(refusal.str().find("USER AGREEMENT")!=std::string::npos &&
            refusal.str().find("charts.noaa.gov/ENCs/ENCs.shtml")!=std::string::npos,
@@ -228,11 +228,11 @@ int main() try {
     expect(!fs::exists(initial/"noaa-east") && !fs::exists(initial/"noaa-east-3d") &&
            !fs::exists(initial/"world-shapes"),"Mixed install activated without assent");
     const std::vector<std::string> batch{"--offline","--install-pack-dir","reference","--accept-noaa-enc"};
-    bbn::packs::configure(initial,nullptr,[](const fs::path&,bool,std::stop_token) {
+    chart_api::packs::configure(initial,nullptr,[](const fs::path&,bool,std::stop_token) {
         throw std::runtime_error("Missing USB symbol catalogue");
     });
     std::ostringstream missing;
-    expect(bbn::packs::run(batch,missing)!=0 && missing.str().find("Missing USB symbol catalogue")!=std::string::npos,
+    expect(chart_api::packs::run(batch,missing)!=0 && missing.str().find("Missing USB symbol catalogue")!=std::string::npos,
            "Missing offline symbols did not stop installation");
     expect(!fs::exists(initial/"noaa-east") && !fs::exists(initial/"noaa-east-3d") &&
            !fs::exists(initial/"world-shapes"),"Wrote pack data before checking symbols");
@@ -255,16 +255,16 @@ int main() try {
     const fs::path recovery = "recovery";
     fs::create_directories(recovery);
     fs::rename(moved/"noaa-east",recovery/"noaa-east");
-    bbn::packs::configure(recovery,nullptr);
+    chart_api::packs::configure(recovery,nullptr);
     std::ostringstream plan;
-    expect(bbn::packs::run({"--offline","--install-pack","reference/noaa-east.manifest.json","--dry-run"},plan)==0 &&
+    expect(chart_api::packs::run({"--offline","--install-pack","reference/noaa-east.manifest.json","--dry-run"},plan)==0 &&
            plan.str().find("download 0, install 0, temporary 0,")!=std::string::npos,
            "Retry double-counted the extracted revision");
     const auto shard=recovery/"noaa-east/ci-1/features.sqlite.part-0.sqlite";
     const auto bytes=fs::file_size(shard);
     std::ofstream(shard,std::ios::binary | std::ios::app) << "corrupt";
     std::ostringstream bad;
-    expect(bbn::packs::run(batch,bad)!=0 && bad.str().find("Activated noaa-east ")==std::string::npos,
+    expect(chart_api::packs::run(batch,bad)!=0 && bad.str().find("Activated noaa-east ")==std::string::npos,
            "Reused unverified data during recovery");
     fs::resize_file(shard,bytes);
     run(recovery,batch);

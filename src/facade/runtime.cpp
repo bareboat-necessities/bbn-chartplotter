@@ -24,7 +24,7 @@ std::size_t decodedChartBudget(unsigned cacheMiB) {
 
 } // namespace chart
 namespace chart::app {
-namespace api = bbn::chart;
+namespace api = chart_api::chart;
 namespace {
 std::size_t sharedPhysicalBudget() {
 #if defined(__aarch64__) || defined(__arm__)
