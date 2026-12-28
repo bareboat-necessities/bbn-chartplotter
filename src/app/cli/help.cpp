@@ -20,6 +20,7 @@ R"(Passage planning with indexed charts
   --validate-route ROUTE.gpx       Use a vessel profile or supply dimensions in metres.
   --vessel-profile NAME | --vessel-length M --vessel-beam M --vessel-draft M --vessel-air-draft M
   --minimum-ukc M --minimum-overhead-clearance M --minimum-lateral-clearance M
+  --cross-track-limit M           Accept this XTE in guidance and widen the checked corridor.
   --route-export FILE.gpx --route-report FILE.json --route-alternatives N
   --minimum-turning-radius M --cruising-speed KN --save-vessel-profile NAME
   --activate-vessel-profile       Make the named or newly saved profile active for routing.

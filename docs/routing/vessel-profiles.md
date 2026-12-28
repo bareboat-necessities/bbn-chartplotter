@@ -18,6 +18,15 @@ if (selected) {
 }
 ```
 
+Set `crossTrackLimitMeters` to the cross-track error you accept underway.
+Guidance starts, resumes and advances only within this distance of the leg.
+It also widens the [checked corridor](geometry.md) by the same distance, so a
+large limit can close a narrow passage. Fix error belongs in
+`horizontalPositionUncertaintyMeters`. Guidance also needs a reported accuracy
+no worse than that value. The default of zero leaves a 0.25 m tolerance, which
+suits planning but not a live receiver. Profiles saved before this setting
+load as zero. Edit them before starting guidance.
+
 Use `saveProfile(name, profile)` to create or edit a vessel, or set
 `profile.name` and call `setActiveProfile(profile)` to save and select in
 one transaction. The viewer's profile cycle also changes this selection.

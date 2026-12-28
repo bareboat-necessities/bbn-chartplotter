@@ -146,7 +146,7 @@ def run_suite(args, work):
         cli("route between two points", "--route-from", "-.01,0", "--route-to", ".01,0",
             "--vessel-length", "10", "--vessel-beam", "3", "--vessel-draft", "2", "--vessel-air-draft", "14",
             "--minimum-ukc", ".5", "--minimum-overhead-clearance", "1", "--minimum-lateral-clearance", "1",
-            "--minimum-turning-radius", "0", "--cruising-speed", "6", "--save-vessel-profile", "test",
+            "--cross-track-limit", "2", "--minimum-turning-radius", "0", "--cruising-speed", "6", "--save-vessel-profile", "test",
             "--route-alternatives", "2", "--route-export", route, "--route-report", report, *db)
         cli("activate the saved vessel and recheck GPX", "--validate-route", route, "--vessel-profile", "test",
             "--activate-vessel-profile", *db, expect='"validated": true')

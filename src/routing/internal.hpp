@@ -18,6 +18,8 @@ private:
 };
 bool excludedCoverage(const Feature &);
 double radius(const RoutingProfile &);
+// Lateral reserve on each side of the hull, including permitted cross-track error.
+double lateralAllowance(const RoutingProfile &);
 bool valid(const RoutingProfile &);
 std::vector<OverviewReplacement> selectDetail(Observations &, std::span<const GeoPosition>, double,
                                               const RoutingProfile &, const PassageConditions *, std::stop_token);

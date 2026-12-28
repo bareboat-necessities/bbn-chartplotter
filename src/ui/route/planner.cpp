@@ -214,17 +214,22 @@ void RoutePlanner::configure(const api::RoutingProfile &v) {
                     v.heightUncertaintyMeters,
                     v.squatAllowanceMeters,
                     v.motionAllowanceMeters,
+                    v.crossTrackLimitMeters,
                     v.cruisingSpeedKnots};
     // The setup wizard only asks about keel and overhead margins. Never
     // silently interpret a field that wasn't asked as a confirmed zero.
     if (v.origin == api::ProfileOrigin::explicitInput)
-        for (size_t i = 6; i < 14; ++i)
+        for (size_t i = 6; i < 15; ++i)
             vesselValues[i].reset();
+    // Profiles saved before this limit existed load as zero, which no live
+    // fix can meet. Ask instead of confirming it again.
+    if (!(v.crossTrackLimitMeters > 0))
+        vesselValues[14].reset();
     go(Page::boat);
 }
 void RoutePlanner::confirmProfile() {
     auto &a = vesselValues;
-    for (size_t i = 0; i < 14; ++i)
+    for (size_t i = 0; i < 15; ++i)
         if (!a[i] || *a[i] < 0 || (i < 4 && *a[i] == 0)) {
             notice = tr("Invalid value");
             return;
@@ -244,7 +249,8 @@ void RoutePlanner::confirmProfile() {
     v.heightUncertaintyMeters = *a[11];
     v.squatAllowanceMeters = *a[12];
     v.motionAllowanceMeters = *a[13];
-    v.cruisingSpeedKnots = a[14];
+    v.crossTrackLimitMeters = *a[14];
+    v.cruisingSpeedKnots = a[15];
     input("Vessel", profileName, [this, v](std::string name) mutable {
         v.name = name;
         auto saved = engine->routing().setActiveProfile(v);

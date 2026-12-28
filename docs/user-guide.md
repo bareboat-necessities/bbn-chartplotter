@@ -399,7 +399,7 @@ Open **Routes** from the touch menu or press **Ctrl+Alt+Q**. To start with a mea
 3. Use **More → Auto route** to look for a path through the required stops. **Compare** requests alternatives. Review the proposed path and its evidence, then choose **Use route** to apply it. Moving a generated turn makes it a required stop and clears the previous assessment.
 4. Choose **More → Save** to keep a draft, even if unfinished. **More → Routes** reopens saved drafts. **More → Marks** reuses saved positions and **More → GPX** exchanges route points. Check imported or edited routes again.
 
-**Start guidance** requires a current assessment and a usable [position feed](navigation-api.md). Editing a draft leaves the active route unchanged. A lost fix removes live estimates. The planned arrival remains labeled.
+**Start guidance** requires a current assessment and a usable [position feed](navigation-api.md). Under **More → Vessel**, set **XTE ±** to the cross-track error you accept, in metres. The boat must stay within this distance of the leg. The route check covers the extra width. On the command line use `--cross-track-limit`. Editing a draft leaves the active route unchanged. A lost fix removes live estimates. The planned arrival remains labeled.
 
 See [editor screenshots](routing/route-editor/implementation.md), [keyboard shortcuts](routing.md#additional-viewer-shortcuts) and [routing limitations](routing/limitations.md). A validated candidate is a planning aid and cannot guarantee safe passage.
 
