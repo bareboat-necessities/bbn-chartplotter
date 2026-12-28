@@ -6,10 +6,18 @@ accommodate both adjoining tangents. The local fillet uses signed turns around
 a centre one radius off the incoming course.
 
 Straight translation uses a capsule of radius 0.25 + 1.001 × (half beam +
-lateral allowance + chart uncertainty + position uncertainty), in metres.
+lateral allowance + chart uncertainty + position uncertainty + cross-track
+limit), in metres.
 The first and last axes extend by half the hull length for stern and bow.
-The reference is the hull centre. Include tracking error in the lateral
-allowance and account for an offset reference in position uncertainty.
+The reference is the hull centre. Account for an offset reference in position
+uncertainty.
+
+`crossTrackLimitMeters` is the steering error that guidance accepts. Every
+corridor, including turns and round ends, grows by the same distance, so a
+position within the limit of a leg keeps the hull inside the checked area.
+Guidance adds only a 0.25 m numerical tolerance. The straight capsule assumes
+a hull aligned with the leg. Add lateral allowance for leeway and for the
+swing of bow and stern while steering back to the track.
 
 On a turn each chord spans at most ten degrees. Its buffer uses half the
 diagonal instead of half the beam, plus R (1 − cos(half chord angle)) to

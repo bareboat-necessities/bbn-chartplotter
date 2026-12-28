@@ -24,6 +24,10 @@ struct RoutingProfile {
     std::optional<double> cruisingSpeedKnots;
     double horizontalPositionUncertaintyMeters{}, chartPositionUncertaintyMeters{}, depthUncertaintyMeters{},
         heightUncertaintyMeters{}, squatAllowanceMeters{}, motionAllowanceMeters{};
+    // Displayed cross-track error accepted during guidance. Widens the validated
+    // corridor by the same distance. Fix error is covered separately by
+    // horizontalPositionUncertaintyMeters. Zero leaves only numerical tolerance.
+    double crossTrackLimitMeters{};
     bool allowOpeningBridges{}, allowLocks{};
     RoutingMode preferredMode{RoutingMode::balanced};
     bool requireTides{}, requireCurrents{};

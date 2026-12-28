@@ -433,7 +433,8 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
         back(Page::profiles);
         add("Save", "check-google", [this] { confirmProfile(); }, true);
         constexpr std::array keys{"Length", "Beam",    "Draft",   "Air draft", "UKC",   "Overhead", "Lateral", "Turn",
-                                  "GPS ±",  "Chart ±", "Depth ±", "Height ±",  "Squat", "Motion",   "kn"};
+                                  "GPS ±",  "Chart ±", "Depth ±", "Height ±",  "Squat", "Motion",   "XTE ±",
+                                  "kn"};
         for (size_t i = 0; i < keys.size(); ++i) {
             auto value = vesselValues[i];
             auto text = value ? std::format("{}", *value) : "";

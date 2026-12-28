@@ -1127,12 +1127,13 @@ void testRouting(const std::filesystem::path& path) {
         auto yacht = profile;
         yacht.name = "yacht";
         yacht.minimumLateralClearanceMeters = 1;
+        yacht.crossTrackLimitMeters = 5;
         yacht.preferredMode = api::RoutingMode::shortestDistance;
         routing.setActiveProfile(yacht).value();
         auto saved = routing.activeProfile().value();
         auto other = api::Engine::create(options).value();
         other->start().value();
-        require(other->routing().activeProfile().value()==saved, "Active vessel not restored");
+        require(saved.crossTrackLimitMeters==5 && other->routing().activeProfile().value()==saved, "Active vessel not restored");
         other->shutdown();
         auto plan = routing.calculate(points.front(),points.back()).waitForResult().value();
         require(plan->hasValidatedRoute() && plan->preferred().vessel == saved &&
@@ -1933,6 +1934,84 @@ void testRouting(const std::filesystem::path& path) {
         engine->navigation().update(fix).value();
     }
 
+    {
+        // A receiver a few metres off, and a boat that turns inside the arrival radius.
+        using namespace std::chrono;
+        auto& routing=engine->routing();
+        api::RoutingProfile boat;
+        boat.lengthMeters=10;
+        boat.beamMeters=3;
+        boat.draftMeters=1;
+        boat.airDraftMeters=14;
+        boat.horizontalPositionUncertaintyMeters=5;
+        const std::vector<api::GeoPosition> bend{points.front(),{.001,0},points.back()};
+        auto passage=[&] {
+            auto value=routing.validate(bend,boat).waitForResult().value();
+            require(value->hasValidatedRoute() && value->preferred().legs.size()==2,"No bent passage");
+            return value;
+        };
+        // Negative distances are measured back from the end of the leg.
+        auto sail=[&](std::size_t index,double along,double starboard) {
+            const GeoPoint a{bend[index].longitude,bend[index].latitude};
+            const GeoPoint b{bend[index+1].longitude,bend[index+1].latitude};
+            const auto axis=geodesicInverse(a,b);
+            const auto on=geodesicDirect(a,axis.initialBearingDegrees,along<0?axis.distanceMetres+along:along);
+            const auto at=geodesicDirect(on,axis.initialBearingDegrees+90,starboard);
+            std::this_thread::sleep_for(milliseconds(5)); // Every fix needs its own UTC.
+            fix.position=api::GeoPosition{at.latitude,at.longitude};
+            fix.courseOverGroundTrue=axis.initialBearingDegrees;
+            fix.horizontalAccuracyMeters=3;
+            fix.timestamp=system_clock::now();
+            engine->navigation().update(fix).value();
+        };
+        auto live=[&]{return engine->navigation().snapshot().route.value();};
+        auto advance=[&]{return bool(routing.confirmNextLeg(live().revision,live().leg));};
+        using enum api::RouteValidity;
+
+        auto exact=passage();
+        sail(0,100,4);
+        require(!routing.startGuidance(exact->preferred().id),"Offset accepted without a cross-track limit");
+
+        boat.crossTrackLimitMeters=10;
+        auto wide=passage();
+        require(std::abs(wide->preferred().corridorRadiusMeters-exact->preferred().corridorRadiusMeters-10.01)<1e-6,
+                "Cross-track limit missing from the checked corridor");
+        sail(0,100,12);
+        require(!routing.startGuidance(wide->preferred().id),"Started outside the checked corridor");
+        sail(0,100,4);
+        routing.startGuidance(wide->preferred().id).value();
+        for (double offset : {-3.,2.5,-9.,9.,-1.}) {
+            sail(0,300,offset);
+            require(live().validity==current && std::abs(*live().crossTrackMeters-offset)<.01,"Lost guidance to GPS noise");
+            auto report=routing.monitor(wide->preferred(),0,system_clock::now()).value();
+            require(!report.offRoute && !report.recalculateSuggested,"Monitor rejected GPS noise");
+        }
+        sail(0,300,12);
+        require(live().validity==revalidationRequired && !advance(),"Accepted an offset beyond the limit");
+        sail(0,300,4);
+        require(live().validity==current,"No recovery inside the limit");
+        routing.suspendGuidance().value();
+        routing.resumeGuidance().value();
+        sail(0,-40,4);
+        require(!live().arrived && !advance(),"Arrived outside the arrival radius");
+        sail(0,-18,4);
+        require(live().arrived && live().validity==current && !advance(),"Next leg started outside its corridor");
+        sail(1,14,4);
+        require(live().arrived && live().validity==revalidationRequired,"Expected to have left the first leg");
+        require(advance() && live().leg==1 && live().validity==current,"Turn inside the arrival radius blocked the next leg");
+        sail(1,-10,-4);
+        require(live().arrived && advance() && live().completed,"Offset arrival could not complete the passage");
+        routing.stopGuidance();
+
+        fix.position=points.front();
+        fix.courseOverGroundTrue=90;
+        fix.horizontalAccuracyMeters=0;
+        fix.timestamp=system_clock::now();
+        engine->navigation().clearFix().value();
+        engine->navigation().update(fix).value();
+        engine->processEvents();
+    }
+
     require(guidance.timeToWaypoint && guidance.velocityMadeGoodKnots.value()>4.99 &&
             std::abs(guidance.crossTrackMeters)<.01,"Guidance did not use fix");
     {
@@ -1970,6 +2049,13 @@ void testRouting(const std::filesystem::path& path) {
     profile.minimumLateralClearanceMeters=1;
     validate(prohibitedPassage);
     profile.minimumLateralClearanceMeters=0;
+    profile.crossTrackLimitMeters=.3;
+    validate(validatedCandidate);
+    profile.crossTrackLimitMeters=1; // Room to wander is room the corridor must check.
+    validate(prohibitedPassage);
+    profile.crossTrackLimitMeters=-1;
+    validate(insufficientEvidence);
+    profile.crossTrackLimitMeters=0;
     cell.features.back() = feature("wreck","Wreck","WRECKS",OGRPoint(.000111,0));
     writer.replace("local","test.000","wreck",cell);
     validate(prohibitedPassage);

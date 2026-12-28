@@ -121,7 +121,7 @@ class RoutePlanner {
     api::DraftRevision savedRevision{};
     std::function<void(std::string)> submit;
     std::optional<api::RoutingProfile> profile;
-    std::array<std::optional<double>, 15> vesselValues{};
+    std::array<std::optional<double>, 16> vesselValues{};
     bool confirmed{};
     void configure(const api::RoutingProfile &);
     void confirmProfile();

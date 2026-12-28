@@ -212,11 +212,16 @@ RouteNavigationState evaluate(const RouteCandidate &route, std::size_t index, co
     return out;
 }
 
-bool outside(const RouteNavigationState &s) {
-    // Numerical tolerance only. Hull and uncertainty reserves are not a
-    // permissible steering offset. XTE warnings have an independent threshold.
-    return !s.crossTrackMeters || std::abs(*s.crossTrackMeters) > .25 || *s.alongTrackMeters < -.25 ||
-           *s.toArrivalLineMeters < -.25;
+// Numerical tolerance only, for a vessel without a cross-track limit.
+constexpr double positionTolerance = .25;
+bool outside(const RouteNavigationState &s, const RoutingProfile &vessel) {
+    // Validation widens every corridor by the cross-track limit, with round
+    // ends. Hull, clearance and uncertainty reserves are not a permissible
+    // steering offset. XTE warnings have an independent threshold.
+    if (!s.crossTrackMeters)
+        return true;
+    const double overshoot = std::max({0., -*s.alongTrackMeters, -*s.toArrivalLineMeters});
+    return std::hypot(*s.crossTrackMeters, overshoot) > vessel.crossTrackLimitMeters + positionTolerance;
 }
 Error rejected(std::string reason) {
     return {ErrorCode::invalidState, std::move(reason)};
@@ -248,7 +253,7 @@ RouteValidity Routing::remainingValidityAt(const RouteCandidate &route, size_t a
     nav.state.fix = FixQuality::standard;
     nav.state.timestamp = utc;
     auto progress = projectRoute(route, active, nav, utc);
-    return outside(progress) ? revalidationRequired : progress.validity;
+    return outside(progress, route.vessel) ? revalidationRequired : progress.validity;
 }
 
 Result<RouteProgress> Routing::monitor(const RouteCandidate &r, size_t leg, UtcTime utc,
@@ -258,12 +263,13 @@ Result<RouteProgress> Routing::monitor(const RouteCandidate &r, size_t leg, UtcT
     auto s = projectRoute(r, leg, engine.navigation().snapshot(), utc);
     RouteProgress report;
     report.validity = s.validity;
-    report.offRoute = s.crossTrackMeters && outside(s);
+    report.offRoute = s.crossTrackMeters && outside(s, r.vessel);
     if (report.validity == RouteValidity::current)
         report.validity = report.offRoute ? RouteValidity::revalidationRequired : evidenceValidity(r);
     report.recalculateSuggested = report.validity != RouteValidity::current;
     if (!report.recalculateSuggested) {
-        if (!r.legs[leg].waitAfterArrival && *s.distanceMeters <= .25 && leg + 1 < r.legs.size())
+        if (!r.legs[leg].waitAfterArrival && leg + 1 < r.legs.size() &&
+            *s.distanceMeters <= r.vessel.crossTrackLimitMeters + positionTolerance)
             report.nextLeg = leg + 1;
         report.estimatedArrival = s.destinationEta;
         report.minimumUnderKeelClearanceMeters = s.minimumUnderKeelClearanceMeters;
@@ -283,7 +289,7 @@ Result<RouteGuidance> Routing::guidance(const RouteCandidate &r, size_t leg) con
     if (leg >= r.legs.size() || !(r.distanceNauticalMiles > 0))
         return Error{ErrorCode::invalidArgument, "Invalid route leg"};
     auto s = projectRoute(r, leg, engine.navigation().snapshot(), system_clock::now());
-    if (s.validity != RouteValidity::current || outside(s) || evidenceValidity(r) != RouteValidity::current)
+    if (s.validity != RouteValidity::current || outside(s, r.vessel) || evidenceValidity(r) != RouteValidity::current)
         return rejected("Revalidate remaining passage");
     if (!s.bearingTrue)
         return Error{ErrorCode::unavailable, "At waypoint"};
@@ -334,7 +340,7 @@ Result<void> Routing::startGuidance(RouteId id, size_t leg, RouteDraft labels, d
         return rejected("Draft changed");
     auto fix = engine.navigation().snapshot();
     auto s = projectRoute(r, leg, fix, now);
-    if (s.validity != RouteValidity::current || outside(s) || (!leg && !canStart(r, now)) ||
+    if (s.validity != RouteValidity::current || outside(s, r.vessel) || (!leg && !canStart(r, now)) ||
         remainingValidityAt(r, leg, *fix.state.position, now) != RouteValidity::current)
         return rejected("Check position and passage validity");
     auto &t = *tracker;
@@ -423,7 +429,7 @@ void Routing::refreshTrack(bool check) {
             ((inside && (t.acceptedArrival || (approach && *prev->distanceMeters > *s.distanceMeters))) ||
              (crossing && offset <= radius));
         s.missed = s.missed || (reliable && s.pastEnd && !s.arrived && (!inside || offset > radius));
-        if (outside(s) && s.validity == RouteValidity::current)
+        if (outside(s, r->vessel) && s.validity == RouteValidity::current)
             s.validity = RouteValidity::revalidationRequired;
         if (s.validity != RouteValidity::current && s.reason.empty())
             s.reason = "Recheck passage";
@@ -523,7 +529,12 @@ Result<void> Routing::transition(RouteTransition action, uint64_t revision, size
             return rejected("Already suspended");
         t.suspended = true;
     } else {
-        if (s.validity != RouteValidity::current || nav.stale || nav.state.timestamp != s.fixTime ||
+        // A boat turning inside the arrival radius can already have left the
+        // finished leg. The check of the next leg below decides then.
+        const bool turned = action == advanced && s.arrived && t.leg + 1 < t.route->legs.size() &&
+                            t.evidence == RouteValidity::current &&
+                            projectRoute(*t.route, t.leg, nav, system_clock::now()).validity == RouteValidity::current;
+        if ((s.validity != RouteValidity::current && !turned) || nav.stale || nav.state.timestamp != s.fixTime ||
             s.revision != t.revision || s.leg != t.leg || s.missed || s.offTrack)
             return rejected("Recheck passage");
         if (action == resumed) {
@@ -535,7 +546,7 @@ Result<void> Routing::transition(RouteTransition action, uint64_t revision, size
                 return rejected("Arrival confirmation unavailable");
             if (t.leg + 1 < t.route->legs.size()) {
                 auto next = projectRoute(*t.route, t.leg + 1, nav, system_clock::now());
-                if (next.validity != RouteValidity::current || outside(next))
+                if (next.validity != RouteValidity::current || outside(next, t.route->vessel))
                     return rejected("Check next leg");
                 ++t.leg;
                 t.acceptedArrival = false;

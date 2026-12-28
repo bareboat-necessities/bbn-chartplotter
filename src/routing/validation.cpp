@@ -120,17 +120,22 @@ bool valid(const RoutingProfile &p) {
     for (double x :
          {p.minimumUnderKeelClearanceMeters, p.minimumLateralClearanceMeters, p.minimumOverheadClearanceMeters,
           p.minimumTurningRadiusMeters, p.horizontalPositionUncertaintyMeters, p.chartPositionUncertaintyMeters,
-          p.squatAllowanceMeters, p.motionAllowanceMeters, p.depthUncertaintyMeters, p.heightUncertaintyMeters})
+          p.squatAllowanceMeters, p.motionAllowanceMeters, p.depthUncertaintyMeters, p.heightUncertaintyMeters,
+          p.crossTrackLimitMeters})
         if (!std::isfinite(x) || x < 0)
             return false;
     return radius(p) <= 100000;
 }
 
+double lateralAllowance(const RoutingProfile &p) {
+    return p.minimumLateralClearanceMeters + p.horizontalPositionUncertaintyMeters +
+           p.chartPositionUncertaintyMeters + p.crossTrackLimitMeters;
+}
+
 double radius(const RoutingProfile &p) {
     // Enclose every heading about the vessel centre, including the turn fillet.
     // Pad for the inscribed GEOS round caps and projection refinement.
-    return 0.25 + 1.001 * (0.5 * std::hypot(*p.lengthMeters, *p.beamMeters) + p.minimumLateralClearanceMeters +
-                           p.horizontalPositionUncertaintyMeters + p.chartPositionUncertaintyMeters +
+    return 0.25 + 1.001 * (0.5 * std::hypot(*p.lengthMeters, *p.beamMeters) + lateralAllowance(p) +
                            p.minimumTurningRadiusMeters);
 }
 
@@ -243,8 +248,7 @@ bool Generations::superseded(const Source &s) const {
 
 bool excludedCoverage(const Feature &f) { return number(f, "CATCOV") == 2 || number(f, "categoryOfCoverage") == 2; }
 static double straightRadius(const RoutingProfile &p) {
-    return .25 + 1.001 * (.5 * *p.beamMeters + p.minimumLateralClearanceMeters +
-                          p.horizontalPositionUncertaintyMeters + p.chartPositionUncertaintyMeters);
+    return .25 + 1.001 * (.5 * *p.beamMeters + lateralAllowance(p));
 }
 static bool fixedDeck(const Feature &f) {
     return type(f, {"BRIDGE"}) && number(f, "CATBRG") == 1 && number(f, "HORCLR") &&
@@ -323,9 +327,7 @@ std::optional<RouteIssue> exclusion(const Feature &f, const RoutingProfile &p, c
                         (f.depths.front().attribute != "VERCOP" &&
                          f.depths.front().attribute != "verticalClearanceOpen.verticalClearanceValue")))
             return issue(insufficientEvidence, "Unconfirmed opening interval or span dimensions");
-        if (width &&
-            *width < *p.beamMeters + 2 * (p.minimumLateralClearanceMeters + p.horizontalPositionUncertaintyMeters +
-                                          p.chartPositionUncertaintyMeters))
+        if (width && *width < *p.beamMeters + 2 * lateralAllowance(p))
             return issue(insufficientWidth, "Insufficient charted width");
         for (auto &d : f.depths) {
             if (d.kind != DepthKind::verticalClearance)
@@ -519,8 +521,7 @@ struct Sweep {
         auto &p = route.vessel;
         const double r = p.minimumTurningRadiusMeters;
         const double length = *p.lengthMeters;
-        const double uncertainty = p.minimumLateralClearanceMeters + p.horizontalPositionUncertaintyMeters +
-                                   p.chartPositionUncertaintyMeters;
+        const double uncertainty = lateralAllowance(p);
         const double side = straightRadius(p);
         const double turn = .25 + 1.001 * (.5 * std::hypot(length, *p.beamMeters) + uncertainty);
         auto path = query.points;

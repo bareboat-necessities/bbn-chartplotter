@@ -201,6 +201,8 @@ int routeCommand(int argc, char **argv) {
             p.minimumOverheadClearanceMeters = number(value);
         else if (arg == "--minimum-lateral-clearance")
             p.minimumLateralClearanceMeters = number(value);
+        else if (arg == "--cross-track-limit")
+            p.crossTrackLimitMeters = number(value);
         else
             throw std::invalid_argument("Unknown routing option " + std::string(arg));
     }
@@ -296,6 +298,7 @@ int routeCommand(int argc, char **argv) {
                        {"heightErrorMeters", p.heightUncertaintyMeters}, {"depthErrorMeters", p.depthUncertaintyMeters},
                        {"minimumOverhead", p.minimumOverheadClearanceMeters},
                        {"minimumLateral", p.minimumLateralClearanceMeters},
+                       {"crossTrackLimit", p.crossTrackLimitMeters},
                        {"turningRadius", p.minimumTurningRadiusMeters}};
     json["statistics"] = {{"graphVertices", r.statistics.graphVertices},
                           {"visibilityTests", r.statistics.visibilityTests},
