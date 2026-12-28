@@ -1,0 +1,620 @@
+#include "planner.hpp"
+
+namespace chart::app {
+using ui::tr;
+using namespace std::chrono;
+
+void RoutePlanner::draw(bbn::chart::Engine &engine, std::string message, bool preview) {
+    using namespace bbn::chart;
+    OverlayBatch batch;
+    auto add = [&](OverlayGeometry geometry, OverlayStyle style) {
+        batch.upsert.push_back(
+            {base + batch.upsert.size(), std::move(geometry), style, {.pickable = false, .zOrder = 100}});
+    };
+    const bool underway = guiding && live && active && (page == Page::console || page == Page::summary);
+    const auto &displayed = underway ? active : result;
+    auto current = underway ? activeIndex : selected;
+    if (!preview && !visible) {
+        // Remove the previous displayed geometry.
+    } else if (displayed && displayed->hasValidatedRoute()) {
+        const auto &routes = displayed->candidates;
+        for (size_t j = routes.size(); j > 0; --j) {
+            auto i = (current + j - 1) % routes.size();
+            OverlayPolyline line;
+            const auto &route = routes[i];
+            const bool fillet = route.vessel.minimumTurningRadiusMeters > 0 && route.sweepAxis.size() > 2;
+            for (auto p : fillet ? route.sweepAxis : route.waypoints)
+                line.points.push_back({p.longitude, p.latitude});
+            if (fillet) {
+                // Bow and stern extensions describe the sweep only.
+                auto a = route.waypoints.front(), b = route.waypoints.back();
+                line.points.front() = {a.longitude, a.latitude};
+                line.points.back() = {b.longitude, b.latitude};
+            }
+            if (i == current) {
+                const auto &candidate = routes[i];
+                const auto &axis = candidate.sweepAxis.empty() ? candidate.waypoints : candidate.sweepAxis;
+                for (size_t part = 1; part < axis.size(); ++part) {
+                    double radius = candidate.sweepAxis.empty() ? candidate.corridorRadiusMeters
+                                                                : candidate.sweepRadiiMeters.at(part - 1);
+                    GeoPoint a{axis[part - 1].longitude, axis[part - 1].latitude},
+                        b{axis[part].longitude, axis[part].latitude};
+                    auto track = geodesicInverse(a, b);
+                    OverlayPolygon strip;
+                    auto &ring = strip.rings.emplace_back();
+                    for (int k = 0; k <= 12; ++k)
+                        ring.push_back(geodesicDirect(a, track.initialBearingDegrees + 90 + 15 * k, radius));
+                    for (int k = 0; k <= 12; ++k)
+                        ring.push_back(geodesicDirect(b, track.finalBearingDegrees - 90 + 15 * k, radius));
+                    ring.push_back(ring.front());
+                    add(std::move(strip), {0x7547239bU, 0x337532c4U, 1, 10});
+                }
+            }
+            add(line, {i == current ? 0xffdf27cbU : 0xff967762U, 0, i == current ? 4. : 2.});
+            if (i == current) {
+                if (underway && live->leg < routes[i].legs.size()) {
+                    auto &leg = routes[i].legs[live->leg];
+                    OverlayPolyline active;
+                    active.points = {{leg.start.longitude, leg.start.latitude},
+                                     {leg.end.longitude, leg.end.latitude}};
+                    add(active, {0xff338020U, 0, 6.});
+                }
+                // Arc chords and hull extensions are not route points.
+                if (!fillet)
+                    for (auto p : line.points)
+                        add(OverlaySymbol{p, 0, OverlayGlyph::diamond}, {0xff441144U, 0xffffceffU, 1, 10});
+                if (preview && message.empty())
+                    message =
+                        std::format("Plan {}/{}   {:.2f} NM   min depth {:.1f} m   UKC {:.1f} m", i + 1,
+                                    routes.size(), routes[i].distanceNauticalMiles,
+                                    *routes[i].minimumWaterDepthMeters, *routes[i].minimumUnderKeelClearanceMeters);
+            }
+        }
+    } else {
+        if (preview || editor.points().size() > 1) {
+            OverlayPolyline line;
+            for (auto p : editor.points())
+                line.points.push_back({p.longitude, p.latitude});
+            add(std::move(line), {0xff2233ccU, 0, 4.});
+        }
+        if (result && !result->issues.empty() && result->issues.front().position) {
+            auto p = *result->issues.front().position;
+            add(OverlaySymbol{{p.longitude, p.latitude}, 0, OverlayGlyph::cross}, {0xff1414ebU, 0, 4, 22});
+        }
+        if (result)
+            for (auto p : result->gaps)
+                add(OverlaySymbol{{p.longitude, p.latitude}, 0, OverlayGlyph::diamond},
+                    {0xff111177U, 0xff0055ffU, 2, 14});
+        for (auto p : editor.points())
+            add(OverlaySymbol{{p.longitude, p.latitude}, 0, OverlayGlyph::diamond},
+                {0xff441144U, 0xffffceffU, 1, 12});
+    }
+    if (!preview) {
+        notice = std::move(message);
+    } else if (!message.empty())
+        add(OverlayAnnotation{{20, 100}, message, true}, {0xff222222U, 0xffffddffU, 1, 16});
+    for (size_t i = batch.upsert.size(); i < count; ++i)
+        batch.remove.push_back(base + i);
+    count = batch.upsert.size();
+    auto applied = engine.overlays().apply(std::move(batch));
+    if (!applied || !applied.value().rejected.empty()) {
+        if (preview)
+            throw std::runtime_error("Incomplete route preview overlay");
+        std::cerr << "Cannot display route overlays\n";
+    }
+}
+
+void RoutePlanner::refreshMarks() {
+    auto list = engine->routing().marks();
+    marks.clear();
+    if (list)
+        marks = std::move(list).value();
+    else
+        notice = list.error().message;
+}
+void RoutePlanner::configure(const api::RoutingProfile &v) {
+    vesselValues = {v.lengthMeters,
+                    v.beamMeters,
+                    v.draftMeters,
+                    v.airDraftMeters,
+                    v.minimumUnderKeelClearanceMeters,
+                    v.minimumOverheadClearanceMeters,
+                    v.minimumLateralClearanceMeters,
+                    v.minimumTurningRadiusMeters,
+                    v.horizontalPositionUncertaintyMeters,
+                    v.chartPositionUncertaintyMeters,
+                    v.depthUncertaintyMeters,
+                    v.heightUncertaintyMeters,
+                    v.squatAllowanceMeters,
+                    v.motionAllowanceMeters,
+                    v.cruisingSpeedKnots};
+    // The setup wizard only asks about keel and overhead margins. Never
+    // silently interpret a field that wasn't asked as a confirmed zero.
+    if (v.origin == api::ProfileOrigin::explicitInput)
+        for (size_t i = 6; i < 14; ++i)
+            vesselValues[i].reset();
+    go(Page::boat);
+}
+void RoutePlanner::confirmProfile() {
+    auto &a = vesselValues;
+    for (size_t i = 0; i < 14; ++i)
+        if (!a[i] || *a[i] < 0 || (i < 4 && *a[i] == 0)) {
+            notice = tr("Invalid value");
+            return;
+        }
+    api::RoutingProfile v = profile.value_or(api::RoutingProfile{});
+    v.lengthMeters = a[0];
+    v.beamMeters = a[1];
+    v.draftMeters = a[2];
+    v.airDraftMeters = a[3];
+    v.minimumUnderKeelClearanceMeters = *a[4];
+    v.minimumOverheadClearanceMeters = *a[5];
+    v.minimumLateralClearanceMeters = *a[6];
+    v.minimumTurningRadiusMeters = *a[7];
+    v.horizontalPositionUncertaintyMeters = *a[8];
+    v.chartPositionUncertaintyMeters = *a[9];
+    v.depthUncertaintyMeters = *a[10];
+    v.heightUncertaintyMeters = *a[11];
+    v.squatAllowanceMeters = *a[12];
+    v.motionAllowanceMeters = *a[13];
+    v.cruisingSpeedKnots = a[14];
+    input("Vessel", profileName, [this, v](std::string name) mutable {
+        v.name = name;
+        auto saved = engine->routing().setActiveProfile(v);
+        if (!saved) {
+            notice = saved.error().message;
+            return;
+        }
+        auto selected = engine->routing().effectiveProfile();
+        if (!selected) {
+            notice = selected.error().message;
+            return;
+        }
+        profile = selected.value();
+        profileName = name;
+        confirmed = true;
+        changed();
+    });
+}
+void RoutePlanner::go(Page next) {
+    const bool transition =
+        (page == Page::console || page == Page::summary) != (next == Page::console || next == Page::summary);
+    page = next;
+    if (next != Page::edit && next != Page::nearby)
+        adding = false;
+    if (transition && guiding)
+        draw(*engine, notice);
+    offset = 0;
+    minimized = false;
+    if (next == Page::library || next == Page::profiles) {
+        auto list = next == Page::library ? engine->routing().drafts() : engine->routing().profiles();
+        names.clear();
+        if (list)
+            names = std::move(list).value();
+        else
+            notice = list.error().message;
+    }
+    if (next == Page::marks)
+        refreshMarks();
+}
+void RoutePlanner::invalidate() {
+    if (expiry)
+        expiry->cancel();
+    expiry.reset();
+    if (task)
+        task->cancel();
+    task.reset();
+    result.reset();
+    repaired.reset();
+    repair.reset();
+    accepted = proposal = false;
+    segment = selected = issue = 0;
+    notice.clear();
+}
+void RoutePlanner::measure() {
+    total = 0;
+    auto &path = editor.points();
+    for (size_t i = 1; i < path.size(); ++i) {
+        auto a = path[i - 1], b = path[i];
+        last = geodesicInverse({a.longitude, a.latitude}, {b.longitude, b.latitude});
+        total += last.distanceMetres;
+    }
+}
+void RoutePlanner::show(api::Engine &e) {
+    measure();
+    engine = &e;
+    visible = true;
+    refreshMarks();
+    go(guiding ? Page::console : Page::edit);
+    if (!guiding && !pending()) {
+        auto current = selectedProfile(e);
+        if (current) {
+            profile = current.value();
+            profileName = profile->name;
+            confirmed = profile->origin != api::ProfileOrigin::explicitInput;
+        } else
+            profile.reset();
+    }
+    adding = editor.points().empty();
+    draw(e, notice);
+}
+void RoutePlanner::hide(api::Engine &e) {
+    cancel();
+    if (submit)
+        type("Cancel");
+    if (guiding) {
+        go(Page::console);
+        return;
+    }
+    visible = false;
+    invalidate();
+    draw(e, {});
+}
+void RoutePlanner::clear(api::Engine &e) {
+    if (guiding)
+        e.routing().stopGuidance();
+    guiding = false;
+    active.reset();
+    live.reset();
+    editor = {};
+    savedName.clear();
+    hide(e);
+}
+void RoutePlanner::convert(api::Engine &e, std::span<const GeoPoint> points) {
+    if (points.size() < 2)
+        return;
+    invalidate();
+    api::RouteDraft copy;
+    for (auto p : points)
+        copy.points.push_back({{p.latitude, p.longitude}});
+    editor.apply(std::move(copy)).value();
+    savedName.clear();
+    show(e);
+    go(Page::edit);
+}
+void RoutePlanner::changed(api::Result<void> status) {
+    if (!status) {
+        notice = status.error().message;
+        return;
+    }
+    invalidate();
+    measure();
+    if (editor.points().empty())
+        point = 0;
+    else
+        point = std::min(point, editor.points().size() - 1);
+    go(Page::edit);
+    draw(*engine, {});
+}
+void RoutePlanner::append(api::RoutePoint p) {
+    auto draft = editor.draft();
+    draft.points.push_back(std::move(p));
+    changed(editor.apply(std::move(draft)));
+}
+void RoutePlanner::mark(api::Engine &e, Position p, bool via) {
+    if (!visible)
+        show(e);
+    const bool destination = !via && !editor.points().empty();
+    if (editor.points().size() >= 2048) {
+        notice = tr("Maximum 2048 points");
+        return;
+    }
+    append({p});
+    if (destination)
+        check(true);
+}
+void RoutePlanner::ownship(api::Engine &e) {
+    auto nav = e.navigation().snapshot();
+    if (!visible)
+        show(e);
+    if (nav.stale || !nav.state.position || nav.state.fix < api::FixQuality::standard) {
+        notice = tr("Fix lost");
+        return;
+    }
+    changed(editor.insert(0, *nav.state.position));
+    adding = true;
+}
+void RoutePlanner::restore(api::Engine &e) {
+    if (!visible)
+        show(e);
+    auto saved = e.routing().loadRoute("viewer");
+    if (!saved) {
+        notice = saved.error().message;
+        return;
+    }
+    changed(editor.replace(std::move(saved).value()));
+    check(false);
+}
+void RoutePlanner::choose(api::Engine &e, bool vessel) {
+    if (!visible)
+        show(e);
+    if (pending())
+        changed();
+    go(vessel ? Page::profiles : Page::modes);
+}
+void RoutePlanner::edit(api::Engine &e, char action) {
+    if (!visible)
+        show(e);
+    if (action == 'v') {
+        check(false);
+        return;
+    }
+    if (action == 'z')
+        editor.undo();
+    if (action == 'y')
+        editor.redo();
+    if (action == 'r')
+        editor.reverse().value();
+    if (action == 'd' && !editor.points().empty())
+        editor.erase(editor.points().size() - 1).value();
+    if (action == 'e' && proposal && reviewingResult()) {
+        applyProposal();
+        return;
+    }
+    changed();
+}
+void RoutePlanner::check(bool automatic, unsigned options, std::optional<size_t> leg) {
+    const auto &points = editor.points();
+    if (points.size() < 2 || (leg && *leg + 1 >= points.size())) {
+        notice = tr("Add two points");
+        return;
+    }
+    if (!profile) {
+        go(Page::profiles);
+        notice = tr("Select vessel");
+        return;
+    }
+    if (!confirmed) {
+        configure(*profile);
+        return;
+    }
+    invalidate();
+    go(Page::edit);
+    adding = false;
+    api::RoutingRequest request;
+    request.start = points[leg.value_or(0)];
+    request.destination = leg ? points[*leg + 1] : points.back();
+    request.vessel = *profile;
+    request.mode = modeSelected ? mode : api::RoutingMode::balanced;
+    request.alternatives = options;
+    request.departure = system_clock::now();
+    request.accountForCurrents = profile->requireCurrents;
+    request.accountForTides = profile->requireTides;
+    if (!leg)
+        for (size_t i = 1; i + 1 < points.size(); ++i)
+            if (!editor.draft().points[i].generated)
+                request.via.push_back(points[i]);
+    if (request.via.size() > 32) {
+        if (automatic) {
+            draw(*engine, tr("Maximum 32 via points"));
+            return;
+        }
+        // Exact validation retains every vertex, even on longer manual routes.
+        request.via.clear();
+    }
+    proposal = automatic;
+    repair = leg;
+    task = automatic ? engine->routing().calculate(std::move(request))
+                     : engine->routing().validatePassage(points, std::move(request));
+    draw(*engine, tr("Checking"));
+}
+void RoutePlanner::applyProposal() {
+    if (!reviewingResult() || !proposal)
+        return;
+    auto &path = result->candidates[selected];
+    if (engine->routing().needsRevalidation(path)) {
+        changed();
+        notice = tr("Expired");
+        return;
+    }
+    if (repaired)
+        editor = std::move(*repaired);
+    else if (auto status = editor.accept(path.waypoints); !status) {
+        notice = status.error().message;
+        return;
+    }
+    repaired.reset();
+    measure();
+    proposal = false;
+    accepted = true;
+    go(Page::edit);
+    draw(*engine, tr("Checked"));
+}
+bool RoutePlanner::finish(api::Engine &e) {
+    if (!task) {
+        auto now = steady_clock::now();
+        if (!reviewing() || now < refresh)
+            return false;
+        refresh = now + seconds(1);
+        if (guiding) {
+            live = e.navigation().snapshot().route;
+            if (live && page == Page::console && segment != live->leg) {
+                segment = live->leg;
+                draw(e, notice);
+            }
+        }
+        if (reviewingResult() && (!guiding || result != active)) {
+            // Named profiles may live on slow storage. Never reread them per frame.
+            if (expiry) {
+                using enum api::OperationState;
+                auto state = expiry->state();
+                if (state == queued || state == running || state == paused)
+                    return guiding;
+                if (!expiry->result()) {
+                    changed();
+                    notice = tr("Expired");
+                    return true;
+                }
+                expiry.reset();
+            }
+            auto op = e.submit(
+                [&e, plans = result, index = selected](std::stop_token stop, const auto &) -> api::Result<void> {
+                    if (stop.stop_requested() || e.routing().needsRevalidation(plans->candidates[index]))
+                        return api::Error{api::ErrorCode::invalidState, "Expired"};
+                    return {};
+                });
+            if (op)
+                expiry = op.value();
+        }
+        return guiding;
+    }
+    if (auto &op = task->handle(); op) {
+        using enum api::OperationState;
+        auto state = op.value().state();
+        if (state == queued || state == running || state == paused)
+            return false;
+    }
+    auto done = task->waitForResult();
+    task.reset();
+    if (!done) {
+        changed();
+        notice = done.error().message;
+        return true;
+    }
+    result = done.value();
+    if (!reviewingResult()) {
+        proposal = false;
+        using enum api::RouteStatus;
+        switch (result->status) {
+        case incompleteCoverage:
+        case insufficientEvidence:
+        case missingEnvironmentalData:
+        case conditional:
+            notice = tr("Incomplete data");
+            break;
+        case searchLimitReached:
+            notice = tr("Search limit");
+            break;
+        case noFeasibleRoute:
+            notice = tr("No passage found");
+            break;
+        case failed:
+        case cancelled:
+            notice = tr("Check failed");
+            break;
+        default:
+            notice = tr("Blocked");
+            break;
+        }
+        go(Page::issues);
+        draw(e, notice);
+        return true;
+    }
+    auto &path = result->preferred();
+    if (e.routing().needsRevalidation(path)) {
+        changed();
+        notice = tr("Expired");
+        return true;
+    }
+    if (repair) {
+        repaired = editor;
+        auto status = repaired->accept(path.waypoints, repair);
+        if (!status) {
+            changed();
+            notice = status.error().message;
+            return true;
+        }
+        repair.reset();
+        auto request = path.intent;
+        request.via.clear();
+        auto &points = repaired->draft().points;
+        for (size_t i = 1; i + 1 < points.size(); ++i)
+            if (!points[i].generated)
+                request.via.push_back(points[i].position);
+        if (request.via.size() > 32)
+            request.via.clear();
+        task = e.routing().validatePassage(repaired->points(), std::move(request));
+        result.reset();
+        draw(e, tr("Checking"));
+        return true;
+    }
+    accepted = !proposal;
+    go(proposal ? Page::proposal : Page::edit);
+    draw(e, tr("Checked"));
+    return true;
+}
+bool RoutePlanner::review(api::Engine &e, bool save) {
+    if (!reviewingResult())
+        return false;
+    if (save) {
+        auto status = guiding && active
+                          ? e.routing().saveSession("viewer", active->candidates[activeIndex], live->leg)
+                          : e.routing().saveRoute("viewer", result->candidates[selected]);
+        notice = status ? tr("Saved") : status.error().message;
+    } else if (proposal) {
+        selected = (selected + 1) % result->candidates.size();
+        draw(e, {});
+    }
+    return true;
+}
+void RoutePlanner::start(size_t leg) {
+    if (!reviewingResult() || !accepted) {
+        notice = tr("Check first");
+        return;
+    }
+    auto &r = result->candidates[selected];
+    if (guiding) {
+        notice = tr("Stop active guidance first");
+        return;
+    }
+    auto status = engine->routing().startGuidance(r.id, leg, editor.draft());
+    if (!status) {
+        notice = status.error().message;
+        return;
+    }
+    active = result;
+    activeIndex = selected;
+    activeDraft = editor.draft();
+    guiding = true;
+    live = engine->navigation().snapshot().route;
+    adding = false;
+    segment = 0;
+    go(Page::console);
+    draw(*engine, {});
+}
+void RoutePlanner::inspect(api::Engine &e, int direction, bool activate) {
+    if (activate) {
+        if (guiding) {
+            e.routing().stopGuidance();
+            guiding = false;
+            active.reset();
+            live.reset();
+            go(Page::edit);
+            draw(e, notice);
+        } else
+            start(segment);
+        return;
+    }
+    if (editor.points().size() < 2)
+        return;
+    segment = std::clamp<int>(int(segment) + direction, 0, int(editor.points().size() - 2));
+    insertion = editor.points()[segment];
+    go(Page::leg);
+}
+void RoutePlanner::rejoin() {
+    auto nav = engine->navigation().snapshot();
+    if (!active || !nav.route || nav.stale || !nav.state.position || nav.state.fix < api::FixQuality::standard ||
+        nav.state.fix == api::FixQuality::degraded) {
+        notice = tr("Fix lost");
+        return;
+    }
+    api::RouteDraft draft;
+    draft.points.push_back({*nav.state.position});
+    for (auto i = nav.route->leg + 1; i < activeDraft.points.size(); ++i)
+        if (!activeDraft.points[i].generated || i + 1 == activeDraft.points.size())
+            draft.points.push_back(activeDraft.points[i]);
+    if (auto status = editor.apply(std::move(draft)); !status) {
+        notice = status.error().message;
+        return;
+    }
+    changed();
+    if (!active->candidates[activeIndex].legConditions.empty() || active->candidates[activeIndex].assumptions ||
+        std::ranges::any_of(active->candidates[activeIndex].legs,
+                            [](auto &leg) { return leg.waitAfterArrival.has_value(); })) {
+        notice = tr("Refresh conditions before rerouting");
+        return;
+    }
+    profile = active->candidates[activeIndex].vessel;
+    check(true);
+}
+} // namespace chart::app

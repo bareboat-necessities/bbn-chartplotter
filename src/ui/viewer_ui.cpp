@@ -5,6 +5,9 @@
 #include <bbn/chart/language.hpp>
 #include "navigation_layout.hpp"
 #include "viewer_ui.hpp"
+#ifdef BBN_CHART_QUERIES
+#include "route/planner.hpp"
+#endif
 
 #include <algorithm>
 #include <cstdlib>
@@ -56,8 +59,20 @@ ViewerUi::Action ViewerUi::applyLayers(Interaction& interaction) {
     return providersChanged ? Action::providersChanged : Action::redraw;
 }
 
+#ifdef BBN_CHART_QUERIES
+void ViewerUi::openRoutes(bbn::chart::Engine& engine) {
+    measure_.setOpen(false);
+    layers_.measure=false;
+    layerMenu_.setEntries(layers_.entries(options_));
+    planner->show(engine);
+}
+#endif
+
 bool ViewerUi::measureInput(const SDL_Event& event, Interaction& interaction) {
     const bool consumed = measure_.handle(event, presentationView(interaction.view(), layers_.display));
+#ifdef BBN_CHART_QUERIES
+    if (planner && measure_.takeRoute()) planner->convert(interaction.engine(),measure_.points());
+#endif
     if (layers_.measure != measure_.open()) {
         layers_.measure = measure_.open();
         layerMenu_.setEntries(layers_.entries(options_));
@@ -128,7 +143,25 @@ bool ViewerUi::magnify(const SDL_Event& event) {
 ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interaction& interaction) {
     if (event.type == SDL_FINGERDOWN && event.tfinger.touchId != SDL_MOUSE_TOUCHID) touchscreen_ = true;
     // Before everything else, even a gesture that is under way.
-    if (mobInput(event, interaction)) return Action::redraw;
+    if (mobInput(event, interaction)) {
+#ifdef BBN_CHART_QUERIES
+        if(planner) planner->cancel();
+#endif
+        return Action::redraw;
+    }
+#ifdef BBN_CHART_QUERIES
+    const auto routePointer=widgets::pointerEvent(event,size);
+    const bool touchingButtons=routePointer && routePointer->phase==widgets::PointerEvent::Phase::down &&
+        widgets::contains(touch_.buttons(),routePointer->position) && !interaction.navigating();
+    if (planner && !touchingButtons && !touch_.capturing() && !chartCovered() && !measure_.open() && !mob_.placing() &&
+        planner->handle(interaction.engine(), event, size, interaction.navigating())) {
+        interaction.cancelGesture();
+        piano_.cancel();
+        crosshair_.cancelGesture();
+        if(std::exchange(planner->chartData,false)) packs_.showViewport();
+        return Action::redraw;
+    }
+#endif
     if (magnify(event)) return Action::magnified;
     if (event.type == SDL_WINDOWEVENT) measureInput(event, interaction);
     if (packs_.handle(event, size)) {
@@ -333,7 +366,20 @@ void ViewerUi::drawMeasure(const UiFrame& frame) {
         if (!chart.rejected.empty()) renderer_.applyOverlayBatch(measure_.reject(chart.rejected));
         return renderer_.applyUiBatch(std::move(batch->ui)).rejected.empty();
     };
+#ifdef BBN_CHART_QUERIES
+    next.routes=planner;
+    if (planner && planner->open() && !measure_.open()) next.button={};
+#endif
     measure_.layout(next);
+#ifdef BBN_CHART_QUERIES
+    if (planner) {
+        auto space=next;
+        space.bottom-=attributionLayout_ ? 18 : 0;
+        space.allow &= !measure_.open() && !touch_.menuOpen() && !mob_.active();
+        planner->layout(renderer_,space);
+        routeHeight=planner->height();
+    }
+#endif
     if (!paint()) {
         next.allow = false;
         measure_.layout(std::move(next));
@@ -351,7 +397,7 @@ void ViewerUi::drawMob(const UiFrame& frame) {
     const auto size = frame.logical;
     const auto side = buttonSide(size);
     const auto buttons = touch_.buttons(), ruler = measure_.button();
-    const auto bottom = chartBottom(size) - measure_.height() - (attributionLayout_ ? 18 : 0) - 8;
+    const auto bottom = chartBottom(size) - routeHeight - measure_.height() - (attributionLayout_ ? 18 : 0) - 8;
     const auto at = [&](double west, double north) { return Bounds{west, north - side, west + side, north}; };
     // Lower left, across from the zoom buttons. An open panel there moves it, but never hides it.
     const auto usual = at(10, bottom);
@@ -469,12 +515,12 @@ void ViewerUi::drawTouch(const UiFrame& frame, std::string editor) {
     const auto ruler = measure_.button();
     TouchControls::Frame next{.size = size, .palette = frame.palette,
         .top = std::max(box.rulerTop(), ruler.valid() ? ruler.north : 0) + 8,
-        .bottom = chartBottom(size) - (attributionLayout_ ? 18 : 0),
+        .bottom = chartBottom(size) - routeHeight - (attributionLayout_ ? 18 : 0),
         .sheetBottom = size.y - statusHeight(),
         .buttonScale = buttonScale_,
         .magnification = layers_.magnification.factor,
         .allow = active && !menuOpen() && !crosshair_.detailsOpen(),
-        .zoom = !measure_.open() && !statusBar_.expanded(),
+        .zoom = routeHeight < 140 && !measure_.open() && !statusBar_.expanded(),
         .labels = {ui::tr("Menu"), ui::tr("Cancel"), ui::tr("Apply")}};
     // An open panel can reach under the buttons on a narrow screen.
     for (const auto& panel : {geographyPanel(size), stationPanel(size)})

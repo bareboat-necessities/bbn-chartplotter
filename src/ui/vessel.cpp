@@ -76,6 +76,31 @@ bool ViewerUi::tick(Interaction& input, const NavigationState* feed, bool& moved
         if (controlsChanged) layerMenu_.setEntries(layers_.entries(options_));
     }
     const auto previous = std::exchange(fix, vessel.fix(now));
+#ifdef BBN_CHART_QUERIES
+    // Feed the same timestamped fix to the headless route tracker. Display
+    // requests must not refresh a retained position.
+    if (feed && generation != vessel.generation) {
+        const auto& state = vessel.state;
+        bbn::chart::NavigationState update;
+        using Quality = bbn::chart::FixQuality;
+        if (state.position) {
+            auto& p = *state.position;
+            update.position = {p.latitude,p.longitude};
+            update.timestamp = p.utc ? bbn::chart::UtcTime(*p.utc) :
+                std::chrono::system_clock::now() - std::chrono::duration_cast<bbn::chart::UtcTime::duration>(
+                    vessel.age(now).value_or(Seconds{}));
+            update.fix = Quality(int(Quality::standard)+int(state.quality.value_or(navigation::Quality::standard)));
+        }
+        if (state.valid == false) update.fix=Quality::lost;
+        if(state.speedMetresPerSecond) update.speedOverGroundKnots=*state.speedMetresPerSecond*3600./1852;
+        update.courseOverGroundTrue=state.courseTrue;
+        update.horizontalAccuracyMeters=state.accuracyMetres;
+        update.magneticVariation=state.variationEast;
+        auto& nav=input.engine().navigation();
+        (void)nav.setFreshness(vessel.staleAfter);
+        (void)nav.update(update);
+    }
+#endif
     bool changed = controlsChanged || previous != fix || generation != vessel.generation;
     // The shadow moves a quarter of a degree each minute. The clock can also be set.
     changed |= nightDrawn_ && std::chrono::abs(utcNow() - *nightDrawn_) >= std::chrono::minutes{1};
