@@ -53,6 +53,9 @@ public:
     [[nodiscard]] bool wantsStatus() const { return statusBar_.enabled() || traceStatus_; }
     [[nodiscard]] double statusHeight() const { return statusBar_.height(); }
     [[nodiscard]] bool menuOpen() const { return layerMenu_.open() || packs_.open(); }
+    void setAutoRelief(bool enabled) { packs_.setAutoRelief(enabled); }
+    bool pollPacks() { return packs_.tick(); }
+    bool packsWaiting() const { return packs_.waiting(); }
     [[nodiscard]] bool waiting() const { return crosshair_.waiting(); }
     // The night shadow is in view and moves with the time.
     [[nodiscard]] bool nightShown() const { return nightDrawn_.has_value(); }

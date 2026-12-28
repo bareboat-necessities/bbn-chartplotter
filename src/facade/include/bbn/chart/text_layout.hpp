@@ -13,6 +13,9 @@
 // UTF-8 sequences are never split.
 namespace chart::widgets {
 
+// Unicode case folding for localized search.
+[[nodiscard]] std::string foldCase(std::string_view text);
+
 struct TextPage {
     std::vector<std::string> lines;
     std::size_t page{};

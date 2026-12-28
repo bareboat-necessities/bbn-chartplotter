@@ -443,7 +443,11 @@ add_library(chart-ui STATIC
     src/ui/hydro.cpp src/ui/vessel.cpp src/ui/navigation_indicators.cpp src/ui/chart_piano.cpp src/ui/man_overboard.cpp src/ui/measure_tool.cpp src/ui/layer_menu.cpp src/ui/status_bar.cpp
     src/ui/touch_crosshair.cpp src/ui/viewer_layers.cpp src/ui/viewer_ui.cpp)
 add_library(BBN::ChartViewerUI ALIAS chart-ui)
-target_sources(chart-ui PRIVATE src/ui/pack_manager.cpp)
+target_sources(chart-ui PRIVATE src/app/config/profile.cpp src/ui/setup/wizard.cpp)
+target_include_directories(chart-ui PRIVATE "${NLOHMANN_INCLUDE_DIR}")
+if(BBN_BUILD_CHARTPLOTTER)
+    target_compile_definitions(chart-ui PRIVATE BBN_STANDALONE_SETUP)
+endif()
 
 target_link_libraries(chart-ui PUBLIC BBN::ChartEngine chart-language chart-ui-widgets)
 if(TARGET chart-feature-store)
@@ -517,7 +521,6 @@ endif()
 if(BBN_BUILD_CHARTPLOTTER)
 add_executable(chartplotter src/app/main.cpp src/app/viewer.cpp src/app/viewer_overlay_demo.cpp
     ${CLI_SOURCES})
-target_sources(chartplotter PRIVATE src/app/config/profile.cpp src/ui/setup/wizard.cpp)
 target_include_directories(chartplotter PRIVATE "${NLOHMANN_INCLUDE_DIR}")
 target_link_libraries(chartplotter PRIVATE BBN::ChartEngineSDL chart-ui)
 if(BBN_FEATURE_DATABASE)
@@ -628,10 +631,9 @@ target_link_libraries(platform-tests PRIVATE chart-cache)
 if(BUILD_TESTING)
     set_property(TARGET platform-tests PROPERTY EXCLUDE_FROM_ALL FALSE)
     # Drive the touch panel without a live network, window or Vulkan device.
-    add_executable(pack-ui-tests tests/pack_ui_tests.cpp src/ui/pack_manager.cpp src/ui_widgets/pointer.cpp
-                   src/core/coordinates.cpp src/core/navigation.cpp)
-    target_include_directories(pack-ui-tests PRIVATE src src/facade/include)
-    target_link_libraries(pack-ui-tests PRIVATE Threads::Threads deps::sdl chart-language)
+    add_executable(pack-ui-tests tests/pack_ui_tests.cpp)
+    target_include_directories(pack-ui-tests PRIVATE src)
+    target_link_libraries(pack-ui-tests PRIVATE chart-ui)
     add_test(NAME pack-ui-tests COMMAND pack-ui-tests)
     set_tests_properties(pack-ui-tests PROPERTIES TIMEOUT 15)
     # The test supplies the transfers. It therefore links the installer

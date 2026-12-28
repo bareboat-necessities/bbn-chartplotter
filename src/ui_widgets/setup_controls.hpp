@@ -15,12 +15,14 @@ struct Row {
     bool selected;
     std::string value;
 };
-struct SetupControls {
+struct SetupColors {
+    unsigned bg = color(9, 22, 38), card = color(23, 45, 65), ink = color(242, 248, 255),
+             accent = color(70, 224, 201);
+};
+struct SetupControls : SetupColors {
     OverlayBlock block{1000};
     OverlayPainter paint{1000};
     double w{}, h{}, left{}, right{}, top{}, bottom{};
-    unsigned bg = color(9, 22, 38), card = color(23, 45, 65), ink = color(242, 248, 255),
-             accent = color(70, 224, 201);
     std::vector<Control> controls;
     std::vector<Row> rows;
     int page{}, pages = 1, focus = -1;

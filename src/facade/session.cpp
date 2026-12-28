@@ -693,7 +693,8 @@ struct Canvas final : host::MapSession {
                      .status = std::move(content),
                      .touch = touchState(),
                      .coveragePending = !status.finished || status.rasterPending ||
-                                        (activation.following() && stackCenter != camera.view.center)},
+                                        (activation.following() && status.error.empty() &&
+                                         stackCenter != camera.view.center)},
                     activation.plan());
         return true;
     }

@@ -38,9 +38,10 @@ struct PackInstallProgress {
     std::optional<std::chrono::seconds> remaining;
     std::string message;
     unsigned activeTransfers{};
-    // One download plus two passes over the installed content (extract and
-    // validate). This weights the batch by size, not by elapsed time.
-    [[nodiscard]] std::uint64_t workBytes() const { return bytesToDownload + 2 * bytesToExtract; }
+    // A complete revision left before activation only needs validation.
+    std::uint64_t savedRevisionBytes{};
+    [[nodiscard]] std::uint64_t validationBytes() const { return bytesToExtract + savedRevisionBytes; }
+    [[nodiscard]] std::uint64_t workBytes() const { return bytesToDownload + bytesToExtract + validationBytes(); }
 };
 struct PackCatalogue;
 struct PackRequest {

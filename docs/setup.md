@@ -17,7 +17,7 @@ Choose **Import from files** to use charts already on your device or an external
 
 ## Settings and automation
 
-**F6** or the **Settings** tile returns to setup. Select an individual section or reopen the full wizard. Use **Ctrl+K** for the pack manager. In packs-only mode a coverage prompt can open it filtered to the viewport. Fully offline mode blocks catalogue requests and remote installs. Online mode permits the usual viewer downloads.
+**F6** or the **Settings** tile returns to setup. Select an individual section or reopen the full wizard. Use **Ctrl+K** or **Layers → Packs** to open these same [chart installation screens](packs.md) while viewing your chart. In packs-only mode a coverage prompt can open it filtered to the viewport. Fully offline mode blocks catalogue requests and remote installs. Online mode permits the usual viewer downloads.
 
 The standalone viewer saves a version 1 JSON profile in `$XDG_CONFIG_HOME/bbn-chartplotter/config.json` (by default `~/.config/bbn-chartplotter/config.json`) or `%APPDATA%\bbn-chartplotter\config.json` on Windows. It stores settings and unfinished selections. Installed revisions remain in the pack registry. The profile is replaced atomically. Unknown schema versions are rejected.
 

@@ -78,8 +78,7 @@ void ViewerUi::uncoverChart(Interaction& interaction) {
     SDL_Event escape{};
     escape.type = SDL_KEYDOWN;
     escape.key.keysym.sym = SDLK_ESCAPE;
-    // The chart packs go back one page at a time.
-    for (int page = 0; packs_.open() && page < 4; ++page) packs_.handle(escape, interaction.viewport());
+    packs_.hide();
     if (layerMenu_.open()) layerMenu_.handle(escape);
     touch_.handle(escape);
     statusBar_.handle(escape);
@@ -589,7 +588,6 @@ void ViewerUi::draw(UiFrame frame, const bbn::chart::StackSummary& plan) {
         hintArea_.reset();
         renderer_.applyUiBatch(hint_.clear());
     }
-    packs_.setTouch(touchActive());
     packs_.draw(renderer_, frame.logical, frame.palette, frame.view, boat);
 }
 

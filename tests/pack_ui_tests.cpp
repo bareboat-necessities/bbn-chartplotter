@@ -1,6 +1,6 @@
 // Exercise the SDL panel and worker without a Vulkan device or network.
 #include "packs/noaa_agreement.hpp"
-#include "portrayal/palette.hpp"
+#include <bbn/chart/palette.hpp>
 #include <bbn/chart/drawing.hpp>
 #include "ui/pack_manager.hpp"
 
@@ -29,13 +29,18 @@ void expect(bool condition, const char* message) {
 } // namespace
 
 namespace api = bbn::chart;
-api::Result<api::PackReport> process(const api::PackRequest& args, std::stop_token stop, std::ostream& out) {
+api::Result<api::PackReport> process(const api::PackRequest& args, std::stop_token stop, std::ostream&) {
     using enum api::PackAction;
     expect(stop.stop_possible(), "Missing cancellation flag");
     api::PackReport result;
-    if (args.action == available || args.action == installed) {
+    if (args.action == available || args.action == installed || args.preview) {
+        auto& base = result.packs.emplace_back();
+        base.id = "world-shapes";
+        base.type = "shapes";
+        base.installedRevision = base.revision = "1";
+        result.requiresNoaaAgreement = args.action == installMedia && args.media.at(0) == "east.bbnpak";
         if (args.action == available) ++onlineRequests;
-        else ++offlineRequests;
+        if (args.action == installed) ++offlineRequests;
         result.availableBytes = 5000000000ULL;
         auto& japan = result.packs.emplace_back();
         japan.id="osea-japan";
@@ -50,23 +55,34 @@ api::Result<api::PackReport> process(const api::PackRequest& args, std::stop_tok
         other.name="Other";
         other.type="vector";
         other.installedRevision=other.revision="1";
-    } else if (args.action == install && args.ids.at(0)=="osea-japan" && args.matchingTerrain) {
+        auto& depth = result.packs.emplace_back();
+        depth.id = "osea-japan-3d";
+        depth.type = "terrain";
+        depth.revision = "2";
+    } else if (args.action == install) {
+        for (auto id : {"world-shapes", "osea-japan", "osea-japan-3d"})
+            expect(std::ranges::find(args.ids, id) != args.ids.end(), "Lost cart item or automatic terrain");
         if (++downloads == 1) {
+            args.onProgress({.packId="world-shapes", .stage=api::PackInstallStage::installed,
+                             .overallFraction=1., .remaining={}, .message={}});
+            args.onProgress({.packId="osea-japan", .stage=api::PackInstallStage::extracting,
+                             .bytesExtracted=50, .bytesToExtract=100, .overallFraction=.25, .remaining={}, .message={}});
             while (!stop.stop_requested()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
             return api::Error{api::ErrorCode::cancelled,"Cancelled"};
         }
     } else if (args.action == installMedia && args.media.at(0).u8string()==u8"東京.bbnpak") {
-        out << "1/2 bytes\n2/2 bytes\nChecking osea-japan\n" << std::flush;
+        args.onProgress({.packId="osea-japan", .stage=api::PackInstallStage::validating,
+                         .bytesExtracted=100, .bytesToExtract=100, .overallFraction=.76, .remaining={}, .message={}});
         while (!checked && !stop.stop_requested()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         ++installs;
     } else if (args.action==installMedia && args.media.at(0)=="east.bbnpak") {
-        if (!args.acceptNoaaAgreement) return api::Error{api::ErrorCode::agreementRequired,"Consent required"};
+        expect(args.acceptNoaaAgreement, "Consent missing");
         ++installs;
     } else throw std::runtime_error("Unexpected pack operation");
     return result;
 }
 
-// This target links only the panel and coordinate transforms.
+// Inspect the actual overlays submitted by the shared setup screens.
 struct TestCanvas final : bbn::chart::ScreenCanvas {
     chart::OverlayBatchResult applyUiBatch(chart::OverlayBatch batch) override;
 };
@@ -113,7 +129,7 @@ void checkMap() {
         const auto& path = points(shape);
         if (path.size() == 4 && std::abs(path[0].x - northWest.x) < 0.01 && std::abs(path[2].x - southEast.x) < 0.01) {
             map = &shape;
-        } else if (map && shape.policy.zOrder == map->policy.zOrder && shape.style.lineWidthPixels == 0) {
+        } else if (map && shape.policy.zOrder == map->policy.zOrder + 1 && shape.style.lineWidthPixels == 0) {
             outlines.push_back(&shape);
             for (const auto p : path) {
                 expect(p.x >= northWest.x - 0.01 && p.x <= southEast.x + 0.01 &&
@@ -139,21 +155,20 @@ void checkMap() {
 void exercise() {
     app::PackManager panel(false,process,bbn::packs::noaaAgreement);
     TestCanvas renderer;
-    const Point size{800, 480};
+    Point size{800, 480};
     auto draw = [&] {
         panel.draw(renderer, size, ChartPalette::day, {.center = toProjected({140,35})}, {});
     };
-    auto pump = [&] {
-        SDL_Event e{};
-        expect(SDL_WaitEventTimeout(&e, 3000), "Pack worker did not notify the viewer");
-        expect(panel.handle(e, size), "Worker event escaped to the chart");
-        draw();
+    auto await = [&](std::string text) {
+        for (int i = 0; i < 500; ++i) {
+            panel.tick();
+            draw();
+            if (buttons.contains(text) && (!buttons.contains("Working…") || !panel.waiting())) return;
+            SDL_Delay(4);
+        }
+        for (auto &[label, _] : buttons) std::cerr << label << " | ";
+        throw std::runtime_error("Missing control " + text);
     };
-    // One update can deliver the news of several events. Wait for the state.
-    auto await = [&](const char* text) {
-        while (!buttons.contains(text)) pump();
-    };
-    const auto done = "Done. Pack inventory refreshed.";
     auto tap = [&](std::string s) {
         if (!buttons.contains(s)) throw std::runtime_error("Missing control " + s);
         auto p = buttons.at(s);
@@ -168,53 +183,89 @@ void exercise() {
         expect(panel.handle(e, size), "Finger up escaped");
         draw();
     };
-    panel.show();
-    pump();
-    expect(buttons.contains("Other · Saved"), "Initial catalogue lacks installed item");
+    SDL_Event key{};
+    key.type = SDL_KEYDOWN;
+    key.key.keysym.sym = SDLK_k;
+    key.key.keysym.mod = KMOD_CTRL;
+    expect(panel.handle(key, size), "Ctrl+K did not open charts");
+    await("Browse catalogue");
+    tap("Browse catalogue");
+    await("Your cart (1)");
     tap("Center");
-    expect(!buttons.contains("Other · Saved"), "Center selection included an unrelated region");
-    tap("Japan · Update");
+    expect(!buttons.contains("Other") && buttons.contains("Japan"), "Center filter lost coverage");
+    tap("i");
     checkMap();
-    tap("Charts + 3D");
-    tap("Pause");
-    pump();
-    tap("Resume");
-    pump();
-    expect(downloads == 2, "Resume lost selection or terrain");
+    tap("Add to cart");
     tap("Back");
+    tap("Include 3D relief");
+    await("Your cart (3)");
+    tap("Review cart");
+    tap("Review");
+    await("Check your charts");
+    tap("Install");
+    await("Unpacking");
+    expect(buttons.contains("25%") && !buttons.contains("Pause"), "Wrong progress screen");
+    tap("Hide");
+    expect(!panel.open() && buttons.empty(), "Pack overlays leaked");
+    panel.handle(key, size);
+    await("Unpacking");
+    panel.handle(key, size);
+    expect(!panel.open(), "Ctrl+K did not hide a running install");
+    panel.handle(key, size);
+    await("Unpacking");
+    tap("Cancel");
+    await("Retry");
+    tap("Retry");
+    await("Check your charts");
+    tap("Install");
+    await("Review and finish");
+    expect(downloads == 2, "Retry lost selection or terrain");
     tap("Close");
+
+    size = {360, 640};
     SDL_Event e{};
     e.type = SDL_DROPFILE;
     e.drop.file = SDL_strdup("東京.bbnpak");
     expect(panel.handle(e, size), "Drop unhandled");
-    draw();
+    await("Check your charts");
     expect(installs == 0, "File installed without confirmation");
     tap("Install");
-    // A long step stays visible although it follows the last byte count at once.
-    await("Checking osea-japan");
+    await("Validating");
+    expect(buttons.contains("76%"), "Missing mobile verification progress");
     checked = true;
-    await(done);
-    expect(installs == 1 && offlineRequests == 1 && onlineRequests == 2, "USB install requested a network refresh");
+    await("Review and finish");
+    tap("Back");
+    await("Browse catalogue");
+    expect(installs == 1 && offlineRequests && onlineRequests == 1, "File import requested a network refresh");
+    size = {800, 480};
     auto dropEast = [&] {
         e.drop.file = SDL_strdup("east.bbnpak");
         expect(panel.handle(e,size),"Drop unhandled");
-        draw();
-        tap("Install");
-        await("Decline");
-        expect(!buttons.contains("I agree"),"Premature agreement");
+        await("Read NOAA terms");
+        tap("Read NOAA terms");
+        expect(!buttons.contains("I accept the NOAA ENC terms"),"Premature agreement");
     };
     dropEast();
-    tap("Decline");
-    expect(installs==1,"Decline activated NOAA");
+    tap("Back");
+    expect(installs == 1,"Decline activated NOAA");
     dropEast();
-    tap("Next");
-    tap("Previous");
-    for (int i=0; buttons.contains("Next") && i<100; ++i) tap("Next");
-    tap("I agree");
-    await(done);
-    expect(installs==2 && offlineRequests==2,"Consent lost the selected USB pack");
+    SDL_Event next{};
+    next.type = SDL_KEYDOWN;
+    next.key.keysym.sym = SDLK_PAGEDOWN;
+    for (int i = 0; !buttons.contains("I accept the NOAA ENC terms") && i < 100; ++i) {
+        panel.handle(next, size);
+        draw();
+    }
+    tap("I accept the NOAA ENC terms");
+    tap("Install");
+    await("Review and finish");
+    expect(installs == 2 && onlineRequests == 1,"Consent lost the selected file");
     tap("Close");
     expect(!panel.open() && buttons.empty(), "Pack overlays leaked");
+    panel.showViewport();
+    await("Charts near this location");
+    expect(buttons.contains("Japan") && !buttons.contains("Other"), "Viewport prompt lost its filter");
+
 }
 }
 

@@ -1,6 +1,7 @@
 #include "../src/app/setup/progress.hpp"
 #include <stdexcept>
 #include <bbn/chart/language.hpp>
+#include <bbn/chart/text_layout.hpp>
 #include <string_view>
 
 using chart::app::setup::BatchProgress;
@@ -19,6 +20,8 @@ int main() {
                 throw std::runtime_error(std::string(code) + " missing " + wait);
     }
     chart::ui::selectLanguage("ru");
+    if (chart::widgets::foldCase(chart::ui::tr("Europe")) != "европа")
+        throw std::runtime_error("Russian region search is case sensitive");
     if (chart::ui::tr("Ready to install") != "Готово к установке" ||
         chart::ui::tr("Your cart") != "Ваша корзина" || chart::ui::tr("Boat draft") != "Осадка")
         throw std::runtime_error("Missing Russian setup labels");
@@ -96,4 +99,8 @@ int main() {
     saved.overallFraction = .37;
     if (BatchProgress(events).fraction() != .37)
         throw std::runtime_error("Verification of an unpacked revision lost its percentage");
+    saved.savedRevisionBytes = 100;
+    events["new"].bytesToExtract = 50;
+    if (BatchProgress(events).fraction() != .185 || saved.bytesToExtract)
+        throw std::runtime_error("Mixed batch ignored validation of a saved revision");
 }

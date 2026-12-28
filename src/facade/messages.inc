@@ -2628,6 +2628,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Külső antenna megerősítése"sv, // hu
     },
     {
+        "Confirm removal"sv, // en
+        "Confirmar eliminación"sv, // es
+        "Confirmer la suppression"sv, // fr
+        "Подтвердите удаление"sv, // ru
+        "Entfernen bestätigen"sv, // de
+        "Confirmar remoção"sv, // pt
+        "Conferma rimozione"sv, // it
+        "Verwijderen bevestigen"sv, // nl
+        "Bekreft fjerning"sv, // nb
+        "Bekräfta borttagning"sv, // sv
+        "Vahvista poisto"sv, // fi
+        "削除の確認"sv, // ja
+        "삭제 확인"sv, // ko
+        "Potwierdź usunięcie"sv, // pl
+        "Підтвердьте видалення"sv, // uk
+        "Kaldırmayı onayla"sv, // tr
+        "تأكيد الإزالة"sv, // ar
+        "Επιβεβαίωση αφαίρεσης"sv, // el
+        "确认移除"sv, // zh
+        "تأیید حذف"sv, // fa
+        "Потврди уклањање"sv, // sr
+        "Potvrdit odebrání"sv, // cs
+        "Confirmă eliminarea"sv, // ro
+        "Eltávolítás megerősítése"sv, // hu
+    },
+    {
         "Connection failed. Reconnect and retry."sv, // en
         "Sin conexión. Conéctate y reintenta."sv, // es
         "Connexion impossible. Reconnectez-vous et réessayez."sv, // fr
@@ -2860,6 +2886,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Stanice proudů"sv, // cs
         "Stații de curenți"sv, // ro
         "Áramlásmérő állomások"sv, // hu
+    },
+    {
+        "Current view"sv, // en
+        "Vista actual"sv, // es
+        "Vue actuelle"sv, // fr
+        "Область экрана"sv, // ru
+        "Aktuelle Ansicht"sv, // de
+        "Vista atual"sv, // pt
+        "Vista attuale"sv, // it
+        "Huidige weergave"sv, // nl
+        "Gjeldende visning"sv, // nb
+        "Aktuell vy"sv, // sv
+        "Nykyinen näkymä"sv, // fi
+        "現在の表示"sv, // ja
+        "현재 화면"sv, // ko
+        "Bieżący widok"sv, // pl
+        "Область екрана"sv, // uk
+        "Geçerli görünüm"sv, // tr
+        "العرض الحالي"sv, // ar
+        "Τρέχουσα προβολή"sv, // el
+        "当前视图"sv, // zh
+        "نمای فعلی"sv, // fa
+        "Тренутни приказ"sv, // sr
+        "Aktuální pohled"sv, // cs
+        "Vedere curentă"sv, // ro
+        "Jelenlegi nézet"sv, // hu
     },
     {
         "Cursor"sv, // en
@@ -7750,6 +7802,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Domborzat nem érhető el"sv, // hu
     },
     {
+        "Remove"sv, // en
+        "Eliminar"sv, // es
+        "Supprimer"sv, // fr
+        "Удалить"sv, // ru
+        "Entfernen"sv, // de
+        "Remover"sv, // pt
+        "Rimuovi"sv, // it
+        "Verwijderen"sv, // nl
+        "Fjern"sv, // nb
+        "Ta bort"sv, // sv
+        "Poista"sv, // fi
+        "削除"sv, // ja
+        "삭제"sv, // ko
+        "Usuń"sv, // pl
+        "Видалити"sv, // uk
+        "Kaldır"sv, // tr
+        "إزالة"sv, // ar
+        "Αφαίρεση"sv, // el
+        "移除"sv, // zh
+        "حذف"sv, // fa
+        "Уклони"sv, // sr
+        "Odebrat"sv, // cs
+        "Elimină"sv, // ro
+        "Eltávolítás"sv, // hu
+    },
+    {
         "Remove basemap and reinstall?"sv, // en
         "¿Quitar y reinstalar el mapa mundial?"sv, // es
         "Supprimer et réinstaller le fond mondial ?"sv, // fr
@@ -10218,6 +10296,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Vektorové mapy"sv, // cs
         "Hărți vectoriale"sv, // ro
         "Vektoros térképek"sv, // hu
+    },
+    {
+        "Verified"sv, // en
+        "Verificado"sv, // es
+        "Vérifié"sv, // fr
+        "Проверено"sv, // ru
+        "Geprüft"sv, // de
+        "Verificado"sv, // pt
+        "Verificato"sv, // it
+        "Gecontroleerd"sv, // nl
+        "Kontrollert"sv, // nb
+        "Kontrollerad"sv, // sv
+        "Tarkistettu"sv, // fi
+        "確認済み"sv, // ja
+        "확인 완료"sv, // ko
+        "Sprawdzono"sv, // pl
+        "Перевірено"sv, // uk
+        "Doğrulandı"sv, // tr
+        "تم التحقق"sv, // ar
+        "Επαληθεύτηκε"sv, // el
+        "已验证"sv, // zh
+        "بررسی شد"sv, // fa
+        "Проверено"sv, // sr
+        "Ověřeno"sv, // cs
+        "Verificat"sv, // ro
+        "Ellenőrizve"sv, // hu
     },
     {
         "Verify basemap and continue"sv, // en

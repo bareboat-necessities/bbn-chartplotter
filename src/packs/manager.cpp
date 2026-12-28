@@ -368,6 +368,7 @@ void verifyTree(const fs::path& root,const Json& m,std::stop_token stop,bool reh
         }
         require(count==runs.size() && count==records &&
                 m.at("tiles_per_zoom")==Json(levels), "Incomplete terrain index");
+        update(count);
     }
     if (m.at("type")=="hydro") require(fs::is_regular_file(root/"hydro/hydro.sqlite"),"Missing hydro database");
     if (m.at("type")=="shapes")
@@ -425,7 +426,7 @@ struct Progress {
         e.message=std::move(message);
         if(stage==Stage::installed) e.overallFraction=1;
         else if(auto total=e.workBytes())
-            e.overallFraction=std::min(.99,(e.bytesDownloaded+e.bytesExtracted+validated*e.bytesToExtract)/total);
+            e.overallFraction=std::min(.99,(e.bytesDownloaded+e.bytesExtracted+validated*e.validationBytes())/total);
         request->onProgress(e);
     }
     VerificationProgress verification() {
@@ -1489,6 +1490,7 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
             const auto revision=parent/field(m,"revision");
             require(!fs::is_symlink(parent) && !fs::is_symlink(revision),"Unsafe destination");
             if (fs::is_directory(revision)) {
+                plan.meter.event.savedRevisionBytes=m.at("installed_size").get<U64>();
                 if (preview) preview->installedBytes=0;
                 continue;
             }

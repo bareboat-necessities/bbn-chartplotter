@@ -1,4 +1,6 @@
 #include "wizard.hpp"
+#include "../pack_manager.hpp"
+#include <bbn/chart/palette.hpp>
 #include "../../app/setup/installation.hpp"
 #include "../../app/setup/cart.hpp"
 #include "../../app/setup/progress.hpp"
@@ -6,7 +8,9 @@
 #include "seascape.hpp"
 #include "../../ui_widgets/pointer.hpp"
 #include "../viewer_interaction.hpp"
+#ifdef BBN_STANDALONE_SETUP
 #include <bbn/chart/adapters/sdl.hpp>
+#endif
 #include <bbn/chart/language.hpp>
 #include <format>
 #include <bbn/chart/text_layout.hpp>
@@ -44,11 +48,6 @@ std::string sizeText(uint64_t n) {
         return std::format("{} B", n);
     return n < 1000000000 ? std::format("{:.1f} MB", n / 1e6) : std::format("{:.2f} GB", n / 1e9);
 }
-std::string lower(std::string s) {
-    for (char &c : s)
-        c = char(std::tolower((unsigned char)c));
-    return s;
-}
 double parse(std::string s, double min = 0, double max = 1e6) {
     std::ranges::replace(s, ',', '.');
     double n{};
@@ -58,7 +57,74 @@ double parse(std::string s, double min = 0, double max = 1e6) {
         throw std::invalid_argument("Check the value");
     return n;
 }
+// The viewer supplies a live chart camera. Setup can still search a
+// point on the overview without a running chart session.
+struct Footprint {
+    const api::PackInfo &pack;
+    bool covers(GeoPoint point) const {
+        if (pack.coverage.empty())
+            return std::ranges::any_of(pack.bounds, [&](const auto &b) {
+                return point.latitude >= b.south && point.latitude <= b.north &&
+                       (b.west <= b.east ? point.longitude >= b.west && point.longitude <= b.east
+                                        : point.longitude >= b.west || point.longitude <= b.east);
+            });
+        for (const auto& polygon : pack.coverage) {
+            bool inside = false;
+            for (const auto& ring : polygon) {
+                if (ring.empty()) continue;
+                auto a = ring.back();
+                for (auto b : ring) {
+                    if ((a.y > point.latitude) != (b.y > point.latitude) &&
+                        point.longitude < a.x + (b.x - a.x) * (point.latitude - a.y) / (b.y - a.y))
+                        inside = !inside;
+                    a = b;
+                }
+            }
+            if (inside) return true;
+        }
+        return false;
+    }
+
+    // A region can cross the date line. Test each split exterior in the
+    // nearest projected world copy, never the union's longitude envelope.
+    bool intersects(Bounds viewport) const {
+        if (covers(toGeographic(viewport.center()))) return true;
+        for (const auto& polygon : pack.coverage) {
+            if (polygon.empty() || polygon.front().empty()) continue;
+            auto previous = toProjected({polygon.front().back().x, polygon.front().back().y});
+            for (const auto p : polygon.front()) {
+                auto current = toProjected({p.x, p.y});
+                Bounds edge;
+                edge.include(previous);
+                edge.include(current);
+                const double shift = nearestWorldCopy(edge.center(), viewport.center().x).x - edge.center().x;
+                edge.west += shift;
+                edge.east += shift;
+                if (edge.intersects(viewport)) return true;
+                previous = current;
+            }
+        }
+        return false;
+    }
+};
+struct ViewerPacks {
+    enum class Filter { all, viewport, center, boat };
+    Filter filter{};
+    bool minimize{};
+    View camera{};
+    Point size{};
+    std::optional<GeoPoint> position;
+    bool matches(const api::PackInfo &p) const {
+        switch (filter) {
+        case Filter::viewport: return Footprint{p}.intersects(viewportBounds(camera, size));
+        case Filter::center: return Footprint{p}.covers(toGeographic(camera.center));
+        case Filter::boat: return position && Footprint{p}.covers(*position);
+        default: return true;
+        }
+    }
+};
 struct Wizard : PackControls {
+    ViewerPacks *viewer{};
     Profile &profile;
     Json &j;
     Json lastSaved;
@@ -82,8 +148,10 @@ struct Wizard : PackControls {
     std::optional<Report> plan;
     std::optional<int> returning;
     bool remote{}, verified{}, verifying{}, disconnected{};
-    Wizard(Profile &p, fs::path f, const api::JobRequest &job, Overrides o, int start)
-        : profile(p), j(p.data), file(std::move(f)), original(job), flags(o), step(start),
+    Wizard(Profile &p, fs::path f, const api::JobRequest &job, Overrides o, int start,
+           ViewerPacks *host = nullptr, PackProcess process = {}, std::string_view agreement = {})
+        : viewer(host), profile(p), j(p.data), file(std::move(f)), original(job), flags(o),
+          jobs(std::move(process), agreement), step(start),
           repair(start == 3 && p.complete()) {
         auto v = p.vessel();
         forward = v.antennaForwardMeters.value_or(0) >= 0;
@@ -92,7 +160,7 @@ struct Wizard : PackControls {
         selected.insert("world-shapes");
         autoRelief = j["setup"].value("autoRelief", false);
         refresh();
-        if (step == 3)
+        if (step == 3 && !viewer)
             inspect();
     }
     void refresh() {
@@ -102,7 +170,7 @@ struct Wizard : PackControls {
         rtl = ui::language() == "ar" || ui::language() == "fa";
     }
     void checkpoint() {
-        if (profile.complete())
+        if (viewer || profile.complete())
             return;
         j["setup"]["step"] = std::min(step, 3);
         j["setup"]["selected"] = selected;
@@ -135,7 +203,7 @@ struct Wizard : PackControls {
         }
         checkpoint();
     }
-    void inspect() {
+    void inspect(fs::path dropped = {}) {
         plan.reset();
         catalogue = {};
         inCart = false;
@@ -153,7 +221,14 @@ struct Wizard : PackControls {
             message = tr("Reconnect storage or choose a folder");
             return;
         }
-        jobs.start(config, {}, [this](auto &report) { inventory = catalogue = report; });
+        jobs.start(config, {}, [this, dropped = std::move(dropped)](auto &report) {
+            inventory = catalogue = report;
+            if (!dropped.empty()) {
+                media = {dropped};
+                preview();
+            } else if (viewer && viewer->filter != ViewerPacks::Filter::all && !config.network.offline)
+                catalogueRequest();
+        });
     }
     void edit(std::string name, std::string value, bool num, std::function<void(std::string)> cb) {
         title = tr(name);
@@ -818,7 +893,7 @@ struct Wizard : PackControls {
         jobs.start(config, r, [this](const Report &result) {
             // A newly activated map passed content, database, symbol and
             // storage checks in this operation. Recheck pre-existing maps.
-            if (std::ranges::find(result.activated, "world-shapes") != result.activated.end())
+            if (viewer || std::ranges::find(result.activated, "world-shapes") != result.activated.end())
                 reviewInventory();
             else
                 verify();
@@ -832,6 +907,10 @@ struct Wizard : PackControls {
     void reviewInventory() {
         jobs.start(config, {}, [this](auto &report) {
             inventory = report;
+            if (viewer) {
+                selected = {"world-shapes"};
+                viewer->filter = ViewerPacks::Filter::all;
+            }
             if (!hasBase()) {
                 message = "World basemap required";
                 return;
@@ -870,6 +949,17 @@ struct Wizard : PackControls {
         togglePack(selected, id);
         selectionChanged();
     }
+    void footprint(const api::PackInfo &pack, Point center, double scale, unsigned tint, double width) {
+        for (const auto &polygon : pack.coverage)
+            for (const auto &ring : polygon) {
+                if (ring.size() < 3 || paint.size() > 800)
+                    continue;
+                OverlayScreenPath outline;
+                for (auto p : ring)
+                    outline.points.push_back({center.x + p.x * scale / 180, center.y - p.y * scale / 180});
+                paint.add(std::move(outline), {tint, 0, width}, 3);
+            }
+    }
     void map() {
         title = tr("Select on map");
         page = 0;
@@ -880,15 +970,7 @@ struct Wizard : PackControls {
             overview(area);
             for (auto &p : catalogue.packs)
                 if (p.type == "vector" || p.type == "virtual")
-                    for (auto &poly : p.coverage)
-                        for (auto &ring : poly) {
-                            if (ring.size() < 3 || paint.size() > 800)
-                                continue;
-                            std::vector<Point> points;
-                            for (auto xy : ring)
-                                points.push_back({cx + xy.x * l / 180, cy - xy.y * l / 180});
-                            line(std::move(points), selected.contains(p.id) ? accent : ink, 1.3);
-                        }
+                    footprint(p, {cx, cy}, l, selected.contains(p.id) ? accent : ink, 1.3);
             label({left, top + l, right, bottom}, tr("Tap a region to filter charts"));
             mapArea = area;
         };
@@ -900,12 +982,8 @@ struct Wizard : PackControls {
         auto lon = (p.x - c.x) * scale, lat = (c.y - p.y) * scale;
         std::vector<std::string> found;
         for (auto &pack : catalogue.packs)
-            if (pack.type == "vector" || pack.type == "virtual")
-                for (auto b : pack.bounds)
-                    if (b.west <= lon && lon <= b.east && b.south <= lat && lat <= b.north) {
-                        found.push_back(pack.id);
-                        break;
-                    }
+            if ((pack.type == "vector" || pack.type == "virtual") && Footprint{pack}.covers({lon, lat}))
+                found.push_back(pack.id);
         if (found.empty()) {
             message = "No charts here";
             return;
@@ -930,7 +1008,7 @@ struct Wizard : PackControls {
 
     void heading(std::string name) {
         const double width = right - left;
-        if (!sheet && step < 6) {
+        if (!viewer && !sheet && step < 6) {
             for (int i = 0; i < 6; ++i) {
                 double x = left + i * (width + 4) / 6;
                 paint.box({x, 8, x + (width + 4) / 6 - 4, 12}, {0, i <= step ? accent : card, 0}, 2, 2);
@@ -940,7 +1018,7 @@ struct Wizard : PackControls {
         text(left + 2, 36, width - 75, name, w < 500 ? 20 : 23);
         label({right - 72, 16, right, 56},
               pages > 1            ? std::format("{} / {}", page + 1, pages)
-              : sheet || step == 6 ? ""
+              : viewer || sheet || step == 6 ? ""
                                    : std::vformat(tr("{} of 6"), std::make_format_args(stepNumber)),
               14, accent);
     }
@@ -960,7 +1038,9 @@ struct Wizard : PackControls {
         else if (!region.empty() || !search.empty()) {
             region.clear();
             search.clear();
-        } else if (remote)
+        } else if (viewer && viewer->filter != ViewerPacks::Filter::all)
+            viewer->filter = ViewerPacks::Filter::all;
+        else if (remote)
             remote = false;
         else
             return false;
@@ -1000,7 +1080,7 @@ struct Wizard : PackControls {
                     closeSheet();
                     if (jobs.task) {
                         returning = target;
-                        jobs.task->operation.cancel();
+                        jobs.task->request_stop();
                     } else
                         earlierStep(target);
                 });
@@ -1021,9 +1101,11 @@ struct Wizard : PackControls {
 
     void steps() {
         static constexpr const char *names[] = {"Welcome", "My boat", "GPS", "Charts", "Install", "Review"};
-        double dx = (right - left) / 6;
-        for (int i = 0; i < 6; ++i) {
-            double x = left + (rtl ? 5.5 - i : i + .5) * dx;
+        int first = viewer ? 3 : 0;
+        int count = 6 - first;
+        double dx = (right - left) / count;
+        for (int i = first; i < 6; ++i) {
+            double x = left + (rtl ? 5.5 - i : i - first + .5) * dx;
             if (i < step && !returning && (!jobs.task || step == 4))
                 controls.push_back({{x - dx / 2, 0, x + dx / 2, split() && h >= 480 ? 70. : 48.},
                                     [this, i] { earlierStep(i); }});
@@ -1034,7 +1116,7 @@ struct Wizard : PackControls {
             if (i <= step)
                 paint.box({x - 20, 6, x + 20, 46}, {0, blend(bg, i == step ? accent : sea(), 22), 0}, 1, 20);
             paint.box({x - 15, 11, x + 15, 41}, {i < step ? sea() : i == step ? accent : edge(), i == step ? accent : bg, 1.5}, 2, 15);
-            label({x - 19, 11, x + 19, 41}, step >= 3 && i > chartsBack && i < 3 ? "–" : i < step ? "✓" : std::to_string(i + 1), 15,
+            label({x - 19, 11, x + 19, 41}, step >= 3 && i > chartsBack && i < 3 ? "–" : i < step ? "✓" : std::to_string(i - first + 1), 15,
                   i == step ? bg : i < step ? sea() : muted(), true);
             if (split() && h >= 480)
                 label({x - dx / 2, 43, x + dx / 2, 68}, tr(names[i]), 15, i < step ? sea() : i == step ? accent : muted(), i == step);
@@ -1240,6 +1322,10 @@ struct Wizard : PackControls {
         }
         if (!pack)
             return;
+        if (!pack->coverage.empty()) {
+            footprint(*pack, {cx, cy}, l, accent, 2);
+            return;
+        }
         for (auto b : pack->bounds) {
             if (paint.size() > 800)
                 break;
@@ -1254,7 +1340,7 @@ struct Wizard : PackControls {
         double end = wide ? left + (right - left) * .48 : right;
         double y = wide ? bottom : top + std::min(185., (bottom - top) * .50);
         overview({left, top, end, y - 22}, &p);
-        label({left, y - 22, end, y}, p.bounds.empty() ? tr("World overview") : tr("Approximate coverage"), 14, accent);
+        label({left, y - 22, end, y}, p.bounds.empty() && p.coverage.empty() ? tr("World overview") : tr("Approximate coverage"), 14, accent);
         double x = wide ? end + 14 : left;
         double start = wide ? top : y + 4;
         double width = right - x;
@@ -1312,12 +1398,12 @@ struct Wizard : PackControls {
         for (auto &p : catalogue.packs) {
             auto name = packRegion(p);
             ++regions[name];
-            if ((region == name && search.empty()) ||
-                (!search.empty() &&
-                 lower(tr(name) + " " + name + " " + p.name + " " + p.id + " " + p.provider).find(search) != std::string::npos))
+            if ((viewer && viewer->filter != ViewerPacks::Filter::all && viewer->matches(p)) ||
+                (region == name && search.empty()) || (!search.empty() &&
+                 widgets::foldCase(tr(name) + " " + name + " " + p.name + " " + p.id + " " + p.provider).find(search) != std::string::npos))
                 products.push_back(&p);
         }
-        if (!region.empty() || !search.empty()) {
+        if (!region.empty() || !search.empty() || (viewer && viewer->filter != ViewerPacks::Filter::all)) {
             std::stable_partition(products.begin(), products.end(), [](auto p) { return p->type != "terrain"; });
             std::vector<std::string> charts;
             for (auto p : products)
@@ -1342,10 +1428,22 @@ struct Wizard : PackControls {
         }
         packTitle(body, header, tr("Search"), [this] {
             edit("Country or region", search, false, [this](auto s) {
-                search = lower(s);
+                search = widgets::foldCase(s);
                 page = 0;
             });
         });
+        if (viewer) {
+            constexpr std::array filters{"Current view", "Center", "Boat"};
+            double dx = (body.east - body.west + 6) / 3;
+            for (int i = 0; i < 3; ++i) {
+                double x = body.west + i * dx;
+                button({x, body.south, x + dx - 6, body.south + 44}, tr(filters[i]), [this, i] {
+                    viewer->filter = ViewerPacks::Filter(i + 1);
+                    page = 0;
+                });
+            }
+            body.south += 50;
+        }
         if (!split() && h < 510) {
             button({body.west, body.south, body.east, body.south + 44}, tr("Select on map"), [this] { map(); });
             body.south += 50;
@@ -1368,7 +1466,7 @@ struct Wizard : PackControls {
         });
     }
     std::string failureText() const {
-        auto reason = lower(jobs.error);
+        auto reason = widgets::foldCase(jobs.error);
         if (!media.empty() && (reason.starts_with("chart files changed") || reason.starts_with("installed revision changed")))
             return "Charts changed. Retry to review them again.";
         if (reason.find("installed revision changed") != std::string::npos)
@@ -1551,7 +1649,10 @@ struct Wizard : PackControls {
         label({x, y + 3, side.east - 4, y + 30}, done, 16, ink);
         if (bottom - body.south >= 128) {
             auto heading = tr(!media.empty() ? "File import" : downloading ? "Downloading charts" : "Installing charts");
-            packTitle(body, heading);
+            if (viewer && jobs.task)
+                packTitle(body, heading, tr("Hide"), [this] { viewer->minimize = true; });
+            else
+                packTitle(body, heading);
         }
         Cart cart(plan ? *plan : catalogue, selected, autoRelief);
         tiles(body, int(count), 1, 60, 94, [&](Bounds tile, int i) {
@@ -1601,9 +1702,11 @@ struct Wizard : PackControls {
             row(tr("Browse catalogue"), [this] { catalogueRequest(); }, !hasBase(), tr("Choose chart regions"));
         row(tr("Import from files"), [this] { browse({}, true); }, config.network.offline && !hasBase(),
             tr("Find charts on this device"));
-        auto path = directory(config);
-        auto storage = config.storage.packDirectory.empty() ? tr("Default folder") : utf8(path.filename());
-        row(tr("Storage"), flags.directory ? Click{} : Click([this] { browse({}, false); }), false, storage);
+        if (!viewer) {
+            auto path = directory(config);
+            auto storage = config.storage.packDirectory.empty() ? tr("Default folder") : utf8(path.filename());
+            row(tr("Storage"), flags.directory ? Click{} : Click([this] { browse({}, false); }), false, storage);
+        }
         if (hasBase())
             row(tr("Verify installation"), [this] { verify(); });
         if (repair && !inventory.packs.empty() &&
@@ -1620,10 +1723,30 @@ struct Wizard : PackControls {
             row(tr("Reconnect and check storage"), [this] { inspect(); });
         for (auto &p : inventory.packs)
             if (p.id != "world-shapes")
-                row(chartName(p) + "   ·   " + tr("Installed"));
+                row(chartName(p), [this, id = p.id, name = chartName(p)] {
+                    title = name;
+                    page = 0;
+                    sheet = [this, id] {
+                        row(tr("Verify installation"), [this, id] {
+                            closeSheet();
+                            Request r;
+                            r.action = Action::verify;
+                            r.ids = {id};
+                            jobs.start(config, r, [this](auto &) { message = "Verified"; });
+                        });
+                        row(tr("Remove"), [this, id] {
+                            choose("Confirm removal", {"Remove"}, [this, id](auto) {
+                                Request r;
+                                r.action = Action::remove;
+                                r.ids = {id};
+                                selected.erase(id);
+                                jobs.start(config, r, [this](auto &) { inspect(); });
+                            });
+                        });
+                    };
+                }, false, tr(p.outdated || p.installedExpired ? "Update" : "Installed"));
     }
     void summary() {
-        auto v = profile.vessel();
         int regional = 0, terrain = 0;
         bool tides = false;
         for (auto &p : inventory.packs) {
@@ -1631,8 +1754,15 @@ struct Wizard : PackControls {
             terrain += p.type == "terrain";
             tides |= p.id == "tides-currents";
         }
-        if (regional || terrain || tides)
+        if (!viewer && (regional || terrain || tides))
             row(tr("Charts"), {}, true, std::format("{}{}{}", regional, terrain ? " + 3D" : "", tides ? " + " + tr("tides") : ""));
+        if (viewer) {
+            for (const auto &pack : inventory.packs)
+                if (pack.id != "world-shapes")
+                    row(chartName(pack), {}, false, tr("Installed"));
+            return;
+        }
+        auto v = profile.vessel();
         auto dimensions = j["vessel"].value("name", tr("My boat")) + "   ·   " + meters(v.lengthMeters) + " × " + meters(v.beamMeters);
         auto drafts = tr("Boat draft") + "   " + meters(v.draftMeters) + "     " + tr("Air draft") + "   " + meters(v.airDraftMeters);
         if (v.lengthMeters || v.beamMeters || v.draftMeters || v.airDraftMeters)
@@ -1770,7 +1900,9 @@ struct Wizard : PackControls {
             return;
         }
         if (step == 5) {
-            if (verified)
+            if (viewer)
+                quit = true;
+            else if (verified)
                 finish();
             return;
         }
@@ -1896,6 +2028,9 @@ struct Wizard : PackControls {
                      : region.empty()  ? tr("Chart regions")
                                        : tr(region);
         }
+        if (viewer && remote && !sheet && !plan && !inCart && detail.empty() &&
+            viewer->filter != ViewerPacks::Filter::all)
+            header = tr("Charts near this location");
         if (step == 4 && jobs.task && !sheet)
             info.clear();
         if (step == 5 && !sheet)
@@ -1976,12 +2111,16 @@ struct Wizard : PackControls {
             if (returning)
                 label({left, h - 60, right, h - 8}, tr("Stopping…"), 18, warning());
             else
-                footer(tr("Cancel"), [this] { jobs.task->operation.cancel(); }, tr("Details"),
+                footer(tr("Cancel"), [this] { jobs.task->request_stop(); }, tr("Details"),
                        step == 4 && !verifying ? Click([this] { showDetails(); }) : Click{});
             return;
         }
+        if (viewer && step == 3 && !remote && !plan) {
+            footer(tr("Close"), [this] { quit = true; }, "", {});
+            return;
+        }
         std::string advance =
-            step == 5                           ? tr("Start Chartplotter")
+            step == 5                           ? tr(viewer ? "Close" : "Start Chartplotter")
             : step == 6 || (single && step < 3) ? tr("Save")
             : step == 4                         ? tr("Retry")
             : step == 3
@@ -2059,12 +2198,16 @@ struct Wizard : PackControls {
                 if (sheet)
                     closeSheet();
                 else if (jobs.task)
-                    jobs.task->operation.cancel();
+                    jobs.task->request_stop();
                 else if (step == 0 || step == 6) {
                     checkpoint();
                     quit = true;
-                } else if (step != 3 || !packBack())
-                    go(step >= 4 ? 3 : step == 3 ? chartsBack : step - 1);
+                } else if (step != 3 || !packBack()) {
+                    if (viewer && step == 3)
+                        quit = true;
+                    else
+                        go(step >= 4 ? 3 : step == 3 ? chartsBack : step - 1);
+                }
             }
             if (key == SDLK_RIGHT || key == SDLK_PAGEDOWN)
                 turn(1);
@@ -2110,8 +2253,40 @@ struct Wizard : PackControls {
             checkpoint();
         }
     }
+    void theme(ChartPalette palette) {
+        static_cast<widgets::SetupColors &>(*this) = {};
+        if (palette == ChartPalette::night) {
+            bg = color(32, 14, 21);
+            card = color(60, 29, 34);
+            accent = color(244, 126, 99);
+            ink = color(237, 167, 146);
+        } else if (palette == ChartPalette::dusk) {
+            bg = color(14, 21, 35);
+            ink = color(239, 212, 183);
+            accent = color(136, 186, 185);
+        }
+    }
+    Uint32 lastFrame{};
+    bool tick() {
+        if (pollJobs())
+            return true;
+        if (hold && SDL_TICKS_PASSED(SDL_GetTicks(), hold->start + holdMs)) {
+            showDetails();
+            return true;
+        }
+        return jobs.task && SDL_GetTicks() - lastFrame >= 200 &&
+               (moving || jobs.progressChanged() || (step == 4 && !sheet && quiet != jobs.quiet()));
+    }
+    OverlayBatch frame(Point size) {
+        lastFrame = SDL_GetTicks();
+        draw(size);
+        if (focus >= 0 && focus < int(controls.size()))
+            paint.box(controls[focus].area, {ink, 0, 3}, 6, 8);
+        return block.replace(std::move(paint));
+    }
 };
 } // namespace
+#ifdef BBN_STANDALONE_SETUP
 bool wizard(Profile &profile, const fs::path &file, const api::JobRequest &job, Overrides flags, int step) {
     Sdl sdl;
     SDL_Rect usable{0, 0, 1000, 660};
@@ -2145,39 +2320,15 @@ bool wizard(Profile &profile, const fs::path &file, const api::JobRequest &job, 
     if (!attached)
         throw std::runtime_error(attached.error().message);
     Wizard ui(profile, file, job, flags, step);
-    if (job.configuration.portrayal.palette == api::Palette::night) {
-        ui.bg = color(32, 14, 21);
-        ui.card = color(60, 29, 34);
-        ui.accent = color(244, 126, 99);
-        ui.ink = color(237, 167, 146);
-    } else if (job.configuration.portrayal.palette == api::Palette::dusk) {
-        ui.bg = color(14, 21, 35);
-        ui.ink = color(239, 212, 183);
-        ui.accent = color(136, 186, 185);
-    }
+    ui.theme(job.configuration.portrayal.palette == api::Palette::night ? ChartPalette::night :
+             job.configuration.portrayal.palette == api::Palette::dusk ? ChartPalette::dusk : ChartPalette::day);
     const bool trace = std::getenv("BBN_STATUS_TRACE") != nullptr;
     int lastStep = -1;
     bool dirty = true;
-    Uint32 lastFrame{};
     while (!ui.quit) {
-        if (ui.pollJobs())
-            dirty = true;
-        if (ui.hold && SDL_TICKS_PASSED(SDL_GetTicks(), ui.hold->start + Wizard::holdMs)) {
-            ui.showDetails();
-            dirty = true;
-        }
-        // Coalesce callbacks from all transfer lanes. Input and terminal
-        // state changes still paint immediately, even on a stalled SD card.
-        if (ui.jobs.task && SDL_GetTicks() - lastFrame >= 200 &&
-            (ui.moving || ui.jobs.progressChanged() || (ui.step == 4 && !ui.sheet && ui.quiet != ui.jobs.quiet())))
-            dirty = true;
+        dirty |= ui.tick();
         if (dirty) {
-            lastFrame = SDL_GetTicks();
-            ui.draw(windowSize(window.get()));
-            if (ui.focus >= 0 && ui.focus < int(ui.controls.size()))
-                ui.paint.box(ui.controls[ui.focus].area, {ui.ink, 0, 3}, 6, 8);
-            auto rejected =
-                engine->rendering().presentation()->applyUiBatch(ui.block.replace(std::move(ui.paint))).rejected;
+            auto rejected = engine->rendering().presentation()->applyUiBatch(ui.frame(windowSize(window.get()))).rejected;
             if (!rejected.empty())
                 throw std::runtime_error("Unable to display setup controls");
             engine->processEvents();
@@ -2211,4 +2362,137 @@ bool wizard(Profile &profile, const fs::path &file, const api::JobRequest &job, 
     }
     return ui.finished;
 }
+#endif
 } // namespace chart::app::setup
+
+namespace chart::app {
+// Keep the chart alive under the same setup screens. The host owns only
+// the camera, visibility and placement above the other viewer controls.
+struct PackManager::Panel {
+    setup::Profile profile;
+    setup::ViewerPacks context;
+    setup::Wizard screen;
+    bool visible{}, dirty{}, started{};
+    std::optional<widgets::PointerOwner> closing;
+    ChartPalette palette{};
+
+    Panel(bool offline, setup::PackProcess process, std::string_view agreement)
+        : screen(profile, {}, {}, {true, true, true, true}, 3, &context, std::move(process), agreement) {
+        screen.original.configuration.network.offline = offline;
+        screen.block = widgets::OverlayBlock{1ULL << 46};
+    }
+    void open(setup::ViewerPacks::Filter filter, setup::fs::path file = {}) {
+        visible = dirty = true;
+        if (screen.jobs.task)
+            return;
+        if (started && file.empty() && filter == setup::ViewerPacks::Filter::all && !screen.quit)
+            return;
+        started = true;
+        screen.quit = false;
+        screen.step = 3;
+        screen.closeSheet();
+        if (screen.commit)
+            screen.finishEdit(false);
+        screen.page = 0;
+        context.filter = filter;
+        screen.inspect(std::move(file));
+    }
+};
+
+PackManager::PackManager(bool offline, setup::PackProcess process, std::string_view text)
+    : panel_(std::make_unique<Panel>(offline, std::move(process), text)) {}
+PackManager::~PackManager() = default;
+bool PackManager::open() const { return panel_->visible; }
+void PackManager::showViewport() { panel_->open(setup::ViewerPacks::Filter::viewport); }
+void PackManager::show() { panel_->open(setup::ViewerPacks::Filter::all); }
+void PackManager::hide() {
+    panel_->screen.hold.reset();
+    if (panel_->screen.commit)
+        panel_->screen.finishEdit(false);
+    panel_->visible = false;
+}
+void PackManager::setAutoRelief(bool enabled) { panel_->screen.autoRelief = enabled; }
+bool PackManager::waiting() const { return panel_->screen.jobs.task || panel_->screen.hold; }
+bool PackManager::tick() {
+    auto &p = *panel_;
+    if (p.screen.tick())
+        p.dirty = true;
+    return p.visible && p.dirty;
+}
+bool PackManager::handle(const SDL_Event &event, Point size) {
+    auto &p = *panel_;
+    // Close acts on press. Keep that gesture's release out of the chart.
+    if (p.closing) {
+        if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_FOCUS_LOST)
+            p.closing.reset();
+        else if (auto pointer = widgets::pointerEvent(event, size)) {
+            using Step = widgets::PointerOwner::Step;
+            auto step = p.closing->follow(*pointer);
+            if (step == Step::up || step == Step::lost)
+                p.closing.reset();
+            if (step == Step::move || step == Step::up)
+                return true;
+        }
+    }
+    if (event.type == SDL_KEYDOWN && !event.key.repeat && event.key.keysym.sym == SDLK_k &&
+        (event.key.keysym.mod & KMOD_CTRL)) {
+        if (open()) hide();
+        else show();
+        return true;
+    }
+    if (event.type == SDL_DROPFILE && event.drop.file) {
+        std::unique_ptr<char, decltype(&SDL_free)> file(event.drop.file, SDL_free);
+        if (!p.screen.jobs.task && !p.screen.sheet)
+            p.open(setup::ViewerPacks::Filter::all, setup::path(file.get()));
+        return true;
+    }
+    if (!open())
+        return false;
+    if (event.type == SDL_WINDOWEVENT) {
+        p.screen.input(event);
+        return false;
+    }
+    if (!widgets::isPointerEvent(event) && event.type != SDL_KEYDOWN && event.type != SDL_KEYUP &&
+        event.type != SDL_TEXTINPUT)
+        return false;
+    try {
+        p.screen.input(event);
+    } catch (const std::exception &e) {
+        p.screen.message = e.what();
+    }
+    if (p.screen.quit || std::exchange(p.context.minimize, false)) {
+        if (auto pointer = widgets::pointerEvent(event, size); pointer && pointer->phase == widgets::PointerEvent::Phase::down)
+            p.closing.emplace(*pointer);
+        hide();
+    }
+    p.dirty = true;
+    return true;
+}
+void PackManager::draw(bbn::chart::ScreenCanvas &renderer, Point size, ChartPalette palette, const View &view,
+                       std::optional<GeoPoint> boat) {
+    auto &p = *panel_;
+    auto &screen = p.screen;
+    if (!open()) {
+        if (!screen.block.empty())
+            renderer.applyUiBatch(screen.block.clear());
+        return;
+    }
+    auto &area = p.context;
+    if (!p.dirty && area.size == size && palette == p.palette &&
+        (area.filter == setup::ViewerPacks::Filter::all || (area.camera == view && area.position == boat)))
+        return;
+    area.camera = view;
+    area.position = boat;
+    area.size = size;
+    p.palette = palette;
+    p.dirty = false;
+    screen.theme(palette);
+    auto batch = screen.frame(size);
+    for (auto &item : batch.upsert)
+        item.policy.zOrder += 250;
+    if (!renderer.applyUiBatch(std::move(batch)).rejected.empty()) {
+        renderer.applyUiBatch(screen.block.clear());
+        hide();
+    }
+}
+} // namespace chart::app
