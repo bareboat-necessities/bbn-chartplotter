@@ -3316,6 +3316,27 @@ void testGpuHeightTiles(SDL_Window* window) {
     }
 }
 
+void testInlandPalette(SDL_Window* window) {
+    using namespace chart;
+    Renderer renderer(window, {.samples = 1});
+    View view{{}, worldWidth / HeightTile::intervals / width, 0, 0};
+    view.relief.mode = ReliefPresentation::exploration;
+    const auto centerColor = [&](TerrainSurface material, std::int16_t heightMetres, float plane) {
+        auto tile = uniformHeightTile(heightMetres, material);
+        if (plane) tile->shorePlanes.assign(tile->elevations.size(), plane);
+        renderer.setTerrainTiles({tile});
+        return pixel(settledTerrain(renderer, view), width / 2, height / 2);
+    };
+    const auto mountain = centerColor(TerrainSurface::land, 4000, 0);
+    expect(mountain != centerColor(TerrainSurface::land, 0, 0) &&
+           mountain == centerColor(TerrainSurface::land, 4000, 4000),
+           "An inland water reference changed the land altitude palette");
+    const auto sea = centerColor(TerrainSurface::water, -7, 0);
+    expect(sea != centerColor(TerrainSurface::water, 169, 0) &&
+           sea == centerColor(TerrainSurface::water, 169, 176),
+           "The inland water palette used absolute elevation instead of chart depth");
+}
+
 void testLakeBedLighting(SDL_Window* window) {
     using namespace chart;
     Renderer renderer(window, {.samples = 1});
@@ -4327,6 +4348,7 @@ int main(int argc, char** argv) {
             SDL_CreateWindow("Relief rendering test", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
                              width, height, SDL_WINDOW_VULKAN), SDL_DestroyWindow);
         if (!window) throw std::runtime_error(SDL_GetError());
+        testInlandPalette(window.get());
         testLakeBedLighting(window.get());
         testHarborStepLighting(window.get());
         testTiltedChartPens(window.get());

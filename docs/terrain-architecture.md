@@ -412,8 +412,9 @@ overlays use the same subdivisions and projected heights. A feature between
 all grid knots can still be missed.
 
 A display tile with nonzero reference heights carries an optional second
-block of texture rows. Water color uses depth below the local reference.
-The camera still projects the absolute elevation. The extra rows and shore
+block of texture rows. Water color uses depth below the local reference,
+including where the existing bed already fits a charted range far from
+shore. Land color and camera projection use absolute elevation. The rows and shore
 distances are transient and leave the v3 pack format unchanged.
 
 Without nearby observations, a range up to 10 m wide can supply a midpoint

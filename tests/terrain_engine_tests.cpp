@@ -283,7 +283,7 @@ void testLimitedSlopeOnExactSubdivision() {
     for (int y = -1; y <= HeightTile::intervals + 1; ++y) {
         for (int x = -1; x <= HeightTile::intervals + 1; ++x) {
             const auto i = HeightTile::sampleIndex(x, y);
-            const auto bed = [](int n) { return -100 + n - n * n; };
+            const auto bed = [](int n) { return -256 + n - n * n; };
             coarse->elevations[i] = static_cast<std::int16_t>(bed(x));
             const int left = (x - (x % 2 != 0)) / 2;
             fine->elevations[i] = static_cast<std::int16_t>(std::midpoint(bed(left), bed((x + 1) / 2)));
@@ -293,6 +293,12 @@ void testLimitedSlopeOnExactSubdivision() {
     const double step = std::ldexp(worldWidth / HeightTile::intervals, -fine->id.zoom);
     expect(measured && measured->maximumError == 0 && measured->maximumSlopeError >= 0.5 / step,
            "An exact height match hid the slope limiter's lighting change");
+    // -256 + 0.03 and -257 + 0.03 can subtract to slightly more than
+    // one metre in double precision. The decoded texels are 100 cm apart.
+    for (auto& tile : {coarse, fine}) tile->residualCentimetres.assign(tile->elevations.size(), 3);
+    const auto shifted = terrainSurfaceApproximation(*fine, *coarse);
+    expect(shifted && std::abs(shifted->maximumSlopeError - measured->maximumSlopeError) < 1e-10,
+           "A uniform three-centimetre offset changed the one-metre slope cutoff");
 }
 
 void testTiltedPlanarLandPreservesFeatures() {

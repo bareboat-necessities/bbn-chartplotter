@@ -36,6 +36,7 @@ layout(location = 1) in float elevation;
 layout(location = 2) in float shoreline;
 layout(location = 3) in vec4 surfacePosition;
 layout(location = 4) in vec2 shoreNormal;
+layout(location = 5) in float waterPlane;
 layout(location = 0) out vec4 color;
 
 vec3 linearToSrgb(vec3 value) {
@@ -76,7 +77,7 @@ void main() {
         return;
     }
 
-    float depth = sqrt(clamp(-elevation / 80.0, 0.0, 1.0));
+    float depth = sqrt(clamp((waterPlane - elevation) / 80.0, 0.0, 1.0));
     vec3 seabed = mix(vec3(0.38, 0.58, 0.51), vec3(0.23, 0.36, 0.46), depth);
     vec3 albedo = land ? vec3(0.79, 0.66, 0.20) : seabed;
     if ((view.flags & 8u) != 0u && land) {

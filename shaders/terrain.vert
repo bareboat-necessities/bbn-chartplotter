@@ -41,6 +41,7 @@ layout(location = 1) out float elevation;
 layout(location = 2) out float shoreline;
 layout(location = 3) out vec4 surfacePosition;
 layout(location = 4) out vec2 shoreNormal;
+layout(location = 5) out float waterPlane;
 
 vec4 sampleAt(sampler2D tile, ivec2 grid) {
     return round(texelFetch(tile, grid + ivec2(1), 0) * 255.0);
@@ -155,9 +156,10 @@ vec3 normalAt(sampler2D tile, ivec2 grid, inout SurfaceSample center, float step
     vec2 slope = (sign(a) + sign(b)) * min(0.5 * abs(mean), bound);
     // A small step beside a level run still needs a visible slope. Keep
     // the limiter at actual extrema and beside drops larger than a metre.
-    vec2 jump = abs(left - z) + abs(right - z);
+    // Compare in the same centimetre units as the CPU slope bound.
+    vec2 jumpCm = round(100.0 * (abs(left - z) + abs(right - z)));
     vec2 oneSided = mix(slope, mean, equal(min(abs(left - z), abs(right - z)), vec2(0.0)));
-    slope = mix(slope, oneSided, lessThanEqual(jump, vec2(1.0)));
+    slope = mix(slope, oneSided, lessThanEqual(jumpCm, vec2(100.0)));
     return vec3(slope / step, 1.0);
 }
 
@@ -344,9 +346,9 @@ void main() {
     gl_Position = vec4(projected * view.worldToClip, depth, 1.0);
 
     surfacePosition = vec4(offset, sampleValue.projected, sampleValue.chartEdge);
-    // Color inland water by its depth below the local plane. Geometry
-    // continues to use absolute elevations and the same camera projection.
-    elevation = sampleValue.elevation - sampleValue.waterPlane;
+    // The fragment selects the palette after interpolating the shore.
+    elevation = sampleValue.elevation;
+    waterPlane = sampleValue.waterPlane;
     shoreNormal = sampleValue.shoreGradient;
     shoreline = sampleValue.shoreline;
 }

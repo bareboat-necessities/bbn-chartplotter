@@ -174,7 +174,10 @@ terrainSurfaceApproximation(const HeightTile& fine, const HeightTile& coarse) {
         const double b = tile.displayElevation(i + offset) - z;
         const double mean = (a + b) * 0.5;
         const double bound = 2 * std::min(std::abs(a), std::abs(b));
-        const double limited = bound == 0 && std::abs(a) + std::abs(b) <= 1 ? mean :
+        // A common residual can round differently on either side of a
+        // power of two. Compare in stored centimetres as in terrain.vert.
+        const double jumpCm = std::round(100 * (std::abs(a) + std::abs(b)));
+        const double limited = bound == 0 && jumpCm <= 100 ? mean :
                                a * b <= 0 ? 0 : std::clamp(mean, -bound, bound);
         return std::pair{mean, limited};
     };

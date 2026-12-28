@@ -72,8 +72,10 @@ struct ChartShore {
     std::array<std::int8_t, HeightTile::side * HeightTile::side> distances{};
     std::array<float, HeightTile::side * HeightTile::side> planes{};
     std::array<bool, HeightTile::side * HeightTile::side> unsurveyed{};
+    std::array<bool, HeightTile::side * HeightTile::side> retainedWater{};
 
     void record(std::size_t i, const harbor::ChartedWaterDepth& water, double plane = 0, bool relative = false) {
+        retainedWater[i] = false;
         unsurveyed[i] = relative && water.unsurveyed;
         planes[i] = static_cast<float>(plane);
         distances[i] = static_cast<std::int8_t>(water.land ? water.shoreDistance : -water.shoreDistance);
@@ -91,13 +93,15 @@ struct ChartShore {
                 continue;
             }
             const int d = distances[i];
-            if (!d || !acceptsChartDepth(tile, tile.sampleSource(i), true)) continue;
+            if ((!d && !retainedWater[i]) || !acceptsChartDepth(tile, tile.sampleSource(i), true)) continue;
             const auto& current = result ? *result : tile;
             if (current.classification[i] != (d > 0 ? TerrainSurface::land : TerrainSurface::water) ||
-                (current.shoreDistance(i) == std::abs(d) && current.shorePlane(i) == planes[i])) continue;
+                ((!d || current.shoreDistance(i) == std::abs(d)) && current.shorePlane(i) == planes[i])) continue;
             if (!result) result = std::make_shared<HeightTile>(tile);
-            if (result->shoreDistances.empty()) result->shoreDistances.resize(distances.size());
-            result->shoreDistances[i] = static_cast<std::uint8_t>(std::abs(d));
+            if (d) {
+                if (result->shoreDistances.empty()) result->shoreDistances.resize(distances.size());
+                result->shoreDistances[i] = static_cast<std::uint8_t>(std::abs(d));
+            }
             if (planes[i] && result->shorePlanes.empty()) result->shorePlanes.resize(planes.size());
             if (!result->shorePlanes.empty()) result->shorePlanes[i] = planes[i];
         }
@@ -537,6 +541,9 @@ void readDepthWindow(sqlite3* db, const HeightTile& tile, std::span<PackedEstima
                             (!relative || prior.fingerprint == source.fingerprint) &&
                             prior.plane == source.plane && fits(prior.height)) return;
                         if (tile.classification[i] == TerrainSurface::water && fits(tile.displayElevation(i))) {
+                            // Even offshore, the retained bed needs the chart
+                            // plane for depth coloring after grid refinement.
+                            shore.retainedWater[i] = true;
                             estimates[i] = {};
                             return;
                         }

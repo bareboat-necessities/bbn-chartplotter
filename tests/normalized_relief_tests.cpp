@@ -348,6 +348,17 @@ void testLiveDepths(const fs::path& root) {
             bed->elevations[index(4,1)]==176 && bed->classification[index(4,1)]==TerrainSurface::land &&
             bed->elevations[index(6,6)]==detail->elevations[index(6,6)] && bed->contributions.back().datum=="S57:25",
             "Inland bathymetry was referenced to ocean zero or crossed unsurveyed water");
+    // A compatible bed inside a [2,12] range keeps its own height and
+    // source. Its water color still needs the same reference as the shore.
+    auto existing = std::make_shared<HeightTile>(*detail);
+    const auto offshore = index(32,32);
+    existing->classification[offshore] = TerrainSurface::water;
+    existing->setDisplayElevation(offshore, 169);
+    const auto kept = applyChartDepths(packed,existing);
+    require(kept->displayElevation(offshore) == 169 && kept->sampleSource(offshore) == 0 &&
+            kept->shoreDistance(offshore) == 0 && kept->shorePlane(offshore) == 176 &&
+            kept->shoreDistance(index(2,1)) > 0 && kept->shorePlane(index(2,1)) == 176,
+            "An unchanged lake bed lost the water reference away from shore");
     require(!applyChartDepths(packed,lake,cancelled.get_token()),"Cancelled depth result published");
     {
         auto db = sqlite::open(packed.string().c_str(),SQLITE_OPEN_READWRITE);
