@@ -82,7 +82,8 @@ bool roundedBox(const OverlayGeometry& geometry) {
 // Rasterized from the display density, so a DPI change needs a new mesh.
 bool dependsOnPixelScale(const DynamicOverlay& item) {
     const auto* path = std::get_if<OverlayScreenPath>(&item.geometry);
-    return std::holds_alternative<OverlayAnnotation>(item.geometry) || roundedBox(item.geometry) ||
+    return std::holds_alternative<OverlayAnnotation>(item.geometry) ||
+        std::holds_alternative<OverlayText>(item.geometry) || roundedBox(item.geometry) ||
         (path && (!(item.style.fill >> 24U) || needsShapeCoverage(*path)));
 }
 
@@ -361,18 +362,6 @@ struct OverlayPaint {
         }
     }
 
-    void text(Point center, std::span<const TextRun> runs) {
-        constexpr double baseSize = 11;
-        const auto scale = style.sizePixels / baseSize;
-        for (const auto& run : runs) {
-            const auto ink = tint(style.stroke, style.opacity * run.alpha / 255.0);
-            const auto x = center.x + run.x * scale;
-            const auto y = center.y - run.y * scale;
-            const auto end = x + run.length * scale;
-            quad({x, y}, {end, y}, {x, y + scale}, {end, y + scale}, ink);
-        }
-    }
-
     void raster(const std::array<Point, 4>& projectedCorners) {
         const auto ink = tint(color(255, 255, 255), style.opacity);
         std::array<Point, 4> corners;
@@ -439,10 +428,10 @@ bool meshGeometryEqual(const OverlayGeometry& left, const OverlayGeometry& right
     return left == right;
 }
 
-std::string_view labelText(const OverlayGeometry& geometry) {
-    if (const auto* text = std::get_if<OverlayText>(&geometry)) return text->text;
-    if (const auto* label = std::get_if<OverlayAnnotation>(&geometry)) return label->text;
-    return {};
+// Whole framebuffer pixels keep the coverage of text sharp.
+Point snapped(Point point, Point pixelsPerLogical) {
+    return {std::round(point.x * pixelsPerLogical.x) / pixelsPerLogical.x,
+            std::round(point.y * pixelsPerLogical.y) / pixelsPerLogical.y};
 }
 
 std::size_t sourceBytes(const OverlayGeometry& geometry) {
@@ -531,21 +520,15 @@ std::optional<OverlayScene::Entry> OverlayScene::prepare(DynamicOverlay overlay,
             imageCharges_[image.get()] = std::move(shared);
         }
     }
-    const auto text = labelText(item.geometry);
-    const auto* annotation = std::get_if<OverlayAnnotation>(&item.geometry);
-    if (annotation) require(std::isfinite(annotation->maxWidthPixels) && annotation->maxWidthPixels >= 0);
-    // Geographic labels keep the ENC raster convention. Screen annotations are
-    // rasterized at their final framebuffer size during projection, when DPI is
-    // known, and retain full coverage in an image instead of enlarged pixel runs.
-    if (!annotation && previous && !std::holds_alternative<OverlayAnnotation>(previous->overlay.geometry) &&
-        text == labelText(previous->overlay.geometry)) {
-        entry.label = previous->label;
-    } else if (!annotation && !text.empty()) {
-        auto label = std::make_shared<Label>();
-        label->runs = rasterizeEncLabel(text);
-        if (!reserve(label->charge, sizeof(Label) + label->runs.capacity() * sizeof(TextRun),
-                     ResourceKind::overlayGeometry)) return std::nullopt;
-        entry.label = std::move(label);
+    // Text is rasterized at its final framebuffer size during projection, when DPI
+    // is known. A geographic label keeps its image while it only moves.
+    if (const auto* annotation = std::get_if<OverlayAnnotation>(&item.geometry)) {
+        require(std::isfinite(annotation->maxWidthPixels) && annotation->maxWidthPixels >= 0);
+    } else if (const auto* text = std::get_if<OverlayText>(&item.geometry)) {
+        const auto* old = previous ? std::get_if<OverlayText>(&previous->overlay.geometry) : nullptr;
+        if (old && old->text == text->text && previous->overlay.style.sizePixels == style.sizePixels) {
+            entry.label = previous->label;
+        }
     }
     const bool hasFill = style.fill >> 24U;
     const bool unchangedGeometry = previous && (!hasFill || previous->geometry->preparedFill) &&
@@ -793,12 +776,13 @@ OverlayBatchResult OverlayScene::apply(OverlayBatch batch) {
     return report;
 }
 
-bool OverlayScene::containsImage(const OverlayImage* image) const {
-    return std::ranges::any_of(entries_, [&](const auto& entry) {
-        const auto& value = entry.second;
-        return (value.imageCharge && value.imageCharge->image.get() == image) ||
-            (value.mesh && value.mesh->screenRaster && value.mesh->screenRaster->image.get() == image);
-    });
+std::unordered_set<const OverlayImage*> OverlayScene::images() const {
+    std::unordered_set<const OverlayImage*> result;
+    for (const auto& [id, entry] : entries_) {
+        if (entry.imageCharge) result.insert(entry.imageCharge->image.get());
+        if (const auto* mask = entry.mesh ? entry.mesh->mask() : nullptr) result.insert(mask->image.get());
+    }
+    return result;
 }
 
 void OverlayScene::rebuild(Entry& entry, const ChartCoordinates& coordinates, View view, Point size,
@@ -912,10 +896,17 @@ void OverlayScene::rebuild(Entry& entry, const ChartCoordinates& coordinates, Vi
             if constexpr (std::is_same_v<T, OverlaySymbol>) {
                 paint.symbol(part.glyph, geometry.anchor, geometry.forward);
             } else if constexpr (std::is_same_v<T, OverlayText>) {
+                if (!entry.label || entry.label->pixelsPerLogical != pixelsPerLogical) {
+                    entry.label = std::make_shared<Label>(Label{
+                        rasterizeScreenText({.text = part.text}, item.style.sizePixels, pixelsPerLogical,
+                                            resources_.get(), priority), pixelsPerLogical});
+                }
+                mesh->label = entry.label;
                 auto center = paint.projected(geometry.anchor);
                 center.x += part.offsetPixels.x;
                 center.y += part.offsetPixels.y;
-                if (entry.label) paint.text(center, entry.label->runs);
+                if (const auto& raster = entry.label->raster; raster.image)
+                    paint.screenRaster(translated(raster.bounds, snapped(center, pixelsPerLogical)), item.style.stroke);
             } else if constexpr (std::is_same_v<T, OverlayRaster>) {
                 paint.raster(geometry.corners);
             }
@@ -1031,6 +1022,8 @@ void OverlayScene::project(const ChartCoordinates& coordinates, View view, Point
                 {referenceView_->center.x + worlds * worldWidth, referenceView_->center.y});
             offset = {origin.x - size.x * 0.5, origin.y - size.y * 0.5};
         }
+        const auto* mask = entry.mesh->mask();
+        if (entry.mesh->label) offset = snapped(offset, pixelsPerLogical);
         const auto placed = translated(entry.mesh->bounds, offset);
         const bool reserve = policy.safetyCritical || policy.collision == OverlayCollision::reserve;
         const bool avoid = !reserve && policy.collision == OverlayCollision::avoid;
@@ -1041,9 +1034,8 @@ void OverlayScene::project(const ChartCoordinates& coordinates, View view, Point
         draws_.push_back({item.id, placed, offset, entry.first,
                           static_cast<std::uint32_t>(entry.mesh->vertices.size()), entry.meshRevision,
                           policy.zOrder, policy.priority, policy.safetyCritical, policy.pickable,
-                          entry.mesh->screenRaster ? entry.mesh->screenRaster->image :
-                              entry.imageCharge ? entry.imageCharge->image : nullptr, entry.mesh->vertices,
-                          entry.mesh->screenRaster.has_value()});
+                          mask ? mask->image : entry.imageCharge ? entry.imageCharge->image : nullptr,
+                          entry.mesh->vertices, mask != nullptr});
     }
     std::ranges::sort(draws_, {}, [](const OverlayDraw& draw) {
         return std::tuple{draw.safetyCritical, draw.zOrder, draw.priority, draw.id};

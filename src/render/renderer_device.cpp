@@ -269,13 +269,7 @@ void Renderer::Impl::createTextureResources() {
     pushConstants.size = sizeof(NightShadow);
     check(vkCreatePipelineLayout(device_, &layout, nullptr, &nightLayout_), "Vulkan night shadow pipeline layout creation");
 
-    // Without an atlas, palette tokens map to themselves.
-    SymbolAtlas blank;
-    blank.rgba = {255, 255, 255, 255};
-    blank.width = blank.height = 1;
-    blank.background = background_;
-    symbolTexture_ = createTexture({1, 1}, blank.rgba, &blank);
-    symbolTexture_->pickAlpha = makePickAlpha(symbolTexture_->extent, blank.rgba, options_, ResourceKind::atlas);
+    setBlankAtlas(requestedBasemapPalette_);
 }
 
 VkSampleCountFlagBits Renderer::Impl::sampleCount(VkFormat format, VkExtent2D extent) const {

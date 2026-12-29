@@ -7,7 +7,6 @@
 #include "enc/enc_signals.hpp"
 #include "enc/s57_crosswalk.hpp"
 
-#include <cairo.h>
 #include <cpl_string.h>
 #include <ogr_feature.h>
 
@@ -15,7 +14,6 @@
 #include <array>
 #include <charconv>
 #include <cmath>
-#include <memory>
 #include <utility>
 
 namespace chart {
@@ -165,65 +163,6 @@ std::optional<EncLabel> encLabel(std::string_view layer, const OGRFeature& featu
     const int priority = overhead || layer == "FAIRWY" || layer == "ACHARE" ? 0 :
                          area ? 2 : layer == "BERTHS" ? 3 : 1;
     return EncLabel{std::move(name), priority, area ? 2.25 : 1.45, !area};
-}
-
-std::vector<TextRun> rasterizeEncLabel(std::string_view text, int width) {
-    width = std::clamp(width, 16, 2048);
-    constexpr int height = 31;
-    const std::unique_ptr<cairo_surface_t, decltype(&cairo_surface_destroy)> surface(
-        cairo_image_surface_create(CAIRO_FORMAT_A8, width, height), cairo_surface_destroy);
-    const std::unique_ptr<cairo_t, decltype(&cairo_destroy)> context(
-        cairo_create(surface.get()), cairo_destroy);
-    cairo_select_font_face(context.get(), "DejaVu Sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-    cairo_set_font_size(context.get(), 11);
-    cairo_set_source_rgba(context.get(), 1, 1, 1, 1);
-
-    const auto newline = text.find('\n');
-    const std::string first(text.substr(0, newline));
-    const std::string second(newline == std::string_view::npos ? std::string_view{} : text.substr(newline + 1));
-    auto drawLine = [&](const std::string& line, double baseline) {
-        cairo_text_extents_t size{};
-        cairo_text_extents(context.get(), line.c_str(), &size);
-        const double scale = size.width > width - 4 ? (width - 4) / size.width : 1.0;
-        cairo_save(context.get());
-        cairo_translate(context.get(), width * 0.5, baseline);
-        cairo_scale(context.get(), scale, 1.0);
-        cairo_move_to(context.get(), -size.x_bearing - size.width * 0.5, 0);
-        cairo_show_text(context.get(), line.c_str());
-        cairo_restore(context.get());
-    };
-    if (!second.empty()) {
-        drawLine(first, 11);
-        drawLine(second, 25);
-    } else {
-        drawLine(first, 19);
-    }
-    if (cairo_status(context.get()) != CAIRO_STATUS_SUCCESS) {
-        return {};
-    }
-
-    cairo_surface_flush(surface.get());
-    const auto* data = cairo_image_surface_get_data(surface.get());
-    const int stride = cairo_image_surface_get_stride(surface.get());
-    std::vector<TextRun> runs;
-    auto coverage = [](std::uint8_t alpha) {
-        return static_cast<std::uint8_t>(std::min(255, (alpha + 31) / 64 * 64));
-    };
-    for (int y = 0; y < height; ++y) {
-        const auto* row = data + y * stride;
-        for (int x = 0; x < width;) {
-            const auto alpha = coverage(row[x]);
-            int end = x + 1;
-            while (end < width && coverage(row[end]) == alpha) {
-                ++end;
-            }
-            if (alpha != 0) {
-                runs.push_back({x - width / 2, height / 2 - y, end - x, alpha});
-            }
-            x = end;
-        }
-    }
-    return runs;
 }
 
 } // namespace chart

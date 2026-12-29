@@ -32,6 +32,11 @@ int main() {
     request.frames = 1;
     require(!interactive(request));
     request.frames = 0;
+    request.overlayDemo = true; // Uses the language, units and packs of the profile.
+    require(interactive(request));
+    request.overlayBenchmark = true;
+    require(!interactive(request));
+    request.overlayDemo = request.overlayBenchmark = false;
     auto &v = p.data["vessel"];
     v = {{"lengthMeters", 12.},
          {"beamMeters", 3.8},

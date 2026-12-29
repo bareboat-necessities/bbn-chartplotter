@@ -5,6 +5,7 @@
 #include "../ui/viewer_ui.hpp"
 #include "host.hpp"
 #include "config/profile.hpp"
+#include "passage_demo.hpp"
 #ifdef CHART_API_CHART_QUERIES
 #include "../ui/route/planner.hpp"
 #endif
@@ -32,6 +33,7 @@ struct ViewerState {
     ViewerLayers& layers;
     host::MapSession& session;
     navigation::NavigationState* feed;
+    PassageDemo* demo;
     double displayScale, symbolScale, automaticScale;
     bool& dirty = session.dirty;
     bool& moved = session.moved;
@@ -200,7 +202,7 @@ struct ViewerState {
             if (mark)
                 lastMark = *mark;
             seenMark = mark;
-            markPending = true;
+            markPending = !demo;
             std::clog << "Man overboard | " << (mark ? describe(*mark) : "ended") << std::endl;
         }
         const auto now = std::chrono::steady_clock::now();
@@ -393,7 +395,9 @@ struct ViewerState {
                 break;
             dirty |= ui.pollPacks();
             dirty |= ui.updateInspection();
-            if (!options.batchMode)
+            if (demo)
+                demo->advance();
+            if (!options.batchMode || demo)
                 dirty |= ui.tick(interaction, feed, moved);
             session.display(layers.display, layers.providers);
             session.advance();
@@ -489,6 +493,12 @@ bool show(chart_api::chart::sdl::SessionPlan plan, navigation::NavigationState* 
     if (!window) {
         throw std::runtime_error(SDL_GetError());
     }
+    std::optional<PassageDemo> demo;
+    if (options.overlayDemo) {
+        demo.emplace(options.batchMode);
+        feed = demo->feed();
+        SDL_SetWindowTitle(window.get(), "BBN Chartplotter | Simulated passage");
+    }
 
     const auto batchMode = options.batchMode;
     const auto automaticScale = batchMode || options.uiScale ? 1 : displayScale(window.get());
@@ -544,9 +554,14 @@ bool show(chart_api::chart::sdl::SessionPlan plan, navigation::NavigationState* 
         .menuOpen = [&] { return ui.menuOpen(); },
         .presented = [&] { return ui.presented(); },
         .inspection = [&] { return ui.inspection(); },
-        .draw = [&](UiFrame frame, const auto& summary) { ui.draw(std::move(frame), summary); },
+        .draw = [&](UiFrame frame, const auto& summary) {
+            if (demo)
+                demo->draw(interaction.engine(), frame, summary.charts.empty() && !frame.osmBasemap);
+            ui.draw(std::move(frame), summary);
+        },
         .reportVisibility = [&](const auto& report, Point point) { ui.reportVisibility(report, point); }};
-    ViewerState state{options, window, interaction, ui, layers, *session, feed, scale, fitted.symbols, automaticScale};
+    ViewerState state{options, window, interaction, ui, layers, *session, feed, demo ? &*demo : nullptr,
+                      scale, fitted.symbols, automaticScale};
 #ifdef CHART_API_CHART_QUERIES
     ui.planner=&state.planner;
     if (!routePreview.empty())
@@ -587,7 +602,7 @@ bool show(chart_api::chart::sdl::SessionPlan plan, navigation::NavigationState* 
     }
     if (interaction.view().rotation != 0)
         ui.orientation.mode = navigation::Mode::manual;
-    if (!options.batchMode)
+    if (!options.batchMode && !demo)
         state.restoreManOverboard();
     if (profile) {
         const std::string terms(interaction.engine().storage().noaaAgreement());

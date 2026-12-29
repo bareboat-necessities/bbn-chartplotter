@@ -759,6 +759,8 @@ public:
     void setTerrainTiles(std::vector<std::shared_ptr<const HeightTile>> tiles, std::optional<bool> hierarchyPending);
     bool setAtlas(const SymbolAtlas& atlas);
     void resetAtlas() { symbolAtlasLoaded_ = false; }
+    // Until a chart brings its symbols.
+    void setBlankAtlas(ChartPalette palette);
     void showOriginalRaster(bool original) { originalRaster_ = original; }
     void setRaster(const Raster& raster);
     void clearRaster();
@@ -1035,7 +1037,7 @@ private:
     std::optional<std::uint64_t> blockedReliefOffscreen_;
     std::unique_ptr<Texture> symbolTexture_;
     bool symbolAtlasLoaded_{};
-    std::uint32_t background_{color(218, 226, 226)};
+    std::uint32_t background_{};
     std::unique_ptr<Texture> pendingRaster_;
     std::unique_ptr<Texture> activeRaster_;
     RasterTextureCache chartRasterTextures_;

@@ -247,7 +247,7 @@ Viewer and diagnostics
   --button-scale FACTOR           Enlarge buttons (1-4, default from --magnify).
   --touch-crosshair               Start with the center cursor.
   --pick-tolerance PX             Pick radius (0-32 logical pixels, default 5).
-  --overlay-demo                  Show simulated traffic, route and range rings.
+  --overlay-demo                  Sail a simulated boat through traffic, on local charts.
   --overlay-benchmark             Time traffic, raster and pan updates.
   --help, -h                      Show this help and exit.
 

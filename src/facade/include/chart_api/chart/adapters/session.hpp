@@ -25,6 +25,7 @@ struct SessionOptions {
     bool explicitSize{}, batchMode{}, exactView{}, fixedSnapshot{}, reliefEnabled{}, touchCrosshair{}, profile{};
     bool basemapOnly{}, localInputs{}, importedCm93{}, customCache{}, graticule{}, nightShadow{};
     bool noTides{}, noCurrents{}, broad{}, allowOriginal{};
+    bool overlayDemo{}; // The host supplies a simulated boat and traffic.
     unsigned hydroDays{};
     ::chart::hydro::Provider hydroProvider{};
     ::chart::app::TouchMode touchMode{};
@@ -75,16 +76,16 @@ SessionPlan plan(const EngineOptions& options);
 } // namespace chart_api::chart::sdl
 #include "../processing.hpp"
 namespace chart_api::chart::sdl {
-struct OverlayDemo {
+struct OverlayBenchmark {
     chart_api::chart::EngineOptions config;
     Bounds home;
-    bool exactView, overlayBenchmark, touchCrosshair, reliefEnabled;
-    int frames, width, height, pickTolerance;
+    bool exactView, reliefEnabled;
+    int frames, width, height;
     std::optional<double> magnify, uiScale, rotation, tilt;
     ReliefStyle reliefStyle;
     std::filesystem::path snapshot;
 };
 
 // Runs a typed command, invoking the host only for an interactive or snapshot session.
-int run(JobRequest, std::function<void(SessionPlan)> display, std::function<void(const OverlayDemo&)> overlays);
+int run(JobRequest, std::function<void(SessionPlan)> display, std::function<void(const OverlayBenchmark&)> benchmark);
 } // namespace chart_api::chart::sdl

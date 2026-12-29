@@ -157,6 +157,13 @@ void Renderer::Impl::setBasemap(const BasemapRenderSet& basemap) {
 
 void Renderer::Impl::setBasemapPalette(ChartPalette palette) {
     requestedBasemapPalette_ = palette;
+    if (!symbolAtlasLoaded_ && background_ != noDataColor(palette)) {
+        try {
+            setBlankAtlas(palette);
+        } catch (const GpuBudgetExceeded&) {
+            // The current colors remain usable under pressure.
+        }
+    }
     if (basemap_.pages.empty() || basemapPalette_ == palette) return;
     SymbolAtlas colors;
     colors.rgba = {255, 255, 255, 255};
@@ -172,6 +179,19 @@ void Renderer::Impl::setBasemapPalette(ChartPalette palette) {
     } catch (const GpuBudgetExceeded&) {
         // The current palette remains usable under pressure.
     }
+}
+
+void Renderer::Impl::setBlankAtlas(ChartPalette palette) {
+    // Without an atlas, palette tokens map to themselves.
+    SymbolAtlas blank;
+    blank.rgba = {255, 255, 255, 255};
+    blank.width = blank.height = 1;
+    blank.background = noDataColor(palette);
+    auto texture = createTexture({1, 1}, blank.rgba, &blank);
+    texture->pickAlpha = makePickAlpha(texture->extent, blank.rgba, options_, ResourceKind::atlas);
+    if (symbolTexture_) retiredTextures_.push_back(std::move(symbolTexture_));
+    symbolTexture_ = std::move(texture);
+    background_ = blank.background;
 }
 
 bool Renderer::Impl::setAtlas(const SymbolAtlas& atlas) {

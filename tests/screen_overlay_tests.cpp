@@ -289,6 +289,49 @@ void shapeCoverage() {
     expect(scene.resourceLimited().empty(), "An oversized filled shape was not drawn as triangles");
 }
 
+void geographicText() {
+    const Point size{800, 600};
+    const View view{{0, 0}, 1, 0, 0};
+    const auto label = [](Point at, std::string text, double fontSize = 12) {
+        return OverlayBatch{{{1, OverlayText{toGeographic(at), std::move(text), {0, -20}},
+                              {.stroke = color(1, 2, 3), .sizePixels = fontSize}, {}}}, {}};
+    };
+    for (const double dpi : {1., 1.5, 2.}) {
+        OverlayScene scene;
+        const auto draw = [&](View camera) {
+            scene.project(ChartCoordinates(camera, size, {size.x * dpi, size.y * dpi}), camera, size, {}, 0);
+            expect(scene.draws().size() == 1 && scene.draws()[0].image && scene.draws()[0].coverageMask,
+                   "A geographic label has no coverage image");
+            const auto result = scene.draws()[0];
+            for (const auto edge : {result.bounds.west, result.bounds.south, result.bounds.east, result.bounds.north})
+                expect(close(edge * dpi, std::round(edge * dpi), 1e-6), "A geographic label lies between two pixels");
+            expect(close((result.bounds.east - result.bounds.west) * dpi, result.image->width, 1e-6),
+                   "A geographic label is stretched");
+            return result;
+        };
+        scene.apply(label({10.3, 20.6}, "SALISH EXPRESS"));
+        const auto first = draw(view);
+        expect(close(first.bounds.center().x, 410.3, 1.5) && close(first.bounds.center().y, 259.4, 1.5),
+               "A geographic label is in the wrong place");
+        std::set<std::uint8_t> levels;
+        for (std::size_t i = 3; i < first.image->rgba.size(); i += 4) levels.insert(first.image->rgba[i]);
+        expect(levels.size() > 16, "A geographic label has hard edges");
+
+        scene.apply(label({17.9, 24.2}, "SALISH EXPRESS"));
+        expect(draw(view).image == first.image, "A label that moves must keep its image");
+        expect(draw({{3.7, 1.2}, 1, 0, 0}).image == first.image, "A label must keep its image as the chart moves");
+        expect(scene.images().contains(first.image.get()), "The image of a label must stay resident");
+        scene.apply(label({17.9, 24.2}, "WINDSONG"));
+        expect(draw(view).image != first.image, "Another name needs another image");
+        const auto name = draw(view).image;
+        scene.apply(label({17.9, 24.2}, "WINDSONG", 18));
+        expect(draw(view).image->height > name->height, "A larger label needs a larger image");
+        scene.apply(label({17.9, 24.2}, ""));
+        scene.project(ChartCoordinates(view, size, size), view, size, {}, 0);
+        expect(scene.draws().empty() && scene.resourceLimited().empty(), "An empty label must not be drawn");
+    }
+}
+
 void rasterBudgets() {
     ResourceManager resources({.cpuBytes = 4U << 20, .temporaryBytes = 1U << 20});
     {
@@ -449,6 +492,7 @@ int main() {
         strokeCoverage();
         roundedBoxes();
         shapeCoverage();
+        geographicText();
         rasterBudgets();
         sceneCaching();
         coveragePicking();

@@ -12,6 +12,14 @@
 namespace chart {
 namespace {
 
+// The NODTA and LANDA colors of the S-101 day, dusk and night palettes.
+struct Uncharted {
+    std::uint32_t water, land;
+};
+constexpr Uncharted uncharted[]{{color(147, 174, 187), color(191, 190, 143)},
+                                {color(64, 77, 83), color(64, 64, 46)},
+                                {color(23, 30, 33), color(23, 22, 14)}};
+
 Chart loadWorldCoastline() {
     Chart coastline{};
     coastline.name = "Natural Earth 1:50m world coastline";
@@ -42,8 +50,12 @@ const Chart& worldCoastline() {
     return coastline;
 }
 
+std::uint32_t noDataColor(ChartPalette palette) { return uncharted[static_cast<std::size_t>(palette)].water; }
+
 std::uint32_t worldCoastlineColor(std::uint32_t background) {
-    // A subdued warm tint relative to the selected palette's no-data color.
+    for (const auto& [water, land] : uncharted)
+        if (background == water) return land;
+    // A subdued warm tint relative to any other no-data color.
     const auto red = background & 0xffU;
     const auto green = (background >> 8U) & 0xffU;
     const auto blue = (background >> 16U) & 0xffU;

@@ -4,7 +4,6 @@
 
 #pragma once
 
-#include "enc/enc_text.hpp"
 #include "render/overlays.hpp"
 #include "render/screen_overlay.hpp"
 #include "scheduler/resource_manager.hpp"
@@ -13,6 +12,7 @@
 #include <map>
 #include <set>
 #include <span>
+#include <unordered_set>
 
 namespace chart {
 
@@ -45,7 +45,8 @@ public:
                  std::span<const Bounds> occupied, std::uint64_t terrainRevision,
                  const TerrainProjector& projectTerrain = {});
     [[nodiscard]] bool hasTerrainOverlays() const;
-    [[nodiscard]] bool containsImage(const OverlayImage* image) const;
+    // The images that need a texture.
+    [[nodiscard]] std::unordered_set<const OverlayImage*> images() const;
     void present();
     [[nodiscard]] std::vector<OverlayHit> pickPresented(Point logical, double tolerance) const;
     [[nodiscard]] std::size_t vertexCapacity() const { return vertexCapacity_; }
@@ -76,9 +77,10 @@ private:
         bool preparedFill{};
         ResourceReservation charge;
     };
+    // The text of a geographic label at one size, around the origin.
     struct Label {
-        std::vector<TextRun> runs;
-        ResourceReservation charge;
+        ScreenOverlayRaster raster;
+        Point pixelsPerLogical;
     };
     struct ImageCharge {
         std::shared_ptr<const OverlayImage> image;
@@ -88,7 +90,12 @@ private:
         std::vector<Vertex> vertices;
         Bounds bounds;
         std::optional<ScreenOverlayRaster> screenRaster;
+        std::shared_ptr<const Label> label;
         ResourceReservation charge;
+
+        [[nodiscard]] const ScreenOverlayRaster* mask() const {
+            return label ? &label->raster : screenRaster ? &*screenRaster : nullptr;
+        }
     };
     struct Entry {
         DynamicOverlay overlay;

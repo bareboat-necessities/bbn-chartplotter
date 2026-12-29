@@ -1043,6 +1043,7 @@ chart_api::chart::sdl::SessionPlan displayPlan(Options input, std::shared_ptr<Wo
     out.basemapOnly = options.basemapOnly;
     out.noTides = options.noTides;
     out.noCurrents = options.noCurrents;
+    out.overlayDemo = options.overlayDemo;
     out.hydroDays = options.hydroDays;
     out.touchMode = options.touchMode;
 
@@ -1105,12 +1106,14 @@ SessionPlan plan(const EngineOptions& options) {
 } // namespace chart_api::chart::sdl
 
 int chart_api::chart::sdl::run(JobRequest request, std::function<void(SessionPlan)> display,
-                         std::function<void(const OverlayDemo&)> overlays) {
+                         std::function<void(const OverlayBenchmark&)> benchmark) {
     const auto navigationDatabase = request.configuration.storage.navigationDatabase;
     return ::chart::app::process(std::move(request), [&](const ::chart::app::Options& options, auto workers) {
-        if (!options.overlayDemo) {
+        if (!options.overlayBenchmark) {
             auto plan = ::chart::app::displayPlan(options, std::move(workers));
-            plan.settings.configuration.storage.navigationDatabase = navigationDatabase;
+            // The routes and the boat of a demo stay apart from the real ones.
+            plan.settings.configuration.storage.navigationDatabase =
+                options.overlayDemo ? options.sources.cacheDirectory / "overlay-demo.sqlite" : navigationDatabase;
             display(std::move(plan));
             return;
         }
@@ -1123,10 +1126,10 @@ int chart_api::chart::sdl::run(JobRequest request, std::function<void(SessionPla
         config.display.samples = options.rendering.samples;
         config.display.mailbox = options.rendering.mailbox;
         config.diagnostics.profile = options.rendering.profile;
-        overlays({config,
-                  ::chart::app::initialBounds(options.view.value_or(::chart::NoaaArea{-122.61, 37.72, -122.25, 37.89})),
-                  options.view.has_value(), options.overlayBenchmark, options.touchCrosshair, options.reliefEnabled,
-                  options.frames, options.width, options.height, options.pickTolerance, options.magnify,
-                  options.uiScale, options.rotation, options.tilt, options.reliefStyle, options.snapshot});
+        benchmark({config,
+                   ::chart::app::initialBounds(options.view.value_or(::chart::NoaaArea{-122.61, 37.72, -122.25, 37.89})),
+                   options.view.has_value(), options.reliefEnabled, options.frames, options.width, options.height,
+                   options.magnify, options.uiScale, options.rotation, options.tilt, options.reliefStyle,
+                   options.snapshot});
     });
 }

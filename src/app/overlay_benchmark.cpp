@@ -4,10 +4,9 @@
 
 #include "host.hpp"
 #include "../ui/magnification.hpp"
-#include "../ui/selection_inspector.hpp"
-#include "../ui/touch_crosshair.hpp"
 #include "../ui/viewer_interaction.hpp"
 #include <chart_api/chart/adapters/sdl.hpp>
+#include <chart_api/chart/drawing.hpp>
 
 #include <algorithm>
 #include <array>
@@ -22,7 +21,7 @@ namespace chart::app {
 
 namespace {
 
-void runOverlayBenchmark(chart_api::chart::Engine& engine, const OverlayDemo& options, chart::View view) {
+void runBenchmark(chart_api::chart::Engine& engine, const OverlayBenchmark& options, chart::View view) {
     using namespace chart;
     constexpr OverlayId ownshipId = 1, firstTarget = 100, rasterId = 2000;
     constexpr int trackPoints = 100000, targetCount = 1000;
@@ -143,18 +142,16 @@ void runOverlayBenchmark(chart_api::chart::Engine& engine, const OverlayDemo& op
 
 } // namespace
 
-void showOverlayDemo(const OverlayDemo& options) {
+void showOverlayBenchmark(const OverlayBenchmark& options) {
     using namespace chart;
     const Sdl sdl;
     using Window = std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)>;
-    Window window(SDL_CreateWindow("BBN Chartplotter | Simulated overlay demo",
+    Window window(SDL_CreateWindow("BBN Chartplotter | Overlay benchmark",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, options.width, options.height,
         SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI), SDL_DestroyWindow);
     if (!window) throw std::runtime_error(SDL_GetError());
     setWindowScale(window.get(), fitMagnification({options.magnify.value_or(1)}, options.uiScale.value_or(1),
                                                   {double(options.width), double(options.height)}).window);
-    chart_api::chart::Inspector inspector(options.pickTolerance);
-    TouchCrosshair crosshair(options.touchCrosshair);
     Interaction interaction(window.get(), options.home, options.exactView,
                             !options.snapshot.empty(), {}, options.rotation.value_or(0), options.tilt.value_or(0),
                             options.reliefEnabled, options.reliefStyle,options.config);
@@ -162,103 +159,7 @@ void showOverlayDemo(const OverlayDemo& options) {
     auto& engine=interaction.engine();
     auto attached=engine.rendering().attach(chart_api::chart::sdl::overlayTarget(window.get()));
     if(!attached)throw std::runtime_error(attached.error().message);
-    auto& renderer=*engine.rendering().presentation();
-    if (options.overlayBenchmark) {
-        runOverlayBenchmark(engine, options, interaction.view());
-        return;
-    }
-
-    const GeoPoint harbor{-122.425, 37.822};
-    const std::array waypoints{GeoPoint{-122.526, 37.816}, harbor, GeoPoint{-122.355, 37.843}};
-    const OverlayStyle route{color(90, 37, 153), color(90, 37, 153), 2, 9, 0.92};
-    const OverlayStyle ring{color(0, 94, 110), 0, 1.25, 12, 0.75};
-    OverlayBatch setup;
-    setup.upsert = {
-        {1, OverlayPolyline{{waypoints.begin(), waypoints.end()}}, route, {}},
-        {2, OverlaySymbol{waypoints[0], 0, OverlayGlyph::diamond}, route, {}},
-        {3, OverlaySymbol{waypoints[1], 0, OverlayGlyph::diamond}, route, {}},
-        {4, OverlaySymbol{waypoints[2], 0, OverlayGlyph::diamond}, route, {}},
-        {5, OverlayText{waypoints[0], "WP 1", {8, -13}}, route, {}},
-        {6, OverlayText{waypoints[2], "WP 3", {8, -13}}, route, {}},
-        {7, OverlayAnnotation{{90, 24}, "SIMULATED TRAFFIC"}, {color(35, 49, 57)},
-             {.pickable = false, .zOrder = 4, .collision = OverlayCollision::reserve}}
-    };
-    engine.overlays().apply(std::move(setup)).value();
-
-    const auto started = std::chrono::steady_clock::now();
-    const bool batchMode = options.frames != 0 || !options.snapshot.empty();
-    const int targetFrames = std::max(1, options.frames);
-    int presented = 0;
-    while (true) {
-        SDL_Event event{};
-        while (SDL_PollEvent(&event)) {
-            toLogicalPixels(event, windowScale(window.get()));
-            crosshair.setViewport(windowSize(window.get()));
-            if (crosshair.handle(event, renderer, inspector)) {
-                interaction.cancelGesture();
-                continue;
-            }
-            const auto action = interaction.handle(event);
-            if (action == Interaction::Action::navigate || action == Interaction::Action::resize) {
-                crosshair.invalidate(renderer, inspector, true);
-            }
-            if (action == Interaction::Action::quit) return;
-            if (action == Interaction::Action::resize) engine.rendering().update().value();
-            if (action == Interaction::Action::clearPick) inspector.clear(renderer);
-            if (!crosshair.enabled()) {
-                if (action == Interaction::Action::pick) inspector.select(renderer, interaction.pickPosition());
-                if (action == Interaction::Action::nextPick) inspector.next(renderer);
-            }
-        }
-        if (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MINIMIZED) {
-            SDL_Delay(32);
-            continue;
-        }
-        const double elapsed = batchMode ? presented * 0.5 :
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-        const double heading = std::fmod(85 + 12 * elapsed, 360);
-        const auto ownship = geodesicDirect(harbor, heading, 1300);
-        const auto targetA = geodesicDirect(harbor, std::fmod(190 + 9 * elapsed, 360), 3000);
-        const auto targetB = geodesicDirect(harbor, std::fmod(310 - 6 * elapsed, 360), 4250);
-        const OverlayStyle ownshipStyle{color(7, 63, 135), color(21, 134, 230), 2, 22};
-        const OverlayStyle traffic{color(142, 49, 16), color(230, 128, 45), 2, 16};
-        const OverlayPolicy ownshipPolicy{.zOrder = 3, .priority = 100, .safetyCritical = true};
-        const OverlayPolicy targetPolicy{.zOrder = 2, .priority = 30, .collision = OverlayCollision::avoid};
-        const OverlayPolicy targetLabelPolicy{.zOrder = 2, .priority = 20, .collision = OverlayCollision::avoid};
-        OverlayBatch movement;
-        movement.upsert = {
-            {10, OverlayCircle{ownship, 1852}, ring, {.pickable = false}},
-            {11, OverlayCircle{ownship, 3704}, ring, {.pickable = false}},
-            {12, OverlayPolyline{{ownship, geodesicDirect(ownship, heading, 900)}}, ownshipStyle, ownshipPolicy},
-            {13, OverlaySymbol{ownship, heading}, ownshipStyle, ownshipPolicy},
-            {14, OverlaySymbol{targetA, 280 + 9 * elapsed}, traffic, targetPolicy},
-            {15, OverlaySymbol{targetB, 220 - 6 * elapsed}, traffic, targetPolicy},
-            {16, OverlayText{targetA, "AIS 1", {14, -21}}, traffic, targetLabelPolicy},
-            {17, OverlayText{targetB, "AIS 2", {14, -21}}, traffic, targetLabelPolicy}
-        };
-        engine.overlays().apply(std::move(movement)).value();
-        crosshair.setViewport(windowSize(window.get()));
-        crosshair.invalidate(renderer, inspector, false);
-        crosshair.draw(renderer, inspector);
-        const bool capture = batchMode && presented + 1 == targetFrames && !options.snapshot.empty();
-        engine.processEvents();
-        bool drawn{};
-        if(capture) {
-            auto saved=engine.rendering().snapshot(options.snapshot);
-            if(!saved && saved.error().code!=chart_api::chart::ErrorCode::unavailable) throw std::runtime_error(saved.error().message);
-            drawn=bool(saved);
-        } else {
-            auto frame=engine.rendering().renderFrame();
-            if(!frame) throw std::runtime_error(frame.error().message);
-            drawn=frame.value();
-        }
-        if (drawn) crosshair.presented(renderer, inspector);
-        if (drawn && batchMode && ++presented == targetFrames) {
-            std::cout << "Presented " << presented << " overlay demo frame(s)\n";
-            return;
-        }
-        if (!batchMode) SDL_Delay(32);
-    }
+    runBenchmark(engine, options, interaction.view());
 }
 
 } // namespace chart::app
