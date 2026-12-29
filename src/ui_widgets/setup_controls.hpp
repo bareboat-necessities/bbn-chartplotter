@@ -56,7 +56,8 @@ struct SetupControls : SetupColors {
     }
     void button(Bounds b, std::string s, Click click, bool active = false) {
         box(b, active ? accent : card);
-        label(b, std::move(s), 17, active ? bg : ink, active);
+        if (!s.empty())
+            label(b, std::move(s), 17, active ? bg : ink, active);
         if (click)
             controls.push_back({b, std::move(click)});
     }

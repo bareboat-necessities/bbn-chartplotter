@@ -49,7 +49,7 @@ class Tap {
             auto step = owner->follow(event);
             using Step = widgets::PointerOwner::Step;
             if (step == Step::other || step == Step::lost ||
-                std::hypot(start.x - event.position.x, start.y - event.position.y) > 4)
+                std::hypot(start.x - event.position.x, start.y - event.position.y) > (event.finger ? 12 : 4))
                 cancel();
             else if (step == Step::up) {
                 cancel();

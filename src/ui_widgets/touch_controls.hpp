@@ -37,16 +37,21 @@ public:
         SDL_Keycode key{};
         Uint16 modifiers{};
         std::string title;
-        std::string value{}; // Current state, below the title.
+        std::string value{}; // Current state below the symbol, in any language.
         bool enabled{true};
         // Settings with several states keep the menu open to show the next one.
         bool stay{};
+        // Stands for the title, which the header shows while the tile is pressed or under the mouse.
         std::string symbol{};
+        std::string state{};      // Current state in words, beside the title in the header.
+        std::optional<bool> on{}; // Lights up a switch.
+        int group{};              // Groups start on a new row.
+        bool named{};             // A wide tile with the title below its symbol.
 
         bool operator==(const Tile&) const = default;
     };
     struct Labels {
-        std::string menu{"Menu"}, cancel{"Cancel"}, apply{"Apply"};
+        std::string menu{"Menu"}, cancel{"Cancel"}, apply{"Apply"}, hint{};
 
         bool operator==(const Labels&) const = default;
     };
@@ -95,12 +100,15 @@ private:
         SDL_Keycode key{};
         Uint16 modifiers{};
         bool enabled{true}, stay{}, primary{};
-        std::string symbol{};
+        std::string symbol{}, state{};
+        std::optional<bool> on{};
+        bool named{};
     };
     struct Press {
         std::optional<std::size_t> control;
         std::optional<Finger> finger;
         Point start;
+        std::uint32_t time{};
     };
 
     void arrange();
@@ -110,12 +118,14 @@ private:
     void setMenu(bool open);
     void activate(const Control& control);
     [[nodiscard]] std::optional<std::size_t> hit(Point position) const;
+    void explain(std::optional<std::size_t> control);
 
     Frame frame_;
     bool visible_{}, menu_{};
     Bounds sheet_, buttons_;
     std::vector<Control> controls_;
     std::optional<Press> press_;
+    std::optional<std::size_t> explained_; // The menu header names this control.
     std::deque<SDL_Event> input_;
     OverlayBlock overlays_{std::numeric_limits<OverlayId>::max() - 11'000};
     bool redraw_{}, ready_{};

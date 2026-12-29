@@ -378,8 +378,15 @@ foreach(ICON sensor-gps-bad sensor-gps-full sensor-gps-medium sensor-gps-low sat
              monitoring-route palette-day-bright pin-selected-google route-export-iec
              route-import-iec route-planning route screen-full-google
              settings-iec sign-exit tide undo-iec
-             waypoint-add-iec waypoint-delete-iec waypoint-edit-iec)
+             waypoint-add-iec waypoint-delete-iec waypoint-edit-iec
+             content-copy-google delete edit-google palette-dusk palette-night plus-minus
+             redo-iec save-proposal widget-add-google screen-split-bottom ship-sailboat ship-yacht
+             close-google chevron-left-google chevron-right-google backspace-google menu-iec
+             more-google shift shift-lock screen-full-exit-google catamaran)
     set(SVG_PATH "${OPENBRIDGE_DIR}/${ICON}.svg")
+    if(NOT EXISTS "${SVG_PATH}") # BBN's own, in the same style.
+        set(SVG_PATH "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/icons/${ICON}.svg")
+    endif()
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SVG_PATH}")
     file(READ "${SVG_PATH}" SVG_DATA)
     string(APPEND OPENBRIDGE_ENTRIES "    {\"${ICON}\", R\"svg(${SVG_DATA})svg\"},\n")

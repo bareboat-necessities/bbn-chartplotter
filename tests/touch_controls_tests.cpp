@@ -3,6 +3,7 @@
 */
 
 #include "render/window_scale.hpp"
+#include "ui_widgets/key_pad.hpp"
 #include "ui_widgets/touch_controls.hpp"
 #include "ui/setup/pack_controls.hpp"
 
@@ -57,9 +58,10 @@ struct Screen {
         }
         controls.presented({});
     }
-    bool send(Uint32 type, Point at, SDL_FingerID id = 1, bool mapGesture = false) {
+    bool send(Uint32 type, Point at, SDL_FingerID id = 1, bool mapGesture = false, Uint32 time = 0) {
         SDL_Event event{};
         event.type = type;
+        event.common.timestamp = time;
         event.tfinger.touchId = 1;
         event.tfinger.fingerId = id;
         event.tfinger.x = float(at.x / frame.size.x);
@@ -198,6 +200,124 @@ void menu() {
     expect(event && event->type == SDL_QUIT, "Exit did not quit");
 }
 
+void symbols() {
+    for (const auto size : phones) {
+        Screen screen(size);
+        const auto tile = [&](SDL_Keycode key, std::string title, std::string symbol, int group) -> TouchControls::Tile& {
+            return screen.frame.tiles.emplace_back(TouchControls::Tile{
+                .key = key, .title = std::move(title), .symbol = std::move(symbol), .group = group});
+        };
+        screen.frame.tiles.clear();
+        for (int i = 0; i < 4; ++i) tile(SDLK_a, "Panel " + std::to_string(i), "route", 0).named = true;
+        auto& tide = tile(SDLK_t, "Tide stations", "tide", 1);
+        tide.on = false;
+        tide.stay = true;
+        tide.state = "Off";
+        tile(SDLK_c, "Current stations", "current", 1).on = true;
+        tile(SDLK_m, "Magnification", "search", 2).value = "150%";
+        tile(SDLK_SPACE, "Man overboard", "alarm-pob", 3).named = true;
+        screen.paint();
+        screen.tap(screen.menu());
+        expect(screen.texts.contains("Panel 3") && screen.texts.contains("150%") && screen.texts.contains("tide") &&
+               !screen.texts.contains("Tide stations") && !screen.texts.contains("Off"),
+               "The menu spells out what its symbols and lamps say");
+        const auto at = screen.texts.at("tide");
+        expect(screen.texts.at("current").y == at.y && screen.texts.at("current").x > at.x &&
+               screen.texts.at("search").y > at.y && screen.texts.at("search").x == at.x,
+               "A group did not start its own row");
+
+        // Holding a symbol names it and leaves the setting alone.
+        screen.send(SDL_FINGERDOWN, at, 1, false, 1000);
+        screen.paint();
+        expect(screen.texts.contains("Tide stations  ·  Off"), "A pressed symbol has no name");
+        screen.send(SDL_FINGERUP, at, 1, false, 2500);
+        screen.paint();
+        expect(!screen.controls.takeInput() && screen.controls.menuOpen() &&
+               screen.texts.contains("Tide stations  ·  Off"), "Looking up a symbol used it");
+        screen.send(SDL_FINGERDOWN, at, 1, false, 3000);
+        screen.send(SDL_FINGERUP, at, 1, false, 3100);
+        const auto typed = screen.controls.takeInput();
+        expect(typed && typed->key.keysym.sym == SDLK_t && screen.controls.menuOpen(), "A symbol ignored a tap");
+        screen.frame.tiles[4].on = true;
+        screen.frame.tiles[4].state = "On";
+        screen.paint();
+        expect(screen.texts.contains("Tide stations  ·  On"), "The name of a switch lost its new state");
+
+        // Nobody holds back in an emergency.
+        const auto overboard = screen.texts.at("alarm-pob");
+        screen.send(SDL_FINGERDOWN, overboard, 1, false, 4000);
+        screen.send(SDL_FINGERUP, overboard, 1, false, 9000);
+        expect(screen.controls.takeInput().has_value(), "A long press lost the man overboard mark");
+    }
+}
+
+void editorKeys() {
+    using Action = widgets::PadKey::Action;
+    widgets::TextField field;
+    const auto check = [](const Bounds& area, const std::vector<widgets::PadKey>& keys, double least) {
+        for (std::size_t i = 0; i < keys.size(); ++i) {
+            const auto& a = keys[i].area;
+            expect(a.west >= area.west && a.east <= area.east + 1e-6 && a.south >= area.south &&
+                   a.north <= area.north + 1e-6, "A key is outside the keyboard");
+            expect(a.east - a.west >= least && a.north - a.south >= 30, "A key is too small");
+            for (std::size_t k = 0; k < i; ++k)
+                expect(!(a.west < keys[k].area.east && keys[k].area.west < a.east && a.south < keys[k].area.north &&
+                         keys[k].area.south < a.north), "Two keys overlap");
+        }
+    };
+    const auto find = [](const std::vector<widgets::PadKey>& keys, Action action, const std::string& text = {}) {
+        const auto key = std::ranges::find_if(keys, [&](auto& k) { return k.action == action && k.text == text; });
+        expect(key != keys.end(), "Missing key " + text);
+        return *key;
+    };
+    // Compact and tall keyboards reach the same characters.
+    for (const Bounds area : {Bounds{0, 0, 312, 140}, Bounds{0, 0, 350, 260}, Bounds{4, 100, 710, 360}}) {
+        std::string reached;
+        for (const bool symbols : {false, true}) {
+            field.symbols = symbols;
+            const auto keys = widgets::letterPad(area, field);
+            check(area, keys, 27);
+            for (const auto& key : keys) reached += key.text;
+            find(keys, Action::apply);
+            find(keys, Action::erase);
+        }
+        for (const char c : std::string_view("abcdefghijklmnopqrstuvwxyz0123456789 -_./:\\"))
+            expect(reached.find(c) != std::string::npos, std::string("No key for ") + c);
+    }
+    field.open("My boat", true);
+    auto keys = widgets::letterPad({0, 0, 350, 260}, field);
+    field.press(find(keys, Action::text, "T"));
+    expect(field.text == "T" && !field.selected, "The first key did not replace the old name");
+    keys = widgets::letterPad({0, 0, 350, 260}, field);
+    field.press(find(keys, Action::text, "e"));
+    expect(field.text == "Te", "Only the first letter of a name is a capital");
+    field.press(find(keys, Action::shift));
+    field.press(find(keys, Action::shift));
+    expect(field.shift == widgets::TextField::Shift::lock, "No capital lock");
+    field.insert("A");
+    expect(field.shift == widgets::TextField::Shift::lock, "The capital lock did not hold");
+    field.open("Ægir ø");
+    field.selected = false; // A tap on the text.
+    field.erase();
+    expect(field.text == "Ægir ", "Erasing split a character");
+    field.open("route.gpx");
+    field.erase();
+    expect(field.text.empty() && field.changed, "Erasing kept a selected text");
+
+    const Bounds pad{10, 20, 330, 230};
+    const auto numbers = widgets::numberPad(pad, true);
+    check(pad, numbers, 48);
+    field.open("3.8");
+    for (const auto* digit : {"4", ".", "2"}) field.press(find(numbers, Action::text, digit));
+    field.press(find(numbers, Action::sign));
+    expect(field.text == "-4.2", "The number pad typed " + field.text);
+    field.press(find(numbers, Action::sign));
+    expect(field.text == "4.2" && find(numbers, Action::text, "1").area.south < find(numbers, Action::text, "7").area.south,
+           "The number pad is not in telephone order");
+    expect(std::ranges::none_of(widgets::numberPad(pad, false), [](auto& k) { return k.action == Action::sign; }),
+           "A length can be negative");
+}
+
 void cancelledTaps() {
     Screen screen({360, 720});
     const auto menu = screen.menu();
@@ -317,6 +437,8 @@ int main(int, char**) {
         buttonRows();
         magnifiedMenu();
         menu();
+        symbols();
+        editorKeys();
         cancelledTaps();
         keypad();
         setupPacks();

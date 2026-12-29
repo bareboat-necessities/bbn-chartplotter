@@ -12,5 +12,7 @@ Distributed under Apache License 2.0 (COPYING.openbridge in installed packages).
 See the release's LICENSE.TXT and README.md for licensing and the six-month transition.
 
 The touch menu, ruler and passage editor use the same v1.0.0 source
-for their menu, chart, route, waypoint, pin, check, undo, import, export
-and person-overboard symbols. The embedded list is in CMakeLists.txt.
+for their menu, chart, route, waypoint, pin, check, undo, redo, copy, delete,
+save, import, export, palette, boat, close, back, menu, backspace, shift and
+person-overboard symbols. The embedded
+list is in CMakeLists.txt. The catamaran is BBN's own drawing in src/ui/icons.

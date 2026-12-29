@@ -468,49 +468,74 @@ bool ViewerUi::buttonsActive() const {
 
 std::vector<TouchControls::Tile> ViewerUi::touchMenu(const UiFrame& frame) const {
     using ui::tr;
-    const auto state = [](bool on) { return tr(on ? "Shown" : "Hidden"); };
+    using Tile = TouchControls::Tile;
+    enum Group { panels, switches, settings, session };
+    std::vector<Tile> tiles;
+    const auto panel = [&](SDL_Keycode key, Uint16 modifiers, std::string_view title, std::string symbol, Group group) {
+        tiles.push_back({.key = key, .modifiers = modifiers, .title = tr(title), .symbol = std::move(symbol),
+                         .group = group, .named = true});
+    };
+    // Switches light up and settings show their value, so neither needs words on the tile.
+    const auto toggle = [&](SDL_Keycode key, Uint16 modifiers, std::string_view title, bool on, std::string symbol,
+                            bool enabled = true) {
+        tiles.push_back({.key = key, .modifiers = modifiers, .title = tr(title), .enabled = enabled, .stay = true,
+                         .symbol = std::move(symbol), .state = tr(on ? "On" : "Off"), .on = on, .group = switches});
+    };
     const auto metres = [](double value) { return std::format("{:.6g} m", value); };
     const auto& display = layers_.display;
     const bool native = !frame.official;
-    std::vector<TouchControls::Tile> tiles{
-        {SDLK_l, KMOD_LSHIFT, tr("Layers"), {}, true, false, "chart-layers"},
-        {SDLK_k, KMOD_LCTRL, tr("Chart packs"), {}, true, false, "chart-management-proposal"},
-        {SDLK_m, 0, tr("Measure distance"), {}, true, false, "measure-google"},
-        {.key = SDLK_m, .modifiers = KMOD_LCTRL, .title = tr("Magnification"),
-            .value = std::format("{:.0f}%", layers_.magnification.factor * 100), .stay = true, .symbol = "search"},
-        {.key = SDLK_p, .title = tr("Colors"), .value = tr(frame.palette == ChartPalette::day ? "Day" :
-            frame.palette == ChartPalette::dusk ? "Dusk" : "Night"), .stay = true, .symbol = "palette-day-bright"},
-        {.key = SDLK_d, .title = tr("Detail"), .value = tr(display.visibility.mode == DeclutterMode::standard ? "Standard" :
-            display.visibility.mode == DeclutterMode::full ? "Full" : "Reduced"), .enabled = native, .stay = true, .symbol = "chart-display-settings-iec"},
-        {.key = SDLK_u, .title = tr("Sounding units"), .value = tr(display.soundingUnit == SoundingUnit::feet ? "FEET" :
-            display.soundingUnit == SoundingUnit::fathoms ? "FATHOMS" : "METERS"), .stay = true, .symbol = "chart-spot-soundings-iec"},
-        {.key = SDLK_F7, .title = tr("Safety contour"), .value = metres(frame.touch.safetyContour),
-            .enabled = frame.touch.safety, .symbol = "chart-safety-countour-on-proposal"},
-        {.key = SDLK_F8, .title = tr("Safety depth"), .value = metres(frame.touch.safetyDepth),
-            .enabled = frame.touch.safety, .symbol = "chart-safety-depth-proposal"},
-        {.key = SDLK_c, .title = tr("Center cursor"), .value = state(crosshair_.enabled()), .symbol = "center-iec"},
-        {SDLK_t, KMOD_LCTRL, tr("Tide stations"), state(layers_.tides), true, false, "tide"},
-        {SDLK_c, KMOD_LCTRL, tr("Current stations"), state(layers_.currents), true, false, "current"},
-#ifdef CHART_API_HAS_FEATURE_DATABASE
-        {SDLK_g, KMOD_LCTRL, tr("Geographic information"), state(layers_.geoPanel), true, false, "chart-info"},
-#endif
-        {SDLK_r, 0, tr("North up"), {}, true, false, "heading-n-up-proposal"},
-        {SDLK_HOME, 0, tr("Starting view"), {}, true, false, "home"},
-        {SDLK_b, KMOD_LCTRL, tr("Chart keys"), state(piano_.enabled()), true, false, "chart-grid-iec"},
-        {SDLK_s, KMOD_LCTRL, tr("Status bar"), state(statusBar_.enabled()), true, false, "info"},
-        {SDLK_F6, 0, tr("Settings"), tr("Setup Wizard"), true, false, "settings-iec"},
-        {SDLK_F11, 0, tr("Full screen"), tr(frame.touch.fullscreen ? "On" : "Off"), true, false, "screen-full-google"},
-    };
+
+    panel(SDLK_l, KMOD_LSHIFT, "Layers", "chart-layers", panels);
 #ifdef CHART_API_CHART_QUERIES
-    constexpr Uint16 route = KMOD_LCTRL | KMOD_LALT;
-    tiles.insert(tiles.begin() + 3, {SDLK_q, route, tr("Routes"), {}, true, false, "route"});
+    panel(SDLK_q, KMOD_LCTRL | KMOD_LALT, "Routes", "route", panels);
 #endif
-    if (vessel.state.position) tiles.push_back({SDLK_SPACE, 0, tr("Follow vessel"), tr(following() ? "On" : "Off"), true, false, "sensor-gps-full"});
+    panel(SDLK_m, 0, "Measure distance", "measure-google", panels);
+    panel(SDLK_k, KMOD_LCTRL, "Chart packs", "chart-management-proposal", panels);
+
+    toggle(SDLK_SPACE, 0, "Follow vessel", following(), "sensor-gps-full", vessel.state.position.has_value());
+    toggle(SDLK_c, 0, "Center cursor", crosshair_.enabled(), "center-iec");
+    toggle(SDLK_t, KMOD_LCTRL, "Tide stations", layers_.tides, "tide");
+    toggle(SDLK_c, KMOD_LCTRL, "Current stations", layers_.currents, "current");
+#ifdef CHART_API_HAS_FEATURE_DATABASE
+    toggle(SDLK_g, KMOD_LCTRL, "Geographic information", layers_.geoPanel, "chart-info");
+#endif
+    toggle(SDLK_b, KMOD_LCTRL, "Chart keys", piano_.enabled(), "chart-grid-iec");
+    toggle(SDLK_s, KMOD_LCTRL, "Status bar", statusBar_.enabled(), "screen-split-bottom");
+    toggle(SDLK_F11, 0, "Full screen", frame.touch.fullscreen,
+           frame.touch.fullscreen ? "screen-full-exit-google" : "screen-full-google");
+
+    const auto palette = frame.palette == ChartPalette::day    ? std::pair{"Day", "palette-day-bright"}
+                         : frame.palette == ChartPalette::dusk ? std::pair{"Dusk", "palette-dusk"}
+                                                               : std::pair{"Night", "palette-night"};
+    tiles.push_back({.key = SDLK_p, .title = tr("Colors"), .stay = true, .symbol = palette.second,
+                     .state = tr(palette.first), .group = settings});
+    const auto detail = display.visibility.mode == DeclutterMode::overview   ? std::pair{"Reduced", "●○○"}
+                        : display.visibility.mode == DeclutterMode::standard ? std::pair{"Standard", "●●○"}
+                                                                             : std::pair{"Full", "●●●"};
+    tiles.push_back({.key = SDLK_d, .title = tr("Detail"), .value = detail.second, .enabled = native, .stay = true,
+                     .symbol = "chart-display-settings-iec", .state = tr(detail.first), .group = settings});
+    const auto units = display.soundingUnit == SoundingUnit::feet      ? std::pair{"FEET", "ft"}
+                       : display.soundingUnit == SoundingUnit::fathoms ? std::pair{"FATHOMS", "fm"}
+                                                                       : std::pair{"METERS", "m"};
+    tiles.push_back({.key = SDLK_u, .title = tr("Sounding units"), .value = units.second, .stay = true,
+                     .symbol = "chart-spot-soundings-iec", .state = tr(units.first), .group = settings});
+    tiles.push_back({.key = SDLK_m, .modifiers = KMOD_LCTRL, .title = tr("Magnification"),
+                     .value = std::format("{:.0f}%", layers_.magnification.factor * 100), .stay = true,
+                     .symbol = "search", .group = settings});
+    tiles.push_back({.key = SDLK_F7, .title = tr("Safety contour"), .value = metres(frame.touch.safetyContour),
+                     .enabled = frame.touch.safety, .symbol = "chart-safety-countour-on-proposal", .group = settings});
+    tiles.push_back({.key = SDLK_F8, .title = tr("Safety depth"), .value = metres(frame.touch.safetyDepth),
+                     .enabled = frame.touch.safety, .symbol = "chart-safety-depth-proposal", .group = settings});
+    tiles.push_back({.key = SDLK_r, .title = tr("North up"), .symbol = "heading-n-up-proposal", .group = settings});
+    tiles.push_back({.key = SDLK_HOME, .title = tr("Starting view"), .symbol = "home", .group = settings});
     if (const auto original = frame.touch.originalRaster)
-        tiles.push_back({SDLK_o, 0, tr("Original sheet"), state(*original), true, false, "chart-paper-symbol-iec"});
-    // The sheet covers the button on the chart.
-    tiles.push_back({SDLK_SPACE, KMOD_LCTRL, tr("Man overboard"), {}, true, false, "alarm-pob"});
-    tiles.push_back({SDLK_UNKNOWN, 0, tr("Exit"), {}, true, false, "sign-exit"});
+        tiles.push_back({.key = SDLK_o, .title = tr("Original sheet"), .stay = true, .symbol = "chart-paper-symbol-iec",
+                         .state = tr(*original ? "On" : "Off"), .on = *original, .group = settings});
+
+    panel(SDLK_F6, 0, "Settings", "settings-iec", session);
+    panel(SDLK_UNKNOWN, 0, "Exit", "sign-exit", session);
+    // The sheet covers the button on the chart. The last tile of a row is the widest.
+    panel(SDLK_SPACE, KMOD_LCTRL, "Man overboard", "alarm-pob", session);
     return tiles;
 }
 
@@ -529,7 +554,7 @@ void ViewerUi::drawTouch(const UiFrame& frame, std::string editor) {
         .magnification = layers_.magnification.factor,
         .allow = active && !menuOpen() && !crosshair_.detailsOpen(),
         .zoom = routeHeight < 140 && !measure_.open() && !statusBar_.expanded(),
-        .labels = {ui::tr("Menu"), ui::tr("Cancel"), ui::tr("Apply")}};
+        .labels = {ui::tr("Menu"), ui::tr("Cancel"), ui::tr("Apply"), ui::tr("Hold for details")}};
     // An open panel can reach under the buttons on a narrow screen.
     for (const auto& panel : {geographyPanel(size), stationPanel(size)})
         if (panel.valid() && underTouchButtons(size, panel.east)) next.top = std::max(next.top, panel.north);

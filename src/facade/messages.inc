@@ -4474,6 +4474,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Adja meg a hosszt és a szélességet."sv, // hu
     },
     {
+        "Enter the length. The rest is estimated."sv, // en
+        "Indique la eslora. El resto se estima."sv, // es
+        "Indiquez la longueur. Le reste est estimé."sv, // fr
+        "Укажите длину. Остальное оценивается."sv, // ru
+        "Länge eingeben. Der Rest wird geschätzt."sv, // de
+        "Indique o comprimento. O resto é estimado."sv, // pt
+        "Indica la lunghezza. Il resto è stimato."sv, // it
+        "Vul de lengte in. De rest wordt geschat."sv, // nl
+        "Angi lengden. Resten anslås."sv, // nb
+        "Ange längden. Resten uppskattas."sv, // sv
+        "Anna pituus. Muut arvioidaan."sv, // fi
+        "全長を入力すると残りは推定されます。"sv, // ja
+        "길이를 입력하면 나머지는 추정됩니다."sv, // ko
+        "Podaj długość. Reszta jest szacowana."sv, // pl
+        "Укажіть довжину. Решта оцінюється."sv, // uk
+        "Boyu girin. Gerisi tahmin edilir."sv, // tr
+        "أدخل الطول. تُقدَّر بقية القيم."sv, // ar
+        "Δώστε το μήκος. Τα υπόλοιπα εκτιμώνται."sv, // el
+        "输入船长，其余自动估算。"sv, // zh
+        "طول را وارد کنید. بقیه برآورد می‌شود."sv, // fa
+        "Унесите дужину. Остало се процењује."sv, // sr
+        "Zadejte délku. Zbytek se odhadne."sv, // cs
+        "Introduceți lungimea. Restul se estimează."sv, // ro
+        "Adja meg a hosszt. A többi becsült."sv, // hu
+    },
+    {
+        "Estimated. Check before use."sv, // en
+        "Estimado. Compruebe antes de usar."sv, // es
+        "Estimé. À vérifier avant usage."sv, // fr
+        "Оценка. Проверьте перед использованием."sv, // ru
+        "Geschätzt. Vor Gebrauch prüfen."sv, // de
+        "Estimado. Verifique antes de usar."sv, // pt
+        "Stimato. Verificare prima dell’uso."sv, // it
+        "Geschat. Controleer vóór gebruik."sv, // nl
+        "Anslått. Kontroller før bruk."sv, // nb
+        "Uppskattat. Kontrollera före bruk."sv, // sv
+        "Arvio. Tarkista ennen käyttöä."sv, // fi
+        "推定値です。使用前に確認してください。"sv, // ja
+        "추정값입니다. 사용 전에 확인하세요."sv, // ko
+        "Szacunek. Sprawdź przed użyciem."sv, // pl
+        "Оцінка. Перевірте перед використанням."sv, // uk
+        "Tahmini. Kullanmadan önce doğrulayın."sv, // tr
+        "قيم تقديرية. تحقّق منها قبل الاستخدام."sv, // ar
+        "Εκτίμηση. Ελέγξτε πριν τη χρήση."sv, // el
+        "估算值，使用前请核对。"sv, // zh
+        "برآوردی است. پیش از استفاده بررسی کنید."sv, // fa
+        "Процена. Проверите пре употребе."sv, // sr
+        "Odhad. Před použitím ověřte."sv, // cs
+        "Estimat. Verificați înainte de utilizare."sv, // ro
+        "Becsült érték. Használat előtt ellenőrizze."sv, // hu
+    },
+    {
         "Europe"sv, // en
         "Europa"sv, // es
         "Europe"sv, // fr
@@ -11986,6 +12038,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Klepnutím na oblast filtrujete mapy"sv, // cs
         "Atinge o regiune pentru filtrare"sv, // ro
         "Szűréshez koppintson egy területre"sv, // hu
+    },
+    {
+        "Tap the chart"sv, // en
+        "Toque la carta"sv, // es
+        "Touchez la carte"sv, // fr
+        "Коснитесь карты"sv, // ru
+        "Karte antippen"sv, // de
+        "Toque na carta"sv, // pt
+        "Tocca la carta"sv, // it
+        "Tik op de kaart"sv, // nl
+        "Trykk på kartet"sv, // nb
+        "Tryck på sjökortet"sv, // sv
+        "Napauta karttaa"sv, // fi
+        "海図をタップ"sv, // ja
+        "해도를 누르세요"sv, // ko
+        "Dotknij mapy"sv, // pl
+        "Торкніться карти"sv, // uk
+        "Haritaya dokunun"sv, // tr
+        "المس الخريطة"sv, // ar
+        "Πατήστε τον χάρτη"sv, // el
+        "点按海图"sv, // zh
+        "نقشه را لمس کنید"sv, // fa
+        "Додирните карту"sv, // sr
+        "Klepněte na mapu"sv, // cs
+        "Atingeți harta"sv, // ro
+        "Koppintson a térképre"sv, // hu
     },
     {
         "Tap the chart to set the mark"sv, // en

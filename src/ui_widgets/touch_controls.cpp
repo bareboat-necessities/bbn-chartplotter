@@ -17,6 +17,8 @@ namespace {
 constexpr double tapSlop = 16;
 constexpr double margin = 8, buttonGap = 8;
 constexpr double headerHeight = 48;
+// Holding a symbol only shows its name, in milliseconds.
+constexpr std::uint32_t holdTime = 700;
 
 struct Colors {
     std::uint32_t base, edge, control, pressed, ink, accent, disabled, primary;
@@ -44,6 +46,7 @@ double TouchControls::buttonSide(Point size, double scale) {
 void TouchControls::setMenu(bool open) {
     if (menu_ == open) return;
     menu_ = open;
+    explained_.reset();
     if (press_) press_->control.reset();
     arrange();
 }
@@ -71,6 +74,7 @@ void TouchControls::arrange() {
     const bool moved = !std::ranges::equal(previous, controls_, {}, &Control::area, &Control::area);
     if (moved) {
         ready_ = false;
+        explained_.reset();
         if (press_) press_->control.reset();
     }
     redraw_ = true;
@@ -107,31 +111,53 @@ void TouchControls::arrangeButtons() {
 
 void TouchControls::arrangeMenu() {
     if (frame_.tiles.empty()) return;
-    constexpr double gap = 4;
-    const auto width = std::min(frame_.size.x - margin, 760.);
-    // Smaller tiles lose their margins, but two rows of text still fit.
+    constexpr double gap = 4, groupGap = 6;
+    // Symbols need little room. Named tiles take twice as much of a wide sheet.
+    const auto growth = std::clamp(frame_.buttonScale, 1., 1.5);
+    const bool wide = frame_.size.x >= 480;
+    const auto width = std::min(frame_.size.x - margin, (wide ? 600. : 420.) * growth);
+    const std::size_t columns = wide ? 8 : 4;
+    const auto named = [](const Tile& tile) { return tile.named || tile.symbol.empty(); };
+    struct Place { std::size_t row, column, span; double offset; };
+    std::vector<Place> places;
+    std::size_t row = 0, column = 0;
+    double offset = 0;
+    for (std::size_t i = 0; i < frame_.tiles.size(); ++i) {
+        const auto& tile = frame_.tiles[i];
+        const auto span = named(tile) ? columns / 4 : 1;
+        const bool group = i && tile.group != frame_.tiles[i - 1].group;
+        if (group || column + span > columns) {
+            ++row;
+            column = 0;
+            if (group) offset += groupGap;
+        }
+        places.push_back({row, column, span, offset});
+        column += span;
+        // The last named tile of a group fills its row.
+        const bool last = i + 1 == frame_.tiles.size() || frame_.tiles[i + 1].group != tile.group;
+        if (last && named(tile) && !tile.symbol.empty()) places.back().span = columns - places.back().column;
+    }
+    const auto rows = row + 1;
+    const auto available = frame_.sheetBottom - margin - headerHeight - margin - offset;
     const auto tileHeight = std::clamp(60 * frame_.buttonScale, 46., 90.);
-    const auto available = frame_.sheetBottom - margin - headerHeight - margin;
-    const auto most = static_cast<std::size_t>(std::clamp(std::floor(width / 108), 2., 6.));
-    // Wider tiles hold longer words, so use only as many columns as the height needs.
-    auto columns = static_cast<std::size_t>(std::clamp(std::ceil(width / 200), 2., 6.));
-    const auto rowCount = [&] { return (frame_.tiles.size() + columns - 1) / columns; };
-    while (columns < most && double(rowCount()) * std::max(52., tileHeight) > available) ++columns;
-    const auto rows = rowCount();
     const auto stride = std::clamp(available / double(rows), 24., tileHeight);
-    const auto west = std::floor((frame_.size.x - width) / 2);
-    const auto top = frame_.sheetBottom - margin / 2 - stride * double(rows) - margin / 2 - headerHeight;
+    // Beside the button that opened it, which leaves the chart in view on a wide screen.
+    const auto west = wide ? frame_.size.x - margin / 2 - width : std::floor((frame_.size.x - width) / 2);
+    const auto top = frame_.sheetBottom - margin / 2 - stride * double(rows) - offset - margin / 2 - headerHeight;
     sheet_ = {west, top, west + width, frame_.sheetBottom - margin / 2};
     controls_.push_back({.kind = Control::Kind::toggleMenu,
         .area = {sheet_.east - 60, top, sheet_.east - margin / 2, top + headerHeight}, .icon = Icon::close});
-    const auto tileWidth = (width - margin + gap) / double(columns);
+    const auto unit = (width - margin + gap) / double(columns);
     for (std::size_t i = 0; i < frame_.tiles.size(); ++i) {
         const auto& tile = frame_.tiles[i];
-        const auto x = west + margin / 2 + tileWidth * double(i % columns);
-        const auto y = top + headerHeight + stride * double(i / columns);
-        controls_.push_back({.kind = Control::Kind::key, .area = {x, y, x + tileWidth - gap, y + stride - gap},
+        const auto& place = places[i];
+        const auto x = west + margin / 2 + unit * double(place.column);
+        const auto y = top + headerHeight + stride * double(place.row) + place.offset;
+        controls_.push_back({.kind = Control::Kind::key,
+            .area = {x, y, x + unit * double(place.span) - gap, y + stride - gap},
             .label = tile.title, .value = tile.value, .key = tile.key, .modifiers = tile.modifiers,
-            .enabled = tile.enabled, .stay = tile.stay, .symbol = tile.symbol});
+            .enabled = tile.enabled, .stay = tile.stay, .symbol = tile.symbol, .state = tile.state,
+            .on = tile.on, .named = named(tile)});
     }
 }
 
@@ -150,7 +176,7 @@ void TouchControls::arrangeKeypad() {
         const auto y = top + headerHeight + stride * double(row);
         return {x, y, x + keyWidth * double(span) - gap, y + stride - gap};
     };
-    constexpr std::array digits{"7", "8", "9", "4", "5", "6", "1", "2", "3"};
+    constexpr std::array digits{"1", "2", "3", "4", "5", "6", "7", "8", "9"};
     for (std::size_t i = 0; i < digits.size(); ++i)
         controls_.push_back({.kind = Control::Kind::text, .area = area(i % 3, i / 3), .label = digits[i]});
     controls_.push_back({.kind = Control::Kind::text, .area = area(0, 3, 2), .label = "0"});
@@ -166,6 +192,11 @@ std::optional<std::size_t> TouchControls::hit(Point position) const {
     for (std::size_t i = 0; i < controls_.size(); ++i)
         if (contains(controls_[i].area, position)) return i;
     return {};
+}
+
+void TouchControls::explain(std::optional<std::size_t> control) {
+    if (control && controls_[*control].label.empty()) control.reset();
+    if (std::exchange(explained_, control) != control) redraw_ = true;
 }
 
 void TouchControls::activate(const Control& control) {
@@ -219,18 +250,22 @@ bool TouchControls::handle(const SDL_Event& event, bool mapGesture) {
             if (std::exchange(press_->control, {})) redraw_ = true;
         }
         if (phase == Phase::up && owner) {
-            const auto target = std::exchange(press_, {})->control;
+            const auto [target, finger, start, time] = *std::exchange(press_, {});
             redraw_ = true;
+            // A symbol can be looked up without doing what it stands for.
+            const bool held = target && menuOpen() && !controls_[*target].named && !controls_[*target].label.empty() &&
+                event.common.timestamp - time >= holdTime;
             // Copy the control, because activating it can replace the row.
-            if (target && hit(position) == target) activate(Control(controls_[*target]));
+            if (target && !held && hit(position) == target) activate(Control(controls_[*target]));
         }
         return true;
     }
     const bool overSheet = sheet_.valid() && contains(sheet_, position);
-    if (phase != Phase::down) return menuOpen();
     const auto target = hit(position);
+    if (menuOpen() && (phase == Phase::down || !input->finger)) explain(target);
+    if (phase != Phase::down) return menuOpen();
     if (!menuOpen() && !overSheet && (!target || mapGesture)) return false;
-    press_ = Press{ready_ ? target : std::nullopt, input->finger, position};
+    press_ = Press{ready_ ? target : std::nullopt, input->finger, position, event.common.timestamp};
     redraw_ = true;
     // The chart beside the menu closes it, as the first tap there would be blind.
     if (menuOpen() && !overSheet) setMenu(false);
@@ -249,8 +284,19 @@ std::optional<OverlayBatch> TouchControls::draw() {
     };
     if (sheet_.valid()) {
         paint.box(sheet_, {ink.edge, ink.base, 1}, level, 10);
-        text({sheet_.west + 14, sheet_.south + headerHeight / 2}, menu_ ? frame_.labels.menu : frame_.editor,
-             sheet_.east - sheet_.west - (menu_ ? 84 : 28), menu_ ? 18 : 20, ink.ink, true);
+        auto heading = menu_ ? frame_.labels.menu : frame_.editor;
+        if (menu_ && explained_) {
+            const auto& control = controls_[*explained_];
+            heading = control.label;
+            if (const auto& state = control.state.empty() ? control.value : control.state; !state.empty())
+                heading += "  ·  " + state;
+        } else if (menu_ && !frame_.labels.hint.empty()) {
+            text({sheet_.west + 14, sheet_.south + 36}, frame_.labels.hint, sheet_.east - sheet_.west - 84, 12,
+                 ink.accent, true);
+        }
+        const bool hinted = menu_ && !explained_ && !frame_.labels.hint.empty();
+        text({sheet_.west + 14, sheet_.south + (hinted ? 17 : headerHeight / 2)}, heading,
+             sheet_.east - sheet_.west - (menu_ ? 84 : 28), menu_ ? 17 : 20, explained_ ? ink.accent : ink.ink, true);
     }
     const auto drawn = sheet_.valid() ? 1. : buttonSide(frame_.size, frame_.buttonScale) / buttonSize;
     for (std::size_t i = 0; i < controls_.size(); ++i) {
@@ -260,13 +306,25 @@ std::optional<OverlayBatch> TouchControls::draw() {
         const auto tint = control.enabled ? ink.ink : ink.disabled;
         const bool emergency = control.symbol == "alarm-pob";
         const auto alert = frame_.palette == ChartPalette::night ? color(100, 22, 12) : color(156, 28, 36);
-        paint.box(area, {ink.edge, pressed ? ink.pressed : emergency ? alert : control.primary ? ink.primary :
-                         control.enabled ? ink.control : ink.base, 1}, level + 1, 8);
+        const bool lit = control.on.value_or(false) && control.enabled;
+        paint.box(area, {lit ? ink.accent : ink.edge, pressed ? ink.pressed : emergency ? alert :
+                         control.primary || lit ? ink.primary : control.enabled ? ink.control : ink.base,
+                         lit ? 2. : 1.}, level + 1, 8);
+        if (control.on && control.enabled) {
+            // A lamp, so that a switch does not depend on color alone.
+            const Point lamp{area.east - 10, area.south + 10};
+            paint.box({lamp.x - 4, lamp.y - 4, lamp.x + 4, lamp.y + 4}, {ink.accent, lit ? ink.accent : 0U, 1.5},
+                      level + 2, 4);
+        }
         auto c = area.center();
         const auto stroke = [&](std::initializer_list<Point> points) {
             OverlayScreenPath path{points, false};
             for (auto& p : path.points) p = {p.x * drawn + c.x, p.y * drawn + c.y};
             paint.add(std::move(path), {tint, 0, 2.6 * drawn}, level + 2);
+        };
+        const auto symbol = [&](const char* name) {
+            paint.add(OverlayAnnotation{c, name, false, 0, OverlayAnnotation::Style::openBridge},
+                      {tint, 0, 1, 30 * drawn}, level + 2);
         };
         switch (control.icon) {
         case Icon::none: break;
@@ -276,40 +334,22 @@ std::optional<OverlayBatch> TouchControls::draw() {
         case Icon::minus:
             stroke({{-9, 0}, {9, 0}});
             break;
-        case Icon::menu:
-            for (const double y : {-7., 0., 7.}) stroke({{-10, y}, {10, y}});
-            break;
-        case Icon::close:
-            stroke({{-7, -7}, {7, 7}});
-            stroke({{-7, 7}, {7, -7}});
-            break;
-        case Icon::erase:
-            stroke({{-13, 0}, {-6, -8}, {12, -8}, {12, 8}, {-6, 8}, {-13, 0}});
-            stroke({{-1, -4}, {7, 4}});
-            stroke({{-1, 4}, {7, -4}});
-            break;
+        case Icon::menu: symbol("menu-iec"); break;
+        case Icon::close: symbol("close-google"); break;
+        case Icon::erase: symbol("backspace-google"); break;
         }
-        auto width = area.east - area.west - 10;
+        const auto width = area.east - area.west - 10;
         const auto height = area.north - area.south;
         if (!control.symbol.empty()) {
-            // Stacking leaves the full width for translated labels. On wider
-            // setting tiles the two lines fit alongside the symbol.
-            const bool stacked = height >= 48 && (width < 144 || control.value.empty());
-            const bool value = !control.value.empty();
-            const auto icon = stacked ? Point{c.x, area.south + height * (value ? .21 : .31)}
-                                      : Point{area.west + 18, c.y};
+            const auto caption = control.named ? control.label : control.value;
+            const auto side = std::min(caption.empty() ? 28. : 24., height * (caption.empty() ? .6 : .46));
+            const Point icon{c.x, caption.empty() ? c.y : area.south + height * .34};
             paint.add(OverlayAnnotation{icon, control.symbol, false, 0, OverlayAnnotation::Style::openBridge},
-                      {emergency ? tint : control.enabled ? ink.accent : ink.disabled, 0, 1,
-                       stacked && value ? 18. : 22.}, level + 2);
-            if (stacked) {
-                text({c.x, area.south + height * (value ? .54 : .74)}, control.label, width, value ? 12 : 13, tint);
-                if (value)
-                    text({c.x, area.south + height * .81}, control.value, width, 12,
-                         control.enabled ? ink.accent : ink.disabled);
-                continue;
-            }
-            width -= 29;
-            c.x += 14;
+                      {emergency ? tint : !control.enabled ? ink.disabled : control.on == false ? ink.ink : ink.accent,
+                       0, 1, side}, level + 2);
+            text({c.x, area.south + height * .78}, caption, width, std::min(13., height * .27),
+                 control.named || !control.enabled ? tint : ink.accent);
+            continue;
         }
         if (control.value.empty()) {
             text(c, control.label, width, control.kind == Control::Kind::text ? std::min(22., height * .6) : 14, tint);

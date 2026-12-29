@@ -6,6 +6,7 @@
 #include "../../app/setup/progress.hpp"
 #include "pack_controls.hpp"
 #include "seascape.hpp"
+#include "../../ui_widgets/key_pad.hpp"
 #include "../../ui_widgets/pointer.hpp"
 #include "../viewer_interaction.hpp"
 #ifdef CHART_API_STANDALONE_SETUP
@@ -134,9 +135,10 @@ struct Wizard : PackControls {
     api::EngineOptions config;
     Installation jobs;
     int step, columns = 1, chartsBack = 2;
-    bool quit{}, finished{}, single{}, accepted{}, hull{}, forward = true, starboard = true, drag{}, shift{}, numeric{},
+    bool quit{}, finished{}, single{}, accepted{}, hull{}, forward = true, starboard = true, drag{}, numeric{},
                                                            repair{}, confirmed{};
-    std::string title, buffer, message, search, highlight;
+    std::string title, message, search, highlight;
+    widgets::TextField entry;
     std::function<void(std::string)> commit;
     std::function<void()> sheet;
     Bounds boat{};
@@ -232,7 +234,7 @@ struct Wizard : PackControls {
     }
     void edit(std::string name, std::string value, bool num, std::function<void(std::string)> cb) {
         title = tr(name);
-        buffer = value;
+        entry.open(std::move(value), !num);
         numeric = num;
         commit = std::move(cb);
         message.clear();
@@ -240,69 +242,54 @@ struct Wizard : PackControls {
     }
     void finishEdit(bool apply) {
         if (apply) {
-            commit(buffer);
+            commit(entry.text);
             checkpoint();
         }
         commit = {};
         SDL_StopTextInput();
         message.clear();
     }
-    void erase() {
-        if (buffer.empty())
-            return;
-        auto n = buffer.size() - 1;
-        while (n && ((buffer[n] & 192) == 128))
-            --n;
-        buffer.resize(n);
-    }
     void keyboard() {
-        const double heading = shallow() ? 60 : 86;
-        double actions = h - (shallow() ? 54 : 64);
-        double caption = shallow() ? 24 : 32;
-        std::string keys = numeric ? "123456789.0-"
-                           : shift ? "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -_./:"
-                                   : "abcdefghijklmnopqrstuvwxyz0123456789 -_./:";
-        int cols = numeric ? 3 : shallow() ? 11 : std::clamp(int((right - left) / 48), 6, 11);
-        int lines = (int(keys.size()) + cols - 1) / cols;
-        double width = (right - left + 4) / cols;
+        const double height = shallow() ? 48 : 56, floor = h - (shallow() ? 5 : 8);
+        const double pad = numeric ? std::min(right - left, 420.) : right - left;
         // Keep the diagram visible on tall phones while entering measurements.
-        bool illustrated = narrow() && h >= 568 && numeric && !sheet && (step == 1 || step == 2);
-        double space = actions - heading - (illustrated ? 178 : 0);
-        double dy = std::min(compact() ? 88. : 74., space / lines);
-        double entry = narrow() ? actions - dy * lines : heading;
-        double offset = entry - heading;
+        const bool illustrated = narrow() && h >= 568 && numeric && !sheet && (step == 1 || step == 2);
+        const double room = floor - height - 40 - (illustrated ? 178 : 0);
+        const double keys = std::min(room, numeric ? 4 * 72. : 5 * (narrow() ? 52. : 64.));
+        // The entry stays beside the keys, where the hands are.
+        const double line = narrow() || !shallow() ? floor - keys - height - 10 : 30;
         if (illustrated) {
             top = 12;
-            bottom = offset - 4;
+            bottom = line - 34;
             diagram(left, right - left);
-        } else if (narrow()) {
-            // Center the value in the space above the keypad.
-            offset *= .5;
         }
-        label({left, offset, right, offset + caption}, message.empty() ? title : tr(message), 16, message.empty() ? muted() : warning());
-        paint.box({left, offset + caption, right, offset + heading - 5}, {accent, card, 1.5}, 1, 8);
-        label({left + 10, offset + caption, right - 10, offset + heading - 5}, buffer + "│", 21, ink, false, true);
-        for (int i = 0; i < int(keys.size()); ++i) {
-            auto x = left + i % cols * width, y = entry + i / cols * dy;
-            button({x, y, x + width - 4, y + dy - 4}, keys[i] == ' ' ? tr("Space") : std::string(1, keys[i]),
-                   [this, k = keys[i]] { buffer += k; });
-        }
-        int n = numeric ? 4 : 5;
-        for (int i = 0; i < n; ++i) {
-            double dx = (right - left) / n, x = left + i * dx;
-            button(
-                {x, actions, x + dx - 4, h - (shallow() ? 5 : 8)}, std::array{tr("Cancel"), "⌫"s, tr("Clear"), "OK"s, "Aa"s}[i],
-                [this, i] {
-                    if (i == 0 || i == 3)
-                        finishEdit(i == 3);
-                    if (i == 1)
-                        erase();
-                    if (i == 2)
-                        buffer.clear();
-                    if (i == 4)
-                        shift = !shift;
-                },
-                i == 3);
+        label({left, line - 28, right, line - 4}, message.empty() ? title : tr(message), 16,
+              message.empty() ? muted() : warning(), false, true);
+        const Bounds back{left, line, left + 56, line + height}, box{left + 62, line, right, line + height};
+        button(back, "", [this] { finishEdit(false); });
+        icon(back.center(), "chevron-left-google", 26, ink);
+        // Tapping the value switches between replacing it and adding to it.
+        paint.box(box, {accent, entry.selected ? accent : card, 1.5}, 1, 8);
+        label({box.west + 6, box.south, box.east - 6, box.north}, entry.text + (entry.selected ? "" : "│"), 21,
+              entry.selected ? bg : ink, false, true);
+        controls.push_back({box, [this] { entry.selected = !entry.selected && !entry.text.empty(); }});
+        const double x = (left + right - pad) / 2;
+        const Bounds area{x, floor - keys, x + pad, floor};
+        for (auto &key : numeric ? widgets::numberPad(area, true) : widgets::letterPad(area, entry)) {
+            using Action = widgets::PadKey::Action;
+            const bool main = key.action == Action::apply ||
+                              (key.action == Action::shift && entry.shift != widgets::TextField::Shift::off);
+            const std::string symbol = widgets::keySymbol(key, entry);
+            button(key.area, "", [this, key] {
+                if (key.action == Action::apply)
+                    finishEdit(true);
+                else
+                    entry.press(key);
+            }, main);
+            if (!symbol.empty())
+                icon(key.area.center(), symbol, 28, main ? bg : ink);
+            else
+                label(key.area, key.text == " " ? "␣"s : key.text, numeric ? 26 : 22);
         }
     }
     void choose(std::string name, std::vector<std::string> choices, std::function<void(std::string)> cb,
@@ -2192,7 +2179,7 @@ struct Wizard : PackControls {
             return;
         }
         if (e.type == SDL_TEXTINPUT && commit) {
-            buffer += e.text.text;
+            entry.insert(e.text.text);
             return;
         }
         if (e.type == SDL_MOUSEWHEEL) {
@@ -2203,7 +2190,9 @@ struct Wizard : PackControls {
             auto key = e.key.keysym.sym;
             if (commit) {
                 if (key == SDLK_BACKSPACE)
-                    erase();
+                    entry.erase();
+                if (key == SDLK_RIGHT || key == SDLK_END)
+                    entry.selected = false;
                 if (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_ESCAPE)
                     finishEdit(key != SDLK_ESCAPE);
                 return;

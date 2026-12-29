@@ -5,12 +5,23 @@ namespace chart::app {
 using ui::isolate;
 using ui::tr;
 
-void RoutePlanner::input(std::string name, std::string initial, std::function<void(std::string)> apply,
-                         bool numeric) {
+namespace {
+std::optional<double> number(std::string text) {
+    std::ranges::replace(text, ',', '.');
+    double value{};
+    const auto end = text.data() + text.size();
+    const auto r = std::from_chars(text.data(), end, value);
+    if (r.ec != std::errc{} || r.ptr != end || !std::isfinite(value))
+        return {};
+    return value;
+}
+} // namespace
+void RoutePlanner::input(std::string name, std::string initial, std::function<void(std::string)> apply, Keys kind) {
     field = tr(name);
-    entry = std::move(initial);
+    entry.open(std::move(initial), kind == Keys::name);
+    placeholder.clear();
     submit = std::move(apply);
-    keyboardNumbers = numeric;
+    keys = kind;
     offset = 0;
     SDL_StartTextInput();
 }
@@ -18,30 +29,64 @@ void RoutePlanner::fieldKey(FieldKey key) {
     if (key == FieldKey::cancel || key == FieldKey::apply) {
         SDL_StopTextInput();
         auto apply = std::exchange(submit, {});
+        offset = 0;
         if (key == FieldKey::apply && apply)
-            apply(entry);
-    } else {
-        if (!entry.empty()) {
-            auto n = entry.size() - 1;
-            while (n && (entry[n] & 0xc0) == 0x80)
-                --n;
-            entry.resize(n);
-        }
-    }
+            apply(entry.text);
+    } else
+        entry.erase();
 }
-void RoutePlanner::type(std::string_view text) {
-    if (entry.size() + text.size() <= 256)
-        entry += text;
+void RoutePlanner::useUnit(bool inFeet) {
+    if (std::exchange(feet, inFeet) == inFeet)
+        return;
+    // A number that was typed is meant in the new unit. One that was there keeps its size.
+    if (const auto old = number(entry.text); entry.selected && old)
+        entry.text = std::format("{:.1f}", feet ? *old / .3048 : *old * .3048);
+}
+void RoutePlanner::step(int direction) {
+    const double size = keys == Keys::speed || feet ? .5 : .1;
+    const auto old = number(entry.text.empty() ? placeholder : entry.text);
+    entry.text = std::format("{:.1f}", std::max(0., (std::round(old.value_or(0) / size) + direction) * size));
+    entry.changed = entry.selected = true;
+}
+RoutePlanner::Item RoutePlanner::boatItem(std::string_view name, route::BoatField which) {
+    const bool speed = which == route::speed;
+    const auto edit = [this, which, speed, name = std::string(name)] {
+        const auto old = boatValue(which);
+        input(
+            name, old ? std::format("{:.1f}", !speed && feet ? *old / .3048 : *old) : "",
+            [this, which, speed](std::string text) {
+                if (!entry.changed)
+                    return; // An estimate stays an estimate.
+                notice.clear();
+                if (text.empty()) {
+                    boatValues[which].reset();
+                    return;
+                }
+                const auto value = number(std::move(text));
+                if (!value || *value < 0 || ((which <= route::airDraft || speed) && *value == 0)) {
+                    notice = tr("Invalid value");
+                    return;
+                }
+                boatValues[which] = !speed && feet ? *value * .3048 : *value;
+            },
+            speed ? Keys::speed : Keys::measure);
+        // Erasing the number brings the estimate back.
+        if (const auto guess = route::estimate(hull, boatValues[route::length], which))
+            placeholder = std::format("{:.1f}", !speed && feet ? *guess / .3048 : *guess);
+    };
+    return {tr(name), "", edit, which == route::length && !boatValue(which) ? Item::Look::primary : Item::Look::normal,
+            boatText(which)};
 }
 std::vector<RoutePlanner::Item> RoutePlanner::items() {
+    using enum Item::Look;
     std::vector<Item> list;
-    auto add = [&](std::string_view name, std::string icon, std::function<void()> fn, bool primary = false) {
-        list.push_back({tr(name), std::move(icon), std::move(fn), primary});
+    auto add = [&](std::string_view name, std::string icon, std::function<void()> fn, Item::Look look = normal) {
+        list.push_back({tr(name), std::move(icon), std::move(fn), look});
     };
     auto link = [&](std::string_view name, std::string icon, Page target) {
         add(name, icon, [this, target] { go(target); });
     };
-    auto back = [&](Page dest = Page::edit) { link("Back", "undo-iec", dest); };
+    const auto when = [](bool ok, Item::Look look = normal) { return ok ? look : disabled; };
     auto &draft = editor.draft();
     auto &pts = draft.points;
     auto count = pts.size();
@@ -61,39 +106,46 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
         savedRevision = status.value();
         // Saving a name alone preserves the geometry assessment.
         editor.apply(std::move(copy)).value();
+        savedCopy = editor.draft();
         go(Page::edit);
         notice = tr("Saved");
     };
-    auto open = [this](const std::string &key, bool join) {
-        auto value = engine->routing().draft(key);
-        if (!value) {
-            notice = value.error().message;
-            return;
-        }
-        if (join)
-            changed(editor.append(value.value().draft));
-        else {
-            savedName = key;
-            savedRevision = value.value().revision;
-            changed(editor.apply(std::move(value).value().draft));
-            adding = editor.points().empty();
-        }
+    auto length = [](const std::vector<api::RoutePoint> &points) {
+        double metres = 0;
+        for (size_t i = 1; i < points.size(); ++i)
+            metres += geodesicInverse({points[i - 1].position.longitude, points[i - 1].position.latitude},
+                                      {points[i].position.longitude, points[i].position.latitude})
+                          .distanceMetres;
+        return isolate(MeasureTool::distanceText(metres));
+    };
+    auto library = [&] {
+        add("Saved", "save-proposal", [this] { go(Page::library); }, when(savedCount));
+        list.back().value = std::to_string(savedCount);
+    };
+    auto vessel = [&] {
+        add("Boat", boatIcon(), [this] { chooseBoat(); });
+        list.back().value = profile && confirmed ? profileName : "—";
+    };
+    auto undo = [&] {
+        add("Undo", "undo-iec", [this] {
+            const bool placing = adding;
+            edit(*engine, Edit::undo);
+            place(placing);
+        });
     };
     heading = draft.name.empty() ? tr("Routes") : draft.name;
     detail = notice;
-    if (page == Page::tools)
+    if (page == Page::tools && detail.empty())
         detail = (profile ? profileName : tr("Select vessel")) + " · " + tr(modes[static_cast<size_t>(mode)]);
-    if (page == Page::library)
-        detail = tr("Routes");
     if (task) {
         heading = tr("Checking");
         detail = profileName;
-        add("Cancel", "undo-iec", [this] { changed(); });
+        add("Cancel", "close-google", [this] { changed(); });
         return list;
     }
-    if ((page == Page::point || page == Page::details) && point >= count)
-        go(Page::edit);
-    if (page == Page::leg && segment + 1 >= count)
+    if (((page == Page::point || page == Page::details) && point >= count) ||
+        (page == Page::leg && segment + 1 >= count) ||
+        ((page == Page::saved || page == Page::confirmDelete) && !picked))
         go(Page::edit);
     auto split = [this](size_t i) {
         auto tail = editor.splitDraft(i);
@@ -105,52 +157,77 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
         changed();
     };
     switch (page) {
+    case Page::home:
+        heading = tr("Routes");
+        add("New", "waypoint-add-iec", [this] { begin(); }, primary);
+        list.push_back({draft.name.empty() ? tr("Draft") : draft.name, "edit-google", [this] { go(Page::edit); }, normal,
+                        isolate(MeasureTool::distanceText(total))});
+        library();
+        vessel();
+        break;
     case Page::edit: {
-        heading += "  ·  " + isolate(MeasureTool::distanceText(total)) + "  ·  " + std::to_string(count);
-        if (profile && profile->cruisingSpeedKnots && *profile->cruisingSpeedKnots > 0)
-            heading += isolate(std::format("  {:.0f} min", total * 60 / 1852 / *profile->cruisingSpeedKnots));
-        if (adding && notice.empty())
-            detail = tr("Add") + " · " +
-                     (count > 1 ? isolate(MeasureTool::bearingText(last.initialBearingDegrees) + "  " +
-                                          MeasureTool::distanceText(last.distanceMetres))
-                                : tr("Points"));
-        if (detail.empty()) {
-            if (count > 1)
-                detail = isolate(MeasureTool::bearingText(last.initialBearingDegrees) + "  " +
-                                 MeasureTool::distanceText(last.distanceMetres)) +
-                         "  ·  ";
-            detail += profile ? profileName : tr("Draft");
+        const auto leg = isolate(MeasureTool::bearingText(last.initialBearingDegrees) + "  " +
+                                 MeasureTool::distanceText(last.distanceMetres));
+        heading = draft.name.empty() ? "" : draft.name + "  ·  ";
+        heading += count > 1 ? isolate(MeasureTool::distanceText(total)) : tr("New");
+        if (count > 1 && profile && profile->cruisingSpeedKnots && *profile->cruisingSpeedKnots > 0)
+            heading += isolate(std::format("  ·  {:.0f} min", total * 60 / 1852 / *profile->cruisingSpeedKnots));
+        if (adding) {
+            if (notice.empty()) {
+                detail = tr("Tap the chart") + ": " + MeasureTool::pointName(count);
+                if (count > 1 && frame.size.x >= 480)
+                    detail += "  ·  " + leg;
+            }
+            if (count)
+                undo();
+            else
+                add("Ownship", "sensor-gps-full", [this] { ownship(*engine); }, when(hasFix()));
+            add("Add at center", "center-iec", [this] { append({position({frame.size.x / 2, frame.size.y / 2})}); });
+            if (count) {
+                add("Auto route", "route-planning", [this] { check(true); }, when(count > 1));
+                list.push_back({"", "check-google", [this] { place(false); }, when(count > 1, primary)});
+            } else {
+                library();
+                vessel();
+            }
+            break;
         }
+        if (detail.empty())
+            detail = accepted && reviewingResult()         ? tr("Checked") + "  ·  " + profileName
+                     : result && !result->issues.empty() ? tr(result->issues.front().reason)
+                                                         : tr("Draft") + "  ·  " + tr("Check first");
         if (guiding)
             link("Guidance", "monitoring-route", Page::console);
         else if (accepted && reviewingResult())
-            add("Start guidance", "monitoring-route", [this] { start(); }, true);
+            add("Start guidance", "monitoring-route", [this] { start(); }, primary);
         else
-            add("Add", "waypoint-add-iec", [this] { adding = !adding; }, adding);
-        add("Undo", "undo-iec", [this] { edit(*engine, Edit::undo); });
+            add("Auto route", "route-planning", [this] { check(true); }, primary);
         add("Check", "check-google", [this] { check(false); });
-        link("More", "chart-layers", Page::tools);
+        add("Add", "waypoint-add-iec", [this] { place(true); });
+        undo();
+        list.back().header = true;
+        link("More", "more-google", Page::tools);
         break;
     }
     case Page::tools:
-        back();
-        add("Auto route", "route-planning", [this] { check(true); }, true);
-        link("Points", "waypoint-edit-iec", Page::points);
+        add("New", "waypoint-add-iec", [this] { begin(); });
+        library();
         add("Save", "check-google", [this, save] {
             if (!savedName.empty() && savedName == editor.draft().name)
                 save(savedName, savedRevision);
             else
-                input("Save", editor.draft().name, [save](auto text) { save(text, {}); });
+                input("Save", freeName(editor.draft().name.empty() ? today() : editor.draft().name),
+                      [save](auto text) { save(text, {}); });
         });
-        link("Routes", "route", Page::library);
+        link("Points", "waypoint-edit-iec", Page::points);
         link("Marks", "pin-selected-google", Page::marks);
-        add("Add at center", "center-iec", [this] { append({position({frame.size.x / 2, frame.size.y / 2})}); });
-        add("Ownship", "sensor-gps-full", [this] { ownship(*engine); });
         add("Reverse", "route", [this] { edit(*engine, Edit::reverse); });
-        add("Redo", "undo-iec", [this] { edit(*engine, Edit::redo); });
-        link("Vessel", "settings-iec", Page::profiles);
+        add("Redo", "redo-iec", [this] { edit(*engine, Edit::redo); });
+        vessel();
         link("Mode", "route-planning", Page::modes);
         link("GPX", "route-import-iec", Page::files);
+        if (hasFix())
+            add("Ownship", "sensor-gps-full", [this] { ownship(*engine); });
         if (splitTail)
             add("Join", "route", [this] {
                 auto r = editor.append(*splitTail);
@@ -158,18 +235,9 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
                     splitTail.reset();
                 changed(r);
             });
-        if (guiding)
-            link("Guidance", "monitoring-route", Page::console);
-        if (accepted || guiding)
-            add("Add", "waypoint-add-iec", [this] {
-                go(Page::edit);
-                adding = true;
-            });
-        add("Close", "sign-exit", [this] { hide(*engine); });
         break;
     case Page::points:
     case Page::overlap:
-        back();
         for (size_t j = 0; j < (page == Page::points ? count : overlap.size()); ++j) {
             auto i = page == Page::points ? j : overlap[j];
             if (i < count)
@@ -188,13 +256,10 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
         detail = isolate(std::format("{:.6f}°, {:.6f}°   {}   {:.0f} m", p.position.latitude, p.position.longitude,
                                      p.symbol, p.arrivalRadiusMeters));
         if (page == Page::point) {
-            back();
-            link("Details", "waypoint-edit-iec", Page::details);
             add("Remove", "waypoint-delete-iec", [this] { changed(editor.erase(point)); });
-            add("Check", "check-google", [this] { check(false); }, true);
+            link("Details", "waypoint-edit-iec", Page::details);
             break;
         }
-        back(Page::point);
         add("Name", "waypoint-edit-iec", [this] {
             input("Name", editor.draft().points[point].name, [this](auto text) {
                 auto d = editor.draft();
@@ -212,14 +277,12 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
                                       : field == 1 ? p.position.longitude
                                                    : p.arrivalRadiusMeters),
                     [this, field](std::string text) {
-                        double value{};
-                        auto end = text.data() + text.size();
-                        auto r = std::from_chars(text.data(), end, value);
-                        if (r.ec != std::errc{} || r.ptr != end) {
+                        const auto entered = number(std::move(text));
+                        if (!entered) {
                             notice = tr("Invalid value");
-                            go(Page::edit);
                             return;
                         }
+                        const double value = *entered;
                         auto d = editor.draft();
                         auto &p = d.points[point];
                         if (field == 2) {
@@ -233,7 +296,7 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
                             changed(editor.move(point, p.position));
                         }
                     },
-                    true);
+                    Keys::number);
             });
         }
         add("Symbol", "chart-spot-soundings-iec", [this] {
@@ -241,7 +304,7 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
                 auto d = editor.draft();
                 d.points[point].symbol = text;
                 changed(editor.apply(std::move(d)));
-            });
+            }, Keys::text);
         });
         add(p.stop ? "Pass" : "Stop", "monitoring-route", [this] {
             auto d = editor.draft();
@@ -271,7 +334,7 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
         if (point)
             add("Earlier", "undo-iec", [this] { changed(editor.reorder(point, point - 1)); });
         if (point + 1 < count)
-            add("Later", "route", [this] { changed(editor.reorder(point, point + 1)); });
+            add("Later", "redo-iec", [this] { changed(editor.reorder(point, point + 1)); });
         break;
     }
     case Page::leg: {
@@ -288,9 +351,9 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
             if (!l.sources.empty())
                 detail += "   " + l.sources.front().cell;
         }
-        back();
+        // Only this leg. The rest of the route stays as it is.
+        add("Auto route", "route-planning", [this] { check(true, 1, segment); }, primary);
         add("Insert", "waypoint-add-iec", [this] { changed(editor.insert(segment + 1, insertion)); });
-        add("Reroute", "route-planning", [this] { check(true, 1, segment); });
         add("Split", "route", [this] {
             auto copy = editor;
             if (auto r = copy.insert(segment + 1, insertion); !r) {
@@ -308,163 +371,211 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
         break;
     }
     case Page::library:
-        back(Page::tools);
-        add("New", "waypoint-add-iec", [this] {
-            savedName.clear();
-            changed(editor.apply({}));
-            adding = true;
-        });
-        if (!savedName.empty() && savedName == draft.name) {
-            add("Rename", "waypoint-edit-iec", [this] {
-                input("Rename", savedName, [this](auto text) {
-                    auto r = engine->routing().renameDraft(savedName, text, savedRevision);
-                    if (r) {
-                        auto d = editor.draft();
-                        savedName = d.name = text;
-                        savedRevision = r.value();
-                        changed(editor.apply(std::move(d)));
-                    } else {
-                        go(Page::edit);
-                        notice = tr(r.error().message);
-                    }
-                });
-            });
-            add("Duplicate", "route", [this] {
-                input("Duplicate", "", [this](auto text) {
-                    auto r = engine->routing().duplicateDraft(savedName, text, savedRevision);
-                    go(r ? Page::library : Page::edit);
-                    notice = r ? tr("Saved") : tr(r.error().message);
-                });
-            });
-            link("Delete", "waypoint-delete-iec", Page::confirmDelete);
-        }
-        add("Viewer", "route", [this] { restore(*engine); });
-        for (auto &key : names) {
-            list.push_back({key, "route", [open, key] { open(key, false); }});
-            if (count)
-                list.push_back({tr("Join") + " " + key, "waypoint-add-iec", [open, key] { open(key, true); }});
-        }
+        heading = tr("Saved");
+        if (engine->routing().loadRoute("viewer"))
+            add("Viewer", "monitoring-route", [this] { restore(*engine); });
+        for (auto &key : names)
+            list.push_back({key, "route", [this, key] {
+                                auto value = engine->routing().draft(key);
+                                if (!value) {
+                                    notice = tr(value.error().message);
+                                    return;
+                                }
+                                picked = std::move(value).value();
+                                go(Page::saved);
+                            }, savedName == key ? Item::Look::chosen : normal});
         break;
-    case Page::confirmDelete:
-        back(Page::library);
-        add("Delete", "waypoint-delete-iec", [this] {
-            auto r = engine->routing().deleteDraft(savedName, savedRevision);
-            if (r) {
-                savedName.clear();
-                changed();
-            } else {
-                go(Page::edit);
-                notice = tr(r.error().message);
-            }
+    case Page::saved: {
+        const auto &key = picked->draft.name;
+        heading = key;
+        if (detail.empty())
+            detail = length(picked->draft.points) + "  ·  " + tr("Points") + " " +
+                     std::to_string(picked->draft.points.size());
+        add("Use route", "check-google", [this] {
+            auto [route, revision] = *std::exchange(picked, {});
+            auto key = route.name;
+            open(std::move(route), std::move(key), revision);
+        }, primary);
+        add("Join", "route", [this] { changed(editor.append(picked->draft)); }, when(count));
+        add("Rename", "edit-google", [this] {
+            input("Rename", picked->draft.name, [this](auto text) {
+                const auto old = picked->draft.name;
+                auto r = engine->routing().renameDraft(old, text, picked->revision);
+                if (!r) {
+                    notice = tr(r.error().message);
+                    return;
+                }
+                picked->draft.name = text;
+                picked->revision = r.value();
+                if (savedName == old) {
+                    auto d = editor.draft();
+                    savedName = d.name = savedCopy.name = text;
+                    savedRevision = r.value();
+                    editor.apply(std::move(d)).value();
+                }
+                notice = tr("Saved");
+            });
         });
+        add("Duplicate", "content-copy-google", [this] {
+            input("Duplicate", freeName(picked->draft.name), [this](auto text) {
+                auto r = engine->routing().duplicateDraft(picked->draft.name, text, picked->revision);
+                if (r)
+                    go(Page::library);
+                notice = r ? tr("Saved") : tr(r.error().message);
+            });
+        });
+        link("Delete", "delete", Page::confirmDelete);
+        break;
+    }
+    case Page::confirmDelete:
+        heading = picked->draft.name;
+        add("Delete", "delete", [this] {
+            const auto key = picked->draft.name;
+            auto r = engine->routing().deleteDraft(key, picked->revision);
+            if (!r) {
+                notice = tr(r.error().message);
+                return;
+            }
+            picked.reset();
+            if (savedName == key)
+                savedName.clear();
+            go(Page::library);
+        }, primary);
         break;
     case Page::marks:
-        back();
-        for (auto &mark : marks) {
-            list.push_back({mark.name, "pin-selected-google", [this, mark] { append(mark); }});
-            if (!mark.mark.empty())
-                add("Delete", "waypoint-delete-iec", [this, mark] {
-                    pendingMark = mark;
-                    go(Page::confirmMark);
-                });
-        }
+        heading = tr("Marks");
+        for (auto &mark : marks)
+            list.push_back({mark.name, "pin-selected-google", [this, mark] {
+                                pendingMark = mark;
+                                go(Page::mark);
+                            }});
         break;
     case Page::nearby:
-        back();
+        // Several things are under the finger.
+        heading = tr("Marks");
         add("Add", "waypoint-add-iec", [this] { append({insertion}); });
         for (auto &m : nearby)
             list.push_back({m.name, "pin-selected-google", [this, m] { append(m); }});
         break;
+    case Page::mark:
+        heading = pendingMark.name;
+        if (detail.empty())
+            detail = isolate(std::format("{:.6f}°, {:.6f}°", pendingMark.position.latitude,
+                                         pendingMark.position.longitude));
+        add("Add", "waypoint-add-iec", [this] { append(pendingMark); }, primary);
+        add("Show", "location-generic", [this] { locate = pendingMark.position; });
+        link("Delete", "delete", Page::confirmMark);
+        break;
     case Page::confirmMark:
         heading = pendingMark.name;
-        back();
-        add("Delete", "waypoint-delete-iec", [this] {
+        add("Delete", "delete", [this] {
             auto r = engine->routing().deleteMark(pendingMark.name);
             if (r)
                 go(Page::marks);
             else
-                notice = r.error().message;
-        });
+                notice = tr(r.error().message);
+        }, primary);
         break;
-    case Page::profiles:
-        back();
-        add("New", "waypoint-add-iec", [this] {
+    case Page::profiles: {
+        heading = tr("Boat");
+        const auto use = [this](api::RoutingProfile value, std::string name, bool complete) {
+            profile = std::move(value);
+            profileName = std::move(name);
+            confirmed = complete;
+            const auto wanted = std::exchange(resume, {});
             changed();
-            profile.reset();
-            profileName = "";
-            configure({});
-            vesselValues = {};
-        });
-        if (boat)
-            add("My boat", "sensor-gps-full", [this] {
-                auto status = engine->routing().clearActiveProfile();
-                if (!status) {
-                    notice = status.error().message;
-                    return;
-                }
-                profile = boat;
-                profileName = boat->name;
-                confirmed = false;
-                changed();
-                configure(*boat);
-            });
+            if (wanted)
+                check(*wanted);
+            else if (!confirmed)
+                configure(*profile);
+        };
         for (auto &key : names)
-            list.push_back({key, "route", [this, key] {
+            list.push_back({key, "ship-sailboat", [this, key, use] {
                                 auto r = engine->routing().setActiveProfile(key);
-                                if (!r) {
-                                    notice = r.error().message;
-                                    return;
-                                }
-                                auto value = selectedProfile(*engine);
-                                if (value) {
-                                    profile = value.value();
-                                    profileName = key;
-                                    confirmed = true;
-                                    changed();
-                                    configure(*profile);
-                                }
-                            }});
+                                auto value = r ? selectedProfile(*engine) : r.error();
+                                if (value)
+                                    use(value.value(), key, true);
+                                else
+                                    notice = tr(value.error().message);
+                            }, profile && confirmed && profileName == key ? Item::Look::chosen : normal});
+        if (boatReady)
+            add("My boat", "sensor-gps-full", [this, use] {
+                auto status = engine->routing().clearActiveProfile();
+                if (status)
+                    use(*boat, boat->name, false);
+                else
+                    notice = tr(status.error().message);
+            });
         if (profile)
-            add("Details", "chart-info", [this] { configure(*profile); });
-        break;
-    case Page::boat: {
-        heading = profileName + " · m";
-        detail = notice.empty() ? tr("Vessel") : notice;
-        back(Page::profiles);
-        add("Save", "check-google", [this] { confirmProfile(); }, true);
-        constexpr std::array keys{"Length", "Beam",    "Draft",   "Air draft", "UKC",   "Overhead", "Lateral", "Turn",
-                                  "GPS ±",  "Chart ±", "Depth ±", "Height ±",  "Squat", "Motion",   "XTE ±",
-                                  "kn"};
-        for (size_t i = 0; i < keys.size(); ++i) {
-            auto value = vesselValues[i];
-            auto text = value ? std::format("{}", *value) : "";
-            list.push_back({tr(keys[i]) + " " + (value ? text : "—"), "", [this, i, text, key = keys[i]] {
-                                auto before = offset;
-                                input(
-                                    key, text,
-                                    [this, i, before](auto text) {
-                                        offset = before;
-                                        if (text.empty()) {
-                                            vesselValues[i].reset();
-                                            return;
-                                        }
-                                        double n{};
-                                        auto end = text.data() + text.size();
-                                        auto r = std::from_chars(text.data(), end, n);
-                                        if (r.ec != std::errc{} || r.ptr != end || !(n >= 0 && std::isfinite(n))) {
-                                            notice = tr("Invalid value");
-                                            return;
-                                        }
-                                        notice.clear();
-                                        vesselValues[i] = n;
-                                    },
-                                    true);
-                            }});
-        }
+            add("Edit", "edit-google", [this] { configure(*profile); });
+        add("New", "widget-add-google", [this] { configure({}); });
         break;
     }
+    case Page::boat: {
+        const bool known = boatValue(route::length).has_value();
+        heading = boatName;
+        if (detail.empty())
+            detail = !known ? tr("Enter the length. The rest is estimated.")
+                     : std::ranges::all_of(std::array{route::beam, route::draft, route::airDraft},
+                                           [&](auto i) { return boatValues[i].has_value(); })
+                         ? tr("Dimensions")
+                         : "≈  " + tr("Estimated. Check before use.");
+        for (auto type : route::hulls) {
+            const auto [title, icon] = type == route::Hull::sail    ? std::pair{"Sailing yacht", "ship-sailboat"}
+                                       : type == route::Hull::motor ? std::pair{"Motorboat", "ship-yacht"}
+                                                                    : std::pair{"Catamaran", "catamaran"};
+            add(title, icon, [this, type] { hull = type; }, type == hull ? Item::Look::chosen : normal);
+        }
+        list.push_back(boatItem("Length", route::length));
+        if (!known)
+            break;
+        list.push_back(boatItem("Beam", route::beam));
+        list.push_back(boatItem("Boat draft", route::draft));
+        list.push_back(boatItem("Air draft", route::airDraft));
+        list.push_back(boatItem("Cruising speed", route::speed));
+        link("Clearance", "", Page::margins);
+        {
+            // Below the keel and to each side, as the check adds them up.
+            const auto sum = [&](std::initializer_list<route::BoatField> fields) {
+                double metres = 0;
+                for (auto i : fields)
+                    metres += boatValue(i).value_or(0);
+                if (feet)
+                    metres /= .3048;
+                return metres < 10 ? std::format("{:.1f}", metres) : std::format("{:.0f}", metres);
+            };
+            list.back().value = "↕ " + sum({route::underKeel, route::chartDepth, route::squat, route::motion}) + "  ↔ " +
+                                sum({route::lateral, route::position, route::chartPosition, route::crossTrack}) +
+                                (feet ? " ft" : " m");
+        }
+        list.push_back({tr("Name"), "", [this] {
+                            input("Name", boatName, [this](auto text) {
+                                if (!text.empty())
+                                    boatName = text;
+                            });
+                        }, normal, boatName});
+        add("Save", "check-google", [this] { confirmProfile(); }, primary);
+        break;
+    }
+    case Page::margins:
+        heading = tr("Clearance");
+        if (detail.empty())
+            detail = boatName;
+        for (auto [title, which] : {std::pair{"Under-keel clearance", route::underKeel},
+                                    std::pair{"Overhead clearance", route::overhead},
+                                    std::pair{"Lateral", route::lateral},
+                                    std::pair{"Turn", route::turn},
+                                    std::pair{"GPS ±", route::position},
+                                    std::pair{"Chart ±", route::chartPosition},
+                                    std::pair{"Depth ±", route::chartDepth},
+                                    std::pair{"Height ±", route::chartHeight},
+                                    std::pair{"Squat", route::squat},
+                                    std::pair{"Motion", route::motion},
+                                    std::pair{"XTE ±", route::crossTrack}})
+            list.push_back(boatItem(title, which));
+        break;
     case Page::modes:
-        back();
+        heading = tr("Mode");
         for (size_t i = 0; i < modes.size(); ++i)
             add(
                 modes[i], "route-planning",
@@ -472,12 +583,11 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
                     mode = api::RoutingMode(i);
                     changed();
                 },
-                i == size_t(mode));
+                i == size_t(mode) ? Item::Look::chosen : normal);
         break;
     case Page::files:
-        back();
         add("Import", "route-import-iec", [this] {
-            input("GPX", "route.gpx", [this](std::string path) {
+            const auto read = [this](std::string path) {
                 go(Page::edit);
                 std::ifstream file(std::filesystem::path(std::u8string_view(
                                        reinterpret_cast<const char8_t *>(path.data()), path.size())),
@@ -499,8 +609,7 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
                 }
                 auto &doc = data.value();
                 const bool route = !doc.route.points.empty() || !doc.route.name.empty();
-                auto next = editor;
-                if (route && !next.apply(doc.route)) {
+                if (route && !api::RouteEditor{}.apply(doc.route)) {
                     notice = tr("Invalid GPX");
                     return;
                 }
@@ -508,14 +617,12 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
                     notice = tr("Failed");
                     return;
                 }
-                if (route) {
-                    savedName.clear();
-                    editor = std::move(next);
-                    changed();
-                }
+                if (route)
+                    open(doc.route);
                 if (!doc.marks.empty())
                     go(Page::marks);
-            });
+            };
+            input("GPX", "route.gpx", read, Keys::text);
         });
         for (bool standalone : {false, true})
             add(standalone ? "Marks" : "Export", "route-export-iec", [this, standalone] {
@@ -535,12 +642,11 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
                         doc.route = editor.draft();
                     auto saved = api::exportGpx(file, doc);
                     notice = saved ? tr("Saved") : tr(saved.error().message);
-                });
+                }, Keys::text);
             });
         break;
     case Page::issues: {
         heading = notice;
-        back();
         if (result && !result->issues.empty()) {
             auto &i = result->issues[issue];
             detail = tr(i.reason);
@@ -567,7 +673,16 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
             });
         }
         add("Chart data", "chart-info", [this] { chartData = true; });
-        add("Auto route", "route-planning", [this] { check(true); }, true);
+        vessel();
+        list.back().action = [this] {
+            // Try again with the new numbers.
+            const auto again = previous;
+            notice.clear();
+            configure(*profile);
+            resume = again;
+        };
+        if (!searched)
+            add("Auto route", "route-planning", [this] { check(true, 1, previous ? previous->leg : std::nullopt); }, primary);
         break;
     }
     case Page::proposal: {
@@ -585,12 +700,11 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
             detail += "  " + r.sources.front().cell;
         if (r.assumptions)
             detail += "  " + r.assumptions->soundingDatum;
-        add("Back", "undo-iec", [this] { changed(); });
         if (!repaired && result->candidates.size() == 1)
             add("Compare", "route-planning", [this] { check(true, 3); });
         if (result->candidates.size() > 1)
             add("Next", "route", [this] { review(*engine, false); });
-        add("Use route", "check-google", [this] { applyProposal(); }, true);
+        add("Use route", "check-google", [this] { applyProposal(); }, primary);
         break;
     }
     case Page::summary:

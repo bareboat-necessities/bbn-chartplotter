@@ -315,8 +315,9 @@ The chart has zoom and menu buttons at the lower right on every screen, for a mo
 
 - **MOB** at the lower left marks a [man overboard](#man-overboard).
 - **+** and **−** zoom. You can also pinch. Drag with one finger to pan and with three to rotate and tilt.
-- **☰** opens the menu. Tiles with a green value show the current setting. Magnification, colors, detail and sounding units change with each tap. The others close the menu. Tap ✕ or the chart to go back.
+- **☰** opens the menu. The first row opens panels. Below it are switches, which light up when they are on, then settings with their present value. **Hold a symbol to see its name** without using it, or point at it with a mouse. Switches and settings change with each tap and leave the menu open. Tap ✕ or the chart to go back.
 - **Safety contour** and **Safety depth** open a keypad. Enter metres and tap **Apply**. Without a touchscreen, type the number and press **Enter**.
+- Names have a full keyboard and boat dimensions a number pad with **−** and **+** steps. A value you open is highlighted and the first key replaces it. Tap the value to edit it instead.
 - Tap near a symbol to inspect it. Tap the same place again for the next object there. For small or crowded objects, turn on **Center cursor** and move the chart under it.
 - Swipe sideways in Layers to change pages. Hold a chart key for its options.
 
@@ -392,14 +393,17 @@ The line follows the shortest path on the WGS84 ellipsoid, so it curves on wide 
 
 ## Plan a route
 
-Open **Routes** from the touch menu or press **Ctrl+Alt+Q**. To start with a measurement, choose **Make route** in the ruler. The editor copies the points and leaves the measurement intact.
+Open **Routes** from the menu **☰** or press **Ctrl+Alt+Q**. The first time, tap the chart right away.
 
-1. Turn on **Add** and tap the chart to place stops. For precise placement, pan the chart and choose **More → Add at center**. Turn off **Add** to select a point or leg. Each leg follows the same shortest WGS84 path as the ruler. On a wide view this can be a curve. Tap the curve and choose **Insert** to add a waypoint there.
-2. Open **More → Vessel** to choose a [vessel profile](routing/vessel-profiles.md) and check that you have detailed vector charts for the passage. **Check** tests the draft as drawn. **Show issue** centers a reported problem. Missing depth or clearance evidence can prevent validation.
-3. Use **More → Auto route** to look for a path through the required stops. **Compare** requests alternatives. Review the proposed path and its evidence, then choose **Use route** to apply it. Moving a generated turn makes it a required stop and clears the previous assessment.
-4. Choose **More → Save** to keep a draft, even if unfinished. **More → Routes** reopens saved drafts. **More → Marks** reuses saved positions and **More → GPX** exchanges route points. Check imported or edited routes again.
+1. **Draw.** Each tap adds a point: A, B, C. Drag the chart to pan. **Add at center** places a point exactly and **Ownship** starts from your position. Tap the last point again, **✓** or **Enter** to finish. Each leg follows the same shortest WGS84 path as the ruler. On a wide view this can be a curve.
+2. **Convert.** **Auto route** turns the plain legs into a passage around land and shallow water, through all your points. Your own line stays visible underneath. **Use route** accepts the proposal and the back arrow keeps your line. **Compare** requests alternatives. **Check** tests the route as drawn, and **Show issue** centers a reported problem. An orange line has not been checked and a red one has a conflict.
+3. **Go.** **Start guidance** appears once a route is checked and there is a [position](navigation-api.md).
 
-**Start guidance** requires a current assessment and a usable [position feed](navigation-api.md). Under **More → Vessel**, set **XTE ±** to the cross-track error you accept, in metres. The boat must stay within this distance of the leg. The route check covers the extra width. On the command line use `--cross-track-limit`. Editing a draft leaves the active route unchanged. A lost fix removes live estimates. The planned arrival remains labeled.
+The first check asks for your boat. Choose its type and enter the **Length**. Beam, draft, air draft, speed and margins are then filled in as estimates, marked **≈**. **Compare them with your boat's papers, above all the draft and the height of the mast.** Tap a value to change it, in metres or feet. **Clearance** has the safety margins. Details from the [setup](setup.md) are used if you entered them there. The calculation continues after **Save**. See [vessel profiles](routing/vessel-profiles.md).
+
+**New** always begins with an empty route. The previous one moves to **Saved** under its name, or the date if it had none. To change a route, drag a point, or tap it for **Delete** and its name. Tap a leg and choose **Insert** to add a point there. **More** has the list of points, marks, reverse and [GPX](routing.md#storage-viewer-and-guidance). To start with a measurement, choose **Make route** in the ruler. Moving a generated turn makes it a required stop and clears the previous assessment.
+
+**Start guidance** requires a current assessment and a usable position feed. Under **Boat → Clearance**, set **XTE ±** to the cross-track error you accept. The boat must stay within this distance of the leg. The route check covers the extra width. On the command line use `--cross-track-limit`. Editing a draft leaves the active route unchanged. A lost fix removes live estimates. The planned arrival remains labeled.
 
 See [editor screenshots](routing/route-editor/implementation.md), [keyboard shortcuts](routing.md#additional-viewer-shortcuts) and [routing limitations](routing/limitations.md). A validated candidate is a planning aid and cannot guarantee safe passage.
 
