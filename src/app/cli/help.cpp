@@ -55,7 +55,9 @@ R"(Prepared packs
                                    Without a pack, --with-3d completes the installed ones.
   --install-pack MANIFEST          Keep all volumes beside the manifest.
   --install-pack-dir DIR           Install all manifests from DIR.
-  --check-pack-updates | --update-packs | --update-pack ID
+  --check-pack-updates             List newer revisions of the installed packs.
+  --update-packs | --update-pack ID
+                                   Then --prune-packs deletes the replaced revisions.
   --verify-packs | --verify-pack ID | --remove-pack ID | --prune-packs
 
 Examples

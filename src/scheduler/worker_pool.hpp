@@ -39,11 +39,12 @@ public:
     [[nodiscard]] SchedulerSnapshot snapshot() const { return scheduler_.snapshot(); }
 
     // A posted job owns its error reporting. A submitted callable reports its
-    // result or exception through the future.
-    void post(Priority priority, Scheduler::Job job) { scheduler_.post(priority, std::move(job)); }
-    bool tryPost(Priority priority, Scheduler::Job job) { return scheduler_.tryPost(priority, std::move(job)); }
+    // result or exception through the future. A job sees the chart packs of its
+    // caller. The pool can be older than the engine that uses it.
+    void post(Priority priority, Scheduler::Job job) { scheduler_.post(priority, mounted(std::move(job))); }
+    bool tryPost(Priority priority, Scheduler::Job job) { return scheduler_.tryPost(priority, mounted(std::move(job))); }
     [[nodiscard]] std::optional<Scheduler::JobId> tryPostTracked(Priority priority, Scheduler::Job job) {
-        return scheduler_.tryPostTracked(priority, std::move(job));
+        return scheduler_.tryPostTracked(priority, mounted(std::move(job)));
     }
     bool cancelQueued(Scheduler::JobId job) { return scheduler_.cancelQueued(job); }
     bool prioritize(Scheduler::JobId job, Priority priority) { return scheduler_.prioritize(job, priority); }
@@ -58,6 +59,8 @@ public:
     }
 
 private:
+    static Scheduler::Job mounted(Scheduler::Job job);
+
     const unsigned size_;
     Scheduler scheduler_;
     std::vector<std::jthread> workers_;

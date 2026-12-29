@@ -1041,6 +1041,20 @@ public:
         txn.commit();
         if(session.activate) chart::setPackRoot(directory);
     }
+    // Revisions that were replaced or removed and are still on the disk.
+    U64 retiredBytes() {
+        Statement rows(db.get(),"SELECT id,revision,manifest FROM history h WHERE NOT EXISTS "
+                       "(SELECT 1 FROM active a WHERE a.id=h.id AND a.revision=h.revision)");
+        U64 bytes=0;
+        while(rows.row()) {
+            const auto id=rows.text(0), rev=rows.text(1);
+            std::error_code missing;
+            if (!token(id) || !token(rev) || !fs::is_directory(directory/id/rev,missing)) continue;
+            const auto m=Json::parse(rows.text(2));
+            bytes+=m.value("disk_usage",m.value("installed_size",U64{}));
+        }
+        return bytes;
+    }
     void prune(std::string_view only={}) {
         Statement rows(db.get(),"SELECT id,revision FROM history EXCEPT SELECT id,revision FROM active");
         std::vector<std::pair<std::string,std::string>> stale;
@@ -1483,6 +1497,7 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
             entries[id]["installed_only"]=true;
         }
         Json list=Json::array();
+        std::size_t offers=0;
         for (auto [id,m]:entries) {
             auto old=active.contains(id)?field(active.at(id),"revision"):"";
             m["installed_revision"]=old;
@@ -1493,7 +1508,10 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
                 m["predictions_expired"]=expiredForecast(m);
                 m["installed_predictions_expired"]=expired;
             }
-            if (operation=="check" && (old.empty() || (!expired && old==field(m,"revision")))) continue;
+            if (operation=="check") {
+                if (old.empty() || (!expired && old==field(m,"revision"))) continue;
+                offers+=!expiredForecast(m) && old!=field(m,"revision");
+            }
             if (operation=="regions" && (m.at("type")!="vector" && m.at("type")!="virtual")) continue;
             if (request && request->action==api::PackAction::info && !ids.contains(id)) continue;
             if (operation=="info" && !ids.contains(id)) continue;
@@ -1543,6 +1561,15 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
             return 0;
         }
         require(operation!="info" || !list.empty(),"Unknown pack");
+        if (operation=="check" && !json) {
+            for (const auto& [id,m]:active)
+                if (!entries.contains(id)) out << id << "  is no longer published. The installed revision stays in use\n";
+            if (active.empty()) out << "No packs are installed\n";
+            else if (!offers) out << "No updates for the installed packs\n";
+            else if (!console.viewer.empty())
+                out << "\nInstall " << (offers==1?"the update":"these updates") << " with\n  " << console.viewer
+                    << " --update-packs\n";
+        }
         if (json) out << Json{{"packs",list},{"available_space",fs::space(directory).available}}.dump();
         return 0;
     }
@@ -1551,8 +1578,19 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
             const auto type=field(entry.second,"type");
             return (type=="vector" || type=="virtual") && field(entry.second,"region")==region;
         }),"Unknown region "+region+". --list-pack-regions shows the names.");
+    // What the publisher has withdrawn, or offers with expired predictions
+    // only, must not hold back the updates of all other packs.
+    if (updates && all) std::erase_if(ids,[&](const std::string& id) {
+        const auto offer=entries.find(id);
+        const bool withdrawn=offer==entries.end();
+        if (!withdrawn && !expiredForecast(offer->second)) return false;
+        out << "Skipped " << id << (withdrawn?", it is no longer published":", the offered predictions expired") << '\n';
+        return true;
+    });
     for (const auto& id:ids) if (!entries.contains(id))
         throw std::runtime_error(operation=="verify" || operation=="remove" ? "Not installed: "+id :
+                                 updates && active.contains(id) ?
+                                 id+" is no longer published. The installed revision stays in use" :
                                  unknownPack(id,entries));
     for (auto& [id,m]:entries) {
         if (m.at("type")!="vector" && m.at("type")!="virtual") continue;
@@ -1791,6 +1829,12 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
                 }
                 require(budget.fitsStorage(),"Not enough space for pack installation");
                 install(registry,manifest,sources[id],offline,stop,log,job,lane);
+                if (request && request->pruneReplaced) try {
+                    registry.prune(id);
+                } catch (const std::exception& error) {
+                    // The new revision is in use. A later prune gets the rest.
+                    log << "Kept the previous revision of " << id << ": " << error.what() << '\n';
+                }
                 meter.event.bytesDownloaded=meter.event.bytesToDownload;
                 meter.send(Stage::installed);
                 done.push_back(id);
@@ -1829,6 +1873,9 @@ int execute(const std::vector<std::string>& input,std::ostream& out,std::stop_to
             throw;
         }
         describeViewing(directory,done,entries,console,out);
+        if (const auto bytes=console.viewer.empty() ? 0 : registry.retiredBytes())
+            out << "Replaced revisions still take " << bytes << " bytes. Delete them with\n  " << console.viewer
+                << " --prune-packs\n";
         if (!failed.empty())
             throw std::runtime_error("Not installed: "+join(failed)+". Run the same command again to retry.");
     }

@@ -1411,6 +1411,14 @@ std::filesystem::path preparedBasemapPath(const std::filesystem::path& cacheDir,
     return cacheDir / "basemap" / "prepared" / names[levelIndex(resolution)] / "mesh.sqlite";
 }
 
+std::filesystem::path mountedBasemapPath(const std::filesystem::path& cacheDir, BasemapResolution resolution) {
+    auto file = preparedBasemapPath(cacheDir, resolution);
+    if (meshFileStamp(file)) return file;
+    for (const auto& root : packRoots())
+        if (root.parent_path().filename() == "world-shapes") return preparedBasemapPath(root, resolution);
+    return file;
+}
+
 std::filesystem::path basemapPreparationLockPath(const std::filesystem::path& cacheDir, BasemapResolution resolution) {
     return preparedBasemapPath(cacheDir, resolution).parent_path() / "prepare.lock";
 }
@@ -1543,16 +1551,8 @@ BasemapMeshStore::BasemapMeshStore(const std::filesystem::path& cacheDir, const 
     : impl_(std::make_unique<Impl>()) {
     for (const auto level : levels) {
         const auto index = levelIndex(level);
-        auto file = preparedBasemapPath(cacheDir, level);
-        bool packed = false;
-        if (!meshFileStamp(file)) {
-            for (const auto& root : packRoots()) {
-                if (root.parent_path().filename() != "world-shapes") continue;
-                file = preparedBasemapPath(root, level);
-                packed = true;
-                break;
-            }
-        }
+        const auto file = mountedBasemapPath(cacheDir, level);
+        const bool packed = file != preparedBasemapPath(cacheDir, level);
         const auto stamp = meshFileStamp(file);
         if (!stamp) continue;
         auto previous = prior ? prior->impl_->sources[index] : nullptr;

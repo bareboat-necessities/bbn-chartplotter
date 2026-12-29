@@ -5,6 +5,7 @@
 #include "charts/pack_context.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <filesystem>
 #include <map>
 #include <list>
@@ -62,7 +63,9 @@ inline void setPackRoot(const std::filesystem::path& directory) {
     currentPacks()->roots.swap(next);
     currentPacks()->extents.swap(extents);
     currentPacks()->inventories.clear();
-    ++currentPacks()->generation;
+    // Unique among all registries, because workers cache what they read by it.
+    static std::atomic<std::size_t> generations{};
+    currentPacks()->generation = ++generations;
 }
 
 inline std::size_t packGeneration() {
