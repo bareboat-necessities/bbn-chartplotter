@@ -1,6 +1,7 @@
-#include <chart_api/chart/engine.hpp>
 #include "weather/internal.hpp"
 #include <algorithm>
+#include <chart_api/chart/coordinates.hpp>
+#include <chart_api/chart/engine.hpp>
 #include <cmath>
 #include <fstream>
 #include <iostream>
@@ -19,6 +20,88 @@ void ok(Result<void> result) {
 void near(double a, double b, double epsilon = .01) {
     if (!(std::abs(a - b) < epsilon))
         throw std::runtime_error(std::to_string(a) + " != " + std::to_string(b));
+}
+void vectorGroups() {
+    forecast::Source source;
+    WeatherMessage m;
+    m.field = WeatherField::wind;
+    m.parameter = "10u";
+    m.grid = "global";
+    auto add = [&](WeatherMessage next, bool second) {
+        source.info->messages.push_back(next);
+        source.records.emplace_back().second = second;
+    };
+    add(m, false);
+    m.parameter = "10v";
+    auto different = m;
+    different.run.member = "3";
+    add(different, true);
+    different = m;
+    different.grid = "regional";
+    add(different, true);
+    different = m;
+    different.run.reference += 6h;
+    add(different, true);
+    different = m;
+    different.interval = "avg 0-3 h";
+    add(different, true);
+    different = m;
+    different.level = "100";
+    add(different, true);
+    forecast::index(source);
+    expect(source.catalogue.empty(), "Unrelated vector components were paired");
+    add(m, true);
+    forecast::index(source);
+    expect(source.catalogue.at(m.run).at(WeatherField::wind).at(m.valid).second == 6, "Vector pairing");
+    forecast::Record r;
+    m = {};
+    m.parameter = "sp";
+    m.unit = "Pa";
+    m.interval = "instant 0 h";
+    m.levelType = "surface";
+    forecast::identify(m, r);
+    expect(!m.field, "Surface pressure is not sea level pressure");
+    m.parameter = "tp";
+    m.unit = "m";
+    m.interval = "accum 0-3 h";
+    forecast::identify(m, r);
+    expect(m.field == WeatherField::precipitation, "Rain accumulation");
+    near(r.factor, 1000);
+    m.parameter = "prate";
+    m.unit = "kg m**-2 s**-1";
+    m.interval = "avg 0-3 h";
+    forecast::identify(m, r);
+    expect(m.field == WeatherField::rainRate, "Rain rate");
+    near(r.factor, 3600);
+}
+void arrows() {
+    auto data = std::make_shared<forecast::FieldData>();
+    data->meta.width = data->meta.height = 2;
+    data->meta.field = WeatherField::wind;
+    data->grid.lon = -10;
+    data->grid.lat = 10;
+    data->grid.dx = 20;
+    data->grid.dy = -20;
+    data->a.assign(4, 12);
+    data->b.assign(4, 0);
+    WeatherState state;
+    forecast::Frame frame{{state.field, data}};
+    for (double rotation : {0., 55.}) {
+        View view{{0, 0}, 500, rotation, rotation};
+        forecast::Art art;
+        forecast::symbols(art, {}, frame, state, view, {800, 480}, 1);
+        expect(!art.empty() && art.size() < 100, "Wind density");
+        for (auto& item : art) {
+            expect(!item.policy.pickable && item.policy.depth == OverlayDepth::seaLevel, "Picking or draping");
+            auto& arrow = std::get<OverlaySymbol>(item.geometry);
+            near(std::fmod(arrow.bearingDegrees, 360.), 90);
+        }
+    }
+    data->meta.field = WeatherField::currents;
+    near(data->sample({0, 0})->directionTrue.value(), 90);
+    data->a.assign(4, 0);
+    expect(!data->sample({0, 0})->directionTrue, "Calm current has direction");
+    expect(weatherColor(WeatherField::wind, 5, .4) != weatherColor(WeatherField::wind, 5, 1), "Night colors");
 }
 void interpolation() {
     forecast::FieldData data;
@@ -54,6 +137,8 @@ void interpolation() {
 } // namespace
 int main(int argc, char** argv) try {
     expect(argc == 2, "Expected fixtures");
+    vectorGroups();
+    arrows();
     interpolation();
     auto root = std::filesystem::path(argv[1]);
     auto engine = std::move(Engine::create()).value();
@@ -95,9 +180,20 @@ int main(int argc, char** argv) try {
         near(w.state().opacity, a);
     }
     expect(!w.setOpacity(NAN) && !w.setOpacity(1.01) && !w.setPlaybackSpeed(3), "Invalid settings");
+    open("eta.grib2");
+    auto projected = w.state().inventory->messages.front();
+    expect(projected.gridRelative && projected.projection == "lambert", "Lambert metadata");
+    auto wind = w.sample({12.19, -133.459}).at(0);
+    near(wind.value, 9 * 3600. / 1852);
+    near(wind.directionTrue.value(), 73.74652);
+    near(w.sample({38, -125}).at(0).value, 5.76285);
     open("waves.grib2");
     expect(w.state().field == WeatherField::waves && w.sample({0, 0}).empty(), "Wave coverage");
     near(w.sample({38, -125}).at(0).value, 1.7);
+    auto wave = w.state().inventory->messages.front();
+    expect(wave.bitmap && wave.missingCount == 25350 && w.sample({38, -121}).empty(), "Wave land mask");
+    ok(w.open(root / "waves.grib2", WeatherField::wind));
+    expect(!w.wait() && w.state().field == WeatherField::waves, "Unavailable field lost previous file");
     ok(w.open(root / "absent"));
     expect(!w.wait() && w.state().field == WeatherField::waves, "Failed replacement lost frame");
     open("steps.grib1");
@@ -125,7 +221,21 @@ int main(int argc, char** argv) try {
     w.setLoop(true);
     ok(w.setPlaybackSpeed(4));
     w.play();
-    std::this_thread::sleep_for(400ms);
+    auto until = std::chrono::steady_clock::now() + 5s;
+    bool advanced = false, wrapped = false;
+    while (!wrapped && std::chrono::steady_clock::now() < until) {
+        auto now = w.state().valid;
+        advanced |= now == times[1];
+        wrapped = advanced && now == times[0];
+        std::this_thread::sleep_for(10ms);
+    }
+    expect(wrapped, "Playback did not wrap");
+    w.pause();
+    ok(w.wait());
+    auto paused = w.state().valid;
+    std::this_thread::sleep_for(300ms);
+    expect(w.state().valid == paused, "Advanced while paused");
+    w.play();
     expect(w.state().playing && w.state().cachedBytes < 96 * 1024 * 1024, "Playback");
     ok(engine->layers().hide(Layer::weather));
     expect(!w.state().playing, "Hidden playback");

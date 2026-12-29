@@ -107,6 +107,7 @@ struct Scene {
     std::array<bool, static_cast<size_t>(Layer::count)> requested{}, available{};
     std::unique_ptr<Surface> surface;
 #ifndef CHART_API_CHART_CAMERA_ONLY
+    std::atomic_bool weatherGpuLimited{};
     Weather weather{*this};
 #endif
     Scene(Events&, Options&);

@@ -32,7 +32,7 @@ const WeatherScale& weatherScale(WeatherField);
 std::uint32_t weatherColor(WeatherField, double value, double brightness = 1);
 struct WeatherRun {
     UtcTime reference{};
-    std::string center, process, member;
+    std::string center, process, member, model;
     auto operator<=>(const WeatherRun&) const = default;
 };
 struct WeatherMessage {
@@ -44,6 +44,7 @@ struct WeatherMessage {
     double dx{}, dy{};
     GeoBounds bounds{};
     bool bitmap{}, gridRelative{};
+    std::optional<std::size_t> missingCount;
     std::optional<WeatherField> field;
     std::string diagnostic;
 };
@@ -67,7 +68,9 @@ struct WeatherState {
     GeoBounds bounds{};
     double opacity{0.4}, speed{1};
     bool windArrows{true}, isobars{}, loop{}, playing{}, loading{};
-    std::string diagnostic;
+    std::string diagnostic; // Last failed request
+    std::string warning; // Optional data omitted from this frame
+    bool resourceLimited{};
     std::size_t cachedBytes{};
 };
 struct WeatherChanged {
@@ -81,7 +84,8 @@ public:
     ~Weather();
     // Blocking metadata scan. Does not replace an active session.
     static Result<std::shared_ptr<const WeatherInventory>> inspect(const std::filesystem::path&);
-    Result<void> open(const std::filesystem::path&);
+    // With a field, use the latest run providing it or report failure.
+    Result<void> open(const std::filesystem::path&, std::optional<WeatherField> field = {});
     void cancel();
     void close();
     Result<void> wait() const;

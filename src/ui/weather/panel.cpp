@@ -18,8 +18,10 @@ std::string utf8(const fs::path& p) {
 bool grib(fs::path p) {
     auto ext = utf8(p.extension());
     std::ranges::transform(ext, ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
-    if (ext == ".gz" || ext == ".bz2")
+    if (ext == ".gz" || ext == ".bz2") {
         ext = utf8(p.stem().extension());
+        std::ranges::transform(ext, ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    }
     return ext == ".grb" || ext == ".grib" || ext == ".grb1" || ext == ".grib1" || ext == ".grb2" ||
            ext == ".grib2";
 }
@@ -49,6 +51,12 @@ void WeatherPanel::edit(bool on) {
         SDL_StopTextInput();
 }
 void WeatherPanel::open(const fs::path& path) {
+#ifdef _WIN32
+    if (path.native().starts_with(L"\\\\") || path.native().starts_with(L"//")) {
+        error = tr("Local files only");
+        return;
+    }
+#endif
     std::error_code ec;
     if (fs::is_directory(path, ec)) {
         list(path);
@@ -266,6 +274,8 @@ void WeatherPanel::draw(api::Presentation& renderer, const UiFrame& frame, Bound
         key(0, 0, visible ? 4 : 2, tr("Open"), [this] { list(directory); });
         key(0, visible ? 3 : 1, visible ? 4 : 2, "▼", [this] { expanded = false; });
         auto errorText = error.empty() ? s.diagnostic : error;
+        if (errorText.empty() && s.resourceLimited)
+            errorText = tr("Weather resource limit");
         if (!visible)
             label(cell(1, 0, 1), errorText.empty() ? s.loading ? tr("Loading") : tr("Open local GRIB") : errorText,
                   accent);
@@ -370,7 +380,7 @@ void WeatherPanel::draw(api::Presentation& renderer, const UiFrame& frame, Bound
                               std::chrono::duration<double, std::ratio<3600>>(s.valid - s.run.reference).count()),
                   ink);
             label(cell(8, 0, 1),
-                  s.run.center + " · " + utf8(s.inventory->path.filename()) + " · " +
+                  !s.warning.empty() ? s.warning : s.run.center + " · " + utf8(s.inventory->path.filename()) + " · " +
                       std::to_string(s.inventory->messages.size()) + " " + tr("fields"),
                   ink);
         }

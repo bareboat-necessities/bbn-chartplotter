@@ -30,6 +30,8 @@ LayerStatus Layers::status(Layer l) const {
         if (!weather.inventory)
             return {true, false, weather.loading ? VisibilityReason::loading :
                 weather.diagnostic.empty() ? VisibilityReason::noData : VisibilityReason::failed};
+        if (weather.resourceLimited)
+            return {true, false, VisibilityReason::resourceLimited};
         return {true, true, VisibilityReason::visible};
     }
 #endif

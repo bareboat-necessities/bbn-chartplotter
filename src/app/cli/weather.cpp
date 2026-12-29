@@ -100,12 +100,8 @@ void WeatherOptions::apply(api::Engine& engine) const {
         return;
     auto& w = engine.weather();
     w.setIsobars(isobars);
-    require(w.open(file));
+    require(w.open(file, field));
     require(w.wait());
-    if (field) {
-        require(w.setField(*field));
-        require(w.wait());
-    }
     if (time)
         require(w.seek(*time));
     if (first)
@@ -138,11 +134,15 @@ void WeatherOptions::report() const {
     std::cout << inventory.messages.size() << " fields, " << inventory.runs.size() << " supported runs\n";
     for (auto& m : inventory.messages) {
         auto b = m.bounds;
-        std::cout << std::format("GRIB{} {} process={} member={} run={:%FT%R}Z valid={:%FT%R}Z {} {} [{}] {} {} "
-                                 "{} {} {}x{} bounds={},{},{},{} {}\n",
-                                 m.edition, m.run.center, m.run.process, m.run.member, m.run.reference, m.valid,
+        std::cout << std::format("GRIB{} {} model={} process={} member={} run={:%FT%R}Z valid={:%FT%R}Z "
+                                 "lead={}min {} {} [{}] {} {} {} {} {}x{} bounds={},{},{},{} "
+                                 "spacing={},{} grid={} bitmap={} {}\n",
+                                 m.edition, m.run.center, m.run.model, m.run.process, m.run.member,
+                                 m.run.reference, m.valid,
+                                 std::chrono::duration_cast<std::chrono::minutes>(m.valid - m.run.reference).count(),
                                  m.parameter, m.name, m.unit, m.levelType, m.level, m.interval, m.projection,
-                                 m.width, m.height, b.west, b.south, b.east, b.north, m.diagnostic);
+                                 m.width, m.height, b.west, b.south, b.east, b.north, m.dx, m.dy, m.grid,
+                                 m.bitmap, m.diagnostic);
     }
 }
 } // namespace chart::app

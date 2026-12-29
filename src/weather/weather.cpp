@@ -25,12 +25,13 @@ struct Request {
     UtcTime valid{};
     bool contours{};
     double light{1};
-    bool graphics{};
+    bool graphics{}, explicitField{};
 };
 struct Prepared {
     Request key;
     Frame frame;
     Art art;
+    std::string warning;
     size_t bytes{};
 };
 UtcTime closest(const Series& series, UtcTime target) {
@@ -59,12 +60,18 @@ std::shared_ptr<Prepared> load(Request request, const Cancel& cancel) {
         auto pair = times.at(request.valid);
         auto& m = source.info->messages.at(pair.first);
         auto bytes = size_t(m.width) * m.height * sizeof(float) * (pair.first == pair.second ? 1 : 2);
-        if (result->bytes + bytes > 40 * MiB)
-            return;
         check(!cancel(), "Cancelled");
-        auto data = decode(source, pair, cancel);
-        result->bytes += data->bytes();
-        result->frame.emplace(field, std::move(data));
+        try {
+            check(result->bytes + bytes <= 40 * MiB, "Decoded frame budget reached");
+            auto data = decode(source, pair, cancel);
+            result->bytes += data->bytes();
+            result->frame.emplace(field, std::move(data));
+        } catch (const std::runtime_error& e) {
+            if (cancel() || field == request.field)
+                throw;
+            if (result->warning.empty())
+                result->warning = m.parameter + ": " + e.what();
+        }
     };
     add(request.field);
     if (request.contours)
@@ -89,7 +96,7 @@ struct Weather::Impl {
     mutable std::mutex mutex;
     std::condition_variable cv;
     std::atomic_uint64_t generation{};
-    bool pending{}, closed{};
+    bool pending{}, closed{}, startPlaying{};
     WeatherState state;
     Request target;
     std::shared_ptr<Prepared> current;
@@ -172,10 +179,22 @@ struct Weather::Impl {
                     auto& runs = request.source->info->runs;
                     check(!runs.empty(), "No supported GRIB fields or grids");
                     request.run = runs.front();
+                    if (request.explicitField) {
+                        auto run = std::ranges::find_if(runs, [&](const auto& r) {
+                            return request.source->catalogue.at(r).contains(request.field);
+                        });
+                        check(run != runs.end(), "Unavailable weather field");
+                        request.run = *run;
+                        request.explicitField = false;
+                    }
                     auto& fields = request.source->catalogue.at(request.run);
                     if (!fields.contains(request.field))
                         request.field = fields.begin()->first;
-                    request.valid = closest(fields.at(request.field), std::chrono::system_clock::now());
+                    const auto& times = fields.at(request.field);
+                    request.valid = closest(times, std::chrono::system_clock::now());
+                    std::lock_guard guard(mutex);
+                    if (startPlaying && request.valid == times.rbegin()->first)
+                        request.valid = times.begin()->first;
                 }
                 if (!ready)
                     ready = load(request, cancelled);
@@ -201,9 +220,15 @@ struct Weather::Impl {
                 for (auto& [t, p] : fields.at(request.field))
                     state.times.push_back(t);
                 state.loading = false;
+                state.warning = ready->warning;
                 state.isobars = request.contours;
+                if (opening) {
+                    state.playing = startPlaying;
+                    startPlaying = false;
+                }
                 if (state.times.size() == 1)
                     state.playing = false;
+                bool started = opening && state.playing;
                 timer();
                 ++revision;
                 cv.notify_all();
@@ -216,6 +241,8 @@ struct Weather::Impl {
                 event(opening ? WeatherChanged::loaded : changed ? WeatherChanged::field : WeatherChanged::time);
                 if (opening)
                     event(WeatherChanged::availability);
+                if (started)
+                    event(WeatherChanged::playback);
                 if (prefetch && !cancelled()) {
                     try {
                         auto future = load(next, cancelled);
@@ -234,7 +261,7 @@ struct Weather::Impl {
                 if (cancelled())
                     continue;
                 state.diagnostic = e.what();
-                state.loading = state.playing = false;
+                state.loading = state.playing = startPlaying = false;
                 target = current ? current->key : Request{};
                 cv.notify_all();
                 lock.unlock();
@@ -262,7 +289,7 @@ struct Weather::Impl {
     }
     void reset() {
         ++generation;
-        pending = false;
+        pending = startPlaying = false;
         current.reset();
         cache.clear();
         target = {};
@@ -296,22 +323,22 @@ Result<std::shared_ptr<const WeatherInventory>> Weather::inspect(const std::file
         return Error{ErrorCode::corruptData, e.what()};
     }
 }
-Result<void> Weather::open(const std::filesystem::path& path) {
+Result<void> Weather::open(const std::filesystem::path& path, std::optional<WeatherField> field) {
     if (path.empty())
         return invalid("Expected local GRIB path");
     {
         std::lock_guard lock(impl->mutex);
         if (impl->closed)
             return Error{ErrorCode::invalidState, "Engine stopped"};
-        impl->state.playing = false;
+        impl->state.playing = impl->startPlaying = false;
         impl->target = {path,
                         nullptr,
                         {},
-                        impl->state.field,
+                        field.value_or(impl->state.field),
                         {},
                         impl->state.isobars,
                         impl->light(),
-                        bool(impl->scene.surface)};
+                        bool(impl->scene.surface), field.has_value()};
         impl->schedule();
     }
     impl->event(WeatherChanged::loading);
@@ -321,7 +348,7 @@ void Weather::cancel() {
     {
         std::lock_guard lock(impl->mutex);
         ++impl->generation;
-        impl->pending = impl->state.loading = impl->state.playing = false;
+        impl->pending = impl->state.loading = impl->state.playing = impl->startPlaying = false;
         impl->target = impl->current ? impl->current->key : Request{};
         impl->cv.notify_all();
     }
@@ -346,7 +373,9 @@ Result<void> Weather::wait() const {
 }
 WeatherState Weather::state() const {
     std::lock_guard lock(impl->mutex);
-    return impl->state;
+    auto snapshot = impl->state;
+    snapshot.resourceLimited |= snapshot.inventory && impl->scene.weatherGpuLimited;
+    return snapshot;
 }
 Result<void> Weather::setRun(const WeatherRun& run) {
     std::lock_guard lock(impl->mutex);
@@ -366,6 +395,7 @@ Result<void> Weather::setField(Field f) {
     auto& t = impl->target;
     if (!t.path.empty()) {
         t.field = f;
+        t.explicitField = true;
         impl->schedule();
         return {};
     }
@@ -404,7 +434,13 @@ void Weather::last() {
 void Weather::play() {
     {
         std::lock_guard lock(impl->mutex);
-        if (impl->state.times.size() < 2 || !impl->scene.requested[unsigned(Layer::weather)])
+        if (!impl->scene.requested[unsigned(Layer::weather)])
+            return;
+        if (!impl->target.path.empty()) {
+            impl->startPlaying = true;
+            return;
+        }
+        if (impl->state.times.size() < 2)
             return;
         if (impl->state.valid == impl->state.times.back())
             impl->step(0);
@@ -417,6 +453,7 @@ void Weather::play() {
 void Weather::pause() {
     {
         std::lock_guard lock(impl->mutex);
+        impl->startPlaying = false;
         if (!impl->state.playing)
             return;
         impl->state.playing = false;
@@ -508,6 +545,9 @@ Result<std::vector<WeatherValue>> Weather::sample(GeoPosition p, UtcTime time) c
     return out;
 }
 void Weather::detach() {
+    impl->scene.weatherGpuLimited = false;
+    std::lock_guard lock(impl->mutex);
+    impl->state.resourceLimited = false;
     impl->count = 0;
     impl->shown = false;
 }
@@ -529,7 +569,7 @@ void Weather::update() {
         if (show == impl->shown &&
             (!show || (impl->drawn == impl->revision && view == impl->view && size == impl->size)))
             return;
-        replaceBase = !impl->shown || impl->drawn != impl->revision;
+        replaceBase = !impl->shown || impl->drawn != impl->revision || impl->state.resourceLimited;
         impl->shown = show;
         impl->drawn = impl->revision;
         impl->view = view;
@@ -559,7 +599,23 @@ void Weather::update() {
     for (auto i = index; i < impl->count; i++)
         batch.remove.push_back(firstId + i);
     impl->count = index;
-    s.surface->apply(s, std::move(batch));
+    auto result = s.surface->apply(s, std::move(batch));
+    bool limited = !result.rejected.empty();
+    if (limited) {
+        // OverlayScene normally preserves a rejected replacement. A forecast
+        // must never retain objects from a different time or camera pose.
+        OverlayBatch stale;
+        stale.remove = std::move(result.rejected);
+        s.surface->apply(s, std::move(stale));
+    }
+    bool changed;
+    {
+        std::lock_guard lock(impl->mutex);
+        changed = impl->state.resourceLimited != limited;
+        impl->state.resourceLimited = limited;
+    }
+    if (changed)
+        impl->event(WeatherChanged::availability);
     s.invalidate();
 }
 } // namespace chart_api::chart

@@ -95,7 +95,7 @@ void identify(WeatherMessage& m, Record& r) {
 }
 void index(Source& src) {
     using Key =
-        std::tuple<WeatherRun, UtcTime, Field, std::string, std::string, std::string, std::string, bool, int>;
+        std::tuple<WeatherRun, UtcTime, Field, std::string, std::string, std::string, std::string, bool, int, bool>;
     std::map<Key, std::array<std::optional<size_t>, 2>> groups;
     auto& messages = src.info->messages;
     for (size_t i = 0; i < messages.size(); i++) {
@@ -108,7 +108,8 @@ void index(Source& src) {
             continue;
         }
         auto& pair =
-            groups[{m.run, m.valid, f, m.levelType, m.level, m.grid, m.interval, m.gridRelative, m.edition}];
+            groups[{m.run, m.valid, f, m.levelType, m.level, m.grid, m.interval, m.gridRelative, m.edition,
+                    m.parameter == "uo" || m.parameter == "vo"}];
         auto& slot = pair[src.records[i].second];
         if (!slot)
             slot = i;

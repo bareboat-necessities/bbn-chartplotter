@@ -220,6 +220,7 @@ WeatherMessage describe(Keys k, Record& r) {
     m.grid = k.text("md5GridSection");
     m.projection = k.text("gridType");
     m.bitmap = k.number("bitmapPresent", 0) == 1;
+    m.run.model = k.text("modelName");
     m.run.center = k.text("centre") + "/" + k.text("subCentre");
     m.run.process = k.text("generatingProcessIdentifier") + "/" + k.text("typeOfGeneratingProcess");
     m.run.member = k.text("perturbationNumber");
@@ -228,6 +229,13 @@ WeatherMessage describe(Keys k, Record& r) {
         m.run.reference = k.utc("dataDate", "dataTime");
         m.valid = k.utc("validityDate", "validityTime");
         geometry(k, m, r.grid);
+        // Missing counts for complex packing can require unpacking the field.
+        // The bitmap count comes directly from sections 3 and 5 for GRIB2.
+        if (m.edition == 2 && m.bitmap) {
+            auto present = k.number("numberOfValues");
+            if (present >= 0 && present <= m.width * m.height)
+                m.missingCount = m.width * m.height - present;
+        }
         identify(m, r);
         if (m.field == Field::wind || m.field == Field::currents) {
             auto orientation = k.number("uvRelativeToGrid");
@@ -252,15 +260,25 @@ std::vector<float> values(Source& src, size_t i, const Cancel& cancel) {
         h = multi.next();
     Keys k{h.get()};
     auto n = size_t(m.width) * m.height;
+    // An already-open file can still be overwritten in place. Never label
+    // values with a different model run, level or statistical interval.
+    Record observed;
+    const auto actual = describe(k, observed);
     size_t count = 0;
-    check(k.text("md5GridSection") == m.grid && k.text("shortName") == m.parameter &&
-              k.utc("validityDate", "validityTime") == m.valid && !codes_get_size(h.get(), "values", &count) &&
+    check(actual.grid == m.grid && actual.parameterId == m.parameterId && actual.field == m.field &&
+              actual.parameter == m.parameter && actual.unit == m.unit && actual.valid == m.valid &&
+              actual.run == m.run && actual.level == m.level && actual.levelType == m.levelType &&
+              actual.interval == m.interval && actual.gridRelative == m.gridRelative &&
+              !codes_get_size(h.get(), "values", &count) &&
               count == n,
           "GRIB file changed or invalid grid");
+    // Move the decoder's placeholder outside the valid physical range.
+    // A legitimate coded value of 9999 must survive normalization.
+    constexpr double missing = -1073741824.;
+    check(!codes_set_double(h.get(), "missingValue", missing), "Cannot configure GRIB missing value");
     std::vector<double> raw(n);
     check(!codes_get_double_array(h.get(), "values", raw.data(), &count) && count == n,
           "Cannot unpack GRIB values");
-    double missing = k.real("missingValue");
     std::vector<float> out(n);
     for (int y = 0; y < m.height; y++) {
         if (y % 64 == 0) {
@@ -321,6 +339,7 @@ std::shared_ptr<Source> inventory(const std::filesystem::path& path, const Cance
         if (src->records.size() % 32 == 0)
             std::this_thread::yield();
     }
+    check(!src->records.empty(), "Empty GRIB inventory");
     index(*src);
     return src;
 }

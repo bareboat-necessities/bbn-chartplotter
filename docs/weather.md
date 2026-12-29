@@ -6,7 +6,7 @@ Files may use .grb, .grib, .grb1, .grib1, .grb2 or .grib2, optionally compressed
 
 ## Reading the chart
 
-The field button cycles the supported parameters. The adjacent button selects a model run by UTC initialization time. The timeline displays valid UTC, and the lead indicates elapsed forecast hours since initialization. The initial selection is the nearest available time in the latest supported run. A forecast whose last frame is past is marked **Expired**. These are model predictions. Check the source, forecast age and grid resolution before using them for a passage.
+The field button cycles the supported parameters. The adjacent button selects a model run by UTC initialization time. The timeline displays valid UTC, and the lead indicates elapsed forecast hours since initialization. The initial selection is the nearest available time in the latest supported run. An explicit field at open selects the latest run providing that field. A forecast whose last frame is past is marked **Expired**. These are model predictions. Check the source, forecast age and grid resolution before using them for a passage.
 
 | Field option | Scale and interpretation |
 | --- | --- |
@@ -34,7 +34,7 @@ chartplotter --offline --grib tests/weather/gfs.grib2 --view=-145,25,-112,48 --g
 chartplotter --offline --grib tests/weather/waves.grib2 --grib-field waves --grib-time 2021-11-30T00:00:00Z --grib-fit --size 800x480 --snapshot waves.png
 ```
 
-Inventory runs without a window. Select first, last or an ISO UTC timestamp. A timestamp between frames selects the nearest one, preferring the earlier frame on a tie. Snapshot capture waits for the selected field. Use a fixed time for repeatable captures. Playback and snapshot cannot be combined.
+Inventory runs without a window. Use --grib-info with the path and an optional --grib-field to check availability. Select first, last or an ISO UTC timestamp. A timestamp between frames selects the nearest one, preferring the earlier frame on a tie. Snapshot capture waits for the selected field. Use a fixed time for repeatable captures. Playback and snapshot cannot be combined.
 
 ## Embedding
 
@@ -45,7 +45,7 @@ using namespace chart_api::chart;
 auto& w = engine.weather();
 auto changed = engine.events().subscribe<WeatherChanged>(
     [&](const WeatherChanged&) { refreshControls(w.state()); });
-if (auto opened = w.open("atlantic.grib2"); !opened)
+if (auto opened = w.open("atlantic.grib2", WeatherField::wind); !opened)
     report(opened.error().message);
 // After the loaded event, check state().fields and choose a field.
 if (auto selected = w.setField(WeatherField::wind); selected) {
@@ -59,7 +59,7 @@ if (auto selected = w.setField(WeatherField::wind); selected) {
 }
 ```
 
-Issue controls on the engine owner thread. Opening, changing fields and seeking enqueue work. The previous complete frame and timestamp remain available during loading. The engine coalesces repeated events by change kind. Drain them with processEvents and use the normal host wakeup and draw loop. Keep the subscription alive. Use wait only from a batch or headless context. Cancel drops outstanding work, close removes the file, and shutdown joins the worker. The engine owns the service. State snapshots hold immutable inventory metadata.
+Issue controls on the engine owner thread. Opening, changing fields and seeking enqueue work. The previous complete frame and timestamp remain available during loading. The engine coalesces repeated events by change kind. Drain them with processEvents and use the normal host wakeup and draw loop. Keep the subscription alive. Use wait only from a batch or headless context. Cancel drops outstanding work, close removes the file, and shutdown joins the worker. The engine owns the service. State exposes a diagnostic for failed requests, a warning if optional products cannot be decoded, and resourceLimited if overlay admission or Vulkan upload fails. State snapshots hold immutable inventory metadata.
 
 Weather::inspect scans metadata without replacing a file. Sample with a GeoPosition in latitude, longitude order. The one-argument overload reads resident fields at the selected time. Explicit-time sampling requires an exact valid time and may decode synchronously. Run that overload outside interactive drawing and finish before destroying the engine.
 

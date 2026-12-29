@@ -159,12 +159,23 @@ int main(int argc, char **argv) {
             std::cout << chart::app::cli::usage;
             return 0;
         }
+        if (online && (request.configuration.network.offline || request.configuration.network.packsOnly))
+            throw std::invalid_argument("Conflicting network modes");
+        if (force && skip)
+            throw std::invalid_argument("Choose --setup or --skip-setup");
         if (!weather.file.empty()) {
+            auto viewer = request;
+            viewer.snapshot.clear();
+            viewer.frames = 0;
+            if (!setup::interactive(viewer))
+                throw std::invalid_argument("--grib cannot be combined with chart management commands");
             if (!request.snapshot.empty() && (weather.play || weather.info || weather.file == request.snapshot ||
                 (std::filesystem::exists(request.snapshot) && std::filesystem::equivalent(weather.file, request.snapshot))))
                 throw std::invalid_argument("Use a separate snapshot file without --grib-play or --grib-info");
             if (weather.info) {
-                if (weather.play || weather.fit) throw std::invalid_argument("--grib-info is headless");
+                if (request.frames || !routePreview.empty() || force ||
+                    weather.seen.size() > 2 + std::size_t(weather.field.has_value()))
+                    throw std::invalid_argument("Use --grib-info with --grib FILE and optional --grib-field");
                 weather.report();
                 return 0;
             }
@@ -172,10 +183,6 @@ int main(int argc, char **argv) {
         }
         request.configuration.storage.packDirectory = std::move(packDirectory);
         auto &net = request.configuration.network;
-        if (online && (net.offline || net.packsOnly))
-            throw std::invalid_argument("Conflicting network modes");
-        if (force && skip)
-            throw std::invalid_argument("Choose --setup or --skip-setup");
         if (request.overlayDemo && !request.overlayBenchmark) {
             using Demo = chart::app::DemoPassage;
             auto& view = request.configuration.charts.view;

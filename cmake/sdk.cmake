@@ -22,6 +22,7 @@ install(FILES cmake/dependencies.cmake
     "${CMAKE_CURRENT_BINARY_DIR}/chart_apiConfigVersion.cmake" DESTINATION "${sdk_dir}" COMPONENT Development)
 install(DIRECTORY docs/facade DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/chart_api" COMPONENT Development)
 install(FILES docs/weather.md DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/chart_api" COMPONENT Development)
+install(DIRECTORY docs/images/weather DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/chart_api/images" COMPONENT Development)
 install(DIRECTORY examples/ DESTINATION "${CMAKE_INSTALL_DATADIR}/chart_api/examples" COMPONENT Examples
     FILES_MATCHING PATTERN "CMakeLists.txt" PATTERN "*.cpp" PATTERN "*.hpp" PATTERN "*.cmake" PATTERN "/navigation.cpp" EXCLUDE)
 

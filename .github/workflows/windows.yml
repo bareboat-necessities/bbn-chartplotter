@@ -99,6 +99,9 @@ jobs:
           $env:PATH = "$root\bin;$env:PATH"
           ./external/chart-events/chart-events.exe
           ./external/navigation-feed/navigation-feed.exe
+          ./external/weather-sample/weather-sample.exe tests/weather/gfs.grib2 37.5 -125
+          ./external/weather-sample/weather-sample.exe tests/weather/waves.grib2 38 -125
+          ./external/weather-sample/weather-sample.exe tests/weather/steps.grib1 50 5
       - name: Upload Windows SDK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -190,7 +193,7 @@ jobs:
           foreach ($name in @('chartplotter', 'chart-pdf', 'chart-query')) {
             $null = Invoke-ChartApi $name @('--help')
           }
-          foreach ($sample in @('steps.grib1','gfs.grib2','waves.grib2')) {
+          foreach ($sample in @('steps.grib1','gfs.grib2','waves.grib2','eta.grib2')) {
             $null = Invoke-ChartApi 'chartplotter' @('--grib', (Resolve-Path "tests/weather/$sample").Path, '--grib-info')
           }
           $null = Invoke-ChartApi 'windows-bundle-tests' @()
