@@ -746,6 +746,7 @@ void sampleChartedWater(chart::Bounds knots, double step, std::span<const WaterP
             depth.land = masks.cover[i] == Masks::land;
             depth.unsurveyed = masks.cover[i] == Masks::unsurveyed;
             depth.inland = masks.cover[i] == Masks::inland;
+            depth.barrier = masks.cover[i] == Masks::barrier;
             if (depth.land || masks.cover[i] == 1) depth.shoreDistance = shore[y * side + x];
             if (masks.isWater(i)) {
                 const auto& area = masks.area(i);

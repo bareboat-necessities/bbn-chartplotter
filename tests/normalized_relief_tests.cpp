@@ -503,6 +503,22 @@ void testLiveDepths(const fs::path& root, bool inland) {
                 outline->classification[index(17,12)] == TerrainSurface::land &&
                 outline->classification[index(6,6)] == TerrainSurface::land,
                 "A lake on mainland inherited the wrong level, lost an island or crossed an exclusion");
+        // A later coastal cell has coverage and a small island, but no
+        // information about the rest of the lake.
+        sqlite::execute(db.get(),R"sql(
+            INSERT INTO cells VALUES(100,'coast',printf('%.*c',64,'a'),6,'S57:12',0,'US5DEPTH.000','');
+            INSERT INTO datums VALUES(100,'S57:12');
+            INSERT INTO shapes SELECT 1000,100,id,0,100 FROM kinds WHERE name='M_COVR';
+            INSERT INTO shapes SELECT 1001,100,id,6,100 FROM kinds WHERE name='LNDARE';
+            INSERT INTO bounds VALUES(1000,-.01,.01,-.01,.01);
+            INSERT INTO bounds VALUES(1001,.0005,.0008,-.0004,0);
+        )sql");
+        const auto overlap = applyChartDepths(packed,detail);
+        require(outline->classification[index(4,1)] == TerrainSurface::water &&
+                overlap->classification[index(4,1)] == TerrainSurface::land &&
+                overlap->classification[index(3,12)] == TerrainSurface::water &&
+                overlap->shorePlane(index(3,12)) == outline->shorePlane(index(3,12)),
+                "Overlapping coverage erased a lake or failed to restore an explicit island");
     }
     data.features.push_back(feature("M_SDAT", "local", box, {{"VERDAT", 3.}}));
     const std::array replaced{makeCell('b')};
@@ -542,8 +558,24 @@ void testInlandGeography(const fs::path& root) {
     revision.cell.fingerprint = version.fingerprint;
     revision.cell.cell = data.metadata.cell;
     revision.cell.usageBand = 5;
-    revision.cell.coverage.push_back({-.01,-.01,.01,.01});
+    revision.cell.coverage.push_back({-.01,-.01,.00131,.01});
     require(inventory.activate("installed",revision,{}),"Failed to activate the inland geography");
+    // The finer cell ends between grid columns 30 and 31. Its island
+    // must stay dry even though the coarse lake spans the entire tile.
+    data.metadata.cell = "b4_0_0";
+    data.metadata.usageBand = 4;
+    data.features = {
+        feature("osea:UnsurveyedArea","wet","POLYGON ((0 0,.002 0,.002 -.002,0 -.002,0 0))"),
+        feature("osea:Lake","whole","POLYGON ((0 0,.002 0,.002 -.002,0 -.002,0 0))")};
+    const DatasetVersionRef coarse{"geography.pack","b4_0_0.osea",std::string(64,'c')};
+    store.stage(coarse,data);
+    revision.identity = "openseamap:" + data.metadata.cell;
+    revision.cell.member = coarse.member;
+    revision.cell.fingerprint = coarse.fingerprint;
+    revision.cell.cell = data.metadata.cell;
+    revision.cell.usageBand = 4;
+    revision.cell.coverage = {{-.01,-.01,.01,.01}};
+    require(inventory.activate("installed",revision,{}),"Failed to activate coarse geography");
     exportChartDepths(root,root/"depths.sqlite");
     auto tile = std::make_shared<HeightTile>();
     tile->id = {18,131072,131072};
@@ -560,8 +592,9 @@ void testInlandGeography(const fs::path& root) {
             "Geography-only lake or river lost its water mask or acquired a depth");
     require(wet->classification[index(3,8)] == TerrainSurface::drying &&
             wet->classification[index(10,10)] == TerrainSurface::land &&
-            wet->classification[index(30,8)] == TerrainSurface::land,
-            "An island, drying ground or marine background was covered by an inland mask");
+            wet->classification[index(30,8)] == TerrainSurface::land &&
+            wet->classification[index(31,8)] == TerrainSurface::water,
+            "A partial fine cell submerged an island or removed water outside its coverage");
 }
 
 void testOccludedSoundings(const fs::path& path) {

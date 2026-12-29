@@ -458,12 +458,31 @@ void readInlandMask(const std::filesystem::path& root, FeatureStore& features, c
     const auto hi = toGeographic({knots.east,knots.north});
     const FeatureQueryExtent extent{lo.longitude,lo.latitude,hi.longitude,hi.latitude};
     const Bounds view{extent.west,extent.south,extent.east + (extent.east < extent.west ? 360 : 0),extent.north};
-    const auto cells = packInventory(root)->candidates("installed",view,ChartProvider::openseamap,InventoryCoverage::none);
-    unsigned finest{};
-    for (const auto& candidate : cells) finest = std::max(finest,candidate.cell.usageBand);
+    const auto cells = packInventory(root)->candidates("installed",view,ChartProvider::openseamap,InventoryCoverage::bounds);
+    // OSEA cells have rectangular footprints. Select a band at each
+    // knot, including dry holes in fine cells and the halo across a seam.
+    constexpr auto side = HeightTile::side;
+    std::array<unsigned,side * side> finest{};
+    for (const auto& candidate : cells) {
+        for (const auto& b : candidate.cell.coverage) {
+            const auto sw = nearestWorldCopy(toProjected({b.west,b.south}),knots.center().x);
+            const auto ne = nearestWorldCopy(toProjected({b.east,b.north}),knots.center().x);
+            for (int y=0; y<side; ++y) {
+                const auto northing = knots.north - step * y;
+                if (northing < sw.y || northing > ne.y) continue;
+                for (int x=0; x<side; ++x) {
+                    const auto easting = knots.west + step * x;
+                    if (easting < sw.x || easting > ne.x) continue;
+                    auto& band = finest[y * side + x];
+                    band = std::max(band,candidate.cell.usageBand);
+                }
+            }
+        }
+    }
     for (const auto& candidate : cells) {
         const auto& cell = candidate.cell;
-        if (cell.usageBand != finest || stop.stop_requested()) continue;
+        if (stop.stop_requested()) return;
+        if (std::ranges::find(finest,cell.usageBand) == finest.end()) continue;
         const DatasetVersionRef version{cacheRecordPath(root,cell.source),cell.member,cell.fingerprint};
         Observations data;
         constexpr std::array<std::string_view,3> inland{"osea:Lake","osea:River","osea:Canal"};
@@ -475,7 +494,8 @@ void readInlandMask(const std::filesystem::path& root, FeatureStore& features, c
                 if (!f.scaleMinimum) data.add(f,knots.center().x,stop,nullptr,Polygon::Kind::unsurveyed);
             },stop)) continue;
         harbor::sampleChartedWater(knots,step,data.polygons,{},[&](std::size_t i, harbor::ChartedWaterDepth water) {
-            if (water.unsurveyed && eligible(i)) shore.record(i,water,tile.displayElevation(i),true);
+            if (water.unsurveyed && finest[i] == cell.usageBand && eligible(i))
+                shore.record(i,water,tile.displayElevation(i),true);
         },stop);
     }
 }
@@ -627,6 +647,14 @@ void readDepthWindow(sqlite3* db, FeatureStore& features, const HeightTile& tile
                             return;
                         source.relative = true;
                         source.plane = tile.displayElevation(i);
+                    }
+                    // Mere coastal coverage cannot revoke an inland
+                    // polygon. Explicit land, exclusions and usable
+                    // coastal depths still replace the earlier evidence.
+                    if (shore.waterMask[i] && !relative && !greatLakes && !water.land && !water.barrier &&
+                        !water.observation && !(water.shallow && water.deep && *water.deep - *water.shallow <= 10)) {
+                        if (water.unsurveyed) estimates[i] = {};
+                        return;
                     }
                     shore.record(i, water, source.plane, relative || greatLakes);
                     if ((relative || greatLakes) && water.unsurveyed) {

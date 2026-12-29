@@ -46,7 +46,7 @@ struct ChartedWaterDepth {
     std::optional<double> observation, shallow, deep;
     bool land{}, unsurveyed{};
     std::uint8_t shoreDistance{};
-    bool inland{};
+    bool inland{}, barrier{};
 };
 
 // The spatial query, mask padding and observation search share this radius.
