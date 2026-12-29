@@ -489,7 +489,7 @@ static const char *gaugeRequirement(const PassageConditions &water, bool tides,
 
 RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points, const RoutingProfile &p,
                        std::stop_token stop, const RoutingRequest *request, bool endpoint,
-                       const StorageOptions *cache, bool allHeadings, std::vector<Conflict> *conflicts) {
+                       bool allHeadings, std::vector<Conflict> *conflicts) {
     RoutingResult result;
     auto fail = [&](RouteStatus status, std::string message) {
         result.status = status;
@@ -708,8 +708,8 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
                 }
             } else if (auto affected = legs(f); !affected.empty()) {
                 problem->leg = affected.front();
-                // Bound this extra work to the first diagnostic, outside graph expansion.
-                if (result.issues.empty() && !cache)
+                // Bound this extra work to the first diagnostic.
+                if (result.issues.empty())
                     problem->position = locate(f);
             }
             result.issues.push_back(std::move(*problem));
@@ -753,7 +753,7 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
                 result.issues.back().chart = f.chart;
                 if (const auto affected = legs(f); !affected.empty())
                     result.issues.back().leg = affected.front();
-                if (result.issues.size() == 1 && !cache && !endpoint)
+                if (result.issues.size() == 1 && !endpoint)
                     result.issues.back().position = locate(f);
                 if (conflicts)
                     conflicts->push_back({f, locate(f)});
@@ -901,10 +901,6 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
     }
     if (route.duration)
         *route.duration += totalDelay;
-    // Keep every predicate above on original WKB. Only after acceptance
-    // may preparation replace the working copy with simplified outlines.
-    if (cache && !stop.stop_requested())
-        (void)prepareGeometry(data, *cache, stop);
     route.revision = data.revision;
     route.sources = result.sources;
     // In the order of the passage.

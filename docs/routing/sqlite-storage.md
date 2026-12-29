@@ -1,6 +1,9 @@
 # Routing storage in Pack v5
 
-Every vector region carries a read-only `routing.sqlite` with SQLite user version 5.
+Route planning no longer reads this index. The generator still writes it, since
+[earlier versions](routing-packs.md) refuse a pack without it.
+
+Vector regions carry a read-only `routing.sqlite` with SQLite user version 5.
 The writable cache uses the same schema. Remove an obsolete writable
 `routing.sqlite` with the application closed before preparing charts again.
 Keep the chart database and the separate routing preferences.

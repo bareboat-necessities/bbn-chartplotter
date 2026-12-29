@@ -28,7 +28,7 @@ R"(Passage planning with indexed charts
   --activate-vessel-profile       Make the named or newly saved profile active for routing.
   --routing-mode MODE --routing-data POLICY
   --routing-algorithm astar|dijkstra
-  --routing-visibility-vertices N --routing-edge-budget N --routing-portal-budget N
+  --routing-edge-budget N
   --departure-utc SECONDS --conditions-until-utc SECONDS
   --current-east M/S --current-north M/S
   --minimum-water-level M --sounding-datum REFERENCE

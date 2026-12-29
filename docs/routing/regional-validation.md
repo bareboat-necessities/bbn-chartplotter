@@ -24,14 +24,15 @@ chart snapshots acquired for this test. Provider updates can change them.
 | Rhine | 207 | 338 | 413 | 703 | 1429504 | 20601 |
 | Mississippi | 3607 | 7149 | 4862 | 5754 | 20934656 | 362281 |
 
-These are engine timings from the adaptive graph build. Both direct checks
+These are engine timings from the [index build](navigation-graph.md) and an
+earlier search. Both direct checks
 failed. Automatic calculation evaluated the direct track and departure cap,
-then stopped before graph search. Each reported two validation passes, zero
-graph vertices and zero expansions. There was no verified detour, GPX,
+then stopped before the search. Each reported two validation passes and zero
+expansions. There was no verified detour, GPX,
 passage time or hazard-avoidance count. Initial and repeated runs use
 separate processes with shared filesystem caches. No speedup is inferred.
 Chart preparation took 23.34 s and 51.24 s, with peak RSS 152376 KiB and
-151184 KiB respectively. See [graph measurements](benchmarks.md) for first
+151184 KiB respectively. See [index measurements](benchmarks.md#actual-inland-enc-preparation) for first
 build and storage costs.
 
 ### Rhine
@@ -69,21 +70,21 @@ for an 8.5344 m sailing vessel with 2.7432 m beam, 1.3716 m draft and
 lateral and 10 m cross-track, with no minimum turn radius. It covers the
 Battery and East River as well as the endpoint rectangle.
 
-With the NOAA cells of December 2026 and these margins both directions
-validate, since the [best available scale](../routing.md#best-scale-and-activity-restrictions)
+With NOAA East build `20261228212255-2c40ec9ffd89` and these margins both
+directions validate, since the [best available scale](../routing.md#best-scale-and-activity-restrictions)
 decides at each place and rules that do not forbid the passage are listed as
 advisories. These are single runs on a 4-core x86-64 virtual machine, one
 after the other.
 
-| Direction | NM | Lowest charted depth | Spans and cables | Advisories | Time |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Haverstraw to western Sound | 55.8 | 2.0 m | 12 | 19 | 41.0 s |
-| Return | 57.1 | 2.0 m | 13 | 18 | 17.9 s |
+| Direction | NM | Points | Lowest charted depth | Spans and cables | Advisories | Time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Haverstraw to western Sound | 55.2 | 35 | 2.0 m | 12 | 31 | 8.0 s |
+| Return | 55.1 | 34 | 2.0 m | 12 | 31 | 6.7 s |
 
-Before that change an offline NOAA East pack test in both directions remained
+Before the scale rule an offline NOAA East pack test in both directions remained
 blocked. US3NY1BE and US2ATLPC generalize land across the departure area, and
 no-discharge zones counted as unresolved restrictions. The search showed only
-an [unchecked sketch](pathfinding.md#regional-grid). Chart revisions can change
+an [unchecked sketch](pathfinding.md#when-there-is-no-passage). Chart revisions can change
 these results.
 
 The independent offline `hudson` fixture uses a synthetic channel and a
@@ -111,11 +112,11 @@ The default test adds 5 m each for position and chart position uncertainty,
 0.2 m each for depth and height uncertainty, 0.1 m for squat and 0.2 m for
 motion to the margins above. This requires at least 2.3716 m of charted
 water before any larger chart uncertainty. With NOAA East build
-`20261228212255-2c40ec9ffd89` the outbound route measured 56.21 NM with
-82 points and took 57.9 s to calculate in one local run. It crossed 12
+`20261228212255-2c40ec9ffd89` the outbound route measured 55.64 NM with
+38 points and took 3.9 s to calculate in one local run. It crossed 12
 charted spans and cables. The lowest depth was 3.0 m and the lowest
-charted overhead height was 33.5 m. The return measured 56.19 NM with
-93 points and 13 crossings. Both directions crossed the two 42.3 m
+charted overhead height was 33.5 m. The return measured 55.54 NM with
+45 points and 12 crossings. Both directions crossed the two 42.3 m
 main spans of the Governor Mario M. Cuomo Bridge in US5NYCIH.
 
 For comparison, 82 original NOAA ZIPs in and around the passage were

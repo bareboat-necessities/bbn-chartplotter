@@ -14,7 +14,7 @@ namespace chart_api::chart::routing {
 inline bool meshSource(std::string_view type) {
     return type == "DEPARE" || type == "DRGARE" || type == "DepthArea" || type == "DredgedArea";
 }
-inline bool decodeMesh(sqlite::Bytes bytes, Mesh *output) {
+inline bool validMesh(sqlite::Bytes bytes) {
     if (bytes.empty() || bytes.size() % 24 || bytes.size() > (8U << 20))
         return false;
     auto read = [&]() {
@@ -26,15 +26,9 @@ inline bool decodeMesh(sqlite::Bytes bytes, Mesh *output) {
         return std::bit_cast<std::int32_t>(value) / 1.e7;
     };
     while (!bytes.empty()) {
-        Mesh::value_type tile;
-        for (auto &p : tile) {
-            p.longitude = read();
-            p.latitude = read();
-            if (std::abs(p.longitude) > 180 || std::abs(p.latitude) > 90)
-                return false;
-        }
-        if (output && output->size() < 100000)
-            output->push_back(tile);
+        const double longitude = read(), latitude = read();
+        if (std::abs(longitude) > 180 || std::abs(latitude) > 90)
+            return false;
     }
     return true;
 }

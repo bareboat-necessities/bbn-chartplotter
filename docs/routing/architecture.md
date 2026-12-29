@@ -10,12 +10,10 @@ surface or separate routing daemon is involved.
    an unverified passage. Check `hasValidatedRoute()`.
 2. Queries read the intersecting chart records and resolve spatial metadata.
    [Depth](depth-evidence.md) and [span](bridge-clearance.md) evidence can
-   reject an endpoint before a graph is constructed.
-3. For a long leg, a [rough course](pathfinding.md#long-detours) shows where to
-   look. Search projects the local region, builds a vessel-specific water mask
-   and proposes waypoint sequences. Each [vector pack](routing-packs.md) includes a routing index. Search can reuse
-   [triangle connectivity](navigation-graph.md) and simplified outlines or
-   derive geometry from the chart when a hint is unavailable.
+   reject a position whatever the search finds.
+3. Search draws [maps of the charted water](pathfinding.md) for the vessel from
+   the chart records of the local store and the installed
+   [vector packs](routing-packs.md), and proposes waypoint sequences.
 4. Each sequence is checked independently against original geometries and
    continuous coverage. A geographic forecast adds a check for each leg at
    its computed arrival. Keep the source revision with the result.

@@ -18,8 +18,8 @@ operations, local rules and traffic before use. No route drives an autopilot.
 * S-57 and supported S-101 depth and crossing objects require resolved
   attributes and coverage. National Inland ENC semantics remain partial.
   Modeled bathymetry cannot fill sounding or coverage gaps.
-* Bounded search may lack a usable portal, a sufficiently large planning
-  area or a feasible proposal for the exact turn geometry. A failed search
+* Bounded search may lack a sufficiently large planning area or a feasible
+  proposal for the exact turn geometry. A failed search
   is inconclusive. No global shortest path or best departure is guaranteed.
 * Geographic forecasts use externally certified envelopes. The geographic
   search does not infer waits, transfer levels across dams or recover missing

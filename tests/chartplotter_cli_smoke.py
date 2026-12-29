@@ -184,8 +184,7 @@ def run_suite(args, work):
         assert not (work / "profile.json").exists()
         cli("timed route via waypoint", "--route-from", "-.01,0", "--route-to", ".01,0", "--route-via", "0,.005",
             "--vessel-profile", "test", "--routing-mode", "fastestPassage", "--routing-data", "localCacheOnly",
-            "--routing-algorithm", "astar", "--routing-visibility-vertices", "2048",
-            "--routing-edge-budget", "500000", "--routing-portal-budget", "12",
+            "--routing-algorithm", "astar", "--routing-edge-budget", "500000",
             "--departure-utc", "1750000000", "--conditions-until-utc", "1750003600",
             "--current-east", ".1", "--current-north", "0", "--minimum-water-level", ".2",
             "--sounding-datum", "MLLW", "--maximum-crossing-level", ".4", "--clearance-datum", "MHW",

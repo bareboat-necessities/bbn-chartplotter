@@ -13,7 +13,28 @@ Geometry parse(std::span<const std::uint8_t> wkb) {
                ? Geometry(raw) : Geometry{};
 }
 constexpr double degree = 111'320;
-constexpr std::uint8_t water = 1, assessed = 2, closed = 4, touched = 8, avoided = 16, mixed = 32;
+constexpr std::uint8_t water = 1, assessed = 2, closed = 4, touched = 8, avoided = 16, mixed = 32, channel = 64;
+
+Outline moved(Outline shape, double shift) {
+    shape.shift(shift);
+    return shape;
+}
+// Good enough for a sketch: a rule that somebody can settle, or a bridge with a
+// sufficient height and nothing else.
+bool provisional(const Feature &f, const RouteIssue &problem, const RoutingProfile &p) {
+    if (problem.status == RouteStatus::conditional && type(f, {"RESARE", "CTNARE", "RestrictedArea", "CautionArea"}))
+        return true;
+    const double needed = *p.airDraftMeters + p.minimumOverheadClearanceMeters + p.heightUncertaintyMeters + p.motionAllowanceMeters;
+    return f.overhead && !f.depths.empty() &&
+           std::ranges::all_of(f.depths, [&](const auto &height) { return metres(height).value_or(0) > needed; });
+}
+// Whether an area lies around a position.
+bool surrounds(const Outline &area, GeoPosition p) {
+    constexpr double tiny = 1e-7;
+    bool inside = false;
+    Raster{p.longitude - tiny / 2, p.latitude - tiny / 2, tiny, tiny, 1, 1}.fill(area, [&](size_t) { inside = true; });
+    return inside;
+}
 
 // Two passes give the distance to the nearest marked cell within six percent.
 // The result has a border of one cell.
@@ -43,13 +64,14 @@ std::uint8_t ChartShapes::rank(const Source &chart) {
 }
 
 ChartShapes::ChartShapes(Queries &q, const RoutingRequest &request, std::span<const GeoPosition> points,
-                         double tileMetres, std::stop_token stopping)
-    : vessel(request.vessel), preferHigherSpan(request.mode == RoutingMode::balanced), stop(std::move(stopping)),
-      tile(tileMetres / degree) {
+                         const GeoBounds &bounds, double tileMetres, bool sketch, std::stop_token stopping)
+    : vessel(request.vessel), preferHigherSpan(request.mode == RoutingMode::balanced),
+      preferChannels(request.mode == RoutingMode::preferredChannels), sketch(sketch), stop(std::move(stopping)),
+      tile(tileMetres / degree), ends(points.begin(), points.end()) {
+    region.Merge(bounds.west, bounds.south);
+    region.Merge(bounds.east, bounds.north);
     if (auto opened = Outlines::open(q, request.dataPolicy))
         outlines = std::move(opened).value();
-    for (auto p : points)
-        ends.emplace_back(p.longitude, p.latitude);
     if (request.accountForTides && request.conditions) {
         const auto &levels = *request.conditions;
         for (const auto &access : levels.confirmedOpen)
@@ -61,65 +83,85 @@ ChartShapes::ChartShapes(Queries &q, const RoutingRequest &request, std::span<co
     }
 }
 
+std::vector<double> ChartShapes::shifts(const OGREnvelope &box) const {
+    std::vector<double> result;
+    for (const double shift : {0., -360., 360.})
+        if (box.MinX + shift <= region.MaxX && box.MaxX + shift >= region.MinX)
+            result.push_back(shift);
+    return result;
+}
+
 bool ChartShapes::read(const OGREnvelope &box) {
     const auto number = [&](double x) { return int(std::floor(x / tile)); };
+    std::mutex mutex;
+    std::vector<Shape> found;
+    const auto visit = [&](const Feature &f) {
+        if (f.modeled)
+            return;
+        if (std::ranges::any_of(open, [&](const auto &id) { return sameFeature(id, f.id); })) {
+            const std::lock_guard lock(mutex);
+            confirmed.emplace_back(f.id, f.geometryWkb);
+            return;
+        }
+        const auto problem = exclusion(f, vessel);
+        const bool blocked = problem && !(sketch && provisional(f, *problem, vessel));
+        const bool fairway = deckFairway(f);
+        const bool depth = type(f, {"DEPARE", "DepthArea", "DRGARE", "DredgedArea"});
+        const bool span = !blocked && chartedSpan(f);
+        Shape item{Kind::rule, rank(f.chart), !blocked, {}};
+        if (depth || type(f, {"LNDARE", "LandArea", "UNSARE", "UnsurveyedArea"})) {
+            item.kind = Kind::depth;
+            item.passable &= depth;
+        } else if (type(f, {"M_QUAL", "QualityOfBathymetricData"})) {
+            item.kind = Kind::survey;
+            item.passable &= routing::number(f, "CATZOC").value_or(6) < 5;
+        } else if (blocked) {
+            item.kind = Kind::structure;
+            if (!generalized(f))
+                item.scale = 0;
+        } else if (!f.overhead && !fairway && !avoidable(f)) {
+            return;
+        }
+        const auto geometry = parse(f.geometryWkb);
+        if (!geometry || geometry->IsEmpty())
+            return;
+        const Outline shape(*geometry);
+        for (const double shift : shifts(shape.box)) {
+            auto outline = moved(shape, shift);
+            const auto place = outline.box;
+            const bool rule = avoidable(f) && outline.dimension == 2 &&
+                              std::ranges::none_of(ends, [&](auto p) { return surrounds(outline, p); });
+            const std::lock_guard lock(mutex);
+            if (fairway)
+                fairways.push_back({f, place, shift});
+            if (f.overhead)
+                overheads.push_back({f, place, shift, blocked});
+            if (span)
+                spans.push_back({f, place, shift});
+            if (fairway && preferChannels)
+                found.push_back({Kind::channel, item.scale, true, outline});
+            // Others can open a span or replace a structure. They are drawn
+            // when a map gets there.
+            if (!span && !(f.overhead && blocked) && (item.kind != Kind::rule || rule)) {
+                item.outline = std::move(outline);
+                found.push_back(item);
+            }
+        }
+    };
     for (int y = number(box.MinY); y <= number(box.MaxY); ++y)
         for (int x = number(box.MinX); x <= number(box.MaxX); ++x) {
             if (loaded.contains({x, y}))
                 continue;
-            std::mutex mutex;
-            std::vector<Shape> found;
-            const GeoBounds bounds{std::max(-180., x * tile), std::max(-90., y * tile), std::min(180., (x + 1) * tile),
-                                   std::min(90., (y + 1) * tile)};
-            const auto seen = outlines->visit(bounds, [&](const Feature &f) {
-                const auto same = [&](const FeatureId &id) {
-                    return id.source == f.id.source && id.member == f.id.member && id.type == f.id.type &&
-                           id.sourceId == f.id.sourceId;
-                };
-                if (f.modeled || std::ranges::any_of(open, same))
-                    return;
-                const bool lane = deckFairway(f), blocked = exclusion(f, vessel).has_value();
-                const bool depth = type(f, {"DEPARE", "DepthArea", "DRGARE", "DredgedArea"});
-                const bool span = !blocked && chartedSpan(f);
-                Shape item{Kind::rule, rank(f.chart), !blocked, {}};
-                if (depth || type(f, {"LNDARE", "LandArea", "UNSARE", "UnsurveyedArea"})) {
-                    item.kind = Kind::depth;
-                    item.passable &= depth;
-                } else if (type(f, {"M_QUAL", "QualityOfBathymetricData"})) {
-                    item.kind = Kind::survey;
-                    item.passable &= routing::number(f, "CATZOC").value_or(6) < 5;
-                } else if (blocked) {
-                    item.kind = Kind::structure;
-                    if (!generalized(f))
-                        item.scale = 0;
-                } else if (!span && !lane && !avoidable(f)) {
-                    return;
-                }
-                const auto geometry = parse(f.geometryWkb);
-                if (!geometry || geometry->IsEmpty())
-                    return;
-                if (span || lane) {
-                    OGREnvelope extent;
-                    geometry->getEnvelope(&extent);
-                    const std::lock_guard lock(mutex);
-                    (span ? spans : fairways).push_back({f, extent});
-                }
-                if (span || (lane && !avoidable(f)))
-                    return;
-                if (item.kind == Kind::rule && (geometry->getDimension() != 2 || std::ranges::any_of(ends, [&](const auto &p) {
-                        return geometry->Intersects(&p);
-                    })))
-                    return;
-                item.outline = Outline(*geometry);
-                const std::lock_guard lock(mutex);
-                found.push_back(std::move(item));
-            }, stop);
-            if (!seen)
-                return false;
-            for (auto &shape : found)
-                add(std::move(shape));
+            for (const double shift : {0., -360., 360.}) {
+                const GeoBounds bounds{std::max(-180., x * tile + shift), std::max(-90., y * tile),
+                                       std::min(180., (x + 1) * tile + shift), std::min(90., (y + 1) * tile)};
+                if (bounds.west < bounds.east && !outlines->visit(bounds, visit, stop))
+                    return false;
+            }
             loaded.emplace(x, y);
         }
+    for (auto &shape : found)
+        add(std::move(shape));
     return true;
 }
 
@@ -141,6 +183,23 @@ void ChartShapes::add(Shape shape) {
 // bridge serves better than a low one beside it.
 void ChartShapes::close(Span &span) {
     span.drawn = true;
+    if (span.blocked) {
+        // A larger scale chart can state the clearance that this one omits.
+        const auto &chart = span.feature.chart;
+        auto around = span.box;
+        const double margin = .002 * chart.scale / degree;
+        around.MinX -= margin, around.MinY -= margin, around.MaxX += margin, around.MaxY += margin;
+        const bool replaced = std::ranges::any_of(overheads, [&](const Span &other) {
+            const auto &detail = other.feature.chart;
+            const bool finer = sketch ? !other.blocked && detail.scale < chart.scale : decidesOver(detail, chart);
+            return finer && other.box.Intersects(around) && samePassage(span.feature, other.feature);
+        });
+        if (replaced && sketch)
+            return;
+        if (const auto geometry = parse(span.feature.geometryWkb))
+            add({Kind::structure, replaced ? rank(chart) : std::uint8_t(0), false, moved(Outline(*geometry), span.shift)});
+        return;
+    }
     std::vector<const Feature *> lanes, decks;
     OGREnvelope around = span.box;
     around.MinX -= .001, around.MinY -= .001, around.MaxX += .001, around.MaxY += .001;
@@ -158,19 +217,20 @@ void ChartShapes::close(Span &span) {
     if (rest && rest->empty())
         return;
     if (const auto geometry = parse(rest ? *rest : f.geometryWkb); geometry && !geometry->IsEmpty())
-        add({Kind::structure, generalized(f) ? rank(f.chart) : std::uint8_t(0), false, Outline(*geometry)});
+        add({Kind::structure, generalized(f) ? rank(f.chart) : std::uint8_t(0), false, moved(Outline(*geometry), span.shift)});
 }
 
 std::optional<std::vector<const ChartShapes::Shape *>> ChartShapes::near(const OGREnvelope &box) {
     if (!outlines || !read(box))
         return {};
     // Drawing a span can read more of them. Those are too far away.
-    for (size_t i = 0; i < spans.size(); ++i)
-        if (!spans[i].drawn && spans[i].box.Intersects(box)) {
-            if (!read(spans[i].box))
-                return {};
-            close(spans[i]);
-        }
+    for (auto *list : {&spans, &overheads})
+        for (size_t i = 0; i < list->size(); ++i)
+            if (auto &span = (*list)[i]; (list == &spans || span.blocked) && !span.drawn && span.box.Intersects(box)) {
+                if (!read(span.box))
+                    return {};
+                close(span);
+            }
     std::vector<const Shape *> result;
     const auto collect = [&](const std::vector<const Shape *> &list) {
         for (const auto *shape : list)
@@ -203,18 +263,26 @@ const ChartShapes::Shape *ChartShapes::reject(std::span<const std::uint8_t> wkb,
     const auto geometry = parse(wkb);
     if (!geometry || geometry->IsEmpty())
         return {};
-    Shape shape{Kind::structure, scale, false, Outline(*geometry)};
+    Outline outline(*geometry);
+    const auto places = shifts(outline.box);
+    if (places.empty())
+        return {};
+    Shape shape{Kind::structure, scale, false, moved(std::move(outline), places.front())};
     shape.around = std::max(1, around);
     add(std::move(shape));
     return &shapes.back();
 }
+const ChartShapes::Shape *ChartShapes::reject(const FeatureId &id) {
+    const auto known = std::ranges::find_if(confirmed, [&](const auto &entry) { return sameFeature(entry.first, id); });
+    return known != confirmed.end() ? reject(known->second, 0, 1) : nullptr;
+}
+void ChartShapes::withdraw(const Shape *shape) { std::erase(others, shape); }
 
 WaterMap::WaterMap(ChartShapes &source, const GeoBounds &region, double metres, Style style)
     : shapes(source), style(style), shift(std::countr_zero(unsigned(style.side))), size(metres) {
-    const double south = std::max(-84., region.south), north = std::min(84., region.north);
+    const double south = std::max(-88., region.south), north = std::min(88., region.north);
     const double middle = (south + north) / 2;
-    if (region.west < -180 || region.east > 179.9 || !(region.east > region.west) || !(north > south) ||
-        std::abs(middle) > 80)
+    if (!(region.east > region.west) || region.east - region.west > 180 || !(north > south) || std::abs(middle) > 86)
         return;
     grid = {region.west, south, metres / (degree * std::cos(middle * std::numbers::pi / 180)), metres / degree, 0, 0};
     const double wide = std::ceil((region.east - region.west) / grid.dx), high = std::ceil((north - south) / grid.dy);
@@ -224,10 +292,8 @@ WaterMap::WaterMap(ChartShapes &source, const GeoBounds &region, double metres, 
     const int side = style.side;
     across = (grid.columns + side - 1) / side;
     blocks.resize(size_t(across) * ((grid.rows + side - 1) / side));
-}
-
-double WaterMap::east(int row) const {
-    return grid.dx * degree * std::cos((grid.south + (row + .5) * grid.dy) * std::numbers::pi / 180);
+    for (int row = 0; row < grid.rows; ++row)
+        widths.push_back(grid.dx * degree * std::cos((grid.south + (row + .5) * grid.dy) * std::numbers::pi / 180));
 }
 
 WaterMap::Look WaterMap::look(Cell c) {
@@ -239,12 +305,11 @@ WaterMap::Look WaterMap::look(Cell c) {
             failed = true;
             return {};
         }
-        ++count;
     }
     const auto i = within(c);
     const auto state = here->state[i];
     const bool open = (state & (water | assessed | closed)) == (water | assessed);
-    return {open, !open && (state & mixed), (state & avoided) != 0,
+    return {open, !open && (state & mixed), (state & avoided) != 0, (state & channel) != 0,
             here->room[i] / float(third)};
 }
 
@@ -264,6 +329,17 @@ void WaterMap::bar(Cell c) {
                     block->state[within(at)] = closed | touched;
             }
         }
+}
+
+void WaterMap::unbar(size_t kept) {
+    const std::vector<Cell> open(barred.begin() + std::ptrdiff_t(kept), barred.end());
+    barred.resize(kept);
+    for (const auto c : open) {
+        const auto at = centre(c);
+        OGREnvelope box;
+        box.Merge(at.longitude, at.latitude);
+        refresh(box, 0);
+    }
 }
 
 void WaterMap::refresh(const OGREnvelope &box, int around) {
@@ -309,6 +385,8 @@ std::unique_ptr<WaterMap::Block> WaterMap::draw(int column, int row) {
     for (const auto *item : *drawings) {
         if (item->kind == Kind::rule) {
             local.fill(item->outline, [&](size_t i) { state[i] |= avoided; });
+        } else if (item->kind == Kind::channel) {
+            local.fill(item->outline, [&](size_t i) { state[i] |= channel; });
         } else if (item->kind != Kind::structure) {
             const auto &ranks = item->kind == Kind::depth ? depthRank : surveyRank;
             const auto marks = std::uint8_t((item->passable ? 0 : touched) | (style.hopeful ? mixed : 0));

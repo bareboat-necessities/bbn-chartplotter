@@ -7,7 +7,7 @@
 
 namespace chart_api::chart::routing {
 // The vertices of a shape in runs with their own boxes. A small window skips
-// most of a long shore.
+// most of a long shore. Longitudes continue across the date line.
 struct Outline {
     struct Point {
         double x{}, y{};
@@ -28,14 +28,29 @@ struct Outline {
         for (const auto &run : runs)
             box.Merge(run.box);
     }
+    void shift(double x) {
+        if (!x)
+            return;
+        for (auto &p : points)
+            p.x += x;
+        for (auto &run : runs)
+            run.box.MinX += x, run.box.MaxX += x;
+        box.MinX += x, box.MaxX += x;
+    }
     bool meets(const OGREnvelope &window) const { return !runs.empty() && box.Intersects(window); }
 
 private:
     void add(const OGRSimpleCurve &line) {
         constexpr size_t length = 64;
         const size_t start = points.size(), count = line.getNumPoints();
-        for (size_t i = 0; i < count; ++i)
-            points.push_back({line.getX(int(i)), line.getY(int(i))});
+        double turns = 0;
+        for (size_t i = 0; i < count; ++i) {
+            const double x = line.getX(int(i));
+            // An edge around the whole world is meant like that.
+            if (const double step = points.empty() ? 0 : points.back().x - x - turns; std::abs(step) > 180 && std::abs(step) < 360)
+                turns += std::copysign(360, step);
+            points.push_back({x + turns, line.getY(int(i))});
+        }
         // Neighbouring runs share a vertex.
         for (size_t i = 0; i + 1 < count; i += length)
             close(start + i, start + std::min(i + length, count - 1));
@@ -80,15 +95,6 @@ struct Raster {
 
     // Call fn for every cell with its centre inside an area, or for the first
     // and one past the last cell of every row of them if it takes two.
-    template <class Fn> void fill(const OGRGeometry &shape, const Fn &fn) const {
-        polygons(shape, [&](const OGRPolygon &polygon) {
-            Crossings crossings{{}, std::vector<char>(rows)};
-            for (const auto *ring : polygon)
-                for (int i = 1; i < ring->getNumPoints(); ++i)
-                    cross(crossings, {ring->getX(i - 1), ring->getY(i - 1)}, {ring->getX(i), ring->getY(i)});
-            spans(crossings, fn);
-        });
-    }
     template <class Fn> void fill(const Outline &shape, const Fn &fn) const {
         if (shape.dimension != 2)
             return;
@@ -109,12 +115,6 @@ struct Raster {
     }
     // Call fn for every cell that a point, a line or a boundary touches. A
     // path between neighbouring cells cannot slip through diagonally.
-    template <class Fn> void trace(const OGRGeometry &shape, const Fn &fn) const {
-        lines(shape, [&](const OGRSimpleCurve &line) {
-            for (int i = 1; i < line.getNumPoints(); ++i)
-                walk({line.getX(i - 1), line.getY(i - 1)}, {line.getX(i), line.getY(i)}, fn);
-        });
-    }
     template <class Fn> void trace(const Outline &shape, const Fn &fn) const {
         const auto window = box();
         for (const auto &run : shape.runs) {
@@ -196,26 +196,6 @@ private:
             for (int x = int(std::max(0., std::floor(from))); x <= end; ++x)
                 fn(size_t(y) * columns + x);
         }
-    }
-
-    template <class Fn> void polygons(const OGRGeometry &shape, const Fn &fn) const {
-        const auto type = wkbFlatten(shape.getGeometryType());
-        if (type == wkbPolygon)
-            fn(*shape.toPolygon());
-        else if (OGR_GT_IsSubClassOf(type, wkbGeometryCollection))
-            for (const auto *part : *shape.toGeometryCollection())
-                polygons(*part, fn);
-    }
-    template <class Fn> void lines(const OGRGeometry &shape, const Fn &fn) const {
-        const auto type = wkbFlatten(shape.getGeometryType());
-        if (type == wkbLineString)
-            fn(*shape.toLineString());
-        else if (type == wkbPolygon) {
-            for (const auto *ring : *shape.toPolygon())
-                fn(*ring);
-        } else if (OGR_GT_IsSubClassOf(type, wkbGeometryCollection))
-            for (const auto *part : *shape.toGeometryCollection())
-                lines(*part, fn);
     }
 };
 } // namespace chart_api::chart::routing

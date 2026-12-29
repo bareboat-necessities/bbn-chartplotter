@@ -57,39 +57,58 @@ std::vector<std::uint8_t> encoded(const OGRGeometry &geometry) {
     return wkb;
 }
 
-// Windows see all, a part or none of a shape. The runs of an outline have to
-// fill the same cells as its geometry.
+// Windows see all, a part or none of a shape with a hole. Compare the cells with
+// plane geometry.
 void testFill() {
     using namespace chart_api::chart::routing;
     std::mt19937 random(11);
     std::uniform_real_distribution<double> place(-60, 60);
     size_t filled = 0, checked = 0;
     for (int n = 0; n < 60; ++n) {
+        const double x = place(random), y = place(random);
         OGRPolygon shape;
-        add(shape, divided(star(random, place(random), place(random), 50, 24), 9));
+        add(shape, divided(star(random, x, y, 50, 24), 9));
+        add(shape, divided(star(random, x, y, 14, 12), 7));
         const Outline whole(shape);
         for (int k = 0; k < 4; ++k) {
             const Raster grid{place(random) - 20, place(random) - 20, 1.25, .75, 32, 48};
-            std::vector<int> direct(grid.count()), cells(grid.count()), rows(grid.count()), edge(grid.count()),
-                touched(grid.count());
-            grid.fill(static_cast<const OGRGeometry &>(shape), [&](size_t i) { ++direct[i]; });
+            std::vector<int> cells(grid.count()), rows(grid.count()), edge(grid.count());
             grid.fill(whole, [&](size_t i) { ++cells[i]; });
             grid.fill(whole, [&](size_t first, size_t last) {
                 for (size_t i = first; i < last; ++i)
                     ++rows[i];
             });
-            grid.trace(static_cast<const OGRGeometry &>(shape), [&](size_t i) { edge[i] = 1; });
-            grid.trace(whole, [&](size_t i) { touched[i] = 1; });
-            require(direct == cells && cells == rows, "The runs of an outline fill other cells");
-            require(edge == touched, "The runs of an outline touch other cells");
+            grid.trace(whole, [&](size_t i) { edge[i] = 1; });
+            require(cells == rows, "Whole rows fill other cells");
+            const std::unique_ptr<OGRGeometry> boundary(shape.Boundary());
             for (size_t i = 0; i < grid.count(); i += 37) {
-                const OGRPoint centre(grid.west + (i % 32 + .5) * grid.dx, grid.south + (i / 32 + .5) * grid.dy);
+                const double west = grid.west + double(i % 32) * grid.dx, south = grid.south + double(i / 32) * grid.dy;
+                const OGRPoint centre(west + .5 * grid.dx, south + .5 * grid.dy);
                 require(cells[i] == (shape.Contains(&centre) ? 1 : 0), "A cell is on the wrong side of a boundary");
+                OGREnvelope cell;
+                cell.Merge(west, south);
+                cell.Merge(west + grid.dx, south + grid.dy);
+                const OGRPolygon square(cell);
+                require(edge[i] == (boundary->Intersects(&square) ? 1 : 0),
+                        "A boundary touches another cell");
                 filled += cells[i], ++checked;
             }
         }
     }
     require(filled > checked / 20 && filled < checked, "The windows show only one side of the shapes");
+}
+
+// The same island in charts that do and do not split longitudes at 180 degrees.
+void testDateLine() {
+    using chart_api::chart::routing::Outline;
+    OGRPolygon wrapped, whole;
+    add(wrapped, {{179.5, 1}, {-179.5, 1}, {-179.5, 2}, {179.5, 2}});
+    add(wrapped, {{-179.9, 1.4}, {179.9, 1.4}, {179.9, 1.6}, {-179.9, 1.6}});
+    const Outline island(wrapped);
+    require(island.box.MinX == 179.5 && island.box.MaxX == 180.5, "An island on the date line became as wide as the world");
+    add(whole, {{-180, -80}, {180, -80}, {180, 80}, {-180, 80}});
+    const Outline world(whole);
+    require(world.box.MinX == -180 && world.box.MaxX == 180, "An area around the world lost its width");
 }
 
 // Most sections of a corridor lie well inside or outside a large area. Compare
@@ -176,6 +195,7 @@ void testCoverage() {
 
 int main() try {
     testFill();
+    testDateLine();
     testSections();
     testCoverage();
     return 0;

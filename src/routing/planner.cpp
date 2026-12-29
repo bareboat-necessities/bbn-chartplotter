@@ -4,6 +4,7 @@
 #include <limits>
 #include <numbers>
 #include <numeric>
+#include <optional>
 #include <queue>
 #include <thread>
 
@@ -33,8 +34,13 @@ GeoBounds around(std::span<const GeoPosition> points, double margin) {
         box.south = std::min(box.south, p.latitude), box.north = std::max(box.north, p.latitude);
     }
     const double east = degree * std::max(.1, std::cos((box.south + box.north) * std::numbers::pi / 360));
-    return {std::max(-180., box.west - margin / east), box.south - margin / degree,
-            std::min(179.9, box.east + margin / east), box.north + margin / degree};
+    return {box.west - margin / east, box.south - margin / degree, box.east + margin / east, box.north + margin / degree};
+}
+// Follow the way across the date line.
+Path unrolled(Path path) {
+    for (size_t i = 1; i < path.size(); ++i)
+        path[i].longitude += 360 * std::round((path[i - 1].longitude - path[i].longitude) / 360);
+    return path;
 }
 
 // The way to each cell of a map, weighted by a price per metre. The front moves
@@ -49,14 +55,15 @@ public:
 
     // Stay within the cells of an optional region.
     Front(WaterMap &map, Price price, std::function<bool(Cell)> region = {})
-        : map(map), price(std::move(price)), region(std::move(region)), blocks(map.blockCount()) {}
+        : map(map), price(std::move(price)), region(std::move(region)), side(map.blockSide()), blocks(map.blockCount()) {}
 
     // At least this many metres from a cell to a target.
     std::function<double(Cell)> towards(GeoPosition target) const {
         const auto end = map.cell(target);
         const double hy = map.cellMetres(), width = map.east(std::clamp(end.y, 0, map.rows() - 1));
         return [this, end, hy, width](Cell c) {
-            return std::hypot((c.x - end.x) * std::min(width, map.east(c.y)), (c.y - end.y) * hy);
+            const double x = (c.x - end.x) * std::min(width, map.east(c.y)), y = (c.y - end.y) * hy;
+            return std::sqrt(x * x + y * y);
         };
     }
 
@@ -96,43 +103,58 @@ public:
                     return false;
                 std::this_thread::yield();
             }
+            // Most cells and their neighbours lie in one block.
+            const int u = c.x & (side - 1), v = c.y & (side - 1);
+            const bool inside = u > 1 && v > 1 && u < side - 2 && v < side - 2;
+            const auto cost = [&](int x, int y) -> double {
+                if (!inside)
+                    return settled({c.x + x, c.y + y});
+                const auto &node = (&here)[y * side + x];
+                return node.done ? node.cost : unknown;
+            };
             const double hx = map.east(c.y);
             bool open[4]{};
             constexpr Cell axes[]{{1, 0}, {0, 1}, {-1, 0}, {0, -1}};
             for (int i = 0; i < 4; ++i) {
-                const Cell n{c.x + axes[i].x, c.y + axes[i].y};
-                const double weight = value(n);
+                const auto [x, y] = axes[i];
+                const Cell n{c.x + x, c.y + y};
+                if (!inside && !map.contains(n))
+                    continue;
+                auto &node = inside ? (&here)[y * side + x] : at(n);
+                const double weight = value(node, n);
                 if (!(weight > 0))
                     continue;
                 open[i] = true;
-                auto &node = at(n);
                 if (node.done)
                     continue;
-                const double a = std::min(settled({n.x - 1, n.y}), settled({n.x + 1, n.y}));
-                const double b = std::min(settled({n.x, n.y - 1}), settled({n.x, n.y + 1}));
-                double cost = std::min(a + hx * weight, b + hy * weight);
+                const double a = std::min(cost(x - 1, y), cost(x + 1, y));
+                const double b = std::min(cost(x, y - 1), cost(x, y + 1));
+                double best = std::min(a + hx * weight, b + hy * weight);
                 if (a < unknown && b < unknown) {
                     // Both neighbours lie on one plane wave.
                     const double p = 1 / (hx * hx), q = 1 / (hy * hy), sum = p * a + q * b;
                     const double root = sum * sum - (p + q) * (p * a * a + q * b * b - weight * weight);
                     if (root >= 0)
                         if (const double t = (sum + std::sqrt(root)) / (p + q); t >= std::max(a, b))
-                            cost = std::min(cost, t);
+                            best = std::min(best, t);
                 }
-                if (float(cost) < node.cost)
-                    push(n, node, cost);
+                if (float(best) < node.cost)
+                    push(n, node, best);
             }
-            const double diagonal = std::hypot(hx, hy);
+            const double diagonal = std::sqrt(hx * hx + hy * hy);
             for (int i = 0; i < 4; ++i) {
                 if (!open[i] || !open[(i + 1) % 4])
                     continue;
-                const Cell n{c.x + axes[i].x + axes[(i + 1) % 4].x, c.y + axes[i].y + axes[(i + 1) % 4].y};
-                const double weight = value(n);
-                if (!(weight > 0))
+                const int x = axes[i].x + axes[(i + 1) % 4].x, y = axes[i].y + axes[(i + 1) % 4].y;
+                const Cell n{c.x + x, c.y + y};
+                if (!inside && !map.contains(n))
                     continue;
-                auto &node = at(n);
-                if (const double cost = here.cost + diagonal * weight; !node.done && float(cost) < node.cost)
-                    push(n, node, cost);
+                auto &node = inside ? (&here)[y * side + x] : at(n);
+                if (node.done)
+                    continue;
+                const double weight = value(node, n);
+                if (const double best = here.cost + diagonal * weight; weight > 0 && float(best) < node.cost)
+                    push(n, node, best);
             }
         }
         exhausted = true;
@@ -158,7 +180,7 @@ public:
             for (int y = -1; y <= 1; ++y)
                 for (int x = -1; x <= 1; ++x) {
                     const Cell n{c.x + x, c.y + y};
-                    if (!(x || y) || (x && y && !(value({n.x, c.y}) > 0 && value({c.x, n.y}) > 0)))
+                    if (!(x || y) || (x && y && !(open({n.x, c.y}) && open({c.x, n.y}))))
                         continue;
                     if (const double slope = (cost - settled(n)) / std::hypot(x * hx, y * hy); slope > steepest)
                         steepest = slope, best = n;
@@ -183,21 +205,20 @@ private:
     Node &at(Cell c) {
         auto &block = blocks[map.blockOf(c)];
         if (!block)
-            block = std::make_unique<Node[]>(map.blockCells());
+            block = std::make_unique<Node[]>(size_t(side) * side);
         return block[map.within(c)];
     }
-    double value(Cell c) {
-        if (!map.contains(c))
-            return 0;
-        auto &node = at(c);
+    double value(Node &node, Cell c) {
         if (node.weight < 0)
             node.weight = region && !region(c) ? 0.f : float(price(map.look(c)));
         return node.weight;
     }
+    bool open(Cell c) { return map.contains(c) && value(at(c), c) > 0; }
 
     WaterMap &map;
     Price price;
     std::function<bool(Cell)> region;
+    int side;
     std::vector<std::unique_ptr<Node[]>> blocks;
     size_t count{};
     bool exhausted{};
@@ -250,33 +271,70 @@ struct Planner::Lane {
     }
 };
 
-Planner::Planner(Queries &q, const RoutingRequest &request, Path way, std::stop_token stopping)
-    : stop(stopping), points(std::move(way)), narrow(straightRadius(request.vessel)),
+Planner::Planner(Queries &q, const RoutingRequest &request, Path way, std::stop_token stopping, bool sketch)
+    : stop(stopping), points(unrolled(way)), given(std::move(way)), narrow(straightRadius(request.vessel)),
       size(std::clamp(length(points) / 1500, 25., 75.)), budget(16 * request.edgeBudget),
       dijkstra(request.algorithm == RoutingAlgorithm::dijkstra), region(around(points, .5 * length(points) + 30'000)),
-      shapes(q, request, points, 256 * size, stopping), wide(shapes, region, 4 * size, {64, 2, true}),
+      shapes(q, request, points, region, 256 * size, sketch, stopping), wide(shapes, region, 4 * size, {64, 2, true}),
       coarse(shapes, region, size, {256, 16, true}), fine(shapes, region, std::clamp(narrow / 4, 3., size / 2), {128, 16, false}),
       turningRadius(request.vessel.minimumTurningRadiusMeters), comfort((fine.reach() - 1) * fine.cellMetres()),
       corner(2 * fine.cellMetres()) {
+    using enum RoutingMode;
+    if (request.mode == fastestPassage && request.accountForCurrents && request.conditions && request.vessel.cruisingSpeedKnots) {
+        const double speed = *request.vessel.cruisingSpeedKnots * 1852 / 3600;
+        stream = {request.conditions->eastCurrentMetersPerSecond.value_or(0) / speed,
+                  request.conditions->northCurrentMetersPerSecond.value_or(0) / speed};
+    }
     // The shortest way passes as close to a danger as the vessel may. Otherwise
     // keep some distance, and accept a little more of it for a straighter way.
-    if (request.mode == RoutingMode::shortestDistance)
+    if (request.mode == shortestDistance || request.mode == fastestPassage)
         return;
-    close = .6, regulated = .2;
+    near = .6, regulated = .2;
     corner = std::max(request.turnPenaltyMeters, std::clamp(length(points) * .001, 40., 150.));
+    if (request.mode == fewestTurns)
+        corner *= 4;
+    clearance = request.mode == greatestClearance;
+    outside = request.mode == preferredChannels ? 1 : 0;
+}
+
+GeoPosition Planner::local(GeoPosition p) const {
+    p.longitude += 360 * std::round(((region.west + region.east) / 2 - p.longitude) / 360);
+    return p;
+}
+GeoPosition Planner::world(GeoPosition p) const {
+    if (const auto known = std::ranges::find(points, p); known != points.end())
+        return given[size_t(known - points.begin())];
+    if (std::abs(p.longitude) > 180)
+        p.longitude -= std::copysign(360, p.longitude);
+    return p;
+}
+
+double Planner::danger(double metres) const {
+    return clearance ? 1 / (1 + std::max(0., metres - narrow) / 10)
+                     : near * std::clamp((comfort - metres) / (comfort - narrow), 0., 1.);
+}
+double Planner::current(GeoPosition a, GeoPosition b) const {
+    const auto [east, north] = stream;
+    if (!east && !north)
+        return 1;
+    const double x = (b.longitude - a.longitude) * std::cos((a.latitude + b.latitude) * std::numbers::pi / 360),
+                 y = b.latitude - a.latitude, whole = std::hypot(x, y);
+    if (!(whole > 0))
+        return 1;
+    const double across = (east * y - north * x) / whole;
+    const double made = std::abs(across) < 1 ? std::sqrt(1 - across * across) + (east * x + north * y) / whole : 0;
+    return made > 0 ? (1 + std::hypot(east, north)) / made : unknown;
 }
 
 // The boundary lies about half a cell beyond the last one that it does not touch.
 double Planner::finePrice(const WaterMap::Look &l) const {
     const double free = (l.room - .7) * fine.cellMetres();
-    if (!l.open || free < narrow)
-        return 0;
-    return 1 + close * std::clamp((comfort - free) / (comfort - narrow), 0., 1.) + (l.avoided ? regulated : 0.);
+    return l.open && free >= narrow ? 1 + danger(free) + extra(l) : 0;
 }
 double Planner::coarsePrice(const WaterMap::Look &l, bool hopeful) const {
     if (!l.open)
         return hopeful && l.mixed ? 4 : 0;
-    return (l.room < 1 ? 1.8 : l.room < 2 ? 1.3 : 1.) + (l.avoided ? regulated : 0.);
+    return (l.room < 1 ? 1.8 : l.room < 2 ? 1.3 : 1.) + (clearance ? danger(l.room * size) : 0.) + extra(l);
 }
 bool Planner::required(GeoPosition p) const {
     return std::ranges::any_of(points, [&](auto end) { return metres(p, end) < 1.5 * narrow + 2 * fine.cellMetres(); });
@@ -292,17 +350,20 @@ double Planner::piece(GeoPosition a, GeoPosition b, double limit) {
         const double certain = wide.open ? (wide.room - 1.42) * coarse.cellMetres() : 0;
         double price, step;
         if (certain > comfort) {
-            price = 1 + (wide.avoided ? regulated : 0.);
-            step = std::max(size, certain - comfort);
+            price = 1 + extra(wide) + (clearance ? danger(certain) : 0.);
+            step = std::max(size, clearance ? certain / 4 : certain - comfort);
+            // The next channel can begin anywhere.
+            if (outside)
+                step = std::min(step, coarse.cellMetres() / 2);
         } else {
             const auto look = fine.look(fine.cell(p));
             price = finePrice(look);
             if (!(price > 0)) {
                 if (!look.open || !required(p))
                     return unknown;
-                price = 1 + close;
+                price = 1 + near;
             }
-            step = std::max(size, (look.room - 1.5) * size - comfort);
+            step = clearance || outside ? size : std::max(size, (look.room - 1.5) * size - comfort);
         }
         if (at + step >= whole)
             return sum + (whole - at) * price;
@@ -315,25 +376,36 @@ double Planner::piece(GeoPosition a, GeoPosition b, double limit) {
 // The same for a leg of any length. A long one is not straight on the maps.
 double Planner::cost(GeoPosition a, GeoPosition b, double limit) {
     ++priced;
-    constexpr double straight = 8000;
+    const double slower = current(a, b);
+    if (!(slower < unknown))
+        return unknown;
+    limit /= slower;
+    // Meridians converge faster at high latitudes.
+    const double straight = 8000 / std::sqrt(std::max(1., std::abs(std::tan(a.latitude * std::numbers::pi / 180))));
     const double whole = metres(a, b);
     if (whole <= straight)
-        return piece(a, b, limit);
+        return slower * piece(a, b, limit);
     const GeoPoint from{a.longitude, a.latitude};
     const auto line = ::chart::geodesicInverse(from, {b.longitude, b.latitude});
     const int parts = int(std::ceil(whole / straight));
-    double sum = 0;
-    for (int i = 1; i <= parts; ++i) {
-        const auto next = i == parts ? GeoPoint{b.longitude, b.latitude}
-                                     : ::chart::geodesicDirect(from, line.initialBearingDegrees, line.distanceMetres * i / parts);
-        const GeoPosition end{next.latitude, next.longitude};
-        const double rest = whole * (parts - i) / parts;
-        sum += piece(a, end, limit - sum - rest);
-        if (!(sum + rest <= limit))
+    const auto along = [&](int part) {
+        const auto p = ::chart::geodesicDirect(from, line.initialBearingDegrees, line.distanceMetres * part / parts);
+        return local({p.latitude, p.longitude});
+    };
+    // Start with the last part. A closed end is common, and the maps along the
+    // whole leg need not be drawn for it.
+    const auto last = along(parts - 1);
+    double rest = whole * (parts - 1) / parts;
+    double sum = piece(last, b, limit - rest);
+    for (int i = 1; i < parts; ++i) {
+        if (!(sum < unknown && sum + rest <= limit))
             return unknown;
+        const auto end = i + 1 < parts ? along(i) : last;
+        rest = whole * (parts - 1 - i) / parts;
+        sum += piece(a, end, limit - sum - rest);
         a = end;
     }
-    return sum;
+    return sum <= limit ? slower * sum : unknown;
 }
 // A navigator prefers few waypoints to the last metre of distance.
 double Planner::turn(GeoPosition a, GeoPosition b, GeoPosition c) const {
@@ -345,6 +417,13 @@ double Planner::turn(GeoPosition a, GeoPosition b, GeoPosition c) const {
     const double angle = std::atan2(std::abs(x * v - y * u), x * u + y * v);
     const double tangent = turningRadius * std::tan(angle / 2);
     return corner + (tangent > .45 * std::min(metres(a, b), metres(b, c)) ? 1e6 : 0.);
+}
+
+bool Planner::underLowerSpan() const {
+    for (size_t i = 1; i < points.size(); ++i)
+        if (shapes.underLowerSpan(points[i - 1], points[i]))
+            return true;
+    return false;
 }
 
 bool Planner::direct() {
@@ -406,7 +485,7 @@ Planner::Exits Planner::exits(GeoPosition p, std::optional<GeoPosition> other) {
 
 // The way around islands and shoals on the wide map, and its cost.
 double Planner::lane(GeoPosition a, GeoPosition b, bool hopeful, Lane &result) {
-    Front front(wide, [&](const auto &l) { return l.open || (hopeful && l.mixed) ? 1. + (l.avoided ? regulated : 0.) : 0.; },
+    Front front(wide, [&](const auto &l) { return l.open || (hopeful && l.mixed) ? 1. + extra(l) : 0.; },
                 [&](Cell c) { return !result.shut.contains(c); });
     // Both ends can lie in narrow waters. The coarse map leads out of them.
     const int near = hopeful ? 1 : 3;
@@ -484,7 +563,9 @@ double Planner::rough(GeoPosition a, GeoPosition b, Lane &lane, bool hopeful, Pa
                 [&](Cell c) { return lane.contains(wide.cell(coarse.centre(c))); });
     double best = unknown;
     Cell last;
-    front.run(seeds, dijkstra ? nullptr : front.towards(b), within(8'000'000), stop, [&](Cell c, double cost, double least) {
+    // A long search over open water rarely finds a gap. The hopeful one does.
+    const size_t most = hopeful || !lane.cells.empty() ? 8'000'000 : thorough ? 2'000'000 : 400'000;
+    front.run(seeds, dijkstra ? nullptr : front.towards(b), within(most), stop, [&](Cell c, double cost, double least) {
         if (const auto door = to.doors.find(c); door != to.doors.end() && cost + door->second.cost < best)
             best = cost + door->second.cost, last = c;
         return least < best;
@@ -726,20 +807,19 @@ Planner::Path Planner::tighten(const Path &way) {
     return path;
 }
 
-Planner::Outcome Planner::leg(GeoPosition a, GeoPosition b, Path &path) {
+bool Planner::leg(GeoPosition a, GeoPosition b, Path &path) {
     const double straight = metres(a, b);
     if (const double price = cost(a, b); price <= 1.02 * straight + corner) {
         path = {a, b};
-        return Outcome::found;
+        return true;
     }
-    const auto fail = [&] { return usable() && !stop.stop_requested() ? Outcome::unreachable : Outcome::unsettled; };
     if (exits(a, b).sealed || exits(b, a).sealed)
-        return fail();
+        return false;
     // No way is shorter than one through every cell with some water.
     Lane around;
     const double least = lane(a, b, true, around);
     if (!(least < unknown))
-        return fail();
+        return false;
     double known = lane(a, b, false, around);
     constexpr double detour = 1.1;
     if (known < unknown && known > detour * least + 1000)
@@ -759,34 +839,35 @@ Planner::Outcome Planner::leg(GeoPosition a, GeoPosition b, Path &path) {
             }
             if (refine(path)) {
                 path = tighten(path);
-                return Outcome::found;
+                return true;
             }
             // The passages that are left are narrow, and none has worked.
-            if (++tries < (reach == Reach::hopeful ? 8 : 40))
+            if (++tries < (reach == Reach::hopeful ? 3 : 40))
                 continue;
-            return fail();
+            return false;
         }
         if (open || reach == Reach::lane) {
-            if (reach == Reach::hopeful)
-                return fail();
+            if (reach == Reach::hopeful || (reach == Reach::open && !thorough))
+                return false;
             reach = reach == Reach::lane ? Reach::open : Reach::hopeful;
         }
         open = true;
     }
-    return Outcome::unsettled;
+    return false;
 }
 
-Planner::Outcome Planner::propose(Path &path) {
-    path = {points.front()};
+bool Planner::propose(Path &path, bool all) {
+    thorough = all;
+    path = {given.front()};
     if (!usable())
-        return Outcome::unsettled;
+        return false;
     for (size_t i = 1; i < points.size(); ++i) {
         Path part;
-        if (const auto outcome = leg(points[i - 1], points[i], part); outcome != Outcome::found)
-            return outcome;
-        path.insert(path.end(), part.begin() + 1, part.end());
+        if (!leg(points[i - 1], points[i], part))
+            return false;
+        std::ranges::transform(part.begin() + 1, part.end(), std::back_inserter(path), [this](auto p) { return world(p); });
     }
-    return usable() ? Outcome::found : Outcome::unsettled;
+    return usable();
 }
 
 bool Planner::leaves(GeoPosition p, double distance) {
@@ -805,6 +886,7 @@ bool Planner::leaves(GeoPosition p, double distance) {
 }
 
 Planner::Path Planner::nearby(GeoPosition p, double farthest) {
+    p = local(p);
     constexpr size_t enough = 6;
     constexpr double apart = 40;
     const auto middle = fine.cell(p);
@@ -839,6 +921,135 @@ Planner::Path Planner::nearby(GeoPosition p, double farthest) {
         if (near > farthest)
             break;
     }
+    std::ranges::transform(result, result.begin(), [this](auto at) { return world(at); });
+    return result;
+}
+
+void Planner::refresh(const ChartShapes::Shape &shape) {
+    for (auto *map : {&wide, &coarse, &fine})
+        map->refresh(shape.outline.box, shape.around);
+}
+
+std::optional<Planner::Closure> Planner::close(const FeatureId &id) {
+    const auto *shape = shapes.reject(id);
+    if (!shape)
+        return {};
+    refresh(*shape);
+    return Closure{shape, coarse.bars()};
+}
+std::optional<Planner::Closure> Planner::close(std::span<const GeoPosition> way) {
+    OGRLineString line;
+    for (auto p : way)
+        line.addPoint(p.longitude, p.latitude);
+    std::vector<std::uint8_t> wkb(line.WkbSize());
+    if (static_cast<const OGRGeometry &>(line).exportToWkb(wkbNDR, wkb.data()) != OGRERR_NONE)
+        return {};
+    const auto *shape = shapes.reject(wkb, 0, 1);
+    if (!shape)
+        return {};
+    refresh(*shape);
+    return Closure{shape, coarse.bars()};
+}
+void Planner::open(const Closure &closure) {
+    shapes.withdraw(closure.shape);
+    refresh(*closure.shape);
+    coarse.unbar(closure.bars);
+}
+
+double Planner::free(GeoPosition p, double east, double north, double limit) {
+    const double scale = std::max(.02, std::cos(p.latitude * std::numbers::pi / 180));
+    for (double at = 0; at < limit;) {
+        const GeoPosition here{p.latitude + north * at / degree, p.longitude + east * at / (degree * scale)};
+        if (const auto look = coarse.look(coarse.cell(here)); look.open && look.room > 3) {
+            at += (look.room - 1.42) * coarse.cellMetres();
+            continue;
+        }
+        const auto look = fine.look(fine.cell(here));
+        if (!look.open)
+            return at;
+        at += std::max(.5, look.room - 1.42) * fine.cellMetres();
+    }
+    return limit;
+}
+
+std::vector<Planner::Path> Planner::gates(const Path &way) {
+    struct Gate {
+        double cost, width;
+        Path line;
+    };
+    std::vector<Gate> found;
+    auto path = way;
+    std::ranges::transform(path, path.begin(), [this](auto p) { return local(p); });
+    const double total = length(path), step = std::max(total / 24, 2 * narrow);
+    const double farthest = std::clamp(total / 2, 500., 20'000.);
+    // The least that the way between two points costs beside some closed cells.
+    auto &map = total < 10'000 ? coarse : wide;
+    const auto least = [&](size_t leg, const std::set<Cell, ByPlace> &shut) {
+        Front front(map, [this](const auto &l) { return l.open || l.mixed ? 1. + extra(l) : 0.; },
+                    [&](Cell c) { return !shut.contains(c); });
+        const Front::Seed seed{map.cell(points[leg - 1]), 0};
+        const auto end = map.cell(points[leg]);
+        double cost = unknown;
+        front.run({&seed, 1}, dijkstra ? nullptr : front.towards(points[leg]), within(1'000'000), stop, [&](Cell c, double sum, double) {
+            if (std::abs(c.x - end.x) > 1 || std::abs(c.y - end.y) > 1)
+                return true;
+            cost = sum;
+            return false;
+        });
+        expanded += front.expanded();
+        return cost;
+    };
+    std::vector<double> usual;
+    for (size_t i = 1; i < points.size(); ++i)
+        usual.push_back(least(i, {}));
+    size_t leg = 1;
+    for (size_t i = 1; i < path.size() && usable() && !stop.stop_requested(); ++i) {
+        const auto a = path[i - 1], b = path[i];
+        const double whole = metres(a, b), scale = std::cos(a.latitude * std::numbers::pi / 180);
+        const double east = (b.longitude - a.longitude) * scale * degree / whole, north = (b.latitude - a.latitude) * degree / whole;
+        // Dangers are close where the way turns.
+        const int count = whole > 0 ? int(std::ceil(whole / step)) : 0;
+        for (int k = i > 1 ? 0 : 1; k < count; ++k) {
+            const auto p = between(a, b, double(k) / count);
+            if (std::ranges::any_of(points, [&](auto end) { return metres(p, end) < 4 * narrow; }))
+                continue;
+            const double left = free(p, -north, east, farthest), right = free(p, north, -east, farthest);
+            if (left >= farthest && right >= farthest)
+                continue;
+            const auto at = [&](double beside) {
+                return GeoPosition{p.latitude + east * beside / degree, p.longitude - north * beside / (degree * scale)};
+            };
+            // Only something that this map shows can have another side.
+            const auto solid = [&](double beside) {
+                for (int n = 1; n <= 3; ++n)
+                    if (const auto look = map.look(map.cell(at(beside + std::copysign(n * map.cellMetres(), beside)))); !look.open && !look.mixed)
+                        return true;
+                return false;
+            };
+            if (!(left < farthest && solid(left)) && !(right < farthest && solid(-right)))
+                continue;
+            const double beyond = 2 * fine.cellMetres();
+            Gate gate{0, left + right, {at(left + beyond), at(-right - beyond)}};
+            std::set<Cell, ByPlace> shut;
+            const int cells = int(std::ceil(4 * metres(gate.line[0], gate.line[1]) / map.cellMetres()));
+            for (int n = 0; n <= cells; ++n)
+                shut.insert(map.cell(between(gate.line[0], gate.line[1], double(n) / std::max(1, cells))));
+            gate.cost = least(leg, shut) - usual[leg - 1];
+            if (gate.cost < unknown)
+                found.push_back(std::move(gate));
+        }
+        if (leg + 1 < points.size() && b == points[leg])
+            ++leg;
+    }
+    // Gates on the same channel lead to the same way around.
+    std::ranges::sort(found, {}, [](const Gate &gate) { return std::pair{gate.cost, gate.width}; });
+    std::vector<Path> result;
+    double last = -unknown;
+    for (auto &gate : found)
+        if (gate.cost > last + .1 * map.cellMetres()) {
+            last = gate.cost;
+            result.push_back(std::move(gate.line));
+        }
     return result;
 }
 
@@ -864,15 +1075,13 @@ bool Planner::learn(std::span<const Conflict> conflicts) {
             if (static_cast<const OGRGeometry &>(at).exportToWkb(wkbNDR, wkb.data()) == OGRERR_NONE) {
                 const auto *mark = shapes.reject(wkb, 0, int(std::ceil(around * 2 * narrow / fine.cellMetres())));
                 if (mark) {
-                    for (auto *map : {&wide, &coarse, &fine})
-                        map->refresh(mark->outline.box, mark->around);
+                    refresh(*mark);
                     learned = true;
                 }
             }
         }
         if (shape) {
-            for (auto *map : {&wide, &coarse, &fine})
-                map->refresh(shape->outline.box, shape->around);
+            refresh(*shape);
             learned = true;
         }
     }

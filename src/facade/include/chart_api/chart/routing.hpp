@@ -108,8 +108,8 @@ struct RoutingRequest {
     std::optional<UtcTime> departure;
     bool accountForTides{}, accountForCurrents{};
     std::optional<PassageConditions> conditions;
-    double channelWeight{.15}, turnPenaltyMeters{5}, clearanceWeight{.20}, durationWeight{.25};
-    unsigned visibilityVertexBudget{2048}, portalBudget{12}, edgeBudget{500000};
+    double turnPenaltyMeters{5}, clearanceWeight{.20}, durationWeight{.25};
+    unsigned edgeBudget{500000};
     PassageEnvironment environment{};
     // Certified upper bound on additional lateness at any crossing.
     std::chrono::seconds arrivalUncertainty{};
@@ -217,9 +217,9 @@ struct RouteCandidate {
     std::vector<RouteIssue> advisories{};
 };
 struct RoutingStatistics {
-    std::size_t graphVertices{}, visibilityTests{}, regions{}, validationPasses{};
+    std::size_t visibilityTests{}, regions{}, validationPasses{};
     std::chrono::milliseconds elapsed{};
-    std::size_t searchExpansions{}, meshTriangles{};
+    std::size_t searchExpansions{};
 };
 // Water near a required position that the vessel cannot use, such as a berth.
 struct NearbyWater {
@@ -236,7 +236,7 @@ struct RoutingResult {
     std::vector<Source> sources;
     // Set when a required position fails its own check.
     std::vector<NearbyWater> nearbyWater;
-    // Display only on a failed calculation. The grid sketch has no route ID,
+    // Display only on a failed calculation. The sketch has no route ID,
     // surveyed corridor or clearance assessment. Never use for guidance.
     std::vector<GeoPosition> unverifiedSketch{};
     bool hasValidatedRoute() const { return status == RouteStatus::validatedCandidate && !candidates.empty(); }

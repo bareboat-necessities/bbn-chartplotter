@@ -779,7 +779,7 @@ public:
         readers.push_back(std::make_unique<routing::compact::Reader>(db.get()));
     }
 
-    Result<void> prepare(Observations &data, std::stop_token stop, routing::Mesh *mesh = nullptr) {
+    Result<void> prepare(Observations &data, std::stop_token stop) {
         namespace compact = routing::compact;
         sqlite::Transaction tx(db.get(), false);
         compact::Writer writer(db.get());
@@ -795,8 +795,7 @@ public:
                 if (reader->read(f.id.fingerprint, hash, bytes, water, hit)) break;
             }
             if ((!water && !hit.outline.empty()) ||
-                (water && routing::decodeMesh(hit.mesh, nullptr))) {
-                if (water && mesh) routing::decodeMesh(hit.mesh, mesh);
+                (water && routing::validMesh(hit.mesh))) {
                 if (!hit.outline.empty()) bytes = std::move(hit.outline);
                 continue;
             }
@@ -804,7 +803,7 @@ public:
             if (water) {
                 std::vector<compact::Point> corners;
                 auto portals = routing::triangulate(bytes, stop, corners);
-                if (routing::decodeMesh(portals, mesh)) {
+                if (routing::validMesh(portals)) {
                     encoded.count = static_cast<std::int64_t>(portals.size()/24);
                     encoded.mesh = compact::triangles(bytes, portals, corners);
                     if (compact::restoreMesh(bytes, encoded.mesh, encoded.count) != portals)
@@ -972,17 +971,4 @@ Result<RoutingIndexStatus> Routing::indexStatus(bool verify) const try {
     return storageError(e);
 }
 
-namespace routing {
-// Only reduce geometry for graph construction. The validator always reads original features.
-Result<void> prepareGeometry(Observations &data, const StorageOptions &settings, std::stop_token stop, Mesh *mesh) {
-    try {
-        // Read exactly the immutable pack paths selected by the chart
-        // query. A new registry activation must not redirect this request.
-        RoutingIndex index(settings, observedPacks(data));
-        return index.prepare(data, stop, mesh);
-    } catch (const std::exception &e) {
-        return storageError(e);
-    }
-}
-} // namespace routing
 } // namespace chart_api::chart

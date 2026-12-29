@@ -1813,11 +1813,6 @@ void resolveMetadata(const Geos& geos, const FeatureStore& store, const std::vec
         if (stop.stop_requested()) return;
         if (++processed % 32 == 0) std::this_thread::yield();
         auto& match = matches[index];
-        if (query.metadata == NavigationMetadata::defaults && !hasType(match.feature, {"SOUNDG", "Sounding"})) {
-            assumeDefaults(match);
-            classify(query, match);
-            continue;
-        }
         if (!match.dataset.recordCount) issue(result, NavigationQueryIssue::incompleteModel);
         if (!stop.stop_requested() && (query.metadata == NavigationMetadata::every || !match.chartedValues.empty())) {
             NavigationQueryResult own;
@@ -2259,24 +2254,21 @@ bool clearsSpanEnds(const NavigationQuery& query, std::span<const std::uint8_t> 
 }
 
 bool visitOutlines(const FeatureStore& store, FeatureQueryExtent extent,
-                   const std::function<void(const NavigationMatch&)>& visitor, std::stop_token stop, bool dangers,
+                   const std::function<void(const NavigationMatch&)>& visitor, std::stop_token stop,
                    unsigned workers, const FeatureStore::RecordFilter& wanted) {
-    // Depths and coverage lines add nothing to the areas that they bound, and
-    // isolated points and lines on the shore are too small for a sketch.
-    static const auto classes = [](bool all) {
+    // Depths and coverage lines add nothing to the areas that they bound.
+    static const auto classes = [] {
         std::vector<std::string_view> result;
         FeatureSearchResult f;
         for (const auto name : routingClasses) {
             f.type = name;
-            if ((all || !bathymetricDanger(f)) &&
-                !hasType(f, {"SOUNDG", "Sounding", "DEPCNT", "DepthContour", "COALNE", "Coastline", "SBDARE",
+            if (!hasType(f, {"SOUNDG", "Sounding", "DEPCNT", "DepthContour", "COALNE", "Coastline", "SBDARE",
                              "SeabedArea", "M_ACCY", "QualityOfSurvey", "QualityOfNonBathymetricData", "M_SDAT",
                              "SoundingDatum", "M_VDAT", "VerticalDatum", "M_COVR", "DataCoverage"}))
                 result.push_back(name);
         }
         return result;
-    };
-    static const auto areas = classes(false), complete = classes(true);
+    }();
     const NavigationQuery query;
     const Geos geos;
     const auto visit = [&](const StoredDatasetMetadata& dataset, const ChartFeature& record) {
@@ -2290,7 +2282,7 @@ bool visitOutlines(const FeatureStore& store, FeatureQueryExtent extent,
         return !stop.stop_requested();
     };
     const auto read = [&](FeatureQueryExtent box) {
-        return store.visitPlanningFeatures(box, dangers ? complete : areas, 1'000'000, visit, stop, workers, wanted);
+        return store.visitPlanningFeatures(box, classes, 1'000'000, visit, stop, workers, wanted);
     };
     if (extent.west <= extent.east) return read(extent);
     return read({extent.west, extent.south, 180, extent.north}) && read({-180, extent.south, extent.east, extent.north});
@@ -2458,8 +2450,7 @@ NavigationQueryResult queryNavigation(const FeatureStore& store, const Navigatio
         result.next = scan.next;
         result.next->navigationScope = query.cursor ? query.cursor->navigationScope : navigationScope(query);
     }
-    if (query.metadata == NavigationMetadata::defaults || query.subset == NavigationSubset::full ||
-        query.subset == NavigationSubset::areas || query.subset == NavigationSubset::nearbyDepth)
+    if (query.subset == NavigationSubset::full || query.subset == NavigationSubset::areas || query.subset == NavigationSubset::nearbyDepth)
         applyMetadata(geos, store, parts, query, result, stop, workers);
     bool haveDepth = false, missingDepth = false;
     for (const auto& match : result.matches) {

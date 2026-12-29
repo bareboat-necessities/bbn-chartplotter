@@ -28,10 +28,8 @@ enum class NavigationSubset { full, coverage, areas, nearbyDepth, shore, barrier
 
 // Which features to resolve metadata for. With values, only for those with a
 // charted value. Metadata over its working limits then leaves the values of
-// that feature uncertain and the rest of the answer complete. With defaults,
-// only for soundings, which lie in one survey each. All other values get the
-// reference levels and units of the dataset.
-enum class NavigationMetadata { every, values, defaults };
+// that feature uncertain and the rest of the answer complete.
+enum class NavigationMetadata { every, values };
 
 struct NavigationQuery {
     NavigationQueryKind kind{NavigationQueryKind::point};
@@ -159,13 +157,12 @@ private:
 // Smallest distance in metres between two charted geometries. Empty if
 // either cannot be projected near the first one.
 [[nodiscard]] std::optional<double> separation(std::span<const std::uint8_t>, std::span<const std::uint8_t>);
-// Visit the depth areas, land, structures and regulated areas within an extent,
-// with the values as encoded and the reference levels of the dataset. It does
-// not resolve metadata, links or coverage, so it can only sketch a course.
-// Isolated dangers are left out unless requested. Several workers call the
-// visitor concurrently. Returns false if the scan could not be completed.
+// Visit the depth areas, land, structures, dangers and regulated areas within an
+// extent, with the values as encoded and the reference levels of the dataset. It
+// does not resolve metadata, links or coverage, so it can only guide a proposal.
+// Several workers call the visitor concurrently. Returns false if the scan could not be completed.
 [[nodiscard]] bool visitOutlines(const FeatureStore& store, FeatureQueryExtent extent,
-    const std::function<void(const NavigationMatch&)>& visitor, std::stop_token stop = {}, bool dangers = false,
+    const std::function<void(const NavigationMatch&)>& visitor, std::stop_token stop = {},
     unsigned workers = 1, const FeatureStore::RecordFilter& wanted = {});
 // Only independent, unbudgeted routing metadata groups can run concurrently.
 [[nodiscard]] NavigationQueryResult queryNavigation(const FeatureStore& store,

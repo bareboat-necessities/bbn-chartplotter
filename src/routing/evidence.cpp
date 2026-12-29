@@ -167,24 +167,6 @@ bool chartedDepthArea(const Feature &f, const Source &s) {
     const auto &d = f.depths.front();
     return d.kind == DepthKind::area && d.datum == s.datum && metres(d);
 }
-// A search window can hold several surveys, and then the quality or the
-// reference of a large depth area is not the same everywhere. Its charted
-// depth can still guide a proposal. Validation resolves it along the track.
-bool provisionalWater(const Feature &f, const RoutingProfile &p, const PassageConditions *water) {
-    if (!type(f, {"DEPARE", "DepthArea", "DRGARE", "DredgedArea"}) || f.modeled || f.depths.size() != 1)
-        return false;
-    auto assumed = f;
-    auto &d = assumed.depths.front();
-    if (d.kind != DepthKind::area || d.localOrigin || !d.value)
-        return false;
-    assumed.incomplete = d.uncertain = false;
-    d.horizontalAccuracyMeters.reset();
-    if (d.datum.empty())
-        d.datum = f.chart.datum;
-    if (d.units.empty())
-        d.units = f.chart.units;
-    return !exclusion(assumed, p, water);
-}
 // The overview puts a bridge or cable where its scale allows. The detailed
 // chart must have one there as well before it can take over.
 bool samePassage(const Feature &overview, const Feature &detail) {
@@ -669,6 +651,9 @@ bool hasHigherSpan(const Feature &deck, std::span<const Feature *const> spans) {
             return true;
     }
     return false;
+}
+bool sameFeature(const FeatureId &a, const FeatureId &b) {
+    return a.source == b.source && a.member == b.member && a.type == b.type && a.sourceId == b.sourceId;
 }
 bool deckFairway(const Feature &f) { return type(f, {"FAIRWY", "Fairway"}) && !f.modeled; }
 } // namespace chart_api::chart::routing
