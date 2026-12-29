@@ -6,8 +6,12 @@
 #include <chart_api/chart/drawing.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <glib.h>
+#include <map>
 #include <memory>
+#include <pango/pangocairo.h>
+#include <tuple>
 
 namespace chart {
 // Width of one UTF-8 code point for fixed-column inspection panels.
@@ -100,6 +104,96 @@ std::size_t shortenText(std::string& text, std::size_t columns) {
         if (used < columns) last = i;
     }
     return used;
+}
+
+double textWidth(std::string_view text, double size, bool bold) {
+    if (text.empty() || !(size > 0)) return 0;
+    // The same labels are measured on every frame.
+    using Key = std::tuple<std::string, double, bool>;
+    thread_local std::map<Key, double> known;
+    Key key{text, size, bold};
+    if (const auto it = known.find(key); it != known.end()) return it->second;
+
+    std::unique_ptr<PangoContext, decltype(&g_object_unref)> context(
+        pango_font_map_create_context(pango_cairo_font_map_get_default()), g_object_unref);
+    std::unique_ptr<PangoLayout, decltype(&g_object_unref)> layout(pango_layout_new(context.get()), g_object_unref);
+    std::unique_ptr<PangoFontDescription, decltype(&pango_font_description_free)> font(
+        pango_font_description_new(), pango_font_description_free);
+    pango_font_description_set_family(font.get(), "DejaVu Sans");
+    pango_font_description_set_absolute_size(font.get(), size * PANGO_SCALE);
+    if (bold) pango_font_description_set_weight(font.get(), PANGO_WEIGHT_BOLD);
+    pango_layout_set_font_description(layout.get(), font.get());
+    std::unique_ptr<gchar, decltype(&g_free)> valid(g_utf8_make_valid(text.data(), gssize(text.size())), g_free);
+    pango_layout_set_text(layout.get(), valid.get(), -1);
+    int width{}, height{};
+    pango_layout_get_size(layout.get(), &width, &height);
+
+    if (known.size() >= 4096) known.clear();
+    // The rasterizer rounds glyph advances at the scale of the display.
+    return known.emplace(std::move(key), std::ceil(double(width) / PANGO_SCALE * 1.02)).first->second;
+}
+
+namespace {
+
+struct Wrapped {
+    std::vector<std::string> lines;
+    bool split{}; // A word did not fit on a line of its own.
+};
+
+// Breaks at spaces. Chinese and Japanese text also breaks between characters.
+Wrapped wrapText(std::string_view text, double width, double size, bool bold) {
+    Wrapped result;
+    for (std::size_t start = 0; start < text.size();) {
+        if (text[start] == ' ' || text[start] == '\n') {
+            ++start;
+            continue;
+        }
+        auto end = start, space = start;
+        bool full = false;
+        while (end < text.size() && text[end] != '\n') {
+            const auto next = nextCharacter(text, end);
+            if (text[end] == ' ') space = end;
+            else if (end != start && textWidth(text.substr(start, next - start), size, bold) > width) {
+                full = true;
+                break;
+            }
+            end = next;
+        }
+        if (full && screenCharacterColumns(text.substr(end, nextCharacter(text, end) - end)) < 2) {
+            if (space > start) end = space;
+            else result.split = true;
+        }
+        auto line = text.substr(start, end - start);
+        while (line.ends_with(' ')) line.remove_suffix(1);
+        result.lines.emplace_back(line);
+        start = end;
+    }
+    return result;
+}
+
+} // namespace
+
+FittedText fitText(std::string_view text, double width, double height, double size, double smallest, bool bold) {
+    if (textWidth(text, size, bold) <= width && text.find('\n') == text.npos) return {{std::string(text)}, size};
+    const auto fitting = [&] {
+        return static_cast<std::size_t>(std::clamp(height / (size * textPitch) + 0.01, 1., 1e6));
+    };
+    auto wrapped = wrapText(text, width, size, bold);
+    while ((wrapped.lines.size() > fitting() || wrapped.split) && size - 1 >= smallest)
+        wrapped = wrapText(text, width, --size, bold);
+    const auto rows = fitting();
+    auto& lines = wrapped.lines;
+    if (lines.size() > rows) {
+        lines.resize(rows);
+        auto& last = lines.back();
+        while (!last.empty() && textWidth(last + "…", size, bold) > width) {
+            while (last.size() > 1 && continuation(last.back())) last.pop_back();
+            last.pop_back();
+        }
+        while (last.ends_with(' ') || last.ends_with(',')) last.pop_back();
+        last += "…";
+    }
+    return {std::move(lines), size};
 }
 
 std::string_view clipText(std::string_view text, std::size_t bytes) {

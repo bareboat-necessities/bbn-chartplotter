@@ -60,6 +60,7 @@ public:
     [[nodiscard]] double statusHeight() const { return statusBar_.height(); }
     [[nodiscard]] bool menuOpen() const { return layerMenu_.open() || packs_.open(); }
     void setAutoRelief(bool enabled) { packs_.setAutoRelief(enabled); }
+    void setAgreement(bool accepted, std::function<void()> remember) { packs_.setAgreement(accepted, std::move(remember)); }
     bool pollPacks() { return packs_.tick(); }
     bool packsWaiting() const { return packs_.waiting(); }
     [[nodiscard]] bool waiting() const { return crosshair_.waiting(); }

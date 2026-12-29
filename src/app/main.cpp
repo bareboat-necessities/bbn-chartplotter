@@ -195,7 +195,7 @@ int main(int argc, char **argv) {
             auto code = api::sdl::run(
                 std::move(job),
                 [&](auto plan) {
-                    settings = chart::app::show(std::move(plan), nullptr, profile.complete() ? &profile : nullptr);
+                    settings = chart::app::show(std::move(plan), nullptr, &profile);
                 },
                 chart::app::showOverlayDemo);
             if (!settings || code)

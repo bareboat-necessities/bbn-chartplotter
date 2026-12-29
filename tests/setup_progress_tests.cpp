@@ -14,19 +14,17 @@ int main() {
         for (auto stage : chart::app::setup::stageNames)
             if (chart::ui::tr(stage) == stage)
                 throw std::runtime_error(std::string(code) + " missing " + stage);
-        for (auto wait : {"Waiting for basemap", "Waiting for world 3D", "All downloads busy",
-                          "Waiting for installer", "Starts automatically", "Waiting for data"})
-            if (chart::ui::tr(wait) == wait)
-                throw std::runtime_error(std::string(code) + " missing " + wait);
+        for (auto label : {"Waiting for data", "Stopped", "All set"})
+            if (chart::ui::tr(label) == label)
+                throw std::runtime_error(std::string(code) + " missing " + label);
     }
     chart::ui::selectLanguage("ru");
     if (chart::widgets::foldCase(chart::ui::tr("Europe")) != "европа")
         throw std::runtime_error("Russian region search is case sensitive");
-    if (chart::ui::tr("Ready to install") != "Готово к установке" ||
-        chart::ui::tr("Your cart") != "Ваша корзина" || chart::ui::tr("Boat draft") != "Осадка")
+    if (chart::ui::tr("All set") != "Всё готово" || chart::ui::tr("Boat draft") != "Осадка")
         throw std::runtime_error("Missing Russian setup labels");
     chart::ui::selectLanguage("es");
-    if (chart::ui::tr("Ready to install") != "Listo para instalar" || chart::ui::tr("Queued") != "En cola" ||
+    if (chart::ui::tr("All set") != "Todo listo" || chart::ui::tr("Queued") != "En cola" ||
         chart::ui::tr("Boat draft") != "Calado")
         throw std::runtime_error("Missing Spanish progress labels");
 
@@ -78,16 +76,14 @@ int main() {
     next.bytesToDownload = 100;
     auto saving = BatchProgress(events);
     if (saving.rows.front().stage != Stage::saving || saving.fraction() != 397. / 500 ||
-        saving.description(region) != "Waiting for basemap"sv || saving.description(next) != "All downloads busy"sv)
-        throw std::runtime_error("Active disk operation hidden or incorrect wait reason");
-    base.stage = Stage::installed;
-    if (BatchProgress(events).description(region) != "Waiting for world 3D"sv)
-        throw std::runtime_error("Waiting on a completed basemap");
-    relief.stage = Stage::installed;
+        saving.description(base) != "Installing"sv || saving.description(region) != "Downloaded"sv ||
+        saving.description(next) != "Queued"sv)
+        throw std::runtime_error("Active disk operation hidden or incorrect description");
+    base.stage = relief.stage = Stage::installed;
     next.stage = Stage::validating;
     next.bytesDownloaded = 100;
     auto finalizing = BatchProgress(events);
-    if (finalizing.description(region) != "Waiting for installer"sv || finalizing.fraction() >= 1)
+    if (finalizing.rows.front().packId != "next" || finalizing.fraction() >= 1)
         throw std::runtime_error("Completed before activation");
     region.stage = next.stage = Stage::installed;
     if (BatchProgress(events).fraction() != 1 || BatchProgress({}).fraction() != 0)

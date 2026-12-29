@@ -464,7 +464,7 @@ TouchMode touchModeOn(SDL_Window* window, double scale, TouchMode requested) {
 } // namespace
 
 bool show(chart_api::chart::sdl::SessionPlan plan, navigation::NavigationState* feed,
-          const setup::Profile* profile, const std::filesystem::path& routePreview) {
+          setup::Profile* profile, const std::filesystem::path& routePreview) {
     const auto& options = plan.settings;
     const Sdl sdl;
     int width = options.width;
@@ -589,7 +589,15 @@ bool show(chart_api::chart::sdl::SessionPlan plan, navigation::NavigationState* 
         ui.orientation.mode = navigation::Mode::manual;
     if (!options.batchMode)
         state.restoreManOverboard();
-    if(profile){
+    if (profile) {
+        const std::string terms(interaction.engine().storage().noaaAgreement());
+        ui.setAgreement(profile->acceptedNoaa(terms), [profile, terms] {
+            profile->acceptNoaa(terms);
+            if (!profile->file.empty())
+                setup::Profile::rememberNoaa(profile->file, terms);
+        });
+    }
+    if (profile && profile->complete()) {
         ui.setAutoRelief(profile->data.at("setup").value("autoRelief", false));
         auto vessel=profile->vessel();
         interaction.engine().navigation().setVessel(vessel).value();

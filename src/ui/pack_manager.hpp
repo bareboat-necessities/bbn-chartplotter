@@ -3,6 +3,7 @@
 #include <chart_api/chart/coordinates.hpp>
 
 #include "../app/setup/pack_process.hpp"
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -23,7 +24,9 @@ public:
     void hide();
     void showViewport();
     void setAutoRelief(bool enabled);
-    // Refresh only when the worker, activity ring or a long press needs it.
+    // Whether these NOAA terms were accepted before, and how to remember it once they are.
+    void setAgreement(bool accepted, std::function<void()> remember);
+    // Refresh only when the worker or the activity ring needs it.
     bool tick();
     bool waiting() const;
     bool handle(const SDL_Event& event, Point size);
