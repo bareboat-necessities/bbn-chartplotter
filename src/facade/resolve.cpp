@@ -220,7 +220,8 @@ Options resolve(chart_api::chart::JobRequest request) {
     if (options.overlayDemo &&
         (hasSources(options.sources) || options.prepareOnly || options.prepareCatalogue || options.pruneCache ||
          options.sources.refresh || options.portrayal == Portrayal::noaa)) {
-        throw std::invalid_argument("--overlay-demo uses the bundled coastline and simulated targets");
+        throw std::invalid_argument("--overlay-demo cannot be combined with chart inputs, --refresh, "
+                                    "--portrayal noaa or maintenance commands");
     }
     if (!options.reliefEnabled && options.prepareRelief) {
         throw std::invalid_argument("--no-relief cannot be combined with --prepare-relief or --relief-radius");

@@ -150,7 +150,7 @@ StartupPlan resolveStartup(const Options& options) {
     const bool batchMode = options.frames != 0 || !options.snapshot.empty();
     const bool coastlineSnapshot = batchMode && options.display.layers == chart::layerBit(chart::ChartLayer::coastline);
     const bool nativeSession = !batchMode && !options.basemapOnly && options.sources.localInputs.empty() &&
-                               options.portrayal != Portrayal::noaa;
+                               options.portrayal != Portrayal::noaa && !options.overlayDemo;
     const bool resume = nativeSession && !hasSources(options.sources) && !options.view;
     auto startupSources = options.sources;
     if (options.basemapOnly) {

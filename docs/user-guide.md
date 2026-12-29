@@ -589,9 +589,19 @@ For a cold comparison, use a fresh cache with the same downloaded charts for eac
 FEATURE_WRITERS=2 PREPARE_JOBS=4 bash tools/storage/regional-preparation.sh build/chartplotter osea-japan-full
 ```
 
+## Simulated passage
+
+`--overlay-demo` replaces the GPS with a simulated boat. It sails from Juan de Fuca Strait across the shipping lanes to Friday Harbor at 30 times real speed, meets six other vessels and then starts over.
+
+| With NOAA charts installed | Without charts |
+| --- | --- |
+| [![Simulated boat with range rings on its route to Friday Harbor over a NOAA chart, with names, speeds and course lines of the other vessels](images/overlay-demo-charts.png)](images/overlay-demo-charts.png) | [![The same passage over the bundled coastline](images/overlay-demo.png)](images/overlay-demo.png) |
+
+All controls of the viewer work. Press **Space** to follow the boat. The route, past track, targets and range rings use S-101 colors. The demo shows the installed charts and basemap of this area, or the bundled coastline without them, and stays offline unless you add `--online` or `--packs-only`. It does not change the saved view, your routes or a man overboard mark.
+
 ## Snapshots and PDFs
 
-`--snapshot` saves a PNG of the fitted chart once loading finishes and exits. Use an explicit `--size` and `--view` to return to the same frame. Add `--grid off` for a picture without the [coordinate grid](navigation-overlays.md#coordinate-grid). To capture a simulated vessel, traffic, route and range rings, use `--overlay-demo`.
+`--snapshot` saves a PNG of the fitted chart once loading finishes and exits. Use an explicit `--size` and `--view` to return to the same frame. Add `--grid off` for a picture without the [coordinate grid](navigation-overlays.md#coordinate-grid). A picture of the [simulated passage](#simulated-passage) always shows the same moment.
 
 ```sh
 chartplotter --cell US1GLBCF --portrayal native --size 1600x1000 --snapshot US1GLBCF.png

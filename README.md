@@ -39,7 +39,7 @@ The default cache is `%LOCALAPPDATA%\bbn-chartplotter\cache`. If Windows limits 
 | --- | --- |
 | [![My boat showing length, beam, draft and air draft on a motor yacht](docs/images/setup/boat.png)](docs/images/setup/boat.png) | [![European chart packs selected on the coverage map and in the list](docs/images/setup/selection.png)](docs/images/setup/selection.png) |
 
-Press **F6** to revisit Setup or **Ctrl+K** to manage packs. To try simulated traffic and a route without downloading charts, run `chartplotter --overlay-demo`.
+Press **F6** to revisit Setup or **Ctrl+K** to manage packs. To try the viewer without downloading charts, run `chartplotter --overlay-demo`. It sails a [simulated boat](docs/user-guide.md#simulated-passage) through traffic to Friday Harbor.
 
 New profiles start in **packs-only** mode. You can [override the saved mode](docs/user-guide.md#first-launch-and-network-access) for one session.
 

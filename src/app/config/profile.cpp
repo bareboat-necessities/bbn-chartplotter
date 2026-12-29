@@ -251,7 +251,7 @@ bool interactive(const api::JobRequest &r) {
     // missing command before setup can open a window or access a user profile.
     if (r.cm93Offsets || r.wrapBasemapAntimeridian || r.worldResolution)
         return false;
-    return !(r.help || r.frames || !r.snapshot.empty() || r.overlayDemo || r.overlayBenchmark || r.prepareOnly ||
+    return !(r.help || r.frames || !r.snapshot.empty() || r.overlayBenchmark || r.prepareOnly ||
              r.prepareCached || r.prepareCachedRelief || !r.prepareCellList.empty() || r.prepareBasemap ||
              r.basemapStatus || r.basemapInstall || !r.basemapImport.empty() || r.prepareRelief || r.prepareCatalogue ||
              r.downloadBrazilRasterSnapshot || r.listChartProviders || r.pruneCache || r.hydroTides ||

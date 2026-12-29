@@ -490,9 +490,15 @@ def run_suite(args, work):
     cli("3D nautical portrayal", *view, "--relief-mode", "3d",
         expect="Relief draft first frame after", headless=False)
     demo = work / "demo.png"
-    cli("simulated overlay frame", *empty, "--overlay-demo", "--size", "320x200", "--frames", "1",
-        "--snapshot", demo, expect="Presented 1 overlay demo frame(s)", headless=False)
-    png(demo)
+    for _ in range(2):  # The still scene does not depend on the time.
+        previous = demo.read_bytes() if demo.exists() else None
+        cli("simulated passage frame", *empty, "--overlay-demo", "--size", "320x200", "--frames", "1",
+            "--snapshot", demo, expect="Presented 1 frame(s)", headless=False)
+        png(demo)
+    if demo.read_bytes() != previous:
+        raise AssertionError("The simulated passage changed between two pictures")
+    cli("simulated passage with chart inputs", *cache, *offline, cell, "--overlay-demo", status=1,
+        expect="--overlay-demo cannot be combined with chart inputs")
     cli("bounded overlay benchmark", *empty, "--overlay-benchmark", "--size", "320x200", "--frames", "1",
         expect="Overlay phase=pan", headless=False)
 

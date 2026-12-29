@@ -1,8 +1,8 @@
 #pragma once
 #include <chart_api/chart/adapters/session.hpp>
 namespace chart::app {
-using chart_api::chart::sdl::OverlayDemo;
-void showOverlayDemo(const OverlayDemo &);
+using chart_api::chart::sdl::OverlayBenchmark;
+void showOverlayBenchmark(const OverlayBenchmark &);
 namespace setup {
 struct Profile;
 }

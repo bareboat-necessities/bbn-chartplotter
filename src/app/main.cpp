@@ -4,6 +4,7 @@
 #include <chart_api/chart/language.hpp>
 #include "cli/arguments.hpp"
 #include "host.hpp"
+#include "passage_demo.hpp"
 #include "../ui/setup/wizard.hpp"
 #include <SDL.h>
 #include <chart_api/chart/console.hpp>
@@ -160,6 +161,15 @@ int main(int argc, char **argv) {
             throw std::invalid_argument("Conflicting network modes");
         if (force && skip)
             throw std::invalid_argument("Choose --setup or --skip-setup");
+        if (request.overlayDemo && !request.overlayBenchmark) {
+            using Demo = chart::app::DemoPassage;
+            auto& view = request.configuration.charts.view;
+            if (!view)
+                view = api::GeoBounds{Demo::area[0], Demo::area[1], Demo::area[2], Demo::area[3]};
+            // The charts of this computer are enough unless the user asks for more.
+            net.offline = !online && !net.packsOnly;
+            skip = !force;
+        }
         flags.network = online || net.offline || net.packsOnly || net.refresh;
         if (!routePreview.empty() && (request.snapshot.empty() || !request.configuration.network.offline ||
                                       request.overlayDemo || request.snapshot == routePreview ||
@@ -170,7 +180,7 @@ int main(int argc, char **argv) {
             return api::sdl::run(
                 std::move(request),
                 [routePreview](auto plan) { chart::app::show(std::move(plan), nullptr, nullptr, routePreview); },
-                chart::app::showOverlayDemo);
+                chart::app::showOverlayBenchmark);
         if (file.empty())
             file = setup::defaultFile();
         auto profile = setup::Profile::read(file);
@@ -197,7 +207,7 @@ int main(int argc, char **argv) {
                 [&](auto plan) {
                     settings = chart::app::show(std::move(plan), nullptr, &profile);
                 },
-                chart::app::showOverlayDemo);
+                chart::app::showOverlayBenchmark);
             if (!settings || code)
                 return code;
             step = profile.complete() ? 6 : 0;

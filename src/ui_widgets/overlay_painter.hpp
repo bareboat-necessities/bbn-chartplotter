@@ -19,8 +19,10 @@ class OverlayPainter {
 public:
     explicit OverlayPainter(OverlayId first) : first_(first) {}
 
-    void add(OverlayGeometry geometry, const OverlayStyle& style, int z) {
-        elements_.push_back({first_ + elements_.size(), std::move(geometry), style, {.pickable = false, .zOrder = z}});
+    void add(OverlayGeometry geometry, const OverlayStyle& style, int z,
+             OverlayCollision collision = OverlayCollision::ignore) {
+        elements_.push_back({first_ + elements_.size(), std::move(geometry), style,
+                             {.pickable = false, .zOrder = z, .collision = collision}});
     }
     void box(const Bounds& area, const OverlayStyle& style, int z, double radius = 0) {
         add(rectangle(area, radius), style, z);

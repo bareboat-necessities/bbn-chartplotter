@@ -27,7 +27,7 @@ The standalone viewer saves a version 1 JSON profile in `$XDG_CONFIG_HOME/bbn-ch
 - `--setup` opens the full wizard. `--skip-setup` bypasses onboarding and repair. A completed profile still applies. If the basemap or shared symbols are missing, a normal launch returns to chart installation.
 - `--config FILE` selects a separate viewer profile.
 - `--offline`, `--packs-only` and `--online` override the saved network setting for this run. Language, sounding units and pack directory options also take precedence.
-- Pack and routing commands, preparation jobs, snapshots, fixed frame runs, overlay demos and embedded hosts bypass the viewer profile. Supply paths and network flags directly for those commands.
+- Pack and routing commands, preparation jobs, snapshots, fixed frame runs, overlay benchmarks and embedded hosts bypass the viewer profile. Supply paths and network flags directly for those commands.
 
 ## Embedding
 

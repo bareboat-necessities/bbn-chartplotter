@@ -134,7 +134,7 @@ bool ViewerUi::tick(Interaction& input, const NavigationState* feed, bool& moved
 
 void ViewerUi::drawVessel(const UiFrame& f) {
     const auto size = f.logical;
-    const bool visible = !f.batchMode && size.x >= 240 && size.y >= 160 &&
+    const bool visible = size.x >= 240 && size.y >= 160 &&
         !menuOpen() && !crosshair_.detailsOpen() && !statusBar_.expanded();
     const auto& l = layers_;
     const unsigned flags = unsigned(fix) | unsigned(orientation.mode) << 3 | orientation.unavailable << 5 |

@@ -304,7 +304,7 @@ int process(chart_api::chart::JobRequest request, Display display, std::stop_tok
         }
     }
     options.rendering.resources = options.sources.resources;
-    if (options.overlayDemo) {
+    if (options.overlayBenchmark) {
         if (!display)
             throw std::invalid_argument("Overlay display needs a render host");
         display(options, {});
