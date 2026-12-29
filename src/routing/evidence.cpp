@@ -2,6 +2,7 @@
 #include "charts/navigation_queries.hpp"
 #include <ogr_geometry.h>
 #include <algorithm>
+#include <bitset>
 #include <cctype>
 #include <charconv>
 #include <cmath>
@@ -243,10 +244,12 @@ std::vector<OverviewReplacement> applyDetail(Observations &data, ::chart::Corrid
 // RESTRN and its S-101 counterpart use the same list of codes.
 namespace {
 enum class Restriction { none, activity, entry, closed, unknown };
-Restriction restriction(const Feature &f) {
+using RestrictionCodes = std::bitset<28>;
+// No value if the list cannot be read.
+std::optional<RestrictionCodes> restrictionCodes(const Feature &f) {
     if (attribute(f, "restrn") || attribute(f, "inlandRestrictionCode"))
-        return Restriction::unknown;
-    auto strictest = Restriction::none;
+        return {};
+    RestrictionCodes codes;
     for (auto key : {"RESTRN", "restriction"}) {
         const auto *text = attribute(f, key);
         if (!text)
@@ -256,14 +259,34 @@ Restriction restriction(const Feature &f) {
             int code{};
             const auto read = std::from_chars(at, end, code);
             if (read.ec != std::errc{} || (read.ptr != end && *read.ptr != ',') || code < 1 || code > 27)
-                return Restriction::unknown;
-            strictest = std::max(strictest, code == 7 || code == 14 ? Restriction::closed
-                                            : code == 8             ? Restriction::entry
-                                                                    : Restriction::activity);
+                return {};
+            codes.set(code);
             at = read.ptr + 1;
         } while (at < end);
     }
-    return strictest;
+    return codes;
+}
+Restriction restriction(const Feature &f) {
+    const auto codes = restrictionCodes(f);
+    if (!codes)
+        return Restriction::unknown;
+    if (codes->test(7) || codes->test(14))
+        return Restriction::closed;
+    if (codes->test(8))
+        return Restriction::entry;
+    return codes->any() ? Restriction::activity : Restriction::none;
+}
+// Discharge, wake, stopping and speed. The others are about anchors, fishing
+// and work on the seabed.
+bool concernsPassage(const RestrictionCodes &codes) {
+    return codes.test(13) || codes.test(16) || codes.test(17) || codes.test(25) || codes.test(27);
+}
+const char *activityRule(const RestrictionCodes &codes) {
+    if (codes.count() == 1 && codes.test(16))
+        return "No-discharge zone";
+    if (codes.count() == 1 && codes.test(13))
+        return "No-wake zone";
+    return "Restricted activities in this area";
 }
 bool regulated(const Feature &f) {
     return type(f, {"RESARE", "RestrictedArea", "RestrictedAreaNavigational", "CTNARE", "CautionArea", "PRCARE",
@@ -292,10 +315,12 @@ std::optional<RouteIssue> chartedRule(const Feature &f) {
         const bool lane = f.id.type.starts_with("TS") || f.objectClass.starts_with("TrafficSeparation");
         if (f.restricted && (lane || rule == Restriction::none || rule == Restriction::unknown))
             return issue(conditional, "Restriction or operation needs confirmation");
-        // The restriction of an anchorage or a cable area concerns what a
-        // vessel does there, unless it is about entry.
+        // Most cable areas forbid anchoring and trawling. The chart shows it,
+        // and a list of them would hide the rules for a vessel under way.
         if (rule == Restriction::entry)
             return issue(validatedCandidate, "Entry is restricted. Read the rule before you enter");
+        if (const auto codes = restrictionCodes(f); codes && concernsPassage(*codes))
+            return issue(validatedCandidate, activityRule(*codes));
         return {};
     }
     const auto category = number(f, "CATREA");
@@ -310,12 +335,21 @@ std::optional<RouteIssue> chartedRule(const Feature &f) {
     if (rule == Restriction::none)
         return explained(f) ? issue(validatedCandidate, "Regulated area. Read the rule before you enter")
                             : issue(conditional, "Restriction or operation needs confirmation");
-    const auto code = number(f, "RESTRN");
-    if (code == 16)
-        return issue(validatedCandidate, "No-discharge zone");
-    if (code == 13)
-        return issue(validatedCandidate, "No-wake zone");
-    return issue(validatedCandidate, "Restricted activities in this area");
+    return issue(validatedCandidate, activityRule(*restrictionCodes(f)));
+}
+
+// Adjoining and overlapping charts repeat one regulation.
+bool addAdvisory(std::vector<RouteIssue> &advisories, RouteIssue note) {
+    const auto rule = regulation(note.note);
+    if (std::ranges::any_of(advisories, [&](const RouteIssue &known) {
+            if (!rule.empty())
+                return regulation(known.note) == rule;
+            return known.reason == note.reason && known.note == note.note &&
+                   (!note.note.empty() || known.leg == note.leg);
+        }))
+        return false;
+    advisories.push_back(std::move(note));
+    return true;
 }
 
 bool avoidable(const Feature &f) {

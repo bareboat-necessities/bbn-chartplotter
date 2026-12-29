@@ -1138,6 +1138,24 @@ void testOverviewReferral(const std::filesystem::path &path) {
                     notes.front().note.find("Call first") != std::string::npos,
                 "Lost the charted rule along a route");
     }
+    // The same rule can be a part of an anchorage or a fishery zone. Anchoring
+    // and trawling over a cable do not concern a vessel under way.
+    for (auto [codes, reason] : {std::pair{std::vector<std::int64_t>{16}, "No-discharge zone"},
+                                 {{13}, "No-wake zone"},
+                                 {{1, 27}, "Restricted activities in this area"},
+                                 {{2, 8}, "Entry is restricted. Read the rule before you enter"},
+                                 {{2, 6, 24}, ""}}) {
+        for (auto [name, code] : {std::pair{"AnchorageArea", "ACHARE"}, {"FisheryZone", "FSHZNE"}, {"CableArea", "CBLARE"}}) {
+            test.features.back() = feature("zone", name, code, box);
+            test.features.back().sourceAttributes = {{"RESTRN", codes}};
+            install(test);
+            const auto passed = check(true);
+            const auto &notes = passed->preferred().advisories;
+            require(*reason ? notes.size() == 1 && notes.front().reason == reason : notes.empty(),
+                    "Wrong caution for a rule outside a restricted area");
+        }
+    }
+    test.features.back() = feature("rule", "RestrictedArea", "RESARE", box);
     // A chart that leaves out dangers cannot carry a route. That concerns
     // the overview only where the detailed chart has none of its own.
     const auto sketchy = [&](ChartDataset chart) {
@@ -2039,6 +2057,28 @@ void testRouting(const std::filesystem::path& path) {
         dynamic.holdingOptions.front().radiusMeters=.1;
         dynamic.holdingOptions.back().until=conditions.from+minutes(15);
         require(!trial()->hasValidatedRoute(),"Accepted an undersized or expired holding area");
+        // The legs are checked apart, but their cautions stay with the itinerary.
+        dynamic.holdingOptions.clear();
+        dynamic.environment=[conditions](auto, auto, double, api::UtcTime, auto) -> api::Result<api::PassageConditions> {
+            auto c=conditions;
+            c.eastCurrentMetersPerSecond=c.northCurrentMetersPerSecond=0;
+            return c;
+        };
+        auto ruled=cell;
+        ruled.features.push_back(feature("everywhere","RestrictedArea","RESARE",rectangle(-.02,-.02,.02,.02)));
+        ruled.features.back().sourceAttributes={{"RESTRN",std::vector<std::int64_t>{8}},
+                                                {"INFORM",std::string("See 33 CFR 1.05-1")}};
+        ruled.features.push_back(feature("east","AnchorageArea","ACHARE",
+                                         rectangle(dynamic.destination.longitude/2,-.02,.02,.02)));
+        ruled.features.back().sourceAttributes={{"RESTRN",std::vector<std::int64_t>{13}}};
+        writer.replace("local","test.000","ruled",ruled);
+        auto advised=trial();
+        require(advised->hasValidatedRoute(),"Cautions closed a forecast itinerary");
+        const auto &notes=advised->preferred().advisories;
+        require(notes.size()==2 && notes[0].feature->sourceId=="everywhere" && notes[0].leg==0 &&
+                notes[1].feature->sourceId=="east" && notes[1].leg==1 && notes[1].position,
+                "Lost the cautions of a forecast itinerary");
+        writer.replace("local","test.000","plain again",cell);
     }
     {
         auto local=cell;

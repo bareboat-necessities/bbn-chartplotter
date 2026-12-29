@@ -682,18 +682,8 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
         note.chart = f.chart;
         if (const auto affected = legs(f); !affected.empty())
             note.leg = affected.front();
-        // Adjoining and overlapping charts repeat one regulation.
-        const auto rule = regulation(note.note);
-        if (std::ranges::any_of(route.advisories, [&](const RouteIssue &known) {
-                if (!rule.empty())
-                    return regulation(known.note) == rule;
-                return known.reason == note.reason && known.note == note.note &&
-                       (!note.note.empty() || known.leg == note.leg);
-            }))
-            return;
-        if (!endpoint)
-            note.position = locate(f);
-        route.advisories.push_back(std::move(note));
+        if (addAdvisory(route.advisories, std::move(note)) && !endpoint)
+            route.advisories.back().position = locate(f);
     };
     std::vector<const Feature *> fairways;
     for (const auto &f : data.features)

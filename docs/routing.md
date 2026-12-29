@@ -285,7 +285,9 @@ Many regulated areas forbid an activity and not the passage. They no longer bloc
 | --- | --- |
 | Entry prohibited (RESTRN 7), area to be avoided (14) | Blocked |
 | Entry restricted (8) | Advisory, avoided where there is other water |
-| Other restrictions, e.g. anchoring, fishing, discharge, wake | Advisory |
+| Other restrictions of a regulated area, e.g. anchoring, fishing, discharge, wake | Advisory |
+| Discharge, wake, stopping or speed (13, 16, 17, 25, 27) in an anchorage, fishery zone or any other area | Advisory |
+| Only anchoring, fishing or work on the seabed in such an area, e.g. a cable area | On the chart only |
 | Regulated area without a restriction code but with a note | Advisory, avoided where there is other water |
 | Regulated area without either, unknown codes, military areas, dumping grounds, traffic separation, one-way fairways | Not verified |
 | Caution and precautionary areas | Advisory, avoided where there is other water |

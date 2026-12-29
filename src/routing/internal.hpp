@@ -55,6 +55,8 @@ std::vector<OverviewReplacement> applyDetail(Observations &, ::chart::CorridorSe
 // A charted regulation. The status is validatedCandidate if the navigator has
 // to read it but it does not close the water.
 std::optional<RouteIssue> chartedRule(const Feature &);
+// False if the list has this rule already.
+bool addAdvisory(std::vector<RouteIssue> &, RouteIssue);
 // Keep a proposal out of the area if that costs little.
 bool avoidable(const Feature &);
 std::string chartedNote(const Feature &);

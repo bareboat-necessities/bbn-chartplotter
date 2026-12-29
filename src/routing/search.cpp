@@ -1582,6 +1582,10 @@ RoutingResult Routing::evaluateSchedule(Queries &q, const RoutingRequest &intent
         append(combined.locks, part.locks);
         append(combined.overviewReplacements, part.overviewReplacements);
         append(combined.sources, part.sources);
+        for (auto note : part.advisories) {
+            note.leg = i-1;
+            routing::addAdvisory(combined.advisories, std::move(note));
+        }
     }
     if (intent.forecastRevision && combined.forecastGeneration != intent.forecastRevision->load())
         return fail(missingEnvironmentalData, "Forecast changed while validating itinerary");
