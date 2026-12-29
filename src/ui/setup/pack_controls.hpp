@@ -1,11 +1,39 @@
 #pragma once
 #include "../../ui_widgets/setup_controls.hpp"
+#include <chart_api/chart/palette.hpp>
 #include <format>
 #include <optional>
 
 namespace chart::app::setup {
 using widgets::fitText;
 using widgets::textWidth;
+
+inline widgets::SetupColors panelTheme(ChartPalette palette) {
+    widgets::SetupColors c;
+    if (palette == ChartPalette::night) {
+        // One dim red hue at night. Icons and words tell the cards apart.
+        c.bg = color(32, 14, 21);
+        c.card = color(60, 29, 34);
+        c.accent = color(244, 126, 99);
+        c.ink = color(237, 167, 146);
+        c.sky = c.amber = c.coral = c.violet = color(222, 140, 116);
+        c.sea = color(48, 21, 27);
+        c.land = color(116, 62, 54);
+    } else if (palette == ChartPalette::dusk) {
+        c.bg = color(14, 21, 35);
+        c.card = color(28, 41, 58);
+        c.ink = color(239, 212, 183);
+        c.accent = color(136, 186, 185);
+        c.sky = color(122, 164, 200);
+        c.amber = color(214, 166, 104);
+        c.coral = color(208, 126, 106);
+        c.violet = color(158, 146, 200);
+        c.sea = color(30, 56, 80);
+        c.land = color(150, 134, 100);
+    }
+    return c;
+}
+
 // The frame that every setup page shares: a way back, a title, the steps as
 // pictures, one message at most and one main action.
 struct PackControls : widgets::SetupControls {

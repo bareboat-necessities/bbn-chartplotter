@@ -6,6 +6,9 @@
 
 #include "charts/feature_store/index.hpp"
 #include <future>
+#include <memory>
+
+class OGRGeometry;
 
 namespace chart::feature_store_detail {
 
@@ -36,6 +39,10 @@ std::string matching(const FeatureSearch& query, std::string_view additionalJoin
                      bool wrappedGeometry = false);
 void bindQuery(const Statement& rows, const FeatureSearch& query);
 FeatureSearchResult summary(const Statement& result);
+// The extent around a circle, a little larger than exact.
+FeatureQueryExtent searchExtent(double lon, double lat, double metres);
+// Empty for geometry that GDAL cannot read.
+std::unique_ptr<OGRGeometry> readGeometry(std::span<const std::uint8_t> geometry);
 
 // Holding this row open keeps record and link reads in one SQLite snapshot.
 class DatasetSnapshot {

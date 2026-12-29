@@ -1,13 +1,17 @@
 #include "charts/charts.hpp"
 #include "charts/pack_roots.hpp"
 #include "charts/supporting_text.hpp"
+#include "enc/enc_signals.hpp"
 #include "navigation/contexts.hpp"
 #include "pin.hpp"
 #include "routing/internal.hpp"
+#include "cache/cache_lock.hpp"
 #include "scheduler/worker_pool.hpp"
 #include "scene.hpp"
+#include <atomic>
 #include <charconv>
 #include <format>
+#include <future>
 #include <map>
 #include <numbers>
 namespace chart_api::chart {
@@ -370,6 +374,100 @@ Result<std::vector<FeatureSummary>> Queries::search(const SearchRequest& request
         }
         return output;
     });
+}
+Result<FoundObjects> Queries::findObjects(const ObjectRequest& request, std::stop_token stop) const {
+    if (!request.limit || request.limit > 1000 || (request.name.empty() && request.kinds.empty()) ||
+        (request.radiusMeters && !(*request.radiusMeters > 0)))
+        return invalid();
+    auto result = guard<FoundObjects>([&]() -> Result<FoundObjects> {
+        const auto [longitude, latitude] = point(request.near);
+        native::ObjectSearch search{request.name, {}, longitude, latitude, request.radiusMeters, 0};
+        for (const auto& kind : request.kinds) search.kinds.push_back({kind.objectClass, kind.attribute, kind.values});
+        // Neighbouring charts repeat what they share.
+        search.limit = request.limit * 3 + 20;
+
+        const native::PackScope scope(scene.mounts);
+        const auto settings = scene.options.snapshot();
+        const auto local = database(settings);
+        std::vector<Path> databases;
+        if (std::filesystem::is_regular_file(local)) databases.push_back(local);
+        else if (!settings.storage.featureDatabase.empty()) return unavailable("Configured feature database is missing");
+        for (const auto& root : native::chartPackRoots()) {
+            if (request.radiusMeters) {
+                const double lat = *request.radiusMeters / 110000, narrow = std::cos(latitude * std::numbers::pi / 180);
+                const double lon = lat < 60 * narrow ? lat / narrow * 1.2 : 180;
+                if (!native::packIntersects(root, longitude - lon, latitude - lat, longitude + lon, latitude + lat)) continue;
+            }
+            if (root / "features.sqlite" != local) databases.push_back(root / "features.sqlite");
+        }
+        if (databases.empty()) return unavailable("No charts to search");
+
+        const auto look = [&](const Path& file) {
+            const native::PackScope inner(scene.mounts);
+            if (file == local) return scene.queryState->open(settings)->objects(search, stop);
+            // An update must not remove the revision that is being read.
+            const auto root = file.parent_path();
+            const native::CacheLock lease(Path(root) += ".lease", stop, LOCK_SH);
+            const native::FeatureStore store(file, native::FeatureStore::Mode::readOnly,
+                                             {.pageCacheKiB = 512, .inventory = root / "chart-inventory.sqlite"});
+            return store.objects(search, stop);
+        };
+        std::vector<std::optional<native::ObjectMatches>> found(databases.size());
+        std::atomic_size_t next{};
+        const auto work = [&] {
+            for (std::size_t i; !stop.stop_requested() && (i = next++) < databases.size();) {
+                try {
+                    found[i] = look(databases[i]);
+                } catch (const std::invalid_argument&) {
+                    throw;
+                } catch (const std::exception&) {
+                    // One damaged chart must not hide what the others know.
+                }
+            }
+        };
+        {
+            // Each database already reads its own shards side by side.
+            std::vector<std::future<void>> helpers;
+            for (std::size_t i = 1; i < std::min<std::size_t>(databases.size(), 3); ++i)
+                helpers.push_back(std::async(std::launch::async, work));
+            work();
+            for (auto& helper : helpers) helper.get();
+        }
+        if (stop.stop_requested()) return cancelled();
+
+        native::ObjectMatches all;
+        FoundObjects output;
+        bool any = false;
+        for (auto& part : found) {
+            if (!part) {
+                output.incomplete = true;
+                continue;
+            }
+            any = true;
+            all.more |= part->more;
+            std::ranges::move(part->list, std::back_inserter(all.list));
+        }
+        if (!any) return unavailable("The charts could not be read");
+        all = native::uniqueObjects(std::move(all), request.limit);
+        output.more = all.more;
+        for (auto& match : all.list) {
+            auto& s = match.feature;
+            auto& entry = output.objects.emplace_back();
+            entry.feature = {id(s), s.cell, s.type, s.name, std::nullopt};
+            if (auto b = s.extent) entry.feature.bounds = GeoBounds{b->west, b->south, b->east, b->north};
+            entry.otherName = std::move(match.otherName);
+            if (s.type.starts_with("Light")) entry.light = native::encLightCode(match.attributes);
+            for (auto& a : match.attributes)
+                entry.attributes.push_back({a.code.text(), native::attributeText(a.value())});
+            entry.position = {match.latitude, match.longitude};
+            entry.distanceMeters = match.distanceMetres;
+            entry.bearingTrue = match.bearing;
+            entry.scale = match.compilationScale;
+        }
+        return output;
+    });
+    if (!result && stop.stop_requested()) return cancelled();
+    return result;
 }
 namespace {
 using Kind = native::NavigationQueryKind;

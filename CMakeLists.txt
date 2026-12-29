@@ -341,6 +341,7 @@ if(CHART_API_FEATURE_DATABASE AND SQLite3_FOUND)
         src/charts/feature_store/transactions.cpp src/charts/feature_store/maintenance.cpp
         src/charts/feature_store/index.cpp src/charts/feature_store/writer.cpp
         src/charts/feature_store/reader.cpp src/charts/feature_store/spatial_queries.cpp
+        src/charts/feature_store/object_queries.cpp
         src/charts/feature_payload.cpp src/charts/navigation_queries.cpp src/charts/spatial_metadata.cpp)
     target_include_directories(chart-feature-store PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>" PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_link_libraries(chart-feature-store PRIVATE chart-scheduler chart-geodesics chart-feature-attributes
@@ -388,11 +389,11 @@ foreach(ICON sensor-gps-bad sensor-gps-full sensor-gps-medium sensor-gps-low sat
              content-copy-google palette-dusk palette-night plus-minus redo-iec save-proposal widget-add-google
              screen-split-bottom chevron-left-google chevron-right-google menu-iec more-google shift-lock
              screen-full-exit-google
-             bbn-catamaran bbn-folder)
-    # BBN draws what the OpenBridge set lacks.
-    if(ICON MATCHES "^bbn-")
-        set(SVG_PATH "${CMAKE_CURRENT_SOURCE_DIR}/src/render/icons/${ICON}.svg")
-    else()
+             anchor bridge buoy catamaran folder fuel lifebuoy lighthouse
+             lock marina mooring service slipway wreck)
+    # Our own icons fill the gaps in the OpenBridge set.
+    set(SVG_PATH "${CMAKE_CURRENT_SOURCE_DIR}/src/render/icons/${ICON}.svg")
+    if(NOT EXISTS "${SVG_PATH}")
         set(SVG_PATH "${OPENBRIDGE_DIR}/${ICON}.svg")
     endif()
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SVG_PATH}")
@@ -482,7 +483,8 @@ target_link_libraries(chart-ui PUBLIC CHART_API::ChartEngine chart-language char
 if(TARGET chart-feature-store)
     # SelectionInspector's public header depends on the same feature configuration in every consumer.
     target_sources(chart-ui PRIVATE src/ui/geography.cpp src/ui/route/planner.cpp
-        src/ui/route/actions.cpp src/ui/route/touch.cpp src/ui/route/console.cpp)
+        src/ui/route/actions.cpp src/ui/route/touch.cpp src/ui/route/console.cpp
+        src/ui/search/categories.cpp src/ui/search/object_search.cpp)
     target_compile_definitions(chart-ui PUBLIC CHART_API_HAS_FEATURE_DATABASE)
 endif()
 

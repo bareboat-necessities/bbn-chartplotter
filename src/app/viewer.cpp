@@ -151,6 +151,21 @@ struct ViewerState {
         return true;
     }
 
+#ifdef CHART_API_CHART_QUERIES
+    void showFound(const ObjectSearch::Target& found) {
+        auto view = interaction.view();
+        view.center = toProjected(found.position);
+        const bool rescaled = std::exchange(view.metersPerPixel, found.metersPerPixel) != found.metersPerPixel;
+        interaction.track(view);
+        ui.releaseManOverboard();
+        ui.suspendFollow();
+        if (rescaled && ui.piano().releaseReference())
+            session.updateActiveCharts();
+        ui.invalidate(true);
+        moved = true;
+    }
+#endif
+
     [[nodiscard]] double rasterEnlargement() const { return windowScale(window.get()) / automaticScale; }
 
     [[nodiscard]] double homeEnlargement(const chart::View& home) const {
@@ -286,6 +301,7 @@ struct ViewerState {
             ui.invalidate(true);
             moved=true;
         }
+        if (const auto found = ui.search.takeTarget()) showFound(*found);
 #endif
         session.display(layers.display, layers.providers);
         const bool everySize = input == ViewerUi::Action::magnified;
@@ -366,6 +382,7 @@ struct ViewerState {
 #ifdef CHART_API_CHART_QUERIES
             if (planner.pending()) wait=std::min(50,wait.value_or(50));
             else if (planner.reviewing()) wait=std::min(1000,wait.value_or(1000));
+            if (ui.search.waiting()) wait=std::min(30,wait.value_or(30));
 #endif
             if (visible && ui.packsWaiting())
                 wait = std::min(wait.value_or(200), 200);
@@ -387,6 +404,7 @@ struct ViewerState {
             interaction.engine().processEvents();
 #ifdef CHART_API_CHART_QUERIES
             dirty |= planner.finish(interaction.engine());
+            dirty |= ui.search.tick();
 #endif
             keepManOverboard();
             session.beginFrame();
@@ -564,6 +582,9 @@ bool show(chart_api::chart::sdl::SessionPlan plan, navigation::NavigationState* 
                       scale, fitted.symbols, automaticScale};
 #ifdef CHART_API_CHART_QUERIES
     ui.planner=&state.planner;
+    ui.search.connect([&engine = interaction.engine()](const auto& request, std::stop_token stop) {
+        return engine.queries().findObjects(request, stop);
+    });
     if (!routePreview.empty())
         state.planner.preview(interaction.engine(), routePreview);
 #else

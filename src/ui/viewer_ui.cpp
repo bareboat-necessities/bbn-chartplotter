@@ -94,6 +94,9 @@ void ViewerUi::uncoverChart(Interaction& interaction) {
     escape.type = SDL_KEYDOWN;
     escape.key.keysym.sym = SDLK_ESCAPE;
     packs_.hide();
+#ifdef CHART_API_CHART_QUERIES
+    search.clear();
+#endif
     if (layerMenu_.open()) layerMenu_.handle(escape);
     touch_.handle(escape);
     statusBar_.handle(escape);
@@ -164,6 +167,16 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
 #endif
     if (magnify(event)) return Action::magnified;
     if (event.type == SDL_WINDOWEVENT) measureInput(event, interaction);
+#ifdef CHART_API_CHART_QUERIES
+    if (!packs_.open() && search.handle(event, size)) {
+        interaction.cancelGesture();
+        piano_.cancel();
+        crosshair_.cancelGesture();
+        measure_.cancel();
+        if (search.takePackRequest()) packs_.showViewport();
+        return Action::redraw;
+    }
+#endif
     if (packs_.handle(event, size)) {
         if (event.type < SDL_USEREVENT) {
             interaction.cancelGesture();
@@ -313,7 +326,7 @@ void ViewerUi::updateAttribution(bool visible, const UiFrame& frame, bool commun
     }
     const double inset = layers_.graticule ? graticuleBand - 2 : 0; // Clear of the scale frame.
     const Point position{8 + inset, std::max(12., logical.y - inset - statusHeight() - (crosshair_.visible() ? 109 : 14) -
-                                       piano_.height() - mob_.height() - measure_.height())};
+                                       piano_.height() - mob_.height() - searchHeight() - measure_.height())};
     const auto maxWidth = logical.x - 16 - 2 * inset;
     const auto layout = std::tuple{position, maxWidth, community, depth, frame.palette};
     if (attributionLayout_ == layout) return;
@@ -397,7 +410,7 @@ void ViewerUi::drawMeasure(const UiFrame& frame) {
 
 void ViewerUi::layoutMob(const UiFrame& frame, bool keypad) {
     mob_.layout({.size = frame.logical, .view = frame.view, .palette = frame.palette,
-                 .bottom = chartBottom(frame.logical) + mob_.height(), .buttonScale = buttonScale_,
+                 .bottom = chartBottom(frame.logical) + mob_.height() + searchHeight(), .buttonScale = buttonScale_,
                  .allow = !frame.batchMode && !keypad && !chartCovered()});
 }
 
@@ -443,7 +456,7 @@ Bounds ViewerUi::freeChart(Point size) const {
 }
 
 double ViewerUi::chartBottom(Point size) const {
-    return size.y - statusHeight() - (crosshair_.visible() ? 96 : 0) - piano_.height() - mob_.height();
+    return size.y - statusHeight() - (crosshair_.visible() ? 96 : 0) - piano_.height() - mob_.height() - searchHeight();
 }
 
 Bounds ViewerUi::touchButtons(Point size) const {
@@ -487,6 +500,7 @@ std::vector<TouchControls::Tile> ViewerUi::touchMenu(const UiFrame& frame) const
 
     panel(SDLK_l, KMOD_LSHIFT, "Layers", "chart-layers", panels);
 #ifdef CHART_API_CHART_QUERIES
+    panel(SDLK_f, KMOD_LCTRL, "Search", "search", panels);
     panel(SDLK_q, KMOD_LCTRL | KMOD_LALT, "Routes", "route", panels);
 #endif
     panel(SDLK_m, 0, "Measure distance", "measure-google", panels);
@@ -642,7 +656,21 @@ void ViewerUi::draw(UiFrame frame, const chart_api::chart::StackSummary& plan) {
         hintArea_.reset();
         renderer_.applyUiBatch(hint_.clear());
     }
+    drawSearch(frame, boat);
     packs_.draw(renderer_, frame.logical, frame.palette, frame.view, boat);
+}
+
+void ViewerUi::drawSearch([[maybe_unused]] const UiFrame& frame, [[maybe_unused]] std::optional<GeoPoint> boat) {
+#ifdef CHART_API_CHART_QUERIES
+    const auto size = frame.logical;
+    search.layout({.size = size, .view = presentationView(frame.view, layers_.display), .palette = frame.palette, .boat = boat,
+                   .bottom = chartBottom(size) + searchHeight(),
+                   // Somebody in the water needs the room and the attention.
+                   .allow = !frame.batchMode && !mob_.active() && !crosshair_.detailsOpen(),
+                   .touch = touchActive(), .feet = layers_.display.soundingUnit == SoundingUnit::feet ||
+                       layers_.display.soundingUnit == SoundingUnit::fathoms});
+    search.draw(renderer_);
+#endif
 }
 
 bool ViewerUi::presented() {

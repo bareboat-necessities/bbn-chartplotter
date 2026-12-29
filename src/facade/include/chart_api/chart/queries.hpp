@@ -83,6 +83,36 @@ struct SearchRequest {
     std::optional<GeoBounds> bounds;
     std::size_t limit{50};
 };
+// An S-101 or source class. With values, an object counts only if this
+// attribute lists one of them.
+struct ObjectKind {
+    std::string objectClass, attribute{};
+    std::vector<std::string> values{};
+};
+// A search for a person: the words of a name in any order and possibly not yet
+// complete, any of these classes, or both.
+struct ObjectRequest {
+    std::string name;
+    std::vector<ObjectKind> kinds;
+    GeoPosition near;
+    std::optional<double> radiusMeters;
+    std::size_t limit{50};
+};
+struct FoundObject {
+    FeatureSummary feature;
+    std::string otherName; // In another language, where that one matched.
+    std::string light; // As on a chart, for example Fl(2)R 5s 15m 10M.
+    std::vector<Attribute> attributes;
+    GeoPosition position; // On the object, close to its middle.
+    double distanceMeters{};
+    std::optional<double> bearingTrue; // Empty inside an area.
+    unsigned scale{};
+};
+struct FoundObjects {
+    std::vector<FoundObject> objects;
+    bool more{};       // There are others beyond the limit.
+    bool incomplete{}; // Some installed charts could not be read.
+};
 struct Observations {
     std::vector<Feature> features;
     std::vector<Source> coverageSources;
@@ -167,6 +197,10 @@ public:
     Result<PickResult> pick(Pixel, double tolerance = 4);
     Result<Feature> feature(const FeatureId&, std::stop_token = {}) const;
     Result<std::vector<FeatureSummary>> search(const SearchRequest&) const;
+    // Looks through the local database and every installed pack. The best match
+    // of the name comes first, then the nearest object. An object that several
+    // charts show is listed once.
+    Result<FoundObjects> findObjects(const ObjectRequest&, std::stop_token = {}) const;
     Result<Observations> depthAt(GeoPosition, double radiusMeters = 0, std::stop_token = {}) const;
     Result<Observations> coverageAt(GeoPosition, std::stop_token = {}) const;
     Result<Land> nearestLand(GeoPosition, std::stop_token = {}) const;
