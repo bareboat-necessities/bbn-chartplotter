@@ -9,7 +9,9 @@
 #include "sqlite/sqlite.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "charts/inventory_store.hpp"
+#include "charts/pack_roots.hpp"
 #include "terrain/terrain.hpp"
+#include "terrain/terrain_store.hpp"
 #include "cache/cache_file.hpp"
 
 #include <gdal_priv.h>
@@ -18,6 +20,7 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 
@@ -59,7 +62,8 @@ ChartFeature feature(std::string type, std::string id, const char* wkt, std::vec
     return feature;
 }
 
-void testLiveDepths(const fs::path& root) {
+void testLiveDepths(const fs::path& root, bool inland) {
+    fs::create_directories(root);
     const auto database = root / "features.sqlite";
     const auto inventoryPath = root / "depth-inventory.sqlite";
     InventoryStore inventory(inventoryPath);
@@ -218,8 +222,11 @@ void testLiveDepths(const fs::path& root) {
     const auto channel = applyChartDepths(packed,coastGrid);
     require(channel->elevations[index(0,0)] == -7 && channel->elevations[index(12,0)] == -11 &&
             channel->classification[index(0,0)] == TerrainSurface::water &&
-            channel->elevations[index(4,1)] == 3 && channel->elevations[index(6,6)] == 3,
+            channel->elevations[index(4,1)] == 3 && channel->elevations[index(6,6)] == 3 &&
+            channel->classification[index(6,6)] == TerrainSurface::land && channel->shorePlanes.empty(),
             "Coarse shoreline land hid packed water or flooded a barrier");
+    require(surface.apply(coastGrid, {}, false) == coastGrid,
+            "A world fallback acquired a tidal depth instead of just the visible chart mask");
     require(surface.apply(coastGrid)->elevations[index(0,0)] == -7,
             "Coarse shoreline land hid the active sounding");
 
@@ -365,7 +372,9 @@ void testLiveDepths(const fs::path& root) {
     const auto bed=applyChartDepths(packed,detail);
     require(bed->elevations[index(0,0)]==169 && bed->classification[index(0,0)]==TerrainSurface::water &&
             bed->elevations[index(4,1)]==176 && bed->classification[index(4,1)]==TerrainSurface::land &&
-            bed->elevations[index(6,6)]==detail->elevations[index(6,6)] && bed->contributions.back().datum=="S57:25",
+            bed->elevations[index(6,6)]==detail->elevations[index(6,6)] && bed->contributions.back().datum=="S57:25" &&
+            bed->classification[index(6,6)]==TerrainSurface::water && bed->shorePlane(index(6,6))==176 &&
+            bed->sampleSource(index(6,6))==detail->sampleSource(index(6,6)),
             "Inland bathymetry was referenced to ocean zero or crossed unsurveyed water");
     // A compatible bed inside a [2,12] range keeps its own height and
     // source. Its water color still needs the same reference as the shore.
@@ -395,7 +404,121 @@ void testLiveDepths(const fs::path& root) {
         require(rename("UPDATE cells SET name='US4MN1DF',plane=NULL WHERE name='US2GRLBA'")==176,
                 "A single-lake cell lost its reviewed low-water reference");
         sqlite::execute(db.get(),"UPDATE cells SET name='US4MI1EL' WHERE name='US4MN1DF'");
-        require(applyChartDepths(packed,detail)==detail,"A sloping river inherited a flat lake reference");
+        const auto river = applyChartDepths(packed,detail);
+        require(river->reliefElevation(index(0,0)) == -7 &&
+                river->contributions.back().source.starts_with("Chart relative relief ") &&
+                river->displayElevation(index(6,6)) == detail->displayElevation(index(6,6)) &&
+                applyChartDepths(packed,river)->elevations == river->elevations &&
+                river->classification[index(0,0)] == TerrainSurface::water &&
+                river->classification[index(4,1)] == TerrainSurface::land &&
+                river->classification[index(6,6)] == TerrainSurface::water &&
+                river->shorePlane(index(0,0)) == 176 && river->shorePlane(index(8,0)) == 168,
+                "An unresolved river lost its wet mask or inherited a flat lake reference");
+        auto broad = data;
+        broad.features[1] = feature("DEPARE", "deep", box, {{"DRVAL1",50.},{"DRVAL2",200.}});
+        broad.features[5] = feature("M_SDAT", "different", "POLYGON ((0 -.0015,.002 -.0015,.002 -.0005,0 -.0005,0 -.0015))",
+                                    {{"VERDAT",3.}});
+        store.stage({"broad.000",{},std::string(64,'9')},broad);
+        sqlite::Statement replace(db.get(),"UPDATE cells SET source='broad.000', fingerprint=?, plane=176 "
+                                           "WHERE name='US4MI1EL'");
+        replace.bind(1,std::string(64,'9'));
+        replace.run();
+        for (int zoom : {15,16,17,18}) {
+            const auto half = 1 << (zoom-1);
+            auto fine = std::make_shared<HeightTile>(*refinePackedTerrain(*lake,{zoom,half,half}));
+            fine->classification[index(26,2)] = TerrainSurface::drying;
+            fine->elevations[index(27,2)] = HeightTile::noData;
+            const auto deep = applyChartDepths(packed,fine);
+            require(deep->classification[index(25,2)] == TerrainSurface::water &&
+                    deep->shorePlane(index(25,2)) == 176 &&
+                    deep->displayElevation(index(25,2)) == fine->displayElevation(index(25,2)) &&
+                    deep->sampleSource(index(25,2)) == fine->sampleSource(index(25,2)) &&
+                    deep->classification[index(26,2)] == TerrainSurface::drying &&
+                    deep->classification[index(27,2)] == TerrainSurface::land,
+                    "A broad lake depth band became land or changed drying, missing or unobserved elevations");
+            if (zoom == 16)
+                require(deep->classification[index(6,6)] == TerrainSurface::land &&
+                        deep->displayElevation(index(6,6)) == fine->displayElevation(index(6,6)) &&
+                        deep->shorePlane(index(6,6)) == 176 &&
+                        std::abs(deep->reliefElevation(index(6,6))) <= 16,
+                        "A local exclusion flooded or projected 176 m above the surrounding lake");
+        }
+        {
+            // An installed world model stores bed heights even where the
+            // finer Copernicus model stores only the lake surface.
+            auto packs = std::make_shared<pack_roots_detail::Registry>();
+            PackScope scope(packs);
+            auto world = root/"world-3d"/"fixture";
+            auto dir = world/terrainStoreCacheDirectory;
+            fs::create_directories(dir);
+            {
+                TerrainStore model(dir/"pack.sqlite3");
+                std::ofstream runs(dir/"runs.txt");
+                auto grid = *lake;
+                grid.provenance = {"GEBCO","2026","MSL",1000,-1,TerrainDatumStatus::approximate};
+                grid.contributions.front() = {.source="GEBCO",.generation="world",.datum="MSL",
+                    .sampleCount=HeightTile::side*HeightTile::side};
+                grid.elevations.fill(105);
+                for (int z=0;z<=9;++z) {
+                    grid.id = {z,(1<<z)/2,(1<<z)/2};
+                    require(model.write("bbn-pack-v5",grid),"Missing test world terrain");
+                    runs << z << ' ' << grid.id.y << ' ' << grid.id.x << ' ' << grid.id.x << '\n';
+                }
+            }
+            packs->roots.push_back(world);
+            ++packs->generation;
+            const auto model = applyChartDepths(packed,detail);
+            const auto i = index(25,2);
+            require(model->classification[i] == TerrainSurface::water && model->displayElevation(i) == 105 &&
+                    model->shorePlane(i) == 176 && model->contributions.at(model->sampleSource(i)).source == "GEBCO" &&
+                    model->classification[index(6,6)] == TerrainSurface::land,
+                    "A surface DEM hid a compatible lake bed or the bed displaced a datum exclusion");
+            sqlite::execute(db.get(),"UPDATE cells SET plane=120 WHERE name='US4MI1EL'");
+            const auto rejected = applyChartDepths(packed,detail);
+            require(rejected->displayElevation(i) == detail->displayElevation(i) &&
+                    rejected->classification[i] == TerrainSurface::water,
+                    "A world depth outside the charted range displaced the regional surface");
+        }
+        sqlite::execute(db.get(),"UPDATE cells SET datum='S57:13',plane=NULL WHERE name='US4MI1EL';"
+                                 "UPDATE datums SET name='S57:13' WHERE name='S57:25'");
+        const auto lowWater = applyChartDepths(packed,detail);
+        if (!inland) require(lowWater == detail, "A coastal low-water datum acquired inland relief");
+        else require(lowWater->classification[index(25,2)] == TerrainSurface::water &&
+                lowWater->classification[index(6,6)] == TerrainSurface::land &&
+                lowWater->elevations == detail->elevations && lowWater->contributions == detail->contributions,
+                "An unresolved low-water reference changed the bed or lost the chart water outline");
+        auto adjacent = broad;
+        adjacent.features[6] = feature("LNDARE","mainland",box);
+        adjacent.features.push_back(feature("LAKARE","satellite",
+            "POLYGON ((0 0,.002 0,.002 -.003,0 -.003,0 0),(.001 -.0018,.001 -.0023,.0014 -.0023,.0014 -.0018,.001 -.0018))"));
+        adjacent.features.push_back(feature("RIVERS","axis","LINESTRING (.003 0,.003 -.004)"));
+        store.stage({"adjacent.000",{},std::string(64,'8')},adjacent);
+        sqlite::execute(db.get(),"UPDATE cells SET source='adjacent.000', fingerprint=replace(fingerprint,'9','8'),"
+                                 "datum='S57:25',plane=183.2 WHERE name='US4MI1EL';"
+                                 "UPDATE datums SET name='S57:25' WHERE name='S57:13'");
+        const auto outline = applyChartDepths(packed,detail);
+        require(outline->classification[index(3,12)] == TerrainSurface::water &&
+                outline->displayElevation(index(3,12)) == detail->displayElevation(index(3,12)) &&
+                outline->classification[index(7,12)] == TerrainSurface::land &&
+                outline->classification[index(17,12)] == TerrainSurface::land &&
+                outline->classification[index(6,6)] == TerrainSurface::land,
+                "A lake on mainland inherited the wrong level, lost an island or crossed an exclusion");
+        // A later coastal cell has coverage and a small island, but no
+        // information about the rest of the lake.
+        sqlite::execute(db.get(),R"sql(
+            INSERT INTO cells VALUES(100,'coast',printf('%.*c',64,'a'),6,'S57:12',0,'US5DEPTH.000','');
+            INSERT INTO datums VALUES(100,'S57:12');
+            INSERT INTO shapes SELECT 1000,100,id,0,100 FROM kinds WHERE name='M_COVR';
+            INSERT INTO shapes SELECT 1001,100,id,6,100 FROM kinds WHERE name='LNDARE';
+            INSERT INTO bounds VALUES(1000,-.01,.01,-.01,.01);
+            INSERT INTO bounds VALUES(1001,.0005,.0008,-.0004,0);
+        )sql");
+        const auto overlap = applyChartDepths(packed,detail);
+        require(outline->classification[index(4,1)] == TerrainSurface::water &&
+                overlap->classification[index(4,1)] == TerrainSurface::land &&
+                overlap->classification[index(3,12)] == TerrainSurface::water &&
+                overlap->shorePlane(index(3,12)) == outline->shorePlane(index(3,12)),
+                "Overlapping coverage erased a lake or failed to restore an explicit island");
     }
     data.features.push_back(feature("M_SDAT", "local", box, {{"VERDAT", 3.}}));
     const std::array replaced{makeCell('b')};
@@ -404,6 +527,74 @@ void testLiveDepths(const fs::path& root) {
             "depths survived a switch to an incompatible datum");
     base->contributions.front().source = "NOAA CRM";
     require(surface.apply(base) == base, "an ENC estimate displaced detailed coastal terrain");
+}
+
+void testInlandGeography(const fs::path& root) {
+    fs::create_directories(root);
+    const auto inventoryPath = root/"chart-inventory.sqlite";
+    InventoryStore inventory(inventoryPath);
+    FeatureStore store(root/"features.sqlite");
+    store.bindInventory(inventoryPath);
+    ChartDataset data;
+    data.metadata.cell = "b5_0_0";
+    data.metadata.usageBand = 5;
+    data.metadata.horizontalCrs = "EPSG:4326";
+    // The background also covers open sea. The named lake extends
+    // across an island, which the actual wet surface cuts out.
+    data.features = {
+        feature("osea:UnsurveyedArea", "mask", "GEOMETRYCOLLECTION (POLYGON ((-.01 -.01,.01 -.01,"
+                ".01 .01,-.01 .01,-.01 -.01),(.0003 -.0003,.0003 -.0006,.0006 -.0006,.0006 -.0003,.0003 -.0003)))"),
+        feature("osea:Lake", "lake", "GEOMETRYCOLLECTION (POLYGON ((0 0,.0008 0,.0008 -.002,0 -.002,0 0)))"),
+        feature("osea:River", "river", "POLYGON ((.001 0,.0012 0,.0012 -.002,.001 -.002,.001 0))"),
+        feature("osea:Canal", "axis", "LINESTRING (.0013 0,.0013 -.002)")};
+    const DatasetVersionRef version{"geography.pack","b5_0_0.osea",std::string(64,'b')};
+    store.stage(version,data);
+    InventoryRevision revision;
+    revision.identity = "openseamap:" + data.metadata.cell;
+    revision.standard = oseaProduct;
+    revision.cell.provider = ChartProvider::openseamap;
+    revision.cell.source = root/version.source;
+    revision.cell.member = version.member;
+    revision.cell.fingerprint = version.fingerprint;
+    revision.cell.cell = data.metadata.cell;
+    revision.cell.usageBand = 5;
+    revision.cell.coverage.push_back({-.01,-.01,.00131,.01});
+    require(inventory.activate("installed",revision,{}),"Failed to activate the inland geography");
+    // The finer cell ends between grid columns 30 and 31. Its island
+    // must stay dry even though the coarse lake spans the entire tile.
+    data.metadata.cell = "b4_0_0";
+    data.metadata.usageBand = 4;
+    data.features = {
+        feature("osea:UnsurveyedArea","wet","POLYGON ((0 0,.002 0,.002 -.002,0 -.002,0 0))"),
+        feature("osea:Lake","whole","POLYGON ((0 0,.002 0,.002 -.002,0 -.002,0 0))")};
+    const DatasetVersionRef coarse{"geography.pack","b4_0_0.osea",std::string(64,'c')};
+    store.stage(coarse,data);
+    revision.identity = "openseamap:" + data.metadata.cell;
+    revision.cell.member = coarse.member;
+    revision.cell.fingerprint = coarse.fingerprint;
+    revision.cell.cell = data.metadata.cell;
+    revision.cell.usageBand = 4;
+    revision.cell.coverage = {{-.01,-.01,.01,.01}};
+    require(inventory.activate("installed",revision,{}),"Failed to activate coarse geography");
+    exportChartDepths(root,root/"depths.sqlite");
+    auto tile = std::make_shared<HeightTile>();
+    tile->id = {18,131072,131072};
+    tile->elevations.fill(73);
+    tile->classification.fill(TerrainSurface::land);
+    tile->contributions.push_back({.source="Copernicus GLO-30 Public",.generation="2021",.datum="EGM2008"});
+    constexpr auto index = HeightTile::sampleIndex;
+    tile->classification[index(3,8)] = TerrainSurface::drying;
+    const auto wet = applyChartDepths(root/"depths.sqlite",tile);
+    require(wet->classification[index(4,8)] == TerrainSurface::water &&
+            wet->classification[index(25,8)] == TerrainSurface::water &&
+            wet->shorePlane(index(4,8)) == 73 && wet->elevations == tile->elevations &&
+            wet->contributions == tile->contributions,
+            "Geography-only lake or river lost its water mask or acquired a depth");
+    require(wet->classification[index(3,8)] == TerrainSurface::drying &&
+            wet->classification[index(10,10)] == TerrainSurface::land &&
+            wet->classification[index(30,8)] == TerrainSurface::land &&
+            wet->classification[index(31,8)] == TerrainSurface::water,
+            "A partial fine cell submerged an island or removed water outside its coverage");
 }
 
 void testOccludedSoundings(const fs::path& path) {
@@ -477,6 +668,18 @@ void testBankInterpolation() {
             if (i == HeightTile::sampleIndex(0,16)) far = depth.observation;
         },{});
     require(near && std::abs(*near - 5) < 1e-6 && !far, "Fine grid changed observation support");
+    const auto lakeSample = [&](double deep) {
+        auto bands = polygons;
+        bands[1].area.deep = deep;
+        std::optional<double> result;
+        harbor::sampleChartedWater({100 - 17 * step,100 - 17 * step,100 + 17 * step,100 + 17 * step},step,
+            bands,remote,[&](std::size_t i, harbor::ChartedWaterDepth depth) {
+                if (i == HeightTile::sampleIndex(0,16)) result = depth.observation;
+            },{},harbor::WaterSearch::lake);
+        return result;
+    };
+    require(lakeSample(12) == 5 && !lakeSample(10),
+            "A sparse lake sounding was lost in a broad band or displaced a narrow band");
 }
 
 void testRasterScanlines(const fs::path& directory) {
@@ -540,7 +743,9 @@ void testSmallSpatialQuery(const fs::path& database) {
 int main() {
     try {
         Workspace root;
-        testLiveDepths(root.path);
+        testLiveDepths(root.path/"noaa-lakes-rivers"/"revision",true);
+        testLiveDepths(root.path/"noaa-east"/"revision",false);
+        testInlandGeography(root.path/"osea-fixture"/"revision");
         testOccludedSoundings(root.path / "occluded.tif");
         testBankInterpolation();
         testRasterScanlines(root.path);

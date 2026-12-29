@@ -545,8 +545,15 @@ std::unique_ptr<Texture> Renderer::Impl::createTerrainTexture(const HeightTile& 
         *next++ = static_cast<std::byte>(128 + residual);
     };
     for (std::size_t i = 0; i < tile.elevations.size(); ++i) {
-        packSample(tile.elevations[i], tile.classification[i],
-                   tile.residualCentimetres.empty() ? 0 : tile.residualCentimetres[i], tile.shoreDistance(i));
+        if (tile.shorePlane(i)) {
+            const auto z = tile.reliefElevation(i);
+            const auto whole = static_cast<std::int16_t>(std::lround(z));
+            packSample(whole, tile.classification[i], static_cast<int>(std::lround((z - whole) * 100)),
+                       tile.shoreDistance(i));
+        } else {
+            packSample(tile.elevations[i], tile.classification[i],
+                       tile.residualCentimetres.empty() ? 0 : tile.residualCentimetres[i], tile.shoreDistance(i));
+        }
     }
     for (float plane : tile.shorePlanes) {
         const auto whole = static_cast<std::int16_t>(std::lround(plane));

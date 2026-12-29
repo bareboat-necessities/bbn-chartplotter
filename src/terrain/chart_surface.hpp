@@ -63,9 +63,9 @@ public:
     }
 
     [[nodiscard]] std::shared_ptr<const HeightTile> apply(std::shared_ptr<const HeightTile> tile,
-                                                          std::stop_token stop = {}) const {
+                                                          std::stop_token stop = {}, bool includeDepths = true) const {
         if (!tile || tile->id.zoom < firstZoom || cells_.empty()) return tile;
-        const bool depths = tile->id.zoom >= 12 && detailZoom(tile->id) == depthZoom;
+        const bool depths = includeDepths && tile->id.zoom >= 12 && detailZoom(tile->id) == depthZoom;
         if (!depths && std::ranges::none_of(tile->elevations, [](auto z) { return z > 0; })) return tile;
         const auto area = footprint(tile->id);
         const auto step = (area.east - area.west) / (HeightTile::side - 1);
