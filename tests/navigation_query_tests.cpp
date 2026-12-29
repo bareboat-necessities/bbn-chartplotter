@@ -1240,6 +1240,13 @@ void testOverviewReferral(const std::filesystem::path &path) {
     };
     install(sketchy(overview));
     require(check(true)->preferred().advisories.empty(), "Overview warned about detail that another chart has");
+    auto discharge = sketchy(overview);
+    discharge.features.back().sourceAttributes.push_back({"RESTRN", std::vector<std::int64_t>{16}});
+    install(discharge);
+    const auto marked = check(true);
+    require(marked->preferred().advisories.size() == 1 &&
+                marked->preferred().advisories.front().reason == "No-discharge zone",
+            "A more detailed survey must resolve the omission but preserve the discharge rule");
     auto closed = sketchy(overview);
     closed.features.back().sourceAttributes.push_back({"RESTRN", std::vector<std::int64_t>{16, 7}});
     require(change(closed)->status == api::RouteStatus::prohibitedPassage,
@@ -1684,6 +1691,19 @@ void testNearbyWater(const std::filesystem::path &path) {
             "No usable water offered near a berth");
     bench.request.start = closed->nearbyWater.front().position;
     require(bench.calculate()->hasValidatedRoute(), "Offered water that a route cannot use");
+    // The point itself is in the river. Its safety margin extends over
+    // the flats. A trip longer than 100 NM must still check the two caps
+    // before searching or attempting a very long direct validation.
+    bench.request.start = {0, -.00795};
+    bench.request.destination = {0, 2};
+    bench.request.vessel.crossTrackLimitMeters = 10;
+    const auto distant = bench.calculate();
+    require(!distant->hasValidatedRoute() && !distant->issues.empty() &&
+            distant->issues.front().reason.starts_with("Departure: ") &&
+            distant->issues.front().featureDistanceMeters.value_or(0) > 5 &&
+            distant->issues.front().featureDistanceMeters.value_or(99) < 6 &&
+            distant->issues.front().endpointRadiusMeters.value_or(0) > 10 &&
+            distant->statistics.regions == 0, "Long trip lost the shoal beside the departure");
     // Both ends, and a position without any water around.
     bench.request.start = {0, -.0095};
     bench.request.destination = {1, 1};

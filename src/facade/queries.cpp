@@ -517,7 +517,9 @@ Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const Geo
                     // A caution may consist solely of a TXTDSC reference
                     // (e.g. Hell Gate currents). Read the immutable sibling
                     // from the same store, including installed packs.
-                    if (routing && !provisional && entry.restricted && native::hasSupportingTextReferences(match.record) &&
+                    const bool caution = entry.restricted || entry.id.type == "PRCARE" ||
+                                         entry.objectClass == "PrecautionaryArea";
+                    if (routing && !provisional && caution && native::hasSupportingTextReferences(match.record) &&
                         native::datasetGenerationFingerprint(match.dataset.version.fingerprint)) {
                         const auto pack = packedAt.find(db.get());
                         const bool packed = pack != packedAt.end();

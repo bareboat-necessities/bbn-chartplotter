@@ -318,7 +318,9 @@ bool regionalRequest(const RoutingRequest &request) {
         std::abs(a.longitude - b.longitude) > 180 || std::max(std::abs(a.latitude), std::abs(b.latitude)) > 80)
         return false;
     double distance = ::chart::geodesicInverse({a.longitude, a.latitude}, {b.longitude, b.latitude}).distanceMetres;
-    return distance >= 18 * 1852 && distance <= 100 * 1852;
+    // Grid dimensions and the feature budget bound the work independently
+    // of distance. Keep the endpoint checks on multistate passages too.
+    return distance >= 18 * 1852;
 }
 
 std::optional<RoutingResult> gridRoute(Queries &q, const RoutingRequest &request, RoutingStatistics &stats,

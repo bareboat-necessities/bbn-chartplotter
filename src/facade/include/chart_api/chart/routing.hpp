@@ -147,6 +147,8 @@ struct RouteIssue {
     std::string datum{};
     // Name and note of the feature in the words of the chart.
     std::string name{}, note{};
+    // For a required position the limiting feature can be off the centreline.
+    std::optional<double> endpointRadiusMeters{}, featureDistanceMeters{};
 };
 
 struct RouteLeg {

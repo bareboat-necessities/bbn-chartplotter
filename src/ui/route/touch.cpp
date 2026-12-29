@@ -403,13 +403,16 @@ void RoutePlanner::layout(api::Presentation &renderer, const MeasureTool::Frame 
         nextNoteLine = 0;
         const auto fitting = note.lines.size();
         if (auto whole = widgets::fitText(detail, width - 74, 1e6, note.size, note.size);
-            page == Page::cautions && whole.lines.size() > fitting) {
+            whole.lines.size() > fitting) {
             // Next turns the page first.
             const auto first = noteLine < whole.lines.size() ? noteLine : 0, last = std::min(first + fitting, whole.lines.size());
             note.lines = {whole.lines.begin() + first, whole.lines.begin() + last};
             if (last < whole.lines.size())
                 nextNoteLine = last;
-            if (!list.empty() && (first || nextNoteLine))
+            if (page == Page::issues && nextNoteLine && !list.empty() && !offset) {
+                list.front().title = tr("Next");
+                list.front().look = primary;
+            } else if (page == Page::cautions && !list.empty() && (first || nextNoteLine))
                 list.back().look = primary;
         }
         topHeight += (fitting - 1) * note.size * widgets::textPitch;

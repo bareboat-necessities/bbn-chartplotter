@@ -14,12 +14,14 @@ them.
 
 ### Regional grid
 
-For single-result balanced and shortest-distance trips between 18 and
-100 NM, the planner tries a regional grid when there are no via points
+For single-result balanced and shortest-distance trips of 18 NM or more,
+the planner can try a regional grid when there are no via points
 or geographic forecast provider. Requests with an `environment` provider
 use a separate itinerary search with multiple proposals. On static trips
 it checks the mandatory endpoints before spending time on a long direct
-track. If the endpoints pass and the direct track fails, one indexed
+track. There is no 100 NM cutoff. On overlapping NOAA scales a course
+through the detailed coverage can be tried before the regional grid.
+For the grid, one indexed
 scan per store reads depth areas, land, spans and selected hazards into a
 temporary grid of at most 2,500 × 2,500 cells. The window extends beyond
 both endpoints so the path can double back around a peninsula. It uses a

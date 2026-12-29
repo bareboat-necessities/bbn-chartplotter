@@ -50,11 +50,12 @@ bool provisionalWater(const Feature &, const RoutingProfile &, const PassageCond
 bool samePassage(const Feature &overview, const Feature &detail);
 // Remove adverse features that a larger scale chart replaces throughout the corridor.
 std::vector<OverviewReplacement> applyDetail(Observations &, ::chart::CorridorSections &, const RoutingProfile &,
-                                             const PassageConditions *, std::stop_token);
+                                             const PassageConditions *, std::stop_token,
+                                             std::vector<Feature> *retainedRules = nullptr);
 
 // A charted regulation. The status is validatedCandidate if the navigator has
 // to read it but it does not close the water.
-std::optional<RouteIssue> chartedRule(const Feature &);
+std::optional<RouteIssue> chartedRule(const Feature &, bool omissionResolved = false);
 // False if the list has this rule already.
 bool addAdvisory(std::vector<RouteIssue> &, RouteIssue);
 // Keep a proposal out of the area if that costs little.

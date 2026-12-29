@@ -1,5 +1,6 @@
 #include "internal.hpp"
 #include "charts/navigation_queries.hpp"
+#include <ogr_geometry.h>
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -635,7 +636,8 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
     auto &data = survey.value();
     const Generations generations(data);
     ::chart::CorridorSections sections(corridor, stop);
-    route.overviewReplacements = applyDetail(data, sections, p, water, stop);
+    std::vector<Feature> retainedRules;
+    route.overviewReplacements = applyDetail(data, sections, p, water, stop, &retainedRules);
     result.sources = std::move(data.coverageSources);
     result.gaps = std::move(data.gaps);
     std::vector<::chart::CorridorEvidence> areas(result.sources.size());
@@ -686,6 +688,9 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
         if (addAdvisory(route.advisories, std::move(note)) && !endpoint)
             route.advisories.back().position = locate(f);
     };
+    for (const auto &f : retainedRules)
+        if (auto rule = chartedRule(f, true))
+            advise(f, std::move(*rule));
     std::vector<const Feature *> fairways;
     for (const auto &f : data.features)
         if (deckFairway(f) && !generations.superseded(f.chart))
@@ -698,9 +703,18 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
             problem->chart = f.chart;
             if (problem->datum.empty() && f.depths.size() == 1)
                 problem->datum = f.depths.front().datum;
-            if (endpoint)
+            if (endpoint) {
                 problem->position = points.front();
-            else if (auto affected = legs(f); !affected.empty()) {
+                problem->endpointRadiusMeters = corridor.radiusMetres;
+                // Distance is explanatory only. Keep the original capsule
+                // test and its verdict even if projection fails.
+                if (result.issues.size() < 32 && !stop.stop_requested()) {
+                    OGRPoint at(points.front().longitude, points.front().latitude);
+                    std::array<std::uint8_t, 21> wkb{};
+                    if (static_cast<const OGRGeometry &>(at).exportToWkb(wkbNDR, wkb.data()) == OGRERR_NONE)
+                        problem->featureDistanceMeters = ::chart::separation(wkb, f.geometryWkb);
+                }
+            } else if (auto affected = legs(f); !affected.empty()) {
                 problem->leg = affected.front();
                 // Bound this extra work to the first diagnostic, outside graph expansion.
                 if (result.issues.empty() && !cache)
@@ -843,9 +857,12 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
             for (auto it = first + 1; it != result.issues.end(); ++it) {
                 if (!it->chart)
                     continue;
+                const auto priority = [](RouteStatus s) {
+                    return s == prohibitedPassage ? 2 : s == insufficientDepth ? 1 : 0;
+                };
                 if (decidesOver(*it->chart, *first->chart) ||
                     (it->chart->fingerprint == first->chart->fingerprint && scaledChart(*it->chart) &&
-                     it->status == prohibitedPassage && first->status != prohibitedPassage))
+                     priority(it->status) > priority(first->status)))
                     first = it;
             }
             std::rotate(result.issues.begin(), first, first + 1);

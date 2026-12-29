@@ -144,9 +144,11 @@ static bool omitsDetail(const Feature &f) {
 bool generalized(const Feature &f) {
     // The restricted-area query role also covers a plain CTNARE. Only its
     // warning about missing detail can be superseded, never a coded rule.
-    if (omitsDetail(f))
-        return !f.modeled && !attribute(f, "RESTRN") && !attribute(f, "restriction") &&
-               !attribute(f, "restrn") && !attribute(f, "inlandRestrictionCode") && !attribute(f, "CATREA");
+    if (omitsDetail(f)) {
+        const auto remaining = chartedRule(f, true);
+        return !f.modeled && !attribute(f, "CATREA") && remaining &&
+               remaining->status == RouteStatus::validatedCandidate;
+    }
     if (f.modeled || f.restricted)
         return false;
     const auto &t = f.id.type;
@@ -194,7 +196,7 @@ bool samePassage(const Feature &overview, const Feature &detail) {
 
 std::vector<OverviewReplacement> applyDetail(Observations &data, ::chart::CorridorSections &corridor,
                                              const RoutingProfile &p, const PassageConditions *water,
-                                             std::stop_token stop) {
+                                             std::stop_token stop, std::vector<Feature> *retainedRules) {
     std::vector<OverviewReplacement> decisions;
     const auto &sources = data.coverageSources;
     if (sources.size() < 2)
@@ -243,6 +245,10 @@ std::vector<OverviewReplacement> applyDetail(Observations &data, ::chart::Corrid
             continue;
         const auto detail = corridor.replacedBy(*owner[i], f.geometryWkb);
         replaced[i] = !detail.empty();
+        // The larger survey only answers the coverage question. A rule
+        // sharing the same feature still applies at the original location.
+        if (replaced[i] && retainedRules && omitsDetail(f) && (attribute(f, "RESTRN") || attribute(f, "restriction")))
+            retainedRules->push_back(f);
         for (auto j : detail) {
             auto known = std::ranges::find(decisions, sources[j].fingerprint,
                                            [](const auto &d) { return d.detailedChart.fingerprint; });
@@ -317,7 +323,7 @@ bool explained(const Feature &f) {
 }
 } // namespace
 
-std::optional<RouteIssue> chartedRule(const Feature &f) {
+std::optional<RouteIssue> chartedRule(const Feature &f, bool omissionResolved) {
     const auto issue = [&](RouteStatus status, const char *reason) { return RouteIssue{status, reason, f.id}; };
     if (type(f, {"NAVLNE", "NavigationLine", "RECTRC", "RecommendedTrack"})) {
         auto direction = number(f, "TRAFIC");
@@ -344,9 +350,9 @@ std::optional<RouteIssue> chartedRule(const Feature &f) {
     const auto category = number(f, "CATREA");
     if (rule == Restriction::unknown || category == 9 || category == 14)
         return issue(conditional, "Restriction or operation needs confirmation");
-    if (omitsDetail(f))
+    if (!omissionResolved && omitsDetail(f))
         return issue(insufficientEvidence, "The chart leaves out dangers here. Get a more detailed chart");
-    if (type(f, {"CTNARE", "CautionArea", "PRCARE", "PrecautionaryArea"}))
+    if (rule == Restriction::none && type(f, {"CTNARE", "CautionArea", "PRCARE", "PrecautionaryArea"}))
         return issue(validatedCandidate, "Caution area. Read the charted note");
     if (rule == Restriction::entry)
         return issue(validatedCandidate, "Entry is restricted. Read the rule before you enter");
@@ -407,7 +413,7 @@ std::string chartedNote(const Feature &f) {
     auto text = chartedText(f, {"INFORM", "information.text"});
     for (auto key : {"TXTDSC", "NTXTDS", "information.fileReference"}) {
         const auto *file = attribute(f, key);
-        if (!file || file->empty() || text.find(*file) != std::string::npos)
+        if (!file || file->empty())
             continue;
         const auto found = std::ranges::find(f.supportingText, *file, &Attribute::name);
         // Adjacent cells often give the very same text different filenames.

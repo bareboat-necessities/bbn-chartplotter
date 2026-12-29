@@ -334,6 +334,10 @@ int routeCommand(int argc, char **argv) {
             diagnostic["availableMeters"] = *issue.availableMeters;
         if (issue.uncertaintyMeters)
             diagnostic["uncertaintyMeters"] = *issue.uncertaintyMeters;
+        if (issue.endpointRadiusMeters)
+            diagnostic["endpointRadiusMeters"] = *issue.endpointRadiusMeters;
+        if (issue.featureDistanceMeters)
+            diagnostic["featureDistanceMeters"] = *issue.featureDistanceMeters;
         if (issue.leg)
             diagnostic["leg"] = *issue.leg;
         if (issue.position)

@@ -693,15 +693,23 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
                 heading += " " + i.feature->type;
             if (i.chart && !i.chart->cell.empty())
                 heading += " · " + i.chart->cell;
+            const bool beside = i.featureDistanceMeters && *i.featureDistanceMeters >= .1 && i.endpointRadiusMeters;
             if (i.requiredMeters && i.availableMeters) {
                 if (i.status == api::RouteStatus::insufficientDepth) {
                     const auto at = i.reason.find(": ");
-                    detail = at == i.reason.npos ? tr("Depth") : tr(i.reason.substr(0, at)) + " · " + tr("Depth");
+                    detail = at == i.reason.npos ? "" : tr(i.reason.substr(0, at)) + " · ";
+                    detail += beside ? tr("Nearby depth") : tr("Depth");
                 } else
                     detail += " · " + tr("Available");
                 detail += std::format(" {:.2f} m\n{} {:.2f} m", *i.availableMeters, tr("Required"), *i.requiredMeters);
             }
+            if (beside)
+                detail += std::format("\n{} {:.1f} m · {} {:.1f} m", tr("Offset"), *i.featureDistanceMeters,
+                                      tr("Checked radius"), *i.endpointRadiusMeters);
             add("Show issue", "warning-google", [this] {
+                noteLine = nextNoteLine;
+                if (noteLine)
+                    return;
                 auto &i = result->issues[issue];
                 if (i.position)
                     locate = i.position;
