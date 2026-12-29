@@ -204,6 +204,19 @@ void geometry(Keys k, WeatherMessage& m, Grid& g) {
             }
         check(extent.valid(), "Invalid Lambert extent");
         m.bounds = {extent.west, extent.south, extent.east, extent.north};
+        // A pole inside the projected rectangle is an interior latitude
+        // extremum. No amount of sampling its edges can find it.
+        const auto pole = proj_trans(proj.get(), PJ_FWD,
+                                     proj_coord(g.central * rad, std::copysign(90 * rad, g.cone), 0, 0));
+        const double px = (pole.xy.x - g.x0) / g.dx, py = (pole.xy.y - g.y0) / g.dy;
+        if (px >= 0 && px <= w - 1 && py >= 0 && py <= h - 1) {
+            m.bounds.west = -180;
+            m.bounds.east = 180;
+            if (g.cone > 0)
+                m.bounds.north = 90;
+            else
+                m.bounds.south = -90;
+        }
     }
     m.dx = g.dx;
     m.dy = g.dy;

@@ -192,7 +192,8 @@ std::optional<WeatherValue> FieldData::sample(GeoPosition p) const {
             return {};
         return WeatherValue{field, bearing, {}};
     }
-    return WeatherValue{field, speed, speed < .05 ? std::nullopt : std::optional(bearing)};
+    return WeatherValue{field, speed, speed < .05 || std::abs(p.latitude) == 90
+                                          ? std::nullopt : std::optional(bearing)};
 }
 } // namespace forecast
 } // namespace chart_api::chart

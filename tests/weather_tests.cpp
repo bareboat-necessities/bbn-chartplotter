@@ -1,4 +1,6 @@
+#include "facade/scene.hpp"
 #include "weather/internal.hpp"
+#include "weather/overlay_ids.hpp"
 #include <algorithm>
 #include <chart_api/chart/coordinates.hpp>
 #include <chart_api/chart/engine.hpp>
@@ -20,6 +22,89 @@ void ok(Result<void> result) {
 void near(double a, double b, double epsilon = .01) {
     if (!(std::abs(a - b) < epsilon))
         throw std::runtime_error(std::to_string(a) + " != " + std::to_string(b));
+}
+struct AdmissionSurface final : detail::Surface {
+    bool accept{};
+    unsigned attempts{}, removed{}, resident{};
+    OverlayBatchResult apply(detail::Scene&, OverlayBatch batch) override {
+        OverlayBatchResult result;
+        for (auto& item : batch.upsert) {
+            if (!forecast::weatherId(item.id))
+                continue;
+            ++attempts;
+            if (!accept)
+                result.rejected.push_back(item.id);
+            else
+                ++resident;
+        }
+        for (auto id : batch.remove)
+            removed += forecast::weatherId(id);
+        return result;
+    }
+    std::shared_ptr<::chart::WorkerPool> inspectionPool() override {
+        return {};
+    }
+    std::shared_ptr<::chart::ResourceManager> inspectionBudget() override {
+        return {};
+    }
+    Presentation& presentation() override {
+        throw std::runtime_error("Unexpected UI");
+    }
+    SurfaceSize size() const override {
+        return {{640, 480}, {640, 480}};
+    }
+    void resize() override {}
+    void update(detail::Scene&) override {}
+    std::vector<OverlayHit> pick(Point, double) override {
+        return {};
+    }
+#ifdef CHART_API_CHART_QUERIES
+    PickResult features(Point, double) override {
+        return {};
+    }
+#endif
+    bool present(detail::Scene&, Image*) override {
+        return true;
+    }
+    void save(const std::filesystem::path&, Image) override {}
+    std::string name() const override {
+        return "admission test";
+    }
+};
+struct AdmissionTarget final : detail::Target {
+    AdmissionSurface* surface{};
+    std::unique_ptr<detail::Surface> open(detail::Scene&) override {
+        auto owned = std::make_unique<AdmissionSurface>();
+        surface = owned.get();
+        return owned;
+    }
+};
+void retryRejected(const std::filesystem::path& file) {
+    auto engine = std::move(Engine::create()).value();
+    auto& rendering = engine->rendering();
+    auto target = std::make_shared<AdmissionTarget>();
+    ok(rendering.attach(RenderTarget(target)));
+    ok(engine->start());
+    auto& weather = engine->weather();
+    ok(weather.open(file));
+    ok(weather.wait());
+    engine->processEvents();
+    bool wake = false;
+    auto listener = engine->events().subscribe<WeatherChanged>(
+        [&](const WeatherChanged& e) { wake |= e.kind == WeatherChanged::display; });
+    auto& surface = *target->surface;
+    expect(rendering.renderFrame().value(), "Render initial weather");
+    expect(weather.state().resourceLimited && surface.attempts && surface.removed == surface.attempts,
+           "Rejected weather not withdrawn");
+    surface.accept = true;
+    auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (!wake && std::chrono::steady_clock::now() < deadline) {
+        engine->processEvents();
+        std::this_thread::sleep_for(10ms);
+    }
+    expect(wake && rendering.renderFrame().value(), "No admission retry wakeup");
+    expect(!weather.state().resourceLimited && surface.resident, "Stationary weather did not recover");
+    engine->shutdown();
 }
 void vectorGroups() {
     forecast::Source source;
@@ -155,6 +240,7 @@ int main(int argc, char** argv) try {
     arrows();
     interpolation();
     auto root = std::filesystem::path(argv[1]);
+    retryRejected(root / "gfs.grib2");
     auto engine = std::move(Engine::create()).value();
     ok(engine->start());
     auto& w = engine->weather();
@@ -201,6 +287,11 @@ int main(int argc, char** argv) try {
     near(wind.value, 9 * 3600. / 1852);
     near(wind.directionTrue.value(), 73.74652);
     near(w.sample({38, -125}).at(0).value, 5.76285);
+    open("polar-lambert.grib2");
+    auto polar = w.state().bounds;
+    expect(polar.north == 90 && polar.west == -180 && polar.east == 180, "Interior Lambert pole");
+    expect(!w.sample({85, -95}).empty(), "Missing projected high-latitude sample");
+    expect(!w.sample({90, -95}).at(0).directionTrue, "Undefined pole direction");
     open("waves.grib2");
     expect(w.state().field == WeatherField::waves && w.sample({0, 0}).empty(), "Wave coverage");
     near(w.sample({38, -125}).at(0).value, 1.7);

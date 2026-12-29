@@ -101,7 +101,8 @@ struct Weather::Impl {
     Request target;
     std::shared_ptr<Prepared> current;
     std::list<std::shared_ptr<Prepared>> cache;
-    Clock::time_point deadline{};
+    Clock::time_point deadline{}, retryAt{};
+    unsigned rejections{};
     unsigned revision{}, drawn{};
     View view{};
     Point size{};
@@ -145,10 +146,23 @@ struct Weather::Impl {
         while (!closed) {
             if (!pending) {
                 if (!state.playing) {
-                    cv.wait(lock);
+                    // Wake a stationary host for up to three admission retries.
+                    // A persistent shortage must not keep an idle viewer awake.
+                    if (rejections && rejections <= 3 && retryAt != Clock::time_point{}) {
+                        const auto when = retryAt;
+                        if (cv.wait_until(lock, when) == std::cv_status::timeout && retryAt == when) {
+                            retryAt = {};
+                            lock.unlock();
+                            event(WeatherChanged::display);
+                            lock.lock();
+                        }
+                    } else {
+                        cv.wait(lock);
+                    }
                     continue;
                 }
-                if (cv.wait_until(lock, deadline) != std::cv_status::timeout)
+                const auto tick = deadline;
+                if (cv.wait_until(lock, tick) != std::cv_status::timeout)
                     continue;
                 if (!state.playing || pending || !current)
                     continue;
@@ -290,6 +304,8 @@ struct Weather::Impl {
     void reset() {
         ++generation;
         pending = startPlaying = false;
+        rejections = 0;
+        retryAt = {};
         current.reset();
         cache.clear();
         target = {};
@@ -548,6 +564,9 @@ void Weather::detach() {
     impl->scene.weatherGpuLimited = false;
     std::lock_guard lock(impl->mutex);
     impl->state.resourceLimited = false;
+    impl->rejections = 0;
+    impl->retryAt = {};
+    impl->cv.notify_all();
     impl->count = 0;
     impl->shown = false;
 }
@@ -566,8 +585,9 @@ void Weather::update() {
             impl->target.light = impl->light();
             impl->schedule();
         }
+        const bool retry = impl->state.resourceLimited && Clock::now() >= impl->retryAt;
         if (show == impl->shown &&
-            (!show || (impl->drawn == impl->revision && view == impl->view && size == impl->size)))
+            (!show || (!retry && impl->drawn == impl->revision && view == impl->view && size == impl->size)))
             return;
         replaceBase = !impl->shown || impl->drawn != impl->revision || impl->state.resourceLimited;
         impl->shown = show;
@@ -613,6 +633,18 @@ void Weather::update() {
         std::lock_guard lock(impl->mutex);
         changed = impl->state.resourceLimited != limited;
         impl->state.resourceLimited = limited;
+        // After the timed retries, new host frames may still recover the
+        // objects. Rate-limit that work even on a continuously drawing host.
+        if (limited) {
+            impl->rejections = std::min(4u, impl->rejections + 1);
+            auto delay = std::chrono::milliseconds(100 << (2 * (impl->rejections - 1)));
+            impl->retryAt = Clock::now() + delay;
+        } else {
+            impl->rejections = 0;
+            impl->retryAt = {};
+        }
+        if (limited || changed)
+            impl->cv.notify_all();
     }
     if (changed)
         impl->event(WeatherChanged::availability);

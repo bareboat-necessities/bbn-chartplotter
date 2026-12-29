@@ -75,4 +75,4 @@ The separate chart-pdf tool uses the same exporter as exportPdf. PdfRequest sele
 | `--grib`, `--grib-info` | Weather::open and Weather::inspect |
 | `--grib-field`, `--grib-opacity`, `--grib-arrows`, `--grib-isobars` | setField, setOpacity, setWindArrows, setIsobars |
 | `--grib-time`, `--grib-play`, `--grib-speed`, `--grib-loop` | seek, first, last, play, setPlaybackSpeed, setLoop |
-| `--grib-fit` | Actions::fitBounds with WeatherState::bounds |
+| `--grib-fit` | Copy WeatherState::bounds. If east exceeds 180°, subtract 360° from east before Actions::fitBounds (190° becomes −170°) |

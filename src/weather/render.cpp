@@ -15,6 +15,7 @@ DynamicOverlay overlay(OverlayGeometry geometry, int order) {
 }
 void shade(Art& art, const FieldData& data, double light, const Cancel& cancel) {
     auto b = data.meta.bounds;
+    // The map's Mercator transform clamps the two poles at maximumLatitude.
     auto north = ::chart::toProjected({b.west, b.north}).y;
     auto south = ::chart::toProjected({b.west, b.south}).y;
     if (north <= south)
@@ -54,6 +55,10 @@ void shade(Art& art, const FieldData& data, double light, const Cancel& cancel) 
 // OverlayPaths places each path in the world copy nearest the camera.
 bool contourGrid(Art& art, const FieldData& data, int w, int h, const Cancel& cancel) {
     auto b = data.meta.bounds;
+    b.north = std::min(b.north, ::chart::maximumLatitude);
+    b.south = std::max(b.south, -::chart::maximumLatitude);
+    if (b.north <= b.south)
+        return true;
     std::vector<double> previous(w + 1), row(w + 1);
     std::map<int, OverlayPaths> paths;
     auto point = [&](double x, double y) {

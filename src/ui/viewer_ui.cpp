@@ -155,7 +155,7 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
         return Action::redraw;
     }
     if (!menuOpen() && !touch_.menuOpen() && !measure_.open() && !mob_.active() &&
-        weather.handle(event, size)) return Action::redraw;
+        !touch_.keypadOpen() && weather.handle(event, size)) return Action::redraw;
 #ifdef CHART_API_CHART_QUERIES
     const auto routePointer=widgets::pointerEvent(event,size);
     const bool touchingButtons=routePointer && routePointer->phase==widgets::PointerEvent::Phase::down &&
@@ -605,6 +605,7 @@ void ViewerUi::drawTouch(const UiFrame& frame, std::string editor) {
 
 void ViewerUi::draw(UiFrame frame, const chart_api::chart::StackSummary& plan) {
     auto editor = frame.status.editor;
+    const bool editingSafety = !editor.empty();
     if (auto batch = statusBar_.draw(frame.logical, frame.palette, frame.batchMode ? StatusContent{} : std::move(frame.status))) {
         if (!renderer_.applyUiBatch(std::move(*batch)).rejected.empty()) {
             renderer_.applyUiBatch(statusBar_.reject());
@@ -685,7 +686,7 @@ void ViewerUi::draw(UiFrame frame, const chart_api::chart::StackSummary& plan) {
         layerMenu_.setEntries(layers_.entries(options_));
     }
     weather.draw(renderer_, frame, freeChart(frame.logical), boat,
-                 !frame.batchMode && !menuOpen() && !touch_.menuOpen() && !mob_.active() &&
+                 !frame.batchMode && !editingSafety && !menuOpen() && !touch_.menuOpen() && !mob_.active() &&
                  !measure_.open() && !routeHeight && !statusBar_.expanded() && !crosshair_.detailsOpen());
 }
 

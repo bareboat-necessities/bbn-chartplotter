@@ -115,6 +115,7 @@ struct ViewerState {
     bool handleSafetyInput(const SDL_Event& event) {
         const auto key = event.type == SDL_KEYDOWN ? event.key.keysym.sym : SDLK_UNKNOWN;
         if (session.safetyAvailable() && (key == SDLK_F7 || key == SDLK_F8) && !event.key.repeat) {
+            ui.weather.cancelPathEntry();
             session.safetyInput = key == SDLK_F7 ? SafetyField::contour : SafetyField::depth;
             session.safetyText.clear();
             session.safetyError.clear();

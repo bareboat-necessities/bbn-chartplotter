@@ -30,6 +30,10 @@ class WeatherPanel {
 
   public:
     Api* engine{};
+    void cancelPathEntry() {
+        if (typing)
+            edit(false);
+    }
     bool handle(const SDL_Event&, Point);
     void draw(chart_api::chart::Presentation&, const UiFrame&, Bounds, std::optional<GeoPoint>, bool);
 };
