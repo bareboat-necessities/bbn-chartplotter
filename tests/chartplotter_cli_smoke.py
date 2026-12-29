@@ -151,7 +151,8 @@ def run_suite(args, work):
         cli("activate the saved vessel and recheck GPX", "--validate-route", route, "--vessel-profile", "test",
             "--activate-vessel-profile", *db, expect='"validated": true')
         allowances = work / "allowances.json"
-        cli("check GPX with explicit position and clearance allowances", "--validate-route", route,
+        # The new allowances widen the corridor. Plan it afresh around the island.
+        cli("route with explicit position and clearance allowances", "--route-from", "-.01,0", "--route-to", ".01,0",
             "--vessel-length", "8.5344", "--vessel-beam", "2.7432", "--vessel-draft", "1.3716",
             "--vessel-air-draft", "12.192", "--position-uncertainty", "4", "--chart-position-uncertainty", "5",
             "--depth-uncertainty", ".2", "--height-uncertainty", ".3", "--squat-allowance", ".1",
