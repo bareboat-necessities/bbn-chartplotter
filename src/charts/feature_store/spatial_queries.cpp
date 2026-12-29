@@ -417,6 +417,61 @@ std::vector<NearbyFeature> FeatureStore::nearby(double lon, double lat, double r
     return nearby;
 }
 
+// One R-tree scan for all proposal classes. Decode each geometry once,
+// grouping the hits by dataset to reuse its extensions and boundary edges.
+// No association resolution, coverage claims or navigation evidence.
+bool FeatureStore::visitPlanningFeatures(FeatureQueryExtent extent, std::span<const std::string_view> types,
+        std::size_t limit, const std::function<bool(const StoredDatasetMetadata&, const ChartFeature&)>& visitor,
+        std::stop_token stop) const {
+    if (!validExtent(extent) || extent.west > extent.east || limit > 1000000 || types.empty() || types.size() > 64)
+        throw std::invalid_argument("Invalid regional planning scan");
+    if (!shards_.empty()) {
+        for (auto& shard : shards_) {
+            auto count = [&](const auto& dataset, const auto& record) {
+                if (!limit) return false;
+                --limit;
+                return visitor(dataset, record);
+            };
+            if (!shard->visitPlanningFeatures(extent, types, limit, count, stop)) return false;
+        }
+        return true;
+    }
+    const std::lock_guard lock(impl_->mutex);
+    auto* db = impl_->database.get();
+    const sqlite::Progress progress(db, 512, stop);
+    auto read = impl_->beginVisibleRead(stop);
+    std::string filter;
+    for (std::size_t i = 0; i < types.size(); ++i) {
+        if (i) filter += ',';
+        filter += '?' + std::to_string(i + 6);
+    }
+    const Statement candidates(db, "SELECT d.id,d.source,d.member,d.fingerprint,f.ordinal FROM (" +
+        std::string(localBoxes) + ") e CROSS JOIN dataset_record f ON f.id=e.id "
+        "JOIN dataset d ON d.id=f.dataset_id WHERE f.name IS NOT NULL "
+        "AND +f.dataset_id IN (SELECT id FROM visible_dataset) AND f.type IN (" + filter +
+        ") ORDER BY d.id,f.ordinal LIMIT ?5");
+    bindQuery(candidates, FeatureSearch{{}, {}, extent});
+    candidates.bind(5, static_cast<sqlite3_int64>(limit + 1));
+    for (std::size_t i = 0; i < types.size(); ++i) candidates.bindSymbol(static_cast<int>(i + 6), types[i]);
+    const StoredForms::EdgeScope edges(impl_->forms);
+    bool more = candidates.row();
+    while (more) {
+        auto id = candidates.integer(0);
+        const auto source = candidates.text(1), member = candidates.text(2);
+        const DatasetSnapshot snapshot(db, impl_->statements, source, member, candidates.text(3));
+        if (!snapshot.available() || snapshot.id() != id) return false;
+        const auto metadata = snapshot.summary(false);
+        const RecordLookup lookup(db, snapshot, impl_->forms);
+        do {
+            if (stop.stop_requested() || !limit) return false;
+            --limit;
+            if (!visitor(metadata, lookup.record(candidates.integer(4), false))) return false;
+            more = candidates.row();
+        } while (more && candidates.integer(0) == id);
+    }
+    return !stop.stop_requested();
+}
+
 SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent extent, std::string_view type,
     const std::optional<SpatialQueryCursor>& cursor, std::size_t candidateLimit,
     const std::function<void(const IndexedFeature&)>& coverageVisitor,

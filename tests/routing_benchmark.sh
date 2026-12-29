@@ -46,5 +46,17 @@ for pair in 5:0.041591999654 20:0.166367998616 100:0.83183999308 300:2.495519979
     timed "verify-$d" --validate-route "$destination.gpx" "${profile[@]}" --cache-dir "$output/$scenario" \
         --route-report "$destination-check.json"
 done
+# A downstream detour, with a bend beyond both endpoints.
+"$build/navigation-query-tests" --routing-fixture "$output/hudson" hudson
+for direction in outbound return; do
+    start=-73.95,41.19
+    end=-73.65,40.94
+    if [[ $direction == return ]]; then start=-73.65,40.94; end=-73.95,41.19; fi
+    destination="$output/hudson-$direction"
+    timed "hudson-$direction" --route-from "$start" --route-to "$end" "${profile[@]}" --cache-dir "$output/hudson" \
+        --route-report "$destination.json" --route-export "$destination.gpx"
+    timed "verify-hudson-$direction" --validate-route "$destination.gpx" "${profile[@]}" --cache-dir "$output/hudson" \
+        --route-report "$destination-check.json"
+done
 cat "$output/process.tsv"
 wc -c "$output"/*/*.sqlite

@@ -1130,6 +1130,37 @@ void testOverviewReferral(const std::filesystem::path &path) {
     engine->shutdown();
 }
 
+// Synthetic waterway, not chart data. A narrow winding river turns
+// around the Battery well beyond the southernmost endpoint. The straight
+// corridor and all of its forward-only portal chains miss this bend.
+ChartDataset hudsonBend() {
+    auto cell = coarseCell();
+    cell.features = {coverage("coverage", rectangle(-74.1,40.65,-73.6,41.25))};
+    OGRLineString channel;
+    for (auto point : std::initializer_list<GeoPoint>{
+        {-73.95,41.19}, {-73.9,41.14}, {-73.89,41.04}, {-73.94,40.86},
+        {-74.01,40.75}, {-74.02,40.7}, {-74.005,40.699}, {-73.98,40.71},
+        {-73.96,40.75}, {-73.93,40.78}, {-73.89,40.8}, {-73.79,40.805},
+        {-73.76,40.85}, {-73.65,40.94}})
+        channel.addPoint(point.longitude, point.latitude);
+    std::unique_ptr<OGRGeometry> depth(channel.Buffer(.003, 12));
+    auto river = feature("river","DepthArea","DEPARE",*depth);
+    river.sourceAttributes = {{"DRVAL1",5.0},{"DRVAL2",10.0}};
+    cell.features.push_back(std::move(river));
+    // A low span closes the shorter branch for this vessel.
+    auto shortcut = feature("shortcut","DepthArea","DEPARE",rectangle(-73.942,40.778,-73.928,40.862));
+    shortcut.sourceAttributes = {{"DRVAL1",5.0},{"DRVAL2",10.0}};
+    cell.features.push_back(std::move(shortcut));
+    OGRLineString span;
+    span.addPoint(-73.945,40.82);
+    span.addPoint(-73.925,40.82);
+    auto bridge = feature("low","SpanFixed","SpanFixed",span);
+    bridge.sourceAttributes = {{"verticalClearanceFixed.verticalClearanceValue",1.},
+                               {"horizontalClearanceFixed.horizontalClearanceValue",2000.}};
+    cell.features.push_back(std::move(bridge));
+    return cell;
+}
+
 void testRouting(const std::filesystem::path& path) {
     namespace api = chart_api::chart;
     using enum api::RouteStatus;
@@ -1715,6 +1746,49 @@ void testRouting(const std::filesystem::path& path) {
         auto longTrip=engine->routing().calculate({0,-.14},{0,.14},profile).waitForResult().value();
         require(longTrip->hasValidatedRoute() && longTrip->statistics.regions==2 &&
                 longTrip->preferred().waypoints.size()>2,"Off-axis regional portal not used");
+        engine->processEvents();
+    }
+    {
+        auto bend = hudsonBend();
+        writer.replace("local","test.000","hudson",bend);
+        api::RoutingRequest trip;
+        trip.start = {41.19,-73.95};
+        trip.destination = {40.94,-73.65};
+        trip.vessel = profile;
+        trip.vessel.lengthMeters = 8.5344;
+        trip.vessel.beamMeters = 2.7432;
+        trip.vessel.draftMeters = 1.3716;
+        trip.vessel.airDraftMeters = 12.192;
+        trip.vessel.minimumTurningRadiusMeters = 0;
+        for (int direction = 0; direction < 2; ++direction) {
+            auto result = engine->routing().calculate(trip).waitForResult().value();
+            require(result->hasValidatedRoute() && result->statistics.regions == 1 &&
+                    result->statistics.validationPasses == 4 && result->statistics.visibilityTests <= trip.edgeBudget,
+                    "Regional river search failed to reroute around a low bridge");
+            const auto &path = result->preferred().waypoints;
+            require(path.front() == trip.start && path.back() == trip.destination && path.size() < 40 &&
+                    std::ranges::any_of(path, [](auto p){ return p.latitude < 40.71; }) &&
+                    engine->routing().validate(path,trip.vessel).waitForResult().value()->hasValidatedRoute(),
+                    "River detour cut across land or moved an endpoint");
+            engine->processEvents();
+            std::swap(trip.start, trip.destination);
+        }
+        auto rule = feature("condition","RestrictedArea","RESARE",rectangle(-74.1,40.65,-73.6,41.25));
+        rule.sourceAttributes = {{"RESTRN", std::vector<std::int64_t>{16}}};
+        bend.features.push_back(rule);
+        writer.replace("local","test.000","conditional",bend);
+        auto review = engine->routing().calculate(trip).waitForResult().value();
+        require(review->status == conditional && review->candidates.empty() && review->issues.size() == 2 &&
+                review->statistics.validationPasses == 2 && review->unverifiedSketch.size() > 2 &&
+                review->unverifiedSketch.front() == trip.start && review->unverifiedSketch.back() == trip.destination &&
+                std::ranges::any_of(review->unverifiedSketch, [](auto p){ return p.latitude < 40.71; }),
+                "Conditional passage lost warnings, missed the bend or became a route");
+        engine->processEvents();
+        bend.features.back().sourceAttributes = {{"RESTRN", std::vector<std::int64_t>{7}}};
+        writer.replace("local","test.000","prohibited",bend);
+        auto closed = engine->routing().calculate(trip).waitForResult().value();
+        require(closed->status == prohibitedPassage && closed->candidates.empty() && closed->unverifiedSketch.empty(),
+                "Entry prohibition allowed a proposal");
         engine->processEvents();
     }
     {
@@ -2433,6 +2507,11 @@ int main(int argc,char** argv) {
         const std::string_view scenario=argc==4?argv[3]:"island";
         const std::filesystem::path path=argv[2];
         if (!std::filesystem::create_directory(path)) return 2;
+        if (scenario == "hudson") {
+            FeatureStore writer(path/"features.sqlite",FeatureStore::Mode::readWrite,{.shards=4});
+            writer.replace("local","test.000","hudson",hudsonBend());
+            return 0;
+        }
         if(scenario=="relief") writeTestRelief(path);
         const bool regional=scenario=="coastal" || scenario=="north" || scenario=="dateline" || scenario=="relief";
         FeatureStore writer(path/"features.sqlite",FeatureStore::Mode::readWrite,{.shards=regional?4U:1U});

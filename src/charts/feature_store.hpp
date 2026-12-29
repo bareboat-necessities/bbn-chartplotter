@@ -298,6 +298,11 @@ public:
     bool visitVersionSpatialRecords(const DatasetVersionRef& version, FeatureQueryExtent extent,
         std::span<const std::string_view> types,
         const std::function<void(std::size_t, const ChartFeature&)>& visitor, std::stop_token stop = {}) const;
+    // Proposal-only bounding-box scan of normalized classes in an unwrapped
+    // window. Skips associations. A false return discards the entire proposal.
+    bool visitPlanningFeatures(FeatureQueryExtent extent, std::span<const std::string_view> types,
+        std::size_t limit, const std::function<bool(const StoredDatasetMetadata&, const ChartFeature&)>& visitor,
+        std::stop_token stop) const;
     // Sorts by distance to chart geometry in a local azimuthal equidistant
     // projection. The radius is nautical miles and input is WGS 84 degrees.
     [[nodiscard]] std::vector<NearbyFeature> nearby(double lon, double lat, double radiusNm,

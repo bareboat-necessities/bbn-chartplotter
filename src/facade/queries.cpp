@@ -372,6 +372,34 @@ Result<std::vector<FeatureSummary>> Queries::search(const SearchRequest& request
 namespace {
 using Kind = native::NavigationQueryKind;
 using Subset = native::NavigationSubset;
+// Share the routing source selection with proposal generation. Only the
+// full survey below can produce evidence or stamp an accepted revision.
+Result<routing::Stores> openCharts(detail::Scene& scene, const EngineOptions& settings,
+                                   const std::vector<Path>& roots, bool hasLocal) {
+    routing::Stores stores;
+    auto local = database(settings);
+    if (hasLocal)
+        stores.push_back(scene.queryState->open(local));
+    for (const auto &root : roots) {
+        auto file = root / "features.sqlite";
+        if (!std::filesystem::is_regular_file(file))
+            return unavailable("Installed chart pack is missing features.sqlite: " + root.string());
+        if (!hasLocal || file != local)
+            stores.push_back(std::make_shared<native::FeatureStore>(file, native::FeatureStore::Mode::readOnly));
+    }
+    return stores;
+}
+} // namespace
+Result<routing::Stores> routing::planningStores(Queries& q, RoutingDataPolicy policy) {
+    return guard<Stores>([&]() {
+        auto& scene = detail::Scene::from(q);
+        native::PackScope scope(scene.mounts);
+        auto settings = scene.options.snapshot();
+        bool local = policy != RoutingDataPolicy::installedOnly && std::filesystem::exists(database(settings));
+        return openCharts(scene, settings, native::chartPackRoots(), local);
+    });
+}
+namespace {
 Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const GeoPosition> pts, double radius,
                             std::stop_token stop, Subset subset = Subset::full, bool onlyDepth = false,
                             bool routing = false, RoutingDataPolicy policy = RoutingDataPolicy::allAvailable,
@@ -391,24 +419,16 @@ Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const Geo
         native::PackScope packScope(scene.mounts);
         const auto generation = native::packGeneration();
         auto roots = routing ? native::chartPackRoots() : std::vector<Path>{};
-        std::vector<std::shared_ptr<native::FeatureStore>> stores;
         auto settings = scene.options.snapshot();
         auto local = database(settings);
         bool hasLocal = !routing || (policy != RoutingDataPolicy::installedOnly && std::filesystem::exists(local));
-        if (hasLocal)
-            stores.push_back(scene.queryState->open(local));
-        if (routing) {
-            if (policy != RoutingDataPolicy::installedOnly && !settings.storage.featureDatabase.empty() && !std::filesystem::is_regular_file(local))
-                return unavailable("Configured feature database is missing");
-            for (const auto &root : roots) {
-                auto file = root / "features.sqlite";
-                if (!std::filesystem::is_regular_file(file))
-                    return unavailable("Installed chart pack is missing features.sqlite: " + root.string());
-                if (file != local || policy == RoutingDataPolicy::installedOnly)
-                    stores.push_back(
-                        std::make_shared<native::FeatureStore>(file, native::FeatureStore::Mode::readOnly));
-            }
-        }
+        if (routing && policy != RoutingDataPolicy::installedOnly && !settings.storage.featureDatabase.empty() &&
+            !std::filesystem::is_regular_file(local))
+            return unavailable("Configured feature database is missing");
+        auto opened = openCharts(scene, settings, roots, hasLocal);
+        if (!opened)
+            return opened.error();
+        auto stores = std::move(opened).value();
         std::vector<native::FeatureStore::Revision> revisions;
         for (auto &store : stores)
             revisions.push_back(store->revision());

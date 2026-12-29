@@ -349,7 +349,7 @@ if(CHART_API_FEATURE_DATABASE AND SQLite3_FOUND)
     target_sources(chart-data PRIVATE src/terrain/packed_depth.cpp src/charts/feature_inspection.cpp src/navigation/contexts.cpp
         src/navigation/coarse_shore.cpp src/navigation/water.cpp)
     target_compile_definitions(chart-data PRIVATE CHART_API_HAS_FEATURE_DATABASE)
-    target_sources(ChartEngine PRIVATE src/facade/queries.cpp src/routing/validation.cpp src/routing/planning.cpp src/routing/gpx.cpp src/routing/search.cpp src/routing/storage.cpp src/navigation/route.cpp)
+    target_sources(ChartEngine PRIVATE src/facade/queries.cpp src/routing/validation.cpp src/routing/planning.cpp src/routing/gpx.cpp src/routing/search.cpp src/routing/regional.cpp src/routing/storage.cpp src/navigation/route.cpp)
     target_compile_definitions(ChartEngine PUBLIC CHART_API_CHART_QUERIES)
     target_link_libraries(ChartEngine PRIVATE chart-data chart-feature-store deps::chart-data)
     if(CHART_API_BUILD_CHARTPLOTTER)

@@ -41,24 +41,27 @@ def main():
 
     view = bounds(max(.004, abs(lon[1]-lon[0])*.3), max(.002, abs(lat[1]-lat[0])*.3))
     area = {"usace": "-90.2,38.60,-90.16,38.63",
+            "haverstraw-sound": "-74.08,40.65,-73.58,41.24",
             "elwis": "7.58,50.298,7.61,50.32"}.get(args.region, bounds(.065, .045))
+    if args.region == "haverstraw-sound":
+        view = area
     source = [binary, "--chart-provider", provider, "--area="+area, "--cache-dir", cache,
               "--prepare-jobs", "2", "--no-relief"]
     if not args.offline:
         subprocess.run([*source, "--prepare-only"], check=True)
+    overhead = "1" if args.region == "haverstraw-sound" else ".5"
     margins = ["--minimum-ukc", ".5", "--minimum-lateral-clearance", "2",
-               "--minimum-overhead-clearance", ".5", "--minimum-turning-radius", "0"]
+               "--minimum-overhead-clearance", overhead, "--minimum-turning-radius", "0"]
     with tempfile.TemporaryDirectory() as directory:
         # Do not modify the user's active navigation database or plan.
         env = dict(os.environ, XDG_DATA_HOME=directory)
         subprocess.run([sys.executable, routing_regions.__file__, binary, args.caches, args.output,
                         "--region", args.region, "--ukc", ".5", "--lateral", "2",
-                        "--overhead", ".5", "--turn", "0"], env=env, check=True)
+                        "--overhead", overhead, "--turn", "0"], env=env, check=True)
         folder = args.output / args.region
         # Persist exactly the profile used by the runner for the isolated viewer.
         profile = [binary, "--validate-route", folder/"direct.gpx", "--cache-dir", cache,
-                   "--vessel-length", "10", "--vessel-beam", "3", "--vessel-draft", "1",
-                   "--vessel-air-draft", "3", *margins, "--save-vessel-profile", "regional",
+                   *routing_regions.dimensions(args.region), *margins, "--save-vessel-profile", "regional",
                    "--activate-vessel-profile", "--offline", "--route-report", folder/"profile.json"]
         result = subprocess.run(profile, env=env, check=False)
         if result.returncode not in (0, 3):

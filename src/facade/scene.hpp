@@ -50,6 +50,7 @@ struct Scene {
 
     std::shared_ptr<QueryState> queryState;
     Queries queries{*this};
+    static Scene& from(Queries& q) { return q.scene; }
     void sample() { queries.sample(); }
 #endif
     NavigationData nav;

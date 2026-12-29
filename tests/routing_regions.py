@@ -8,6 +8,13 @@ import shutil
 import subprocess
 
 
+def dimensions(region):
+    if region == "haverstraw-sound":
+        return ["--vessel-length", "8.5344", "--vessel-beam", "2.7432", "--vessel-draft", "1.3716",
+                "--vessel-air-draft", "12.192", "--cross-track-limit", "10"]
+    return ["--vessel-length", "10", "--vessel-beam", "3", "--vessel-draft", "1", "--vessel-air-draft", "3"]
+
+
 def run(binary, folder, cache, name, arguments, report=False):
     timing = folder / (name + ".time")
     command = [shutil.which("time"), "-q", "-o", timing, "-f", "%e %U %S %M",
@@ -28,6 +35,7 @@ def run(binary, folder, cache, name, arguments, report=False):
         row.update(data["statistics"])
         row.update(validated=data["validated"], status=data["status"],
                    distanceNM=data.get("distanceNM"), depth_m=data.get("minimumWaterDepthMeters"),
+                   sketch_points=len(data.get("unverifiedSketchLonLat", [])),
                    points=len(data.get("lonLat", [])), alternatives=len(data.get("candidates", [])),
                    cells=[(s["cell"], s["edition"], s["update"]) for s in data.get("sources", [])],
                    issues=data.get("issues", []))
@@ -54,8 +62,7 @@ def probe(args, record, folder):
     direct.write_text('<gpx version="1.1" creator="BBN test"><rte>' +
                       ''.join(f'<rtept lon="{lon}" lat="{lat}"/>' for lon, lat in endpoints) +
                       '</rte></gpx>')
-    vessel = ["--vessel-length", "10", "--vessel-beam", "3", "--vessel-draft", "1",
-              "--vessel-air-draft", "3", "--minimum-ukc", str(args.ukc),
+    vessel = [*dimensions(record["region"]), "--minimum-ukc", str(args.ukc),
               "--minimum-overhead-clearance", str(args.overhead),
               "--minimum-lateral-clearance", str(args.lateral),
               "--minimum-turning-radius", str(args.turn), "--routing-data", "localCacheOnly"]
@@ -71,9 +78,10 @@ def probe(args, record, folder):
             execute("verify", ["--verify-routing"], False)
             results["index"] = json.loads((folder / "verify.log").read_text())
         output = folder / (phase + ".gpx")
+        alternatives = "1" if record["region"] == "haverstraw-sound" else "3"
         route = execute(phase, ["--route-from", "{},{}".format(*endpoints[0]),
                                 "--route-to", "{},{}".format(*endpoints[1]),
-                                "--route-alternatives", "3", "--route-export", output, *vessel])
+                                "--route-alternatives", alternatives, "--route-export", output, *vessel])
         if route["validated"]:
             checked = execute(phase+"-reload", ["--validate-route", output, *vessel])
             if not checked["validated"]:

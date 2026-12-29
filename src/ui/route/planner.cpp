@@ -175,8 +175,14 @@ void RoutePlanner::draw(chart_api::chart::Engine &engine, std::string message, b
         if (proposal && !underway)
             addLine(editor.points(), {unchecked, 0, 2.});
     } else {
-        // Red belongs to a leg with a known problem.
-        addLine(editor.points(), {result && !result->issues.empty() ? 0xff2233ccU : unchecked, 0, 4.});
+        // Keep a failed search out of the editor, acceptance and guidance.
+        // The warning stays on the map even if the issues page is closed.
+        if (result && !result->unverifiedSketch.empty() && !repair) {
+            addLine(result->unverifiedSketch, {unchecked, 0, 2.});
+            add(OverlayAnnotation{{20, 100}, tr("Unchecked sketch · Not for navigation"), true},
+                {0xff1414ebU, 0xffffffffU, 1, 16});
+        } else
+            addLine(editor.points(), {result && !result->issues.empty() ? 0xff2233ccU : unchecked, 0, 4.});
         if (result && !result->issues.empty() && result->issues.front().position) {
             auto p = *result->issues.front().position;
             add(OverlaySymbol{{p.longitude, p.latitude}, 0, OverlayGlyph::cross}, {0xff1414ebU, 0, 4, 22});

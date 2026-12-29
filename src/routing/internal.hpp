@@ -3,7 +3,13 @@
 #include <map>
 #include <array>
 
+namespace chart { class FeatureStore; }
 namespace chart_api::chart::routing {
+using Stores = std::vector<std::shared_ptr<::chart::FeatureStore>>;
+Result<Stores> planningStores(Queries &, RoutingDataPolicy);
+bool regionalRequest(const RoutingRequest &);
+std::optional<RoutingResult> gridRoute(Queries &, const RoutingRequest &, RoutingStatistics &, std::stop_token,
+                                       std::vector<GeoPosition> *sketch = nullptr);
 std::span<const std::filesystem::path> observedPacks(const Observations &);
 using Mesh = std::vector<std::array<GeoPosition, 3>>;
 Result<void> prepareGeometry(Observations &, const StorageOptions &, std::stop_token, Mesh * = nullptr);

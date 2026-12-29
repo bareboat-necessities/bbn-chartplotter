@@ -60,6 +60,29 @@ A numerical datum match, a passage through the polygon or a successful
 mesh preparation cannot resolve these limitations. See [vertical
 references](inland-datums.md).
 
+### Haverstraw to western Long Island Sound
+
+The `haverstraw-sound` probe uses points in the Hudson and western Sound
+at −73.935,41.19 and −73.65,40.94. The live workflow requests one proposal
+for an 8.5344 m sailing vessel with 2.7432 m beam, 1.3716 m draft and
+12.192 m air draft. Its margins are 0.5 m under keel, 1 m overhead, 2 m
+lateral and 10 m cross-track, with no minimum turn radius. It covers the
+Battery and East River as well as the endpoint rectangle.
+
+An offline NOAA East pack test in both directions also included 5 m
+each for position and chart position error, 0.2 m each for depth and
+height uncertainty, 0.1 m squat and 0.2 m motion. The search reached the
+Battery and the East River. Both results remained blocked. US3NY1BE and
+US2ATLPC generalize land across the departure area, and the endpoint
+queries returned operational restrictions including no-discharge zones.
+The [unchecked sketches](pathfinding.md) are diagnostic output only.
+No GPX was produced. Chart revisions can change these results.
+
+The independent offline `hudson` fixture uses a synthetic channel and a
+low bridge over the shorter branch. It requires validated detours around
+the bend in both directions. The benchmark reopens each GPX in a new
+process. The fixture does not establish safe passage on real charts.
+
 ## Reproduction
 
 Prepare the two provider caches independently, with a network connection.
@@ -85,10 +108,9 @@ the JSON, logs, timing files and source fingerprints.
 
 ### Pending chart coverage
 
-The remaining probe coordinates are unverified starting points. No new NOAA
-dataset was acquired for these tests. Review the [NOAA ENC agreement](https://charts.noaa.gov/ENCs/Agreement.shtml)
+The remaining probe coordinates are unverified starting points. Review the [NOAA ENC agreement](https://charts.noaa.gov/ENCs/Agreement.shtml)
 before acquisition. No validation result is available for Lower Bay, New
-York Harbor, East River, Hudson, Long Island Sound, Boston, Chesapeake Bay,
+York Harbor, the individual East River, Hudson and Long Island Sound probes, Boston, Chesapeake Bay,
 the Intracoastal Waterway, Florida Keys, Miami, San Francisco, Puget Sound
 or the Great Lakes in this run. Earlier published checks and the separate
 [synthetic gallery](geometry.md) cannot establish results in these regions.
