@@ -4,6 +4,7 @@
 
 #include "terrain/chart_surface.hpp"
 #include "terrain/packed_depth.hpp"
+#include "terrain/lake_outlines.hpp"
 #include "terrain/terrain_store.hpp"
 #include "charts/pack_roots.hpp"
 #include "charts/pack_inventory.hpp"
@@ -49,14 +50,8 @@ using Observation = harbor::ChartedWaterSample;
 
 // A land DEM can contain the surface of a channel or lake. Like a global
 // grid, it can be refined using either observations or bounded depth areas.
-bool landModel(const SharedName& name) {
-    return std::ranges::any_of(reliefProviders(), [&](const auto& provider) {
-        return provider.landOnly && name == provider.name;
-    });
-}
-
 bool coarseSource(const SharedName& name) {
-    return name.starts_with("GEBCO") || name.starts_with("ETOPO") || landModel(name);
+    return name.starts_with("GEBCO") || name.starts_with("ETOPO") || isLandModel(name);
 }
 
 // Subdivision preserves attribution but cannot recover details between
@@ -76,6 +71,7 @@ struct ChartShore {
     std::array<bool, HeightTile::side * HeightTile::side> waterMask{};
     std::array<bool, HeightTile::side * HeightTile::side> localOrigin{};
     std::array<bool, HeightTile::side * HeightTile::side> retainedWater{};
+    LakeConstraints constraints{};
 
     void record(std::size_t i, const harbor::ChartedWaterDepth& water, double plane = 0, bool inland = false) {
         retainedWater[i] = false;
@@ -503,12 +499,12 @@ void readInlandMask(const std::filesystem::path& root, FeatureStore& features, c
 // Replay only records intersecting this tile and its interpolation margin.
 // The query sorts integer keys, leaving large WKB blobs out of the sorter.
 void readDepthWindow(sqlite3* db, FeatureStore& features, const HeightTile& tile, std::span<PackedEstimate> estimates,
-                     ChartShore& shore, bool inlandRegion, std::stop_token stop) {
+                     ChartShore& shore, bool inlandRegion, std::stop_token stop, const LandSupport* support) {
     const auto nw = terrainTileSample(tile.id,-1,-1);
     const auto se = terrainTileSample(tile.id,HeightTile::intervals+1,HeightTile::intervals+1);
     const Bounds knots{nw.x,se.y,se.x,nw.y};
     const auto step = std::ldexp(worldWidth / HeightTile::intervals,-tile.id.zoom);
-    const auto hasLandModel = std::ranges::any_of(tile.contributions, landModel, &TerrainSourceContribution::source);
+    const auto hasLandModel = std::ranges::any_of(tile.contributions, isLandModel, &TerrainSourceContribution::source);
     const auto margin = harbor::chartedWaterRadius(step, hasLandModel) + 2 * step;
     const Bounds window{knots.west-margin,knots.south-margin,knots.east+margin,knots.north+margin};
     const auto lo = toGeographic({window.west,window.south});
@@ -608,6 +604,13 @@ void readDepthWindow(sqlite3* db, FeatureStore& features, const HeightTile& tile
             std::ranges::sort(data.points,{},&Observation::x);
             harbor::sampleChartedWater(knots,step,data.polygons,data.points,
                 [&](std::size_t i, harbor::ChartedWaterDepth water) {
+                    // General overview mainland may contain entire unmapped
+                    // lakes. Preserve detailed islands, exclusions, depth
+                    // bounds and unsurveyed polygons on the finer grid.
+                    if (water.barrier || (water.land && !(greatLakes && source.name.starts_with("US2"))))
+                        shore.constraints[i] = LakeConstraint::blocked;
+                    else if (water.inland || water.unsurveyed || water.shallow || water.observation)
+                        shore.constraints[i] = LakeConstraint::water;
                     if (water.inland) {
                         // A nearby lake need not share the main lake's
                         // reference. Do not raise it to that plane.
@@ -617,10 +620,16 @@ void readDepthWindow(sqlite3* db, FeatureStore& features, const HeightTile& tile
                     }
                     const auto old = tile.sampleSource(i);
                     const bool onLandModel = unresolved && old < tile.contributions.size() &&
-                                             landModel(tile.contributions[old].source);
+                                             isLandModel(tile.contributions[old].source);
+                    // The child inherits the nearest source label, but its
+                    // elevation is interpolated from three parent samples.
+                    // Where land DEM and global bathymetry meet it can be
+                    // labelled GEBCO even when it contains the lake surface.
+                    const bool mixed = greatLakes && support && (*support)[i] && old < tile.interpolatedSources &&
+                        tile.elevations[i] > 0 && tile.contributions[old].source.starts_with("GEBCO");
                     if (unresolved && !(relative && source.datum == "S57:24" && onLandModel)) {
                         if (tile.elevations[i] <= 0 || (tile.classification[i] != TerrainSurface::land &&
-                            !(tile.classification[i] == TerrainSurface::water && onLandModel))) return;
+                            !(tile.classification[i] == TerrainSurface::water && (onLandModel || mixed)))) return;
                         // A river's reference can slope along the reach.
                         // Render supported depths below the local DEM water
                         // surface without assigning an absolute chart level.
@@ -694,7 +703,7 @@ void readDepthWindow(sqlite3* db, FeatureStore& features, const HeightTile& tile
                         if (prior.evidence == Evidence::observation && prior.datum == source.datum &&
                             (!relative || prior.fingerprint == source.fingerprint) &&
                             prior.plane == source.plane && fits(prior.height)) return;
-                        if (tile.classification[i] == TerrainSurface::water && fits(tile.displayElevation(i))) {
+                        if (!mixed && tile.classification[i] == TerrainSurface::water && fits(tile.displayElevation(i))) {
                             // Even offshore, the retained bed needs the chart
                             // plane for depth coloring after grid refinement.
                             shore.retainedWater[i] = true;
@@ -703,8 +712,8 @@ void readDepthWindow(sqlite3* db, FeatureStore& features, const HeightTile& tile
                         }
                         if (*water.deep - *water.shallow <= maximumBand) {
                             depth = (*water.shallow + *water.deep) * .5;
-                        } else if (old < tile.contributions.size() && landModel(tile.contributions[old].source) &&
-                                   tile.elevations[i] > 0) {
+                        } else if (mixed || (old < tile.contributions.size() && isLandModel(tile.contributions[old].source) &&
+                                            tile.elevations[i] > 0)) {
                             // A land DEM reports the lake surface. Keep the
                             // chart bounds to screen the underlying world
                             // bathymetry after all finer cells have voted.
@@ -734,10 +743,10 @@ void readDepthWindow(sqlite3* db, FeatureStore& features, const HeightTile& tile
 } // namespace
 
 std::shared_ptr<const HeightTile> applyChartDepths(const std::filesystem::path& database,
-    std::shared_ptr<const HeightTile> tile, std::stop_token stop) {
-    if (!tile || tile->id.zoom < 11) return tile;
-    if (tile->id.zoom == 11 && std::ranges::none_of(tile->contributions, landModel,
-                                                   &TerrainSourceContribution::source)) return tile;
+    std::shared_ptr<const HeightTile> tile, std::stop_token stop, const LandSupport* support) {
+    if (!tile || tile->id.zoom < 11) return applyLakeOutlines(std::move(tile),stop);
+    if (tile->id.zoom == 11 && std::ranges::none_of(tile->contributions, isLandModel,
+                                                   &TerrainSourceContribution::source)) return applyLakeOutlines(std::move(tile),stop);
     const auto path = database.u8string();
     auto db = sqlite::open(reinterpret_cast<const char*>(path.c_str()),SQLITE_OPEN_READONLY);
     sqlite::execute(db.get(),"PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA cache_size=-256");
@@ -747,7 +756,7 @@ std::shared_ptr<const HeightTile> applyChartDepths(const std::filesystem::path& 
     if (!schema.row() || schema.integer(0)!=5) throw std::runtime_error("Unsupported chart depth index");
     FeatureStore features(database.parent_path()/"features.sqlite", FeatureStore::Mode::readOnly);
     const bool inlandRegion = database.parent_path().parent_path().filename() == "noaa-lakes-rivers";
-    readDepthWindow(db.get(),features,*tile,estimates,shore,inlandRegion,stop);
+    readDepthWindow(db.get(),features,*tile,estimates,shore,inlandRegion,stop,support);
     if (!stop.stop_requested()) {
         try {
             readInlandMask(database.parent_path(),features,*tile,estimates,shore,stop);
@@ -817,20 +826,31 @@ std::shared_ptr<const HeightTile> applyChartDepths(const std::filesystem::path& 
     }
     const bool changedDepths = bool(output);
     shore.apply(*tile, output);
-    if (!changedDepths) return output ? output : tile;
+    if (!changedDepths) return applyLakeOutlines(output ? output : tile,stop,&shore.constraints);
     output->provenance.source=tile->provenance.source.text()+" / chart depths";
     output->provenance.datumStatus=TerrainDatumStatus::approximate;
     output->provenance.uncertaintyMetres=-1;
     output->maximumError=std::max(tile->maximumError,terrainGeometricError(*output));
-    return output;
+    return applyLakeOutlines(std::move(output),stop,&shore.constraints);
 }
 #endif
 
 // Sample the original world or regional triangles in memory, including the halo.
-std::shared_ptr<const HeightTile> refinePackedTerrain(const HeightTile& parent, TerrainTileId id) {
+std::shared_ptr<const HeightTile> refinePackedTerrain(const HeightTile& parent, TerrainTileId id,
+                                                      LandSupport* support) {
     if (!validTerrainTileId(id) || id.zoom <= parent.id.zoom || !validTerrainTileId(parent.id)) return {};
     const int scale = 1 << (id.zoom - parent.id.zoom);
     if (id.x / scale != parent.id.x || id.y / scale != parent.id.y) return {};
+    std::array<bool,HeightTile::maximumContributors> land{};
+    if (support) {
+        support->fill(false);
+        for (std::size_t i=0;i<parent.contributions.size() && i<land.size();++i)
+            land[i] = isLandModel(parent.contributions[i].source);
+    }
+    const auto fromLand = [&](std::size_t i) {
+        const auto source = parent.sampleSource(i);
+        return source < land.size() && land[source];
+    };
     auto tile = std::make_shared<HeightTile>(parent);
     tile->id = id;
     // Shore proximity and references are resampled from the chart at the
@@ -862,6 +882,10 @@ std::shared_ptr<const HeightTile> refinePackedTerrain(const HeightTile& parent, 
             const double wq = lower ? b+1-v : u-a;
             const double wr = lower ? a+1-u : v-b;
             tile->setDisplayElevation(i, p + (q-p)*wq + (r-p)*wr);
+            if (support) {
+                (*support)[i] = (1-wq-wr > 0 && fromLand(index(a+lower,b+lower))) ||
+                                (wq > 0 && fromLand(index(a+1,b))) || (wr > 0 && fromLand(index(a,b+1)));
+            }
         }
     }
     tile->maximumError = terrainGeometricError(*tile);

@@ -5,6 +5,7 @@
 #pragma once
 
 #include "terrain/height_tile.hpp"
+#include "terrain/lake_outlines.hpp"
 
 #include <span>
 #include <stop_token>
@@ -63,7 +64,8 @@ public:
     }
 
     [[nodiscard]] std::shared_ptr<const HeightTile> apply(std::shared_ptr<const HeightTile> tile,
-                                                          std::stop_token stop = {}, bool includeDepths = true) const {
+                                                          std::stop_token stop = {}, bool includeDepths = true,
+                                                          LakeConstraints* constraints = nullptr) const {
         if (!tile || tile->id.zoom < firstZoom || cells_.empty()) return tile;
         const bool depths = includeDepths && tile->id.zoom >= 12 && detailZoom(tile->id) == depthZoom;
         if (!depths && std::ranges::none_of(tile->elevations, [](auto z) { return z > 0; })) return tile;
@@ -102,6 +104,8 @@ public:
         // samples and the persistent DEM unchanged by this classification.
         std::shared_ptr<HeightTile> result;
         for (std::size_t i = 0; i < mask.size(); ++i) {
+            if (constraints && (mask[i] == Surface::drying || (mask[i] == Surface::land && tile->id.zoom >= 12)))
+                (*constraints)[i] = LakeConstraint::blocked;
             if (mask[i] != Surface::water || tile->elevations[i] <= 0 ||
                 tile->classification[i] == TerrainSurface::water ||
                 tile->classification[i] == TerrainSurface::drying) continue;

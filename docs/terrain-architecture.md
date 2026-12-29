@@ -493,6 +493,31 @@ with the cell's unsurveyed water footprint. This keeps islands and banks
 intact and prevents offshore backgrounds and river centrelines from flooding
 land. These masks supply no soundings or tidal corrections.
 
+### Lake outlines at overview and detail scales
+
+The near and far ends of a tilted view may use different terrain levels.
+From level 3 up, the viewer rasterizes the bundled [Natural Earth lake
+outlines](https://www.naturalearthdata.com/downloads/10m-physical-vectors/10m-lakes/)
+directly on each tile and its halo. This includes the North America
+supplement. Both datasets are [public domain](https://www.naturalearthdata.com/about/terms-of-use/).
+The generated table includes polygon holes. Regenerate it with
+`python3 tools/build_lake_outlines.py <geojson-directory>`.
+
+These generalized shapes can fill missing water on global grids and land
+DEMs, including lakes omitted from overview mainland polygons. They are
+approximate and supply no soundings. Detailed chart land, barriers and
+drying areas take precedence. For the Great Lakes and Lake St Clair,
+the display can reference the underlying global bed to the corresponding
+[NOAA low-water datum](https://tidesandcurrents.noaa.gov/gldatums.html).
+Where a fine sample interpolates across a land DEM and a bathymetric grid,
+the renderer checks which corners contributed before trusting the nearest
+source label. Charted depth bounds still constrain the replacement bed.
+
+With the v5 vector, regional relief and world relief packs installed,
+`python3 tools/check_inland_relief.py <viewer> <packs> <cache> <output>`
+renders the offline camera matrix. Compare against earlier tidal captures
+on the same GPU with `--baseline <directory>`.
+
 ### Live NOAA harbor depths
 
 At CDLOD levels 12 and above, workers read active NOAA S-57 approach,

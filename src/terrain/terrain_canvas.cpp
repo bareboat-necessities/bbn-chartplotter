@@ -12,6 +12,7 @@
 #include "scheduler/worker_pool.hpp"
 #include "terrain/chart_surface.hpp"
 #include "terrain/packed_depth.hpp"
+#include "terrain/lake_outlines.hpp"
 #include "terrain/regional_terrain.hpp"
 #include "terrain/regional_terrain_store.hpp"
 #include "terrain/terrain_source.hpp"
@@ -80,28 +81,31 @@ public:
 
     std::shared_ptr<const HeightTile> load(TerrainTileId id, std::stop_token stop) {
         const terrain_trace::Scope trace("canvas_tile_load", id);
+        const auto overlay = [&](auto base, bool depths = true) {
+            LakeConstraints constraints{};
+            auto active = surface_.load()->apply(std::move(base),stop,depths,&constraints);
+            return applyLakeOutlines(std::move(active),stop,&constraints);
+        };
         const auto worldTile = [&]() -> std::shared_ptr<const HeightTile> {
             auto world = installedWorldTerrain(id);
             if (world && world->id != id) world = refinePackedTerrain(*world, id);
             // Rasterize the active chart on the requested lattice. A
             // world parent only knows the sign of the terrain elevation.
-            return surface_.load()->apply(std::move(world), stop, false);
-        };
-        const auto overlay = [&](auto base) {
-            return surface_.load()->apply(std::move(base), stop);
+            return overlay(std::move(world),false);
         };
         std::filesystem::path chart;
-        const auto display = [&](std::shared_ptr<const HeightTile> base) -> std::shared_ptr<const HeightTile> {
+        const auto display = [&](std::shared_ptr<const HeightTile> base,
+                                 const LandSupport* support = nullptr) -> std::shared_ptr<const HeightTile> {
             if (!base || stop.stop_requested()) return {};
-            if (chart.empty()) return surface_.load()->apply(std::move(base), stop, false);
+            if (chart.empty()) return overlay(std::move(base),false);
             const auto bounds = terrainTileBounds(id);
             const auto lo = toGeographic({bounds.west,bounds.south});
             const auto hi = toGeographic({bounds.east,bounds.north});
             if (!packIntersects(chart,lo.longitude,lo.latitude,hi.longitude,hi.latitude)) return worldTile();
-            auto active = overlay(std::move(base));
+            auto active = surface_.load()->apply(std::move(base),stop);
 #ifdef CHART_API_HAS_FEATURE_DATABASE
             try {
-                return applyChartDepths(chart/"depths.sqlite",std::move(active),stop);
+                return applyChartDepths(chart/"depths.sqlite",std::move(active),stop,support);
             } catch (const std::exception&) {
                 if (stop.stop_requested()) return {};
                 terrain_trace::instant("packed_depth_unavailable",id);
@@ -125,7 +129,11 @@ public:
             const auto shift = id.zoom - 12;
             const TerrainTileId parent{12, id.x >> shift, id.y >> shift};
             if (installedRegionalTerrain(parent)) {
-                if (auto base = installedDisplayTerrain(parent,chart)) return display(refinePackedTerrain(*base,id));
+                if (auto base = installedDisplayTerrain(parent,chart)) {
+                    LandSupport support;
+                    auto detail = refinePackedTerrain(*base,id,&support);
+                    return display(std::move(detail),&support);
+                }
             }
         }
         if (id.zoom > 9 && input.rasters.empty()) {
