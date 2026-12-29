@@ -4,6 +4,16 @@ Build with feature database support to enable Queries. Choose storage.cacheDirec
 
 pick returns the chart plane and feature identities for the last presented scene, including a generation lease for immutable lookup. Keep that identity while reading the feature, then release it to allow retired cache generations to be collected. feature returns source identifiers, class, attributes, associations and WKB in the dataset CRS. Supporting text for picked records is restricted to the pinned generation. search uses the existing indexed text and extent filters. featuresWithin and featuresAlongRoute use geographic geometry. Pass a corridor radius in metres for a buffered route.
 
+findObjects answers what people ask for: the nearest objects of some classes, a name, or both. It looks through the feature database and every installed pack, with all their shards, and lists an object once even if several charts show it. A kind can narrow a class to values of one attribute. Names match by the beginning of each word, in any order. A whole name comes first, then the nearest. FoundObject has the distance and true bearing to the nearest part of the object, the light as charts write it and the charted attributes. more tells that the limit left something out, incomplete that a pack could not be read. It fails with unavailable if there are no charts at all. Call it on a worker, and stop it through its token when the question changes.
+
+```cpp
+chart_api::chart::ObjectRequest request;
+request.kinds = {{"HarbourFacility", "categoryOfHarbourFacility", {"5"}}, {"AnchorageArea"}};
+request.near = {42.35, -71.04};
+request.radiusMeters = 10 * 1852;
+auto found = engine.queries().findObjects(request);
+```
+
 Read Observations.coverage, gaps and complete in addition to features. A partial or truncated result is not a complete survey. Depth evidence retains its original units, vertical datum, source attribute and uncertainty. An empty optional is unknown. Never infer safe water from missing records. A modeled OSEA feature can remain inspectable but does not contribute charted evidence. No interpolation of safe depth is performed.
 
 For nearestLand, depthAt, coverageAt, route and environmental jobs, call the synchronous method on a worker or use async. For example the following operation owns its result after dispatch.

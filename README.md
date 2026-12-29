@@ -269,6 +269,7 @@ help, technical diagnostics and some detailed notices remain in English.
 | Reset the view | `R` returns to level north-up. `Home` restores the starting view. |
 | Inspect an object | Tap or click. Repeat or press `Tab` to cycle overlapping objects. `A` shows more. `Delete` clears the selection. |
 | Inspect at the center | Press `C`, pan to the crosshair, then tap **Inspect** or **Next**. |
+| [Find places](docs/user-guide.md#find-places-on-the-chart) | Open **Search** or press `Ctrl+F`. Tap marinas, anchorages, fuel or another type to mark the nearest ones on the chart, or type a name. |
 | [Man overboard](docs/user-guide.md#man-overboard) | Tap the red **MOB** button, or press `Ctrl+Space` or `Pause`. It marks the boat's position at that moment and leads back to it. Without a position feed, tap the chart to set the mark. |
 | [Measure distance](docs/user-guide.md#measure-distance) | Tap the ruler button or press `M`, then drag the round grips. The line ignores land, depth and hazards. It is not a safe route. |
 | [Plan a route](#plan-a-route) | Open **Routes** or press `Ctrl+Alt+Q`. Tap to add points and press `Enter` to finish. |
@@ -386,7 +387,7 @@ The [NOAA Coastal Relief Model](https://doi.org/10.25921/5ZN5-KN44) supplies reg
 
 ## Search and export
 
-Search prepared chart objects with `chart-query`, save a PNG of the viewer, or export a vector PDF with `chart-pdf`.
+Find marinas, anchorages, bridges and names [in the viewer](docs/user-guide.md#find-places-on-the-chart). On the command line, search prepared chart objects with `chart-query`, save a PNG of the viewer, or export a vector PDF with `chart-pdf`.
 
 ```sh
 chartplotter --cell US5BOSCD --prepare-only --feature-db boston.sqlite
