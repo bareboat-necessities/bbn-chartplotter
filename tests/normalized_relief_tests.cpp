@@ -291,6 +291,12 @@ void testLiveDepths(const fs::path& root, bool inland) {
         require(active.depthIndex(base->id) == packed && active.depthIndex({16,100,100}).empty() &&
                 active.depthIndex({10,512,512}).empty() && surface.depthIndex(base->id).empty(),
                 "World terrain must use the covering vector generation only at depth levels");
+        const auto region = root.parent_path().filename().string();
+        packs->roots.push_back(root.parent_path().parent_path()/(region+"-3d")/"another-revision");
+        ++packs->generation;
+        const ChartSurface paired(charts);
+        require(paired.depthIndex(base->id).empty(),
+                "World fallback replayed chart observations outside the paired relief footprint");
     }
     const auto replay=applyChartDepths(packed,base);
     auto edge = std::make_shared<HeightTile>(*base);

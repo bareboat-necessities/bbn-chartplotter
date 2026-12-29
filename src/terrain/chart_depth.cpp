@@ -286,7 +286,17 @@ private:
 ChartSurface::ChartSurface(std::span<const Owner> charts, const std::shared_ptr<ResourceManager>& resources,
                            const ChartSurface* previous) {
 #ifdef CHART_API_HAS_FEATURE_DATABASE
-    const auto roots = vectorPackRoots();
+    // A paired regional archive controls its own coverage and fallback.
+    // Only unpaired vectors need the additional world-grid replay path.
+    // Replaying again outside a paired archive can change a tidal shore.
+    const auto installed = packRoots();
+    auto roots = vectorPackRoots();
+    std::erase_if(roots,[&](const auto& root) {
+        const auto relief = root.parent_path().filename().string() + "-3d";
+        return std::ranges::any_of(installed,[&](const auto& dir) {
+            return dir.parent_path().filename() == relief;
+        });
+    });
 #endif
     for (const auto& chart : charts) {
         if (!chart || !chart->atlas || chart->rasterPage) continue;

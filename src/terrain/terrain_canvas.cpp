@@ -86,8 +86,8 @@ public:
             const auto surface = surface_.load();
             auto active = surface->apply(std::move(base),stop,depths,&constraints);
 #ifdef CHART_API_HAS_FEATURE_DATABASE
-            // The vector pack owns the observations. A regional terrain
-            // archive is optional and may have gaps within its footprint.
+            // Without a regional archive the vector pack still owns
+            // observations, including the harbor's charted depth bands.
             const auto index = surface->depthIndex(id);
             if (active && !index.empty()) {
                 try {

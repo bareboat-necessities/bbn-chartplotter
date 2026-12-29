@@ -371,7 +371,9 @@ The active chart supplies water, land and drying constraints on the refined
 world grid. When the vector pack is installed without regional terrain,
 levels 12 through 18 also query its depth index. The chart generation keeps
 the matching revision open. An unavailable index leaves the world grid and
-active outlines in view.
+active outlines in view. An installed regional archive retains its own
+coverage decisions. The viewer does not retry the same chart index on
+the world fallback outside that archive.
 
 The pack stores each 35 by 35 elevation grid as signed differences with
 zigzag encoding, split into low and high byte planes. Each surface class
