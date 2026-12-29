@@ -662,11 +662,19 @@ double chartedWaterRadius(double step, bool inland) {
 
 void sampleChartedWater(chart::Bounds knots, double step, std::span<const WaterPolygon> polygons,
     std::span<const ChartedWaterSample> observations,
-    const std::function<void(std::size_t, ChartedWaterDepth)>& visit, std::stop_token stop, bool inland) {
+    const std::function<void(std::size_t, ChartedWaterDepth)>& visit, std::stop_token stop, WaterSearch search) {
     // Include the entire observation search and visibility path on both
     // sides of an edge, even when a neighbour is not resident.
     constexpr int side = chart::HeightTile::side;
-    const double radius = chartedWaterRadius(step, inland);
+    const auto wide = [](const auto& range) {
+        return range.shallow && range.deep && *range.deep - *range.shallow > 10;
+    };
+    const bool extended = search == WaterSearch::local || (search == WaterSearch::lake &&
+        std::ranges::any_of(polygons, [&](const WaterPolygon& p) {
+            return p.kind == WaterPolygon::Kind::depth && p.bounds.intersects(knots) && wide(p.area);
+        }));
+    const double radius = chartedWaterRadius(step, extended);
+    const double normalRadius = chartedWaterRadius(step);
     const int pad = 1 + static_cast<int>(std::ceil(radius / step));
     const auto margin = pad * step;
     const chart::Bounds window{knots.west - margin, knots.south - margin, knots.east + margin, knots.north + margin};
@@ -688,7 +696,7 @@ void sampleChartedWater(chart::Bounds knots, double step, std::span<const WaterP
             // An inland lock wall can be encoded as a depth area ending
             // at zero with no lower bound. Use its boundary where the
             // land DEM is already dry. Never interpolate into the area.
-            if (inland && !area.dredged && !area.shallow && area.deep == 0) {
+            if (search != WaterSearch::coastal && !area.dredged && !area.shallow && area.deep == 0) {
                 data.land.push_back(std::move(shape));
             } else {
                 data.barriers.push_back(std::move(shape));
@@ -743,7 +751,10 @@ void sampleChartedWater(chart::Bounds knots, double step, std::span<const WaterP
                 const auto& area = masks.area(i);
                 depth.observation = soundings[y * side + x];
                 if (!depth.observation) {
-                    depth.observation = samples.depthAt(grid, masks, area, x + pad, y + pad, radius);
+                    // A wide band on only one side of a tile boundary may
+                    // change the padding, never the support of a narrow band.
+                    const auto support = search == WaterSearch::lake && !wide(area.depth) ? normalRadius : radius;
+                    depth.observation = samples.depthAt(grid, masks, area, x + pad, y + pad, support);
                 }
                 depth.shallow = area.depth.shallow;
                 depth.deep = area.depth.deep;

@@ -433,8 +433,11 @@ void testLiveDepths(const fs::path& root) {
                     deep->classification[index(27,2)] == TerrainSurface::land,
                     "A broad lake depth band became land or changed drying, missing or unobserved elevations");
             if (zoom == 16)
-                require(deep->classification[index(6,6)] == TerrainSurface::land,
-                        "A local datum exclusion was mistaken for unsurveyed water");
+                require(deep->classification[index(6,6)] == TerrainSurface::land &&
+                        deep->displayElevation(index(6,6)) == fine->displayElevation(index(6,6)) &&
+                        deep->shorePlane(index(6,6)) == 176 &&
+                        std::abs(deep->reliefElevation(index(6,6))) <= 16,
+                        "A local exclusion flooded or projected 176 m above the surrounding lake");
         }
         {
             // An installed world model stores bed heights even where the
@@ -627,6 +630,18 @@ void testBankInterpolation() {
             if (i == HeightTile::sampleIndex(0,16)) far = depth.observation;
         },{});
     require(near && std::abs(*near - 5) < 1e-6 && !far, "Fine grid changed observation support");
+    const auto lakeSample = [&](double deep) {
+        auto bands = polygons;
+        bands[1].area.deep = deep;
+        std::optional<double> result;
+        harbor::sampleChartedWater({100 - 17 * step,100 - 17 * step,100 + 17 * step,100 + 17 * step},step,
+            bands,remote,[&](std::size_t i, harbor::ChartedWaterDepth depth) {
+                if (i == HeightTile::sampleIndex(0,16)) result = depth.observation;
+            },{},harbor::WaterSearch::lake);
+        return result;
+    };
+    require(lakeSample(12) == 5 && !lakeSample(10),
+            "A sparse lake sounding was lost in a broad band or displaced a narrow band");
 }
 
 void testRasterScanlines(const fs::path& directory) {

@@ -53,9 +53,11 @@ struct ChartedWaterDepth {
 double chartedWaterRadius(double step, bool inland = false);
 
 // Visit covered CDLOD knots, including the halo.
+enum class WaterSearch { coastal, lake, local };
 void sampleChartedWater(chart::Bounds knots, double step, std::span<const WaterPolygon> polygons,
     std::span<const ChartedWaterSample> observations,
-    const std::function<void(std::size_t, ChartedWaterDepth)>& visit, std::stop_token stop, bool inland = false);
+    const std::function<void(std::size_t, ChartedWaterDepth)>& visit, std::stop_token stop,
+    WaterSearch search = WaterSearch::coastal);
 
 inline std::filesystem::path chartedWaterFootprint(std::filesystem::path raster) {
     raster += ".wkb";
