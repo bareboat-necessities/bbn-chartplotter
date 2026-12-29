@@ -248,6 +248,7 @@ std::FILE* openStream(const fs::path& path, const char* mode) {
 void startWriteback(int, std::uint64_t, std::uint64_t) {}
 void dropCache(int, std::uint64_t, std::uint64_t) {}
 void readAhead(int, std::uint64_t, std::uint64_t) {}
+void awaitWriteback(int, std::uint64_t, std::uint64_t) {}
 FilesystemSync::FilesystemSync(const fs::path&) {}
 FilesystemSync::~FilesystemSync() = default;
 void FilesystemSync::sync() {}
@@ -308,6 +309,9 @@ void dropCache(int fd, std::uint64_t offset, std::uint64_t size) {
 void readAhead(int fd, std::uint64_t offset, std::uint64_t size) {
     (void)::posix_fadvise(fd, static_cast<off_t>(offset), static_cast<off_t>(size), POSIX_FADV_WILLNEED);
 }
+void awaitWriteback(int fd, std::uint64_t offset, std::uint64_t size) {
+    (void)::sync_file_range(fd, static_cast<off64_t>(offset), static_cast<off64_t>(size), SYNC_FILE_RANGE_WAIT_BEFORE);
+}
 FilesystemSync::FilesystemSync(const fs::path& directory)
     : file_(platform::open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) {
     if (file_ < 0) throw std::system_error(errno, std::generic_category(), "Open " + directory.string());
@@ -322,6 +326,7 @@ void FilesystemSync::sync() {
 void startWriteback(int, std::uint64_t, std::uint64_t) {}
 void dropCache(int, std::uint64_t, std::uint64_t) {}
 void readAhead(int, std::uint64_t, std::uint64_t) {}
+void awaitWriteback(int, std::uint64_t, std::uint64_t) {}
 FilesystemSync::FilesystemSync(const fs::path&) {}
 FilesystemSync::~FilesystemSync() = default;
 void FilesystemSync::sync() {}

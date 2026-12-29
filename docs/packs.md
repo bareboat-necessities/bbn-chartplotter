@@ -2,7 +2,7 @@
 
 Use **Ctrl+K**, **Layers → Packs**, or **Packs** in the expanded status bar. These open the same chart screens as Setup. Choose **Browse catalogue** to choose a region or **Import from files** to use charts on this device. From the chart, **Current view**, **Center** and **Boat** narrow the list. **Boat** needs a current position.
 
-The selection always includes the world basemap. For a CLI download, add `--with-shapes` to include it. Turn on **3D relief** to add matching terrain automatically. Tap **i** for a coverage map and the size of a chart. **Selected charts** lists everything with the space that it needs. Then tap **Download**. Use **Hide** or **Ctrl+K** to return to your chart while installation continues. Reopen **Packs** to see progress. If a transfer stops, **Retry** reuses verified files.
+The selection always includes the world basemap. For a CLI download, add `--with-shapes` to include it. Turn on **3D relief** to add matching terrain automatically. Tap **i** for a coverage map and the size of a chart. **Selected charts** lists everything with the space that it needs. Then tap **Download**. Use **Hide** or **Ctrl+K** to return to your chart while installation continues. Reopen **Packs** to see progress. If a transfer stops, **Retry** reuses verified files. **Cancel** also works while a chart is unpacking. It keeps the downloaded files, and **Retry** unpacks them again.
 
 Your installed charts are listed under **Charts and storage**. Choose one to verify it or remove it.
 

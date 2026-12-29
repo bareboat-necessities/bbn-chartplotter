@@ -50,12 +50,14 @@ inline bool packDatabase(const std::filesystem::path& path) {
 class VolumeCache {
     const std::filesystem::path path_;
     const std::uint64_t tail_;
+    const std::stop_token stop_;
     int file_{-1};
     std::uint64_t position_{}, dropped_{}, requested_{};
 
 public:
     static constexpr std::uint64_t source = 16 << 20, download = 256 << 20;
-    VolumeCache(std::filesystem::path file, std::uint64_t tail) : path_(std::move(file)), tail_(tail) {}
+    VolumeCache(std::filesystem::path file, std::uint64_t tail, std::stop_token stop)
+        : path_(std::move(file)), tail_(tail), stop_(std::move(stop)) {}
     ~VolumeCache();
     VolumeCache(const VolumeCache&) = delete;
     VolumeCache& operator=(const VolumeCache&) = delete;

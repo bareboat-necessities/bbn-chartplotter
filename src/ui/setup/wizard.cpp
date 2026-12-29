@@ -272,6 +272,9 @@ struct Wizard : PackControls {
         gpsFrom = from;
         recheck = again;
     }
+    // The worker stops after the disk call that it is in. The page has to show
+    // that from the first tap on.
+    bool stopping() const { return jobs.task && jobs.task->get_stop_token().stop_requested(); }
     // Stop the running job and drop its result.
     void stopThen(std::function<void()> next) {
         stopped = std::move(next);
@@ -293,7 +296,7 @@ struct Wizard : PackControls {
     void visit(int target) {
         if (jobs.task) {
             auto again = [this, target] { visit(target); };
-            if (step == installPage)
+            if (step == installPage && !stopping())
                 confirmStop(again);
             else
                 stopThen(again);
@@ -2047,8 +2050,8 @@ struct Wizard : PackControls {
         });
     }
     void busyPage() {
-        head(tr("Charts"), stopped ? Click{} : Click([this] { abandon(); }), viewer != nullptr);
-        waiting(tr(stopped ? "Stopping…" : "Loading charts"));
+        head(tr("Charts"), stopping() ? Click{} : Click([this] { abandon(); }), viewer != nullptr);
+        waiting(tr(stopping() ? "Stopping…" : "Loading charts"));
     }
     void installationDetails() {
         open(tr("Installation details"), [this] {
@@ -2074,7 +2077,7 @@ struct Wizard : PackControls {
     void progress() {
         BatchProgress batch(jobs.snapshot());
         const bool running = jobs.task.has_value();
-        head(tr("Charts"), stopped ? Click{} : Click([this] {
+        head(tr("Charts"), stopping() ? Click{} : Click([this] {
             if (jobs.task)
                 confirmStop([this] { go(chartsPage); });
             else
@@ -2082,8 +2085,10 @@ struct Wizard : PackControls {
         }));
         notices();
         reserve();
-        if (stopped) {
+        if (stopping()) {
             waiting(tr("Stopping…"));
+            if (viewer)
+                footer(tr("Hide"), "chart", [this] { viewer->minimize = true; });
             return;
         }
         quiet = jobs.quiet();

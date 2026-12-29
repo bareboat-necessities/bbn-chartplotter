@@ -33,6 +33,10 @@ constexpr std::uint64_t writebackStep = 8 << 20;
 // Leave sub-MiB chart meshes to the kernel. Forcing each file out as it
 // closes breaks up writes to adjacent files on the card.
 constexpr std::uint64_t smallFile = 1 << 20;
+// A write or a cache hint blocks while the queue of a card is full. One call
+// for 8 MiB can take a second, so cancellation is checked between pieces.
+constexpr std::uint64_t cardStep = 1 << 20;
+constexpr std::size_t writeStep = 256 << 10;
 
 void require(bool ok, const std::string& message) {
     if (!ok) throw std::runtime_error(message);
@@ -43,16 +47,24 @@ void require(bool ok, const std::string& message) {
 // until a tenth of the memory is dirty or the data is 30 s old, and then write
 // the downloaded volume first, which can still be deleted unwritten.
 class OutputFile {
+    const std::stop_token stop_;
     int file_{-1};
     std::uint64_t written_{}, started_{};
 
     void writeBack() {
-        platform::startWriteback(file_, started_, written_ - started_);
-        started_ = written_;
+        while (started_ < written_ && !stop_.stop_requested()) {
+            const auto size = std::min(cardStep, written_ - started_);
+            // Wait for older pieces instead of filling the queue. The kernel
+            // cannot take back what is queued, and deleting the file after a
+            // cancellation waits for all of it. This still keeps a card busy.
+            if (started_ >= writebackStep) platform::awaitWriteback(file_, started_ - writebackStep, size);
+            platform::startWriteback(file_, started_, size);
+            started_ += size;
+        }
     }
 
 public:
-    OutputFile() = default;
+    explicit OutputFile(std::stop_token stop) : stop_(std::move(stop)) {}
     ~OutputFile() { if (file_ >= 0) platform::close(file_); }
     OutputFile(const OutputFile&) = delete;
     OutputFile& operator=(const OutputFile&) = delete;
@@ -99,6 +111,7 @@ class RecordWriter {
     enum class Phase { magic, header, path, body };
 
     const fs::path root_;
+    const std::stop_token stop_;
     std::ofstream index_;
     OutputFile file_;
     std::string pending_;
@@ -147,16 +160,18 @@ class RecordWriter {
     }
 
 public:
-    RecordWriter(const fs::path& root, std::uint64_t bytes, std::uint64_t files,
+    RecordWriter(const fs::path& root, std::uint64_t bytes, std::uint64_t files, std::stop_token stop,
                  std::function<void(const fs::path&)> written)
-        : root_(platform::extendedPath(root)), index_(root_ / ".bbn-index", std::ios::binary), bytes_(bytes), files_(files),
-          written_(std::move(written)) {
+        : root_(platform::extendedPath(root)), stop_(stop), index_(root_ / ".bbn-index", std::ios::binary),
+          file_(std::move(stop)), bytes_(bytes), files_(files), written_(std::move(written)) {
         index_.exceptions(std::ios::failbit | std::ios::badbit);
     }
+    // Returns early after a stop request. The caller then drops the tree.
     void accept(std::string_view input, std::uint64_t& written) {
-        while (!input.empty()) {
+        while (!input.empty() && !stop_.stop_requested()) {
             if (phase_ == Phase::body) {
-                const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(remaining_, input.size()));
+                const auto size = static_cast<std::size_t>(
+                    std::min<std::uint64_t>(remaining_, std::min(input.size(), writeStep)));
                 file_.write(input.data(), size);
                 written += size;
                 input.remove_prefix(size);
@@ -251,9 +266,10 @@ void VolumeCache::advance(std::size_t size) {
     if (!release) return;
     // Revisit the previous window once for pages still under writeback.
     // Rescanning the entire prefix on every advance is quadratic on large volumes.
-    const auto start = dropped_ > writebackStep ? dropped_ - writebackStep : 0;
+    auto start = dropped_ > writebackStep ? (dropped_ - writebackStep) / cardStep * cardStep : 0;
     dropped_ = position_ - tail_;
-    platform::dropCache(file_, start, dropped_ - start);
+    for (; start < dropped_ && !stop_.stop_requested(); start += cardStep)
+        platform::dropCache(file_, start, std::min(cardStep, dropped_ - start));
 }
 
 std::shared_ptr<Unpacker::Block> Unpacker::allocate(std::size_t capacity) {
@@ -372,7 +388,7 @@ void Unpacker::write() {
     // needs one worker. Do not queue thousands of unrelated mesh filenames.
     const auto limit = std::clamp(std::thread::hardware_concurrency(), 1u, 4u);
     inspectors_.reserve(limit);
-    RecordWriter records(root_, bytes_, files_, [&](const fs::path& file) {
+    RecordWriter records(root_, bytes_, files_, stop, [&](const fs::path& file) {
         if (!packDatabase(file)) return;
         if (inspectors_.size() < limit) inspectors_.push_back(start([this] { inspect(); }));
         complete_.push(file, stop);
