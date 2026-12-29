@@ -14,6 +14,7 @@
 #include <iostream>
 #include <map>
 #include <numbers>
+#include <set>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -89,6 +90,45 @@ api::Result<api::PackReport> process(const api::PackRequest& args, std::stop_tok
         expect(args.acceptNoaaAgreement, "Consent missing");
         ++installs;
     } else throw std::runtime_error("Unexpected pack operation");
+    return result;
+}
+
+// A publisher with newer revisions of the basemap and of one chart. The first
+// download breaks off.
+std::set<std::string> renewed;
+int updateRequests{};
+api::Result<api::PackReport> updateProcess(const api::PackRequest& args, std::stop_token, std::ostream&) {
+    using enum api::PackAction;
+    api::PackReport result;
+    result.availableBytes = 5000000000ULL;
+    const auto add = [&](std::string id, std::string type, std::uint64_t size) {
+        const std::string revision = renewed.contains(id) || id == "tides-currents" ? "2" : "1";
+        if (args.preview && std::ranges::find(args.ids, id) == args.ids.end()) return;
+        auto& p = result.packs.emplace_back();
+        p.id = id;
+        p.type = type;
+        p.name = id == "osea-japan" ? "Japan and surrounding waters" : id;
+        p.installedRevision = revision;
+        p.revision = args.action == installed ? revision : "2";
+        p.generatedUtc = p.revision == "1" ? "2026-11-02T03:04:05Z" : "2026-12-28T03:04:05Z";
+        p.compressedBytes = size;
+        p.remainingBytes = p.revision == revision ? 0 : size;
+        p.installedBytes = size * 2;
+    };
+    if (args.action == available || args.action == installed || args.preview) {
+        add("world-shapes", "shapes", 1200000000);
+        add("osea-japan", "vector", 34000000);
+        add("tides-currents", "hydro", 2000000);
+        return result;
+    }
+    expect(args.action == install && args.pruneReplaced && args.ensurePortrayal, "Unexpected request during an update");
+    if (++updateRequests == 1) return api::Error{api::ErrorCode::network, "Connection reset"};
+    for (const auto& id : args.ids) {
+        args.onProgress({.packId=id, .stage=api::PackInstallStage::installed,
+                         .overallFraction=1., .remaining={}, .message={}});
+        expect(renewed.insert(id).second, "Updated a current pack");
+    }
+    result.activated = args.ids;
     return result;
 }
 
@@ -196,10 +236,12 @@ void checkMap() {
 }
 
 struct Session {
-    app::PackManager panel{false, process, chart_api::packs::noaaAgreement};
+    app::PackManager panel;
     TestCanvas renderer;
     Point size{800, 480};
 
+    explicit Session(app::setup::PackProcess handler = process, bool offline = false)
+        : panel(offline, std::move(handler), chart_api::packs::noaaAgreement) {}
     void draw() { panel.draw(renderer, size, ChartPalette::day, {.center = toProjected({140, 35})}, {}); }
     void await(const std::string& text) {
         for (int i = 0; i < 500; ++i) {
@@ -408,6 +450,68 @@ void exercise() {
     later.await("All set");
     expect(installs == 4, "Remembered terms blocked an install");
 }
+
+// Installed charts follow the publisher without a trip through the catalogue.
+void exerciseUpdates() {
+    using Ids = std::set<std::string>;
+    const std::string japan = "Japan and surrounding waters";
+    for (const Point size : {Point{800, 480}, Point{360, 640}}) {
+        renewed.clear();
+        updateRequests = 0;
+        Session s(updateProcess);
+        s.size = size;
+        s.toggle();
+        s.await("Check for updates");
+        expect(!buttons.contains("Update") && !buttons.contains("World basemap"), "Unknown updates are shown");
+        s.tap(japan);
+        expect(buttons.contains("2026-11-02") && !buttons.contains("Update"), "An unknown update is offered");
+        s.press(SDLK_ESCAPE);
+        s.draw();
+        s.tap("Check for updates");
+        s.await("Update all");
+        expect(buttons.contains("Browse catalogue") && buttons.contains("Close"), "The check left the installed charts");
+        expect(buttons.contains("1.2 GB") && buttons.contains("World basemap") && buttons.contains("Update"),
+               "The updates are not marked");
+
+        // One chart alone. The basemap and the cart do not come with it.
+        s.tap(japan);
+        // A phone has the date on the second page.
+        expect(buttons.contains("Update") && buttons.contains("34 MB") &&
+               (size.x < 400 || buttons.contains("2026-11-02 → 2026-12-28")), "The update is not described");
+        s.tap("Update");
+        s.await("Retry");
+        expect(renewed.empty() && updateRequests == 1, "The first download did not fail");
+        s.tap("Retry");
+        s.await("Browse catalogue");
+        expect(renewed == Ids{"osea-japan"} && buttons.contains("Installed"), "The retry updated something else");
+        expect(buttons.contains("Update all") && buttons.contains("1.2 GB") && buttons.contains("World basemap"),
+               "The other update is lost");
+        s.tap(japan);
+        expect(!buttons.contains("Update") && buttons.contains("Remove"), "The new revision is offered again");
+        s.press(SDLK_ESCAPE);
+        s.draw();
+
+        // The catalogue has the same button.
+        s.tap("Browse catalogue");
+        s.await("chart-layers");
+        s.tap("Update all");
+        s.await("Installed");
+        s.await("chart-layers");
+        expect(renewed == Ids{"osea-japan", "world-shapes"} && updateRequests == 3, "Not everything was updated");
+        expect(!buttons.contains("Update all") && buttons.contains("Close"), "An installed update is offered again");
+        s.press(SDLK_ESCAPE);
+        s.draw();
+        s.tap("Check for updates");
+        s.await("No updates available");
+        expect(buttons.contains("Check for updates") && !buttons.contains("World basemap"), "Updates without an end");
+    }
+
+    renewed.clear();
+    Session offline(updateProcess, true);
+    offline.toggle();
+    offline.await(japan);
+    expect(!buttons.contains("Check for updates"), "The offline panel offers to use the network");
+}
 }
 
 int main() {
@@ -416,6 +520,7 @@ int main() {
         expect(SDL_Init(SDL_INIT_EVENTS) == 0, SDL_GetError());
         checkProjection();
         exercise();
+        exerciseUpdates();
         SDL_Quit();
         std::cout << "Pack manager SDL event test passed\n";
     } catch (const std::exception& e) {

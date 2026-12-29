@@ -1,5 +1,7 @@
 #include "pack_fixture.hpp"
+#include "cache/cache_lock.hpp"
 #include "packs/session.hpp"
+#include <optional>
 namespace {
 // The simulated server.
 const Pack* served{};
@@ -481,6 +483,97 @@ int main() {
             downgraded();
             run({"--remove-pack", std::string(pack), "--offline"});
             expectAbsent(root, good);
+        }
+
+        // An installed pack moves on to the published revision.
+        {
+            const Pack next("r2", files);
+            const auto id = std::string(pack);
+            const auto command = [](std::vector<std::string> args) {
+                std::ostringstream out;
+                const int status = chart_api::packs::run(args, out, nullptr, {.agree = {}, .viewer = "viewer-command"});
+                expect(status == 0, "Failed: " + args.front() + ": " + out.str());
+                return out.str();
+            };
+            const auto has = [](const std::string& text, std::string_view part) {
+                expect(text.find(part) != std::string::npos, "Expected '" + std::string(part) + "' in: " + text);
+            };
+            const auto change = [&](const std::string& sql) {
+                const auto name = (root / "registry.sqlite").u8string();
+                const auto db = sqlite::open(reinterpret_cast<const char*>(name.c_str()), SQLITE_OPEN_READWRITE);
+                sqlite::execute(db.get(), sql.c_str());
+            };
+            served = &good;
+            root = fresh();
+            has(command({"--check-pack-updates"}), "No packs are installed");
+            run(download);
+            has(command({"--check-pack-updates"}), "No updates for the installed packs");
+            expect(run({"--check-pack-updates", "--json"}).starts_with("{"), "The check is not plain JSON");
+
+            // Neither a pack that is no longer published nor expired
+            // predictions hold back the updates of the other packs.
+            change("INSERT INTO active SELECT 'withdrawn',revision,"
+                   "json_set(manifest,'$.id','withdrawn','$.version',4) FROM active");
+            served = &next;
+            const auto offers = command({"--check-pack-updates"});
+            has(offers, "tides-currents  Fixture  r2");
+            has(offers, "installed r1");
+            has(offers, "withdrawn  is no longer published");
+            has(offers, "viewer-command --update-packs");
+            const auto refusal = run({"--update-pack", "withdrawn"}, false);
+            has(refusal, "withdrawn is no longer published. The installed revision stays in use");
+            const auto log = command({"--update-packs"});
+            has(log, "Skipped withdrawn, it is no longer published");
+            has(log, "Replaced revisions still take " + std::to_string(good.manifest.at("installed_size").get<std::uint64_t>()));
+            has(log, "viewer-command --prune-packs");
+            expect(fs::exists(installed(root, good)), "The command line deleted files of a running viewer");
+            run({"--prune-packs"});
+            expect(!fs::exists(installed(root, good)), "Replaced files were not pruned");
+            expect(run({"--list-installed-packs", "--offline"}).find("withdrawn") != std::string::npos,
+                   "Lost a pack that is no longer published");
+            change("DELETE FROM active WHERE id='withdrawn'");
+            expectTree(root, next, files);
+            auto stale = next;
+            stale.manifest["revision"] = "r3";
+            stale.manifest["valid_from"] = 1;
+            stale.manifest["expires"] = 2;
+            served = &stale;
+            has(command({"--update-packs"}), "Skipped tides-currents, the offered predictions expired");
+            has(command({"--check-pack-updates"}), "No updates for the installed packs");
+            has(run({"--update-pack", id}, false), "Refusing expired predictions");
+
+            // The viewer reviews a published revision, installs that one and
+            // deletes what it replaced, unless a chart still reads it.
+            for (const bool reading : {false, true}) {
+                served = &good;
+                root = fresh();
+                run(download);
+                std::optional<chart::CacheLock> reader;
+                if (reading) reader.emplace(root / pack / "r1.lease", std::stop_token{}, LOCK_SH | LOCK_NB);
+                served = &next;
+                chart_api::packs::Session session{root, nullptr, {}};
+                chart_api::chart::PackRequest update;
+                update.action = chart_api::chart::PackAction::available;
+                const auto offer = chart_api::packs::manage(session, update, false, {}, {});
+                expect(offer.packs.size() == 1 && offer.packs[0].installedRevision == "r1" &&
+                       offer.packs[0].revision == "r2", "The update is not offered");
+                update.action = chart_api::chart::PackAction::install;
+                update.ids = {id};
+                update.catalogue = offer.catalogue;
+                update.preview = update.pruneReplaced = true;
+                expect(chart_api::packs::manage(session, update, false, {}, {}).downloadBytes ==
+                           next.manifest.at("compressed_size").get<std::uint64_t>() && fs::exists(installed(root, good)),
+                       "The review of an update changed the disk");
+                update.preview = false;
+                expect(chart_api::packs::manage(session, update, false, {}, {}).activated == std::vector{id},
+                       "The update was not activated");
+                expect(fs::exists(installed(root, good)) == reading, "Wrong cleanup after an update");
+                expectTree(root, next, files);
+                reader.reset();
+                run({"--prune-packs"});
+                expect(!fs::exists(installed(root, good)), "A released revision was not pruned");
+            }
+            served = &good;
         }
 
         // Every way of naming the pack downloads it, and the result says so.

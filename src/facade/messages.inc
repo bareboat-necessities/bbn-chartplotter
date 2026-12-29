@@ -2186,6 +2186,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Előbb ellenőrizze"sv, // hu
     },
     {
+        "Check for updates"sv, // en
+        "Buscar actualizaciones"sv, // es
+        "Rechercher des mises à jour"sv, // fr
+        "Проверить обновления"sv, // ru
+        "Nach Updates suchen"sv, // de
+        "Procurar atualizações"sv, // pt
+        "Cerca aggiornamenti"sv, // it
+        "Controleren op updates"sv, // nl
+        "Se etter oppdateringer"sv, // nb
+        "Sök efter uppdateringar"sv, // sv
+        "Tarkista päivitykset"sv, // fi
+        "更新を確認"sv, // ja
+        "업데이트 확인"sv, // ko
+        "Sprawdź aktualizacje"sv, // pl
+        "Перевірити оновлення"sv, // uk
+        "Güncellemeleri denetle"sv, // tr
+        "التحقق من التحديثات"sv, // ar
+        "Έλεγχος για ενημερώσεις"sv, // el
+        "检查更新"sv, // zh
+        "بررسی به‌روزرسانی‌ها"sv, // fa
+        "Провери ажурирања"sv, // sr
+        "Zkontrolovat aktualizace"sv, // cs
+        "Caută actualizări"sv, // ro
+        "Frissítések keresése"sv, // hu
+    },
+    {
         "Check position and passage validity"sv, // en
         "Compruebe la posición y la validez de la ruta"sv, // es
         "Vérifiez la position et la validité du trajet"sv, // fr
@@ -7100,6 +7126,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Nincs előkészített állomás a nézetben"sv, // hu
     },
     {
+        "No updates available"sv, // en
+        "No hay actualizaciones disponibles"sv, // es
+        "Aucune mise à jour disponible"sv, // fr
+        "Нет доступных обновлений"sv, // ru
+        "Keine Updates verfügbar"sv, // de
+        "Nenhuma atualização disponível"sv, // pt
+        "Nessun aggiornamento disponibile"sv, // it
+        "Geen updates beschikbaar"sv, // nl
+        "Ingen oppdateringer tilgjengelig"sv, // nb
+        "Inga uppdateringar tillgängliga"sv, // sv
+        "Ei päivityksiä saatavilla"sv, // fi
+        "利用可能な更新はありません"sv, // ja
+        "사용 가능한 업데이트가 없습니다"sv, // ko
+        "Brak dostępnych aktualizacji"sv, // pl
+        "Немає доступних оновлень"sv, // uk
+        "Güncelleme yok"sv, // tr
+        "لا توجد تحديثات متاحة"sv, // ar
+        "Δεν υπάρχουν διαθέσιμες ενημερώσεις"sv, // el
+        "没有可用更新"sv, // zh
+        "به‌روزرسانی موجود نیست"sv, // fa
+        "Нема доступних ажурирања"sv, // sr
+        "Žádné dostupné aktualizace"sv, // cs
+        "Nu există actualizări disponibile"sv, // ro
+        "Nincs elérhető frissítés"sv, // hu
+    },
+    {
         "No way around found. Add a point where you would pass"sv, // en
         "Sin paso alternativo. Añada un punto por donde pasaría"sv, // es
         "Aucun contournement trouvé. Ajouter un point de passage"sv, // fr
@@ -11206,6 +11258,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Aktualizovat"sv, // cs
         "Actualizează"sv, // ro
         "Frissítés"sv, // hu
+    },
+    {
+        "Update all"sv, // en
+        "Actualizar todo"sv, // es
+        "Tout mettre à jour"sv, // fr
+        "Обновить все"sv, // ru
+        "Alle aktualisieren"sv, // de
+        "Atualizar tudo"sv, // pt
+        "Aggiorna tutto"sv, // it
+        "Alles bijwerken"sv, // nl
+        "Oppdater alle"sv, // nb
+        "Uppdatera alla"sv, // sv
+        "Päivitä kaikki"sv, // fi
+        "すべて更新"sv, // ja
+        "모두 업데이트"sv, // ko
+        "Aktualizuj wszystko"sv, // pl
+        "Оновити все"sv, // uk
+        "Tümünü güncelle"sv, // tr
+        "تحديث الكل"sv, // ar
+        "Ενημέρωση όλων"sv, // el
+        "全部更新"sv, // zh
+        "به‌روزرسانی همه"sv, // fa
+        "Ажурирај све"sv, // sr
+        "Aktualizovat vše"sv, // cs
+        "Actualizează tot"sv, // ro
+        "Összes frissítése"sv, // hu
     },
     {
         "Updating view coverage"sv, // en

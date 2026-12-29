@@ -4,7 +4,9 @@ Use **Ctrl+K**, **Layers → Packs**, or **Packs** in the expanded status bar. T
 
 The selection always includes the world basemap. For a CLI download, add `--with-shapes` to include it. Turn on **3D relief** to add matching terrain automatically. Tap **i** for a coverage map and the size of a chart. **Selected charts** lists everything with the space that it needs. Then tap **Download**. Use **Hide** or **Ctrl+K** to return to your chart while installation continues. Reopen **Packs** to see progress. If a transfer stops, **Retry** reuses verified files. **Cancel** also works while a chart is unpacking. It keeps the downloaded files, and **Retry** unpacks them again.
 
-Your installed charts are listed under **Charts and storage**. Choose one to verify it or remove it.
+Your installed charts are listed on the **Charts** page. Choose one to verify it or remove it.
+
+To get newer revisions of installed charts, tap **Check for updates** on that page. Charts with a newer revision move to the top of the list. **Update all** shows the size and replaces them all, including the world basemap. To replace one chart only, tap it and choose **Update**. In the catalogue, a tile with the same name does the same. The check runs only when you ask for it. The charts stay in use until the new revision has been verified.
 
 Prepared packs are published for NOAA, Japan, Australia and Europe, each with matching 3D relief. Worldwide shorelines, worldwide relief and tide stations have packs of their own. The Brazil and Peru packs contain instructions only, and Chartplotter fetches those charts from the providers. The [pack repository](https://github.com/bareboat-necessities/bbn-charts-packs) shows the coverage. The packs are unofficial evaluation data. Ordinary chart downloads and local preparation remain available.
 
@@ -136,7 +138,9 @@ chartplotter --prune-packs
 chartplotter --remove-pack osea-japan
 ```
 
-An update activates only after verification. Rerun a failed operation to reuse downloaded bytes. Retired revisions stay on disk until pruning. Removal unregisters the selection and attempts to remove its retired files. Close active readers and retry pruning if a lease is busy. Other selections such as matching 3D terrain are independent.
+`--check-pack-updates` lists the installed packs that have a newer revision. `--update-packs` updates all of them and `--update-pack` a single one. A pack that is no longer published keeps its installed revision, and so do station data if the published predictions have expired. `--update-packs` names these packs and goes on with the others.
+
+An update activates only after verification. Rerun a failed operation to reuse downloaded bytes. After an update on the command line, the replaced revisions stay on disk until `--prune-packs`, because a viewer can still have them open. The command tells how much space they take. An update from the viewer or Setup deletes them itself. It leaves the ones that the chart still shows, and the next start of the viewer deletes those. Removal unregisters the selection and attempts to remove its retired files. Close active readers and retry pruning if a lease is busy. Other selections such as matching 3D terrain are independent.
 
 Before activating a terrain revision, BBN checks its SQLite format, generation key, index digest, unique tile coordinates and tile count at every zoom. Each child tile must have a continuous chain of parents back to the world overview. A failed check leaves the previous revision active. Terrain workers share one read-only copy of the row ranges and keep at most two private SQLite readers per worker.
 

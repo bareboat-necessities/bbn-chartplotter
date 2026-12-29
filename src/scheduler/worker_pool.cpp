@@ -58,8 +58,15 @@ WorkerPool::WorkerPool(unsigned workers, std::shared_ptr<ResourceManager> resour
     if (policy == CountPolicy::automaticLimit) scheduler_.reserve(Priority::visibleChart, 1);
     workers_.reserve(size_);
     for (unsigned i = 0; i < size_; ++i) {
-        workers_.emplace_back([this, mounts=currentPacks()](std::stop_token stop) { PackScope packScope(mounts); scheduler_.work(stop); });
+        workers_.emplace_back([this](std::stop_token stop) { scheduler_.work(stop); });
     }
+}
+
+Scheduler::Job WorkerPool::mounted(Scheduler::Job job) {
+    return [mounts = currentPacks(), job = std::move(job)] {
+        PackScope scope(mounts);
+        job();
+    };
 }
 
 // Queued jobs still run; the workers join once nothing is left.

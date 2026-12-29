@@ -4,6 +4,7 @@
 
 #include "charts/basemap_mesh.hpp"
 #include "charts/basemap_runtime.hpp"
+#include "charts/pack_context.hpp"
 #include "core/navigation.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "scheduler/worker_pool.hpp"
@@ -16,6 +17,7 @@
 #include <chrono>
 #include <future>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 
@@ -217,6 +219,37 @@ void checkGeneration(const fs::path& cache, const fs::path& shapefile) {
     require(map.confirmPresentation(), "Atomic replacement was not acknowledged after presentation");
 }
 
+// The viewer keeps running while its pack is installed, updated and the
+// replaced revision is deleted.
+void checkPackRevisions(const fs::path& directory, const fs::path& shapefile) {
+    const auto mount = [](std::vector<fs::path> roots) {
+        const std::scoped_lock lock(currentPacks()->mutex);
+        currentPacks()->roots = std::move(roots);
+    };
+    auto resources = std::make_shared<ResourceManager>();
+    const auto revision = [&](const std::string& name) {
+        const auto root = directory / "packs" / "world-shapes" / name;
+        static_cast<void>(prepareBasemap(root, source(shapefile, BasemapResolution::full, name), 2, *resources));
+        return root;
+    };
+    // The viewer creates its workers before the engine with its own registry.
+    std::optional<WorkerPool> workers;
+    {
+        const PackScope elsewhere(std::make_shared<pack_roots_detail::Registry>());
+        workers.emplace(2, resources, WorkerPool::CountPolicy::headless);
+    }
+    BasemapRuntime map(*workers, directory / "cache", resources);
+    waitFor(map, local, "resolution natural-earth");
+    const auto first = revision("pack-one");
+    mount({first});
+    waitFor(map, local, "version pack-one");
+    mount({revision("pack-two")});
+    fs::remove_all(first);
+    waitFor(map, local, "version pack-two");
+    require(map.usingOsm(), "The updated pack is not in use");
+    mount({});
+}
+
 void checkCoarserOnly(const fs::path& cache) {
     auto resources = std::make_shared<ResourceManager>();
     WorkerPool workers(1, resources);
@@ -270,6 +303,7 @@ int main() {
         checkResourcePressure(cache);
         checkResourceRecovery(cache);
         checkGeneration(cache, shapefile);
+        checkPackRevisions(fixture.path / "packed", shapefile);
         const auto fullOnly = fixture.path / "full-only";
         static_cast<void>(prepareBasemap(fullOnly, source(shapefile, BasemapResolution::full, "first-full"), 2, resources));
         checkCoarserOnly(fullOnly);

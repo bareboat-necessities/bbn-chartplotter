@@ -74,9 +74,15 @@ int main() {
     Cart update(catalogue, selected, true);
     check(update.pending == 4 && update.downloadBytes == 80 && update.installationBytes == 200);
     check(update.unavailable.empty() && !update.relief(packs[5]) && !update.relief(packs[6]));
+    // Only installed packs have updates, whatever the cart holds.
+    check(Updates(catalogue).ids == Ids{"shared"} && Updates(catalogue).downloadBytes == 20);
     packs[4].installedRevision = "2";
+    check(Updates(catalogue).ids.empty());
     check(Cart(catalogue, selected, true).pending == 3);
-    packs[4].installedExpired = packs[4].offerExpired = true;
+    packs[4].installedExpired = true;
+    check(Updates(catalogue).ids == Ids{"shared"});
+    packs[4].offerExpired = true;
+    check(Updates(catalogue).ids.empty());
     check(!Cart(catalogue, selected, true).ids.contains("shared"));
     packs[2].installedRevision = "2";
     check(transferBytes(packs[2]) == 0);
@@ -89,6 +95,7 @@ int main() {
     check(stale.requestIds() == std::vector<std::string>{"survey", "world-3d", "world-shapes"});
     packs[2].outdated = true;
     check(Cart(catalogue, selected, true).unavailable.contains("west"));
+    check(Updates(catalogue).ids.empty());
     packs.clear();
     Cart empty(catalogue, {}, true);
     check(empty.unavailable == Ids{"world-shapes"});

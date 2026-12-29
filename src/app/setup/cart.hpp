@@ -17,6 +17,11 @@ inline bool packAvailable(const api::PackInfo &pack) {
     return !pack.installedOnly && !pack.offerExpired;
 }
 
+// The publisher offers another revision of an installed pack.
+inline bool packUpdate(const api::PackInfo &pack) {
+    return !pack.installedRevision.empty() && !packCurrent(pack) && packAvailable(pack);
+}
+
 inline std::uint64_t transferBytes(const api::PackInfo &pack) {
     return packCurrent(pack) ? 0 : pack.remainingBytes.value_or(pack.compressedBytes);
 }
@@ -160,6 +165,24 @@ class Cart {
                 result.push_back(id);
         }
         return result;
+    }
+};
+
+// Everything on this device that a published catalogue can bring up to date.
+struct Updates {
+    std::set<std::string> ids;
+    std::uint64_t downloadBytes{};
+    bool estimated{};
+
+    Updates() = default;
+    explicit Updates(const api::PackReport &catalogue) {
+        for (const auto &pack : catalogue.packs) {
+            if (!packUpdate(pack))
+                continue;
+            ids.insert(pack.id);
+            downloadBytes += transferBytes(pack);
+            estimated |= pack.type == "virtual";
+        }
     }
 };
 } // namespace chart::app::setup
