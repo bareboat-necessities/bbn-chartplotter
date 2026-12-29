@@ -1,4 +1,5 @@
 #include "../src/ui/route/planner.hpp"
+#include "../src/sqlite/sqlite.hpp"
 #include <filesystem>
 #include <iostream>
 
@@ -26,6 +27,12 @@ struct Surface : api::Presentation {
         return std::ranges::any_of(batch.upsert, [&](auto &item) {
             auto label = std::get_if<OverlayAnnotation>(&item.geometry);
             return label && label->text == name;
+        });
+    }
+    bool mentions(std::string_view words) const {
+        return std::ranges::any_of(batch.upsert, [&](auto &item) {
+            auto label = std::get_if<OverlayAnnotation>(&item.geometry);
+            return label && label->text.find(words) != std::string::npos;
         });
     }
 };
@@ -115,6 +122,57 @@ void viewerRoute(api::Engine &engine) {
     user.tap("Saved");
     user.tap("Viewer");
     require(user.points() == 2, "The saved route did not open");
+    user.hide();
+}
+
+// What setup knows about a boat is offered next to the saved ones.
+void setupBoat(api::Engine &engine) {
+    using namespace route;
+    api::RoutingProfile dinghy{.lengthMeters = 3, .beamMeters = 1.5, .draftMeters = .3, .airDraftMeters = 1};
+    require(bool(engine.routing().saveProfile("Dinghy", dinghy)), "Cannot prepare a saved boat");
+    Skipper user{engine, {800, 480}};
+    user.planner.useBoat({.lengthMeters = 9.2, .beamMeters = 3.3}, false, Hull::motor, false);
+    user.show();
+    user.tap("Boat");
+    user.tap("My boat");
+    require(user.surface.shows("9.2 m") && user.surface.shows("3.3 m") &&
+                user.surface.shows(std::format("≈ {:.1f} m", *estimate(Hull::motor, 9.2, draft))),
+            "The form lost the dimensions from setup");
+    user.hide();
+    require(bool(engine.routing().deleteProfile("Dinghy")), "Cannot reset the boat");
+}
+
+// A full disk or a busy library costs no route.
+void failingLibrary(api::Engine &engine, const std::filesystem::path &file) {
+    const auto before = engine.routing().drafts().value().size();
+    Skipper user{engine, {800, 480}};
+    user.show();
+    user.tap({80, 100});
+    user.tap({280, 100});
+    const auto old = user.planner.draft().points;
+    {
+        const auto other = sqlite::open(file.string().c_str(), SQLITE_OPEN_READWRITE);
+        sqlite::execute(other.get(), "BEGIN IMMEDIATE");
+        user.hide();
+        user.show();
+        user.tap("New");
+        require(!user.points() && user.surface.mentions("locked"), "Nobody heard that the route was not saved");
+        user.hide();
+        user.show();
+        user.tap("undo-iec");
+        require(user.planner.draft().points == old, "Closing the editor lost the only copy of a route");
+        user.hide();
+        user.show();
+        user.tap("New");
+        require(engine.routing().drafts().value().size() == before, "The library was not locked");
+    }
+    user.hide();
+    user.show();
+    const auto names = engine.routing().drafts().value();
+    require(names.size() == before + 1 && engine.routing().draft(names.back()).value().draft.points == old,
+            "The library did not get the route later");
+    require(bool(engine.routing().deleteDraft(names.back(), engine.routing().draft(names.back()).value().revision)),
+            "Cannot reset the library");
     user.hide();
 }
 
@@ -242,6 +300,24 @@ void newBoat(api::Engine &engine, Point size) {
     user.press(SDLK_ESCAPE);
     user.press(SDLK_ESCAPE);
     require(user.surface.shows("New"), "Escape did not go back one page at a time");
+
+    // A number that someone entered stays, even if it was the estimate.
+    const auto edit = [&] {
+        user.tap("Boat");
+        user.tap("Edit");
+    };
+    edit();
+    user.tap("Boat draft");
+    const auto typed = std::format("{:.1f}", *estimate(Hull::motor, length, draft));
+    for (auto digit : typed)
+        user.tap(std::string(1, digit).c_str());
+    user.tap("check-google");
+    user.tap("Save");
+    edit();
+    user.tap("Sailing yacht");
+    require(user.surface.shows(typed + " m") &&
+                user.surface.shows(std::format("≈ {:.1f} m", *estimate(Hull::sail, length, beam))),
+            "Another type of boat replaced a measured draft");
     user.hide();
     require(bool(engine.routing().deleteProfile("My boat")), "Cannot reset the boat");
 }
@@ -268,6 +344,8 @@ int main() try {
     auto engine = api::Engine::create(options).value();
     engine->start().value();
     viewerRoute(*engine);
+    setupBoat(*engine);
+    failingLibrary(*engine, options.storage.navigationDatabase);
     for (auto size : {Point{800, 480}, Point{360, 640}, Point{320, 568}, Point{844, 390}}) {
         newRoute(*engine, size);
         newBoat(*engine, size);

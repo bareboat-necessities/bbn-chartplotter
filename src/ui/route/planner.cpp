@@ -259,7 +259,7 @@ void RoutePlanner::configure(const api::RoutingProfile &v) {
     for (std::size_t i = route::beam; i < route::boatFields; ++i) {
         const auto field = route::BoatField(i);
         const auto guess = route::estimate(hull, boatValues[route::length], field);
-        if (guess && boatValues[i] && std::abs(*guess - *boatValues[i]) < 1e-6)
+        if ((v.estimated >> i & 1) && guess && boatValues[i] && std::abs(*guess - *boatValues[i]) < 1e-6)
             boatValues[i].reset();
     }
     boatBase = v;
@@ -296,6 +296,9 @@ void RoutePlanner::confirmProfile() {
     }
     auto v = boatBase;
     v.name = boatName;
+    v.estimated = 0;
+    for (std::size_t i = 0; i < a.size(); ++i)
+        v.estimated |= std::uint32_t(!boatValues[i]) << i;
     v.lengthMeters = a[route::length];
     v.beamMeters = a[route::beam];
     v.draftMeters = a[route::draft];
@@ -478,22 +481,30 @@ std::string RoutePlanner::freeName(std::string name) const {
     auto taken = engine->routing().drafts();
     return taken ? unusedName(std::move(name), taken.value()) : name;
 }
-bool RoutePlanner::keep() {
-    const auto store = [&](api::RouteDraft draft) {
-        if (draft.points.size() < 2)
-            return true;
-        // A copy, so that a saved route changes only when Save says so.
-        draft.name = freeName(draft.name.empty() ? today() : draft.name);
-        return bool(engine->routing().saveDraft(draft));
+api::Result<void> RoutePlanner::keep() {
+    const auto add = [&](const api::RouteDraft &draft) {
+        if (draft.points.size() > 1 && std::ranges::find(unsaved, draft) == unsaved.end())
+            unsaved.push_back(draft);
     };
-    if (splitTail && !store(*splitTail))
-        return false;
-    splitTail.reset();
-    return editor.draft() == savedCopy || store(editor.draft());
+    if (splitTail)
+        add(*std::exchange(splitTail, {}));
+    if (editor.draft() != savedCopy)
+        add(editor.draft());
+    // What the library refuses now is tried again with the next route.
+    while (!unsaved.empty()) {
+        // A copy, so that a saved route changes only when Save says so.
+        auto draft = unsaved.front();
+        draft.name = freeName(draft.name.empty() ? today() : draft.name);
+        if (auto status = engine->routing().saveDraft(draft); !status)
+            return status.error();
+        unsaved.erase(unsaved.begin());
+    }
+    return {};
 }
 void RoutePlanner::open(api::RouteDraft draft, std::string name, api::DraftRevision revision) {
     // Undo brings back what could not be stored.
-    if (keep())
+    const auto kept = keep();
+    if (kept)
         editor = {};
     auto status = editor.apply(std::move(draft));
     if (!status) {
@@ -512,6 +523,8 @@ void RoutePlanner::open(api::RouteDraft draft, std::string name, api::DraftRevis
     });
     if (!points.empty() && frame.size.x > 0 && !seen)
         locate = points.front();
+    if (!kept)
+        notice = tr(kept.error().message);
 }
 void RoutePlanner::begin() {
     open({});

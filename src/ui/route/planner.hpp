@@ -169,7 +169,9 @@ class RoutePlanner {
     void reveal(api::Engine &);
     // Starts an empty route. The current one stays in the library.
     void begin();
-    bool keep();
+    // Stores the current route, unless the library has it already.
+    api::Result<void> keep();
+    std::vector<api::RouteDraft> unsaved; // Waiting for the library to accept them.
     std::string freeName(std::string) const;
     static std::string today(); // An automatic name that needs no translation.
     void open(api::RouteDraft, std::string name = {}, api::DraftRevision = {});

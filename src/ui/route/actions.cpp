@@ -183,7 +183,7 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
                 if (count > 1 && frame.size.x >= 480)
                     detail += "  ·  " + leg;
             }
-            if (count)
+            if (count || !unsaved.empty())
                 undo();
             else
                 add("Ownship", "sensor-gps-full", [this] { ownship(*engine); }, when(hasFix()));
@@ -503,8 +503,12 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
                                 else
                                     notice = tr(value.error().message);
                             }, profile && confirmed && profileName == key ? Item::Look::chosen : normal});
-        if (boatReady)
+        if (boat && (boat->lengthMeters || boat->beamMeters || boat->draftMeters || boat->airDraftMeters))
             add("My boat", "sensor-gps-full", [this, use] {
+                if (!boatReady) {
+                    configure(*boat); // The form asks for the rest.
+                    return;
+                }
                 auto status = engine->routing().clearActiveProfile();
                 if (status)
                     use(*boat, boat->name, false);

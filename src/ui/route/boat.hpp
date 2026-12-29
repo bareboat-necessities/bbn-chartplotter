@@ -58,21 +58,20 @@ inline std::optional<double> estimate(Hull hull, std::optional<double> loa, Boat
 }
 
 // Saved numbers do not say where they came from. The hull whose estimates agree
-// with most of them tells which ones still follow the length.
-inline Hull likelyHull(const BoatValues &values, Hull fallback = Hull::sail) {
-    auto best = fallback;
-    int most = 0;
-    for (auto hull : hulls) {
+// with most of them is the likely one, and the known type settles a tie.
+inline Hull likelyHull(const BoatValues &values, Hull known = Hull::sail) {
+    const auto agreeing = [&](Hull hull) {
         int same = 0;
         for (auto field : {beam, draft, airDraft, speed}) {
             const auto guess = estimate(hull, values[length], field);
             same += values[field] && guess && std::abs(*values[field] - *guess) < 1e-6;
         }
-        if (same > most) {
-            most = same;
+        return same;
+    };
+    auto best = known;
+    for (auto hull : hulls)
+        if (agreeing(hull) > agreeing(best))
             best = hull;
-        }
-    }
     return best;
 }
 
