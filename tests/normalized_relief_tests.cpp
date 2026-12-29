@@ -505,6 +505,29 @@ void testLiveDepths(const fs::path& root, bool inland) {
                 river->classification[index(6,6)] == TerrainSurface::water &&
                 river->shorePlane(index(0,0)) == 176 && river->shorePlane(index(8,0)) == 168,
                 "An unresolved river lost its wet mask or inherited a flat lake reference");
+        // A river can be above sea level while the nearest contributing
+        // sample is a negative global bed. Resolve a narrow chart range
+        // locally, including the adjacent island, only on the mixed grid.
+        auto reach = std::make_shared<HeightTile>(*detail);
+        reach->contributions.front().source = "GEBCO";
+        reach->contributions.push_back({.source="Copernicus GLO-30 Public",.generation="2021",.datum="EGM2008"});
+        reach->interpolatedSources = 2;
+        reach->classification.fill(TerrainSurface::water);
+        reach->elevations.fill(17);
+        LandSupport mixed{};
+        mixed.fill(true);
+        const auto channel = applyChartDepths(packed,reach,{},&mixed);
+        require(channel->reliefElevation(offshore) == -11 && channel->shorePlane(offshore) == 17 &&
+                channel->classification[index(4,1)] == TerrainSurface::land &&
+                channel->displayElevation(index(6,6)) == 17 &&
+                applyChartDepths(packed,reach)->displayElevation(offshore) == 17,
+                "Mixed channel lost a contour or changed unmixed or unsurveyed water");
+        // Replay opens its own read-only connection. Commit the fixture without points and contours.
+        sqlite::execute(db.get(),"CREATE TEMP TABLE observations AS SELECT * FROM shapes WHERE kind IN (5,6);"
+                                 "DELETE FROM shapes WHERE kind IN (5,6)");
+        require(applyChartDepths(packed,reach,{},&mixed)->reliefElevation(offshore) == -7,
+                "Mixed channel dropped its bounded depth area between observations");
+        sqlite::execute(db.get(),"INSERT INTO shapes SELECT * FROM observations; DROP TABLE observations");
         auto broad = data;
         broad.features[1] = feature("DEPARE", "deep", box, {{"DRVAL1",50.},{"DRVAL2",200.}});
         broad.features[5] = feature("M_SDAT", "different", "POLYGON ((0 -.0015,.002 -.0015,.002 -.0005,0 -.0005,0 -.0015))",

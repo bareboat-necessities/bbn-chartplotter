@@ -464,7 +464,7 @@ western Lake Superior overview report 176 m. The viewer applies 74.2 m near
 Oswego and 183.2 m near Duluth. It also supplies the published lake level for
 14 single-lake cells with missing notes. The original records remain in the
 pack. River reaches with sloping reference surfaces and ambiguous charts
-retain the base elevation wherever there is no other usable observation. A 7 m
+retain the base elevation outside supported observations and depth areas. A 7 m
 sounding on Lake Michigan with a 176 m plane produces a 169 m bed elevation.
 This can replace a flat positive Copernicus lake surface. These heights are
 approximate visual relief only and cannot establish navigable clearance.
@@ -483,7 +483,10 @@ a depth range to estimate a height. On elevated land samples, explicit
 depth and unsurveyed water polygons also work with unresolved IGLD85,
 local and low-water references. On an elevated land DEM, supported
 observations can supply relative relief along a sloping river or lake
-without a single published level. Datum 13 can also occur on tidal charts,
+without a single published level. For unresolved IGLD85 channels, a narrow
+depth band (up to 10 m wide) can supply relative relief between observations
+on a land DEM or a positive sample mixed with a land DEM. A global bed
+alone does not qualify. Datum 13 can also occur on tidal charts,
 so this treatment is limited to the NOAA Lakes and Rivers pack for that
 datum. Where only the outline is known the
 viewer preserves elevation and source. Chart coverage alone supplies no
@@ -519,7 +522,9 @@ source label. Charted depth bounds still constrain the replacement bed.
 With the v5 vector, regional relief and world relief packs installed,
 `python3 tools/check_inland_relief.py <viewer> <packs> <cache> <output>`
 renders the offline camera matrix. Compare against earlier tidal captures
-on the same GPU with `--baseline <directory>`.
+on the same GPU with `--baseline <directory>`. With the OSEA North Sea
+chart, use `--harbors` to compare the same cameras with and without regional
+relief. Choose a separate output directory for each run.
 
 ### Live NOAA harbor depths
 

@@ -657,14 +657,32 @@ void readDepthWindow(sqlite3* db, FeatureStore& features, const HeightTile& tile
                         // A river's reference can slope along the reach.
                         // Render supported depths below the local DEM water
                         // surface without assigning an absolute chart level.
-                        if (onLandModel && water.observation && (source.datum == "S57:25" || source.datum == "S57:13")) {
-                            source.relative = true;
-                            source.plane = tile.displayElevation(i);
-                            source.height = source.plane - *water.observation;
-                            source.evidence = PackedEstimate::Evidence::observation;
-                            estimates[i] = source;
-                            shore.record(i, water, source.plane, true);
-                            return;
+                        const bool channel = greatLakes && source.datum == "S57:25" && (onLandModel || mixed);
+                        if (channel || (onLandModel && source.datum == "S57:13" && water.observation)) {
+                            using Evidence = PackedEstimate::Evidence;
+                            auto depth = water.observation;
+                            source.evidence = Evidence::observation;
+                            // Mixed river samples can carry the global bed's
+                            // label even when their height includes a bank.
+                            // Use narrow depth bands only where the chart
+                            // resolves the channel and no finer fix is lost.
+                            if (!depth && water.shallow && water.deep && *water.deep - *water.shallow <= 10 &&
+                                (estimates[i].fingerprint.empty() || estimates[i].evidence != Evidence::observation)) {
+                                depth = (*water.shallow + *water.deep) * .5;
+                                source.evidence = Evidence::range;
+                            }
+                            if (water.land && mixed && !source.name.starts_with("US2")) {
+                                source.evidence = Evidence::land;
+                                depth = 0;
+                            }
+                            if (depth && *depth >= 0 && *depth <= 12000) {
+                                source.relative = true;
+                                source.plane = tile.displayElevation(i);
+                                source.height = source.plane - *depth;
+                                estimates[i] = source;
+                                shore.record(i, water, source.plane, true);
+                                return;
+                            }
                         }
                         // Keep any existing charted bed. Do not project a
                         // single lake level along a river or across a lock.

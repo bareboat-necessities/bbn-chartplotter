@@ -98,7 +98,14 @@ public:
                         auto point = [&](const Vertex& v) {
                             return Point{(origin.x + v.x) / step, (origin.y - v.y) / step};
                         };
-                        paint(mask, surface, point(vertices[0]), point(vertices[1]), point(vertices[2]));
+                        // Overview mainland can include uncharted inland
+                        // lakes. Preserve explicit drying at every scale.
+                        const auto band = cell.owner->usageBand;
+                        const bool overview = band == 1 || band == 2;
+                        const bool block = surface == Surface::drying ||
+                            (surface == Surface::land && !overview && tile->id.zoom >= 12);
+                        paint(mask, surface, point(vertices[0]), point(vertices[1]), point(vertices[2]),
+                              constraints, block ? LakeConstraint::blocked : LakeConstraint::none);
                     }
                 }
             }
@@ -108,8 +115,6 @@ public:
         // samples and the persistent DEM unchanged by this classification.
         std::shared_ptr<HeightTile> result;
         for (std::size_t i = 0; i < mask.size(); ++i) {
-            if (constraints && (mask[i] == Surface::drying || (mask[i] == Surface::land && tile->id.zoom >= 12)))
-                (*constraints)[i] = LakeConstraint::blocked;
             if (mask[i] != Surface::water || tile->elevations[i] <= 0 ||
                 tile->classification[i] == TerrainSurface::water ||
                 tile->classification[i] == TerrainSurface::drying) continue;
@@ -151,7 +156,8 @@ private:
 
     // Rasterize at the actual CDLOD knots, including the one-sample halo.
     // Both windings occur in cached charts. Clip before integer conversion.
-    static void paint(Mask& mask, Surface surface, Point a, Point b, Point c) {
+    static void paint(Mask& mask, Surface surface, Point a, Point b, Point c,
+                      LakeConstraints* constraints, LakeConstraint value) {
         constexpr double last = HeightTile::side - 1;
         const auto left = std::max(0.0, std::min({a.x, b.x, c.x}));
         const auto right = std::min(last, std::max({a.x, b.x, c.x}));
@@ -167,7 +173,9 @@ private:
         for (int y = static_cast<int>(std::ceil(top)); y <= bottom; ++y) {
             for (int x = static_cast<int>(std::ceil(left)); x <= right; ++x) {
                 if (edge(a, b, x, y) >= 0 && edge(b, c, x, y) >= 0 && edge(c, a, x, y) >= 0) {
-                    mask[y * HeightTile::side + x] = surface;
+                    const auto index = y * HeightTile::side + x;
+                    mask[index] = surface;
+                    if (constraints) (*constraints)[index] = value;
                 }
             }
         }

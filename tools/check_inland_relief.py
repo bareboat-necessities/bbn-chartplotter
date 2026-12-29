@@ -102,6 +102,11 @@ def check(name, km, image):
         # Three ENC scales mark the centre as land right beside the water.
         if not .1 < water((360, 200, 440, 280)) < .9:
             return "expected the North Basin shoreline"
+    elif name == "StMarysChannel" and km == 2:
+        # Less than 23 m from the charted quay. Require water at the
+        # actual target as well as a wet channel across the larger patch.
+        if water((397, 237, 404, 244)) < .50 or water((360, 200, 440, 280)) < .55:
+            return "the channel at the North Basin quay has closed"
     elif km <= 4 or name in ("Michigan", "Superior", "Huron", "Ontario", "Erie"):
         if water((384, 224, 416, 256)) < .55:
             return "expected water at the view centre"
