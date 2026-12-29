@@ -19,7 +19,7 @@ Error invalid(const char* text) {
 }
 struct Request {
     std::filesystem::path path;
-    std::shared_ptr<Source> source;
+    std::shared_ptr<forecast::Source> source;
     WeatherRun run;
     Field field{};
     UtcTime valid{};
