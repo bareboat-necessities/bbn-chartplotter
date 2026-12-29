@@ -367,6 +367,8 @@ Regional relief stores only the terrain and its coverage index. When the
 matching chart or a referenced feature is unavailable, the viewer selects
 the finest covering `world-3d` tile. Above zoom 9 it samples that tile's
 triangles in memory without writing another tile to disk.
+At close zoom the viewer also applies the active chart's water and land
+outlines to the refined world grid. This step leaves bed heights alone.
 
 The pack stores each 35 by 35 elevation grid as signed differences with
 zigzag encoding, split into low and high byte planes. Each surface class
@@ -461,6 +463,20 @@ retain the base elevation wherever there is no other usable observation. A 7 m
 sounding on Lake Michigan with a 176 m plane produces a 169 m bed elevation.
 This can replace a flat positive Copernicus lake surface. These heights are
 approximate visual relief only and cannot establish navigable clearance.
+
+The viewer treats the water outline and the bed height separately. Great
+Lakes depth polygons can identify water even when the chart gives too wide
+a depth range to estimate a height. On elevated land samples, explicit
+depth and unsurveyed water polygons also work with unresolved IGLD85,
+local and low-water references. The viewer preserves the existing elevation
+and source there. Chart coverage alone supplies no water classification.
+Land, dry walls, datum exclusions, missing samples and drying ground stay
+protected.
+
+In OSEA geography cells the viewer intersects lake, river and canal polygons
+with the cell's unsurveyed water footprint. This keeps islands and banks
+intact and prevents offshore backgrounds and river centrelines from flooding
+land. These masks supply no soundings or tidal corrections.
 
 ### Live NOAA harbor depths
 

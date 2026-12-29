@@ -82,8 +82,10 @@ public:
         const terrain_trace::Scope trace("canvas_tile_load", id);
         const auto worldTile = [&]() -> std::shared_ptr<const HeightTile> {
             auto world = installedWorldTerrain(id);
-            if (!world || world->id == id) return world;
-            return refinePackedTerrain(*world, id);
+            if (world && world->id != id) world = refinePackedTerrain(*world, id);
+            // Rasterize the active chart on the requested lattice. A
+            // world parent only knows the sign of the terrain elevation.
+            return surface_.load()->apply(std::move(world), stop, false);
         };
         const auto overlay = [&](auto base) {
             return surface_.load()->apply(std::move(base), stop);
@@ -91,7 +93,7 @@ public:
         std::filesystem::path chart;
         const auto display = [&](std::shared_ptr<const HeightTile> base) -> std::shared_ptr<const HeightTile> {
             if (!base || stop.stop_requested()) return {};
-            if (chart.empty()) return base;
+            if (chart.empty()) return surface_.load()->apply(std::move(base), stop, false);
             const auto bounds = terrainTileBounds(id);
             const auto lo = toGeographic({bounds.west,bounds.south});
             const auto hi = toGeographic({bounds.east,bounds.north});

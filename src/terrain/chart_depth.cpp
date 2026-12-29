@@ -6,6 +6,8 @@
 #include "terrain/packed_depth.hpp"
 #include "terrain/terrain_store.hpp"
 #include "charts/pack_roots.hpp"
+#include "charts/pack_inventory.hpp"
+#include "cache/cache_paths.hpp"
 
 #include "charts/dataset_generation.hpp"
 #include "charts/feature_store.hpp"
@@ -71,32 +73,32 @@ bool acceptsChartDepth(const HeightTile& tile, std::size_t source, bool observed
 struct ChartShore {
     std::array<std::int8_t, HeightTile::side * HeightTile::side> distances{};
     std::array<float, HeightTile::side * HeightTile::side> planes{};
-    std::array<bool, HeightTile::side * HeightTile::side> unsurveyed{};
+    std::array<bool, HeightTile::side * HeightTile::side> waterMask{};
     std::array<bool, HeightTile::side * HeightTile::side> retainedWater{};
 
-    void record(std::size_t i, const harbor::ChartedWaterDepth& water, double plane = 0, bool relative = false) {
+    void record(std::size_t i, const harbor::ChartedWaterDepth& water, double plane = 0, bool inland = false) {
         retainedWater[i] = false;
-        unsurveyed[i] = relative && water.unsurveyed;
+        // Only an explicit wet polygon supplies material. Chart coverage
+        // alone also includes dry ground and gaps between depth areas.
+        waterMask[i] = inland && (water.unsurveyed || water.shallow.has_value());
         planes[i] = static_cast<float>(plane);
         distances[i] = static_cast<std::int8_t>(water.land ? water.shoreDistance : -water.shoreDistance);
     }
 
     void apply(const HeightTile& tile, std::shared_ptr<HeightTile>& result) const {
         for (std::size_t i = 0; i < distances.size(); ++i) {
-            // A land DEM also covers lake surfaces. Keep its elevation and
-            // provenance across survey gaps, without drawing a false island.
-            if (unsurveyed[i] && tile.classification[i] == TerrainSurface::land) {
+            // The bed can be unknown even when the water outline is known.
+            // A mask changes neither elevation nor sample attribution.
+            const int d = distances[i];
+            if ((!d && !retainedWater[i] && !waterMask[i]) || tile.elevations[i] == HeightTile::noData ||
+                !acceptsChartDepth(tile, tile.sampleSource(i), true)) continue;
+            if (waterMask[i] && (result ? *result : tile).classification[i] == TerrainSurface::land) {
                 if (!result) result = std::make_shared<HeightTile>(tile);
                 result->classification[i] = TerrainSurface::water;
-                if (planes[i] && result->shorePlanes.empty()) result->shorePlanes.resize(planes.size());
-                if (!result->shorePlanes.empty()) result->shorePlanes[i] = planes[i];
-                continue;
             }
-            const int d = distances[i];
-            if ((!d && !retainedWater[i]) || !acceptsChartDepth(tile, tile.sampleSource(i), true)) continue;
-            const auto& current = result ? *result : tile;
-            if (current.classification[i] != (d > 0 ? TerrainSurface::land : TerrainSurface::water) ||
-                ((!d || current.shoreDistance(i) == std::abs(d)) && current.shorePlane(i) == planes[i])) continue;
+            const auto& classified = result ? *result : tile;
+            if (classified.classification[i] != (d > 0 ? TerrainSurface::land : TerrainSurface::water) ||
+                ((!d || classified.shoreDistance(i) == std::abs(d)) && classified.shorePlane(i) == planes[i])) continue;
             if (!result) result = std::make_shared<HeightTile>(tile);
             if (d) {
                 if (result->shoreDistances.empty()) result->shoreDistances.resize(distances.size());
@@ -126,7 +128,7 @@ struct Observations {
     }
 
     void add(const ChartFeature& feature, double reference, std::stop_token stop,
-             const Bounds* window = nullptr) {
+             const Bounds* window = nullptr, std::optional<Polygon::Kind> mask = {}) {
         const auto outside = [&](Point p) {
             return window && (p.x < window->west || p.x > window->east ||
                               p.y < window->south || p.y > window->north);
@@ -134,7 +136,7 @@ struct Observations {
         const auto& type = feature.sourceType;
         const auto number = [&](std::string_view name) { return chartNumber(chartAttribute(feature, {name})); };
         // Do not interpolate across a local change of sounding datum.
-        if (type == "M_SDAT") {
+        if (!mask && type == "M_SDAT") {
             if (number("VERDAT") != 12) throw std::runtime_error("Mixed ENC sounding datums");
             return;
         }
@@ -175,9 +177,17 @@ struct Observations {
             if (kind == wkbMultiLineString) for (auto line : *geometry->toMultiLineString()) contour(*line);
             return;
         }
-        if (kind != wkbPolygon && kind != wkbMultiPolygon) return;
+        // OSEA encodes multiple paths as a geometry collection. Only
+        // polygon components can establish an inland footprint.
+        if (kind != wkbPolygon && kind != wkbMultiPolygon) {
+            if (!mask || kind != wkbGeometryCollection || geometry->IsEmpty()) return;
+            for (auto part : *geometry->toGeometryCollection())
+                if (wkbFlatten(part->getGeometryType()) != wkbPolygon) return;
+        }
         Polygon polygon{};
-        if (type == "M_COVR") {
+        if (mask) {
+            polygon.kind = *mask;
+        } else if (type == "M_COVR") {
             const auto category = number("CATCOV");
             if (category != 1 && category != 2) return;
             polygon.kind = category == 1 ? Polygon::Kind::coverage : Polygon::Kind::exclusion;
@@ -417,6 +427,50 @@ std::optional<double> lakeReference(std::string_view name, std::optional<double>
     return note;
 }
 
+// OSEA geography-only cells have no rows in the depth R-tree. The vector
+// pack still carries both the inland feature and its wet clipping mask.
+// Require their intersection so a centreline, a name or offshore UNSARE
+// alone cannot turn a bank or island into water.
+void readInlandMask(const std::filesystem::path& root, FeatureStore& features, const HeightTile& tile,
+                    std::span<const PackedEstimate> estimates, ChartShore& shore, std::stop_token stop) {
+    if (!root.parent_path().filename().string().starts_with("osea-")) return;
+    const auto eligible = [&](std::size_t i) {
+        return tile.elevations[i] > 0 && tile.classification[i] == TerrainSurface::land &&
+               estimates[i].fingerprint.empty() && acceptsChartDepth(tile, tile.sampleSource(i), true);
+    };
+    std::size_t first{};
+    while (first < estimates.size() && !eligible(first)) ++first;
+    if (first == estimates.size()) return;
+    const auto nw = terrainTileSample(tile.id,-1,-1);
+    const auto se = terrainTileSample(tile.id,HeightTile::intervals+1,HeightTile::intervals+1);
+    const Bounds knots{nw.x,se.y,se.x,nw.y};
+    const auto step = std::ldexp(worldWidth / HeightTile::intervals,-tile.id.zoom);
+    const auto lo = toGeographic({knots.west,knots.south});
+    const auto hi = toGeographic({knots.east,knots.north});
+    const FeatureQueryExtent extent{lo.longitude,lo.latitude,hi.longitude,hi.latitude};
+    const Bounds view{extent.west,extent.south,extent.east + (extent.east < extent.west ? 360 : 0),extent.north};
+    const auto cells = packInventory(root)->candidates("installed",view,ChartProvider::openseamap,InventoryCoverage::none);
+    unsigned finest{};
+    for (const auto& candidate : cells) finest = std::max(finest,candidate.cell.usageBand);
+    for (const auto& candidate : cells) {
+        const auto& cell = candidate.cell;
+        if (cell.usageBand != finest || stop.stop_requested()) continue;
+        const DatasetVersionRef version{cacheRecordPath(root,cell.source),cell.member,cell.fingerprint};
+        Observations data;
+        constexpr std::array<std::string_view,3> inland{"osea:Lake","osea:River","osea:Canal"};
+        constexpr std::array<std::string_view,1> wet{"osea:UnsurveyedArea"};
+        if (!features.visitVersionSpatialRecords(version,extent,inland,[&](std::size_t,const ChartFeature& f) {
+                data.add(f,knots.center().x,stop,nullptr,Polygon::Kind::coverage);
+            },stop) || data.polygons.empty()) continue;
+        if (!features.visitVersionSpatialRecords(version,extent,wet,[&](std::size_t,const ChartFeature& f) {
+                if (!f.scaleMinimum) data.add(f,knots.center().x,stop,nullptr,Polygon::Kind::unsurveyed);
+            },stop)) continue;
+        harbor::sampleChartedWater(knots,step,data.polygons,{},[&](std::size_t i, harbor::ChartedWaterDepth water) {
+            if (water.unsurveyed && eligible(i)) shore.record(i,water,tile.displayElevation(i),true);
+        },stop);
+    }
+}
+
 // Replay only records intersecting this tile and its interpolation margin.
 // The query sorts integer keys, leaving large WKB blobs out of the sorter.
 void readDepthWindow(sqlite3* db, FeatureStore& features, const HeightTile& tile, std::span<PackedEstimate> estimates,
@@ -452,12 +506,17 @@ void readDepthWindow(sqlite3* db, FeatureStore& features, const HeightTile& tile
         if (!cell.row()) throw std::runtime_error("Missing depth cell");
         std::optional<double> plane;
         if (!cell.null(2)) plane = cell.real(2);
-        if (cell.textView(3)=="S57:25") plane = lakeReference(cell.textView(0),plane);
+        const bool greatLakes = cell.textView(3) == "S57:25";
+        if (greatLakes) plane = lakeReference(cell.textView(0),plane);
         // A local sounding reference does not identify an absolute plane.
         // Use relative relief only on a land DEM, which represents the
         // surface of inland water. Never subtract it from bathymetry.
-        const bool relative = !plane && cell.textView(3) == "S57:24";
-        if (relative ? !hasLandModel : (!plane || tile.id.zoom < 12)) {
+        const bool localDatum = !plane && cell.textView(3) == "S57:24";
+        const bool relative = localDatum && hasLandModel;
+        // Unresolved IGLD85 reaches and low-water charts (e.g. Lake
+        // Champlain) have usable geometry but no fixed vertical offset.
+        const bool unresolved = !plane && (greatLakes || localDatum || cell.textView(3) == "S57:13");
+        if (!relative && ((!plane && !unresolved) || tile.id.zoom < 12)) {
             cell.reset();
             do { more = keys.row(); } while (more && keys.integer(0)==id && !stop.stop_requested());
             continue;
@@ -480,15 +539,21 @@ void readDepthWindow(sqlite3* db, FeatureStore& features, const HeightTile& tile
                 auto ordinal = record.integer(1);
                 record.reset();
                 if (ordinal < 0) throw std::runtime_error("Invalid chart depth ordinal");
+                if (unresolved && !relative && (kind == DepthKind::sounding || kind == DepthKind::contour)) {
+                    more = keys.row();
+                    continue;
+                }
                 auto feature = features.recordAtOrdinal(version,static_cast<std::size_t>(ordinal));
                 if (!feature || feature->geometry.empty() || feature->geometry.size() > (8u<<20))
                     throw std::runtime_error("Unavailable chart depth geometry");
-                // Preserve original attributes and coordinates. Only normalize the
-                // portrayal class (including local datum exclusion polygons).
+                // The v5 index groups local datum exclusions with UNSARE.
+                // The retained source record distinguishes them from water.
+                const bool exclusion = kind == DepthKind::unsurveyed && feature->sourceType == "M_SDAT";
                 feature->sourceType = std::string(depthKindName(kind));
                 if (kind == DepthKind::coverage && source.name.starts_with("openseamap:"))
                     feature->attributes.insert(feature->attributes.begin(), FeatureAttribute{"CATCOV",1.0});
-                data.add(*feature,knots.center().x,stop,&window);
+                data.add(*feature,knots.center().x,stop,&window,
+                         exclusion ? std::optional{Polygon::Kind::barrier} : std::nullopt);
                 more = keys.row();
             } while (more && keys.integer(0)==id && keys.textView(1)==source.datum && !stop.stop_requested());
             if (source.datum.empty()) {
@@ -501,15 +566,27 @@ void readDepthWindow(sqlite3* db, FeatureStore& features, const HeightTile& tile
             std::ranges::sort(data.points,{},&Observation::x);
             harbor::sampleChartedWater(knots,step,data.polygons,data.points,
                 [&](std::size_t i, harbor::ChartedWaterDepth water) {
+                    const auto old = tile.sampleSource(i);
+                    const bool relativeBed = relative && source.datum == "S57:24" &&
+                        old < tile.contributions.size() && landModel(tile.contributions[old].source);
+                    if (unresolved && !relativeBed) {
+                        if (tile.elevations[i] <= 0 || tile.classification[i] != TerrainSurface::land) return;
+                        // Keep any existing charted bed. Do not project a
+                        // single lake level along a river or across a lock.
+                        if (water.land || water.unsurveyed ||
+                            (water.shallow && estimates[i].evidence == PackedEstimate::Evidence::land))
+                            estimates[i] = {};
+                        if (estimates[i].fingerprint.empty())
+                            shore.record(i, water, tile.displayElevation(i), true);
+                        return;
+                    }
                     if (relative) {
-                        const auto old = tile.sampleSource(i);
-                        if (source.datum != "S57:24" || tile.elevations[i] == HeightTile::noData ||
-                            tile.classification[i] == TerrainSurface::drying || old >= tile.contributions.size() ||
-                            !landModel(tile.contributions[old].source)) return;
+                        if (tile.elevations[i] == HeightTile::noData || tile.classification[i] == TerrainSurface::drying)
+                            return;
                         source.plane = tile.displayElevation(i);
                     }
-                    shore.record(i, water, source.plane, relative);
-                    if (relative && water.unsurveyed) {
+                    shore.record(i, water, source.plane, relative || greatLakes);
+                    if ((relative || greatLakes) && water.unsurveyed) {
                         estimates[i] = {};
                         return;
                     }
@@ -585,6 +662,7 @@ std::shared_ptr<const HeightTile> applyChartDepths(const std::filesystem::path& 
     if (!schema.row() || schema.integer(0)!=5) throw std::runtime_error("Unsupported chart depth index");
     FeatureStore features(database.parent_path()/"features.sqlite", FeatureStore::Mode::readOnly);
     readDepthWindow(db.get(),features,*tile,estimates,shore,stop);
+    if (!stop.stop_requested()) readInlandMask(database.parent_path(),features,*tile,estimates,shore,stop);
     if (stop.stop_requested()) return {};
     std::shared_ptr<HeightTile> output;
     for (std::size_t i=0;i<estimates.size();++i) {
