@@ -678,6 +678,7 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
         return GeoPosition{at.latitude, at.longitude};
     };
     const auto advise = [&](const Feature &f, RouteIssue note) {
+        note.name = chartedName(f);
         note.note = chartedNote(f);
         note.chart = f.chart;
         if (const auto affected = legs(f); !affected.empty())

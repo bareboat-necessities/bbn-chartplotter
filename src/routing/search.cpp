@@ -85,7 +85,7 @@ struct Graph {
     Mesh mesh;
     // Fill the mesh. Only a graph needs it and triangulation is slow.
     std::function<void(Mesh &)> triangulate;
-    size_t visibilityVertexBudget{2048};
+    size_t visibilityVertexBudget{2048}, edgeBudget{500000};
     bool dense{}, expanded{};
     double clearance{};
     double shore{}; // Cost of water close to the edge of the mask.
@@ -483,8 +483,10 @@ struct Graph {
         return true;
     }
 
+    bool spent() const { return tests > edgeBudget; }
     bool sees(XY a, XY b) {
-        ++tests;
+        if (spent() || ++tests > edgeBudget)
+            return false;
         OGRLineString line;
         line.addPoint(a.x, a.y);
         line.addPoint(b.x, b.y);
@@ -580,7 +582,7 @@ struct Graph {
             return way;
         // Farthest visible point from each corner in turn.
         std::vector<size_t> kept{0};
-        while (kept.back() + 1 < way.size() && !stop.stop_requested()) {
+        while (kept.back() + 1 < way.size() && !stop.stop_requested() && !spent()) {
             const auto i = kept.back();
             size_t good = i + 1, bad = way.size();
             for (size_t step = 2; i + step < way.size(); step *= 2) {
@@ -609,7 +611,7 @@ struct Graph {
         std::vector<double> cost(kept.size(), std::numeric_limits<double>::infinity());
         std::vector<size_t> from(kept.size());
         cost[0] = 0;
-        for (size_t j = 1; j < kept.size() && !stop.stop_requested(); ++j)
+        for (size_t j = 1; j < kept.size() && !stop.stop_requested() && !spent(); ++j)
             for (size_t i = j; i--;) {
                 const auto a = way[kept[i]], b = way[kept[j]];
                 if (cost[i] + a.distance(b) + corner >= cost[j])
@@ -620,7 +622,7 @@ struct Graph {
                     from[j] = i;
                 }
             }
-        if (!std::isfinite(cost.back()))
+        if (!std::isfinite(cost.back()) || spent())
             return {};
         std::vector<XY> tight{way[kept.back()]};
         for (size_t i = kept.size() - 1; i;)
@@ -665,7 +667,7 @@ struct Graph {
                     ++wanted[i];
                 }
         }
-        size_t missing = wanted.size();
+        size_t missing = spent() ? 0 : wanted.size();
         for (size_t n = 0; missing && !queue.empty(); ++n) {
             if (n % 4096 == 0 && stop.stop_requested())
                 return found;
@@ -691,7 +693,7 @@ struct Graph {
                 }
             }
         }
-        for (size_t g = 0; g < goals.size() && !stop.stop_requested(); ++g) {
+        for (size_t g = 0; g < goals.size() && !stop.stop_requested() && !spent(); ++g) {
             const auto goal = local(goals[g]);
             double best = std::numeric_limits<double>::infinity();
             size_t last{};
@@ -829,12 +831,12 @@ struct Graph {
                 line.addPoint(nodes[u].x, nodes[u].y);
                 line.addPoint(nodes[v].x, nodes[v].y);
                 if (sparseGraph) {
-                    if (++tests > request.edgeBudget || stop.stop_requested())
+                    if (++tests > edgeBudget || stop.stop_requested())
                         return {};
                     if (OGRPreparedGeometryContains(prepared.get(), OGRGeometry::ToHandle(&line)) != 1)
                         continue;
                 } else if (visible[u][v] < 0) {
-                    if (++tests > request.edgeBudget || stop.stop_requested())
+                    if (++tests > edgeBudget || stop.stop_requested())
                         return {};
                     visible[u][v] = visible[v][u] =
                         OGRPreparedGeometryContains(prepared.get(), OGRGeometry::ToHandle(&line)) == 1;
@@ -939,6 +941,7 @@ std::vector<Prefix> crossSection(Queries &q, const StorageOptions &storage, cons
         return {};
     Graph graph;
     graph.visibilityVertexBudget = request.visibilityVertexBudget;
+    graph.edgeBudget = request.edgeBudget;
     graph.triangulate = [&](Mesh &mesh) { (void)prepareGeometry(survey.value(), storage, stop, &mesh); };
     if (!graph.build(survey.value(), section, request.vessel, request.accountForTides ? &*request.conditions : nullptr,
                      reach, request.mode, request.channelWeight, stop))
@@ -1318,6 +1321,7 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
             ++stats.regions;
             auto survey = q.routingEvidence(std::span(points).subspan(i, 2), reach, stop, request.dataPolicy);
             graphs[i].visibilityVertexBudget = request.visibilityVertexBudget;
+            graphs[i].edgeBudget = request.edgeBudget;
             if (!survey ||
                 !graphs[i].build(survey.value(), std::span(points).subspan(i, 2), profile,
                                  request.accountForTides && request.conditions ? &*request.conditions : nullptr, reach,

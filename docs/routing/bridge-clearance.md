@@ -20,8 +20,9 @@ status, condition or dates. The opening is located on the deck:
 * The rest of the deck is closed like a pier.
 
 The height is the lowest of VERCLR and every height in the note. A note that a
-traveler or platform reduces the clearance lowers it by the stated figure.
-Without a figure the bridge stays unresolved. So do bridges under construction,
+traveler or platform reduces the clearance lowers it by the stated figure, in
+addition to any other height in the note. Metres and feet are read. Without a
+figure the bridge stays unresolved. So do bridges under construction,
 closed, damaged or with a reported or approximate clearance. Every note also
 appears as an advisory.
 

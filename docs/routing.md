@@ -279,7 +279,7 @@ Some cells have caution areas with a note such as "Most features, including bath
 
 ### Rules along the passage
 
-Many regulated areas forbid an activity and not the passage. They no longer block the route. The candidate lists them in `advisories`, with the note of the chart, and the viewer shows them under **Cautions**. **Read them before you go.**
+Many regulated areas forbid an activity and not the passage. They no longer block the route. The candidate lists them in `advisories`, with the name and note of the chart, and the viewer shows them under **Cautions**. A regulation with the same text on several charts is listed once. **Read them before you go.**
 
 | Charted | Result |
 | --- | --- |

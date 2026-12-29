@@ -131,6 +131,7 @@ class RoutePlanner {
     widgets::TextField entry;
     std::string placeholder; // What an empty entry stands for.
     std::size_t point{}, offset{}, issue{};
+    std::size_t noteLine{}, nextNoteLine{}; // Of a charted note that is longer than the page.
     std::optional<size_t> repair;
     std::optional<api::RouteEditor> repaired;
     std::optional<api::RouteDraft> splitTail;

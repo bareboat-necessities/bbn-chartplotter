@@ -146,7 +146,7 @@ struct RouteIssue {
     std::optional<double> requiredMeters{}, availableMeters{}, uncertaintyMeters{};
     std::string datum{};
     // Name and note of the feature in the words of the chart.
-    std::string note{};
+    std::string name{}, note{};
 };
 
 struct RouteLeg {

@@ -72,13 +72,13 @@ Battery and East River as well as the endpoint rectangle.
 With the NOAA cells of December 2026 and these margins both directions
 validate, since the [best available scale](../routing.md#best-scale-and-activity-restrictions)
 decides at each place and rules that do not forbid the passage are listed as
-advisories. These are single runs on a 4-core x86-64 virtual machine, with
-three calculations at once.
+advisories. These are single runs on a 4-core x86-64 virtual machine, one
+after the other.
 
 | Direction | NM | Lowest charted depth | Spans and cables | Advisories | Time |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Haverstraw to western Sound | 55.8 | 2.0 m | 12 | 15 | 42.8 s |
-| Return | 57.1 | 2.0 m | 13 | 14 | 17.5 s |
+| Haverstraw to western Sound | 55.8 | 2.0 m | 12 | 19 | 41.0 s |
+| Return | 57.1 | 2.0 m | 13 | 18 | 17.9 s |
 
 Before that change an offline NOAA East pack test in both directions remained
 blocked. US3NY1BE and US2ATLPC generalize land across the departure area, and

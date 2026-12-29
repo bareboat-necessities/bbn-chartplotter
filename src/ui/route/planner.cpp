@@ -439,7 +439,7 @@ void RoutePlanner::invalidate() {
     repaired.reset();
     repair.reset();
     accepted = proposal = searched = false;
-    segment = selected = issue = 0;
+    segment = selected = issue = noteLine = 0;
     notice.clear();
 }
 void RoutePlanner::measure() {
@@ -747,6 +747,7 @@ void RoutePlanner::moveToWater() {
         if (place.point < asked.size() && asked[place.point] < draft.points.size()) {
             auto &point = draft.points[asked[place.point]];
             point.position = place.position;
+            point.generated = false;
             point.mark.clear();
         }
     changed(editor.apply(std::move(draft)));

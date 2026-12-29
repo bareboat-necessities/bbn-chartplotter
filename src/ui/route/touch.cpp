@@ -398,8 +398,20 @@ void RoutePlanner::layout(api::Presentation &renderer, const MeasureTool::Frame 
     double topHeight = tracking ? (narrow ? 116 : 86) + (page == Page::summary ? 72 : 0) : 56;
     widgets::FittedText note;
     if (reading) {
-        note = widgets::fitText(detail, width - 74, std::max(18., bottom - rows * 52 - 120), 13, 11);
-        topHeight += (note.lines.size() - 1) * note.size * widgets::textPitch;
+        const double room = std::max(18., bottom - rows * 52 - 120);
+        note = widgets::fitText(detail, width - 74, room, 13, 11);
+        nextNoteLine = 0;
+        const auto fitting = note.lines.size();
+        if (auto whole = widgets::fitText(detail, width - 74, 1e6, note.size, note.size); whole.lines.size() > fitting) {
+            // Next turns the page first.
+            const auto first = noteLine < whole.lines.size() ? noteLine : 0, last = std::min(first + fitting, whole.lines.size());
+            note.lines = {whole.lines.begin() + first, whole.lines.begin() + last};
+            if (last < whole.lines.size())
+                nextNoteLine = last;
+            if (!list.empty() && (first || nextNoteLine))
+                list.back().look = primary;
+        }
+        topHeight += (fitting - 1) * note.size * widgets::textPitch;
     }
     double height = topHeight + (horizontal ? 0 : rows * 52) + 4;
     panel = {x, bottom - height, x + width, bottom};

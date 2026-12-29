@@ -136,7 +136,7 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
         if (!reviewingResult() || result->candidates.at(selected).advisories.empty())
             return;
         add("Cautions", "warning-google", [this] {
-            issue = 0;
+            issue = noteLine = 0;
             go(Page::cautions);
         });
         list.back().value = std::to_string(result->candidates.at(selected).advisories.size());
@@ -722,10 +722,16 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
         heading = std::format("{}/{}  ·  {}", issue % notes.size() + 1, notes.size(), tr(note.reason));
         if (note.chart)
             detail = note.chart->cell;
+        auto text = note.name;
         if (!note.note.empty())
-            detail = isolate(note.note) + "  ·  " + detail;
+            text += (text.empty() ? "" : text.ends_with('.') ? " " : ". ") + note.note;
+        if (!text.empty())
+            detail = isolate(text) + "  ·  " + detail;
         add("Show", "warning-google", [this, at = note.position] { locate = at; }, when(note.position.has_value()));
-        add("Next", "chevron-right-google", [this] { ++issue; }, when(notes.size() > 1, primary));
+        add("Next", "chevron-right-google", [this] {
+            noteLine = nextNoteLine;
+            issue += !noteLine;
+        }, when(notes.size() > 1, primary));
         break;
     }
     case Page::proposal: {

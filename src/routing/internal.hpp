@@ -59,10 +59,8 @@ std::optional<RouteIssue> chartedRule(const Feature &);
 bool addAdvisory(std::vector<RouteIssue> &, RouteIssue);
 // Keep a proposal out of the area if that costs little.
 bool avoidable(const Feature &);
+std::string chartedName(const Feature &);
 std::string chartedNote(const Feature &);
-// The first citation in a charted note, such as "33 CFR 165.153".
-std::string regulation(std::string_view note);
-
 // No status, period, text file or note that puts the charted clearance in doubt.
 bool settledStructure(const Feature &);
 // A fixed span charted as a polygon between its supports.

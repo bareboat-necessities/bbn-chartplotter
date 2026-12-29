@@ -54,20 +54,32 @@ std::string lowercase(std::string text) {
     return text;
 }
 // Figures in metres within a charted note, e.g. "33.5 meters/110 feet".
-std::vector<double> metresIn(std::string_view text) {
+// The heights in a note, in metres. "2.1 meters/7 feet" is one height.
+std::vector<double> heightsIn(std::string_view text) {
     std::vector<double> values;
+    size_t last = 0;
+    bool metric{};
     for (size_t i = 0; i < text.size(); ++i) {
         const auto digit = [&](size_t at) { return at < text.size() && std::isdigit(static_cast<unsigned char>(text[at])); };
         if (!digit(i) || (i && (digit(i - 1) || text[i - 1] == '.')))
             continue;
         double v{};
         const auto read = std::from_chars(text.data() + i, text.data() + text.size(), v);
-        auto unit = std::string_view(read.ptr, text.data() + text.size());
-        while (!unit.empty() && unit.front() == ' ')
-            unit.remove_prefix(1);
-        if (read.ec == std::errc{} && unit.starts_with('m') &&
-            (unit.starts_with("met") || unit.size() == 1 || !std::isalpha(static_cast<unsigned char>(unit[1]))))
-            values.push_back(v);
+        const auto begin = std::min(text.size(), text.find_first_not_of(' ', read.ptr - text.data()));
+        auto end = begin;
+        while (end < text.size() && std::isalpha(static_cast<unsigned char>(text[end])))
+            ++end;
+        const auto unit = text.substr(begin, end - begin);
+        const bool metres = unit == "m" || unit.starts_with("met"), feet = unit == "ft" || unit == "feet" || unit == "foot";
+        if (read.ec != std::errc{} || !(metres || feet))
+            continue;
+        const bool pair = !values.empty() && metres != metric && text.substr(last, i - last).find_first_not_of(" /()") == text.npos;
+        if (!pair)
+            values.push_back(metres ? v : v * .3048);
+        else if (metres)
+            values.back() = v;
+        metric = metres;
+        last = end;
     }
     return values;
 }
@@ -338,14 +350,21 @@ std::optional<RouteIssue> chartedRule(const Feature &f) {
     return issue(validatedCandidate, activityRule(*restrictionCodes(f)));
 }
 
-// Adjoining and overlapping charts repeat one regulation.
+// Adjoining and overlapping charts repeat one regulation, often under another
+// spelling of the name. A section can hold several rules, so the text counts.
 bool addAdvisory(std::vector<RouteIssue> &advisories, RouteIssue note) {
-    const auto rule = regulation(note.note);
+    const auto plain = [](const std::string &text) {
+        std::string letters;
+        for (unsigned char c : text)
+            if (std::isalnum(c) || c > 127)
+                letters += char(std::tolower(c));
+        return letters;
+    };
+    const auto text = plain(note.note);
+    const bool regulation = note.note.find(" CFR ") != std::string::npos;
     if (std::ranges::any_of(advisories, [&](const RouteIssue &known) {
-            if (!rule.empty())
-                return regulation(known.note) == rule;
-            return known.reason == note.reason && known.note == note.note &&
-                   (!note.note.empty() || known.leg == note.leg);
+            return known.reason == note.reason && plain(known.note) == text &&
+                   (regulation || (known.name == note.name && (!text.empty() || !note.name.empty() || known.leg == note.leg)));
         }))
         return false;
     advisories.push_back(std::move(note));
@@ -357,9 +376,10 @@ bool avoidable(const Feature &f) {
     return rule == Restriction::entry || (rule == Restriction::none && regulated(f));
 }
 
-std::string chartedNote(const Feature &f) {
+namespace {
+std::string chartedText(const Feature &f, std::initializer_list<std::string_view> keys) {
     std::string text;
-    for (auto key : {"OBJNAM", "featureName.name", "INFORM", "information.text"})
+    for (auto key : keys)
         if (const auto *value = attribute(f, key); value && !value->empty() && text.find(*value) == std::string::npos)
             text += (text.empty() ? "" : text.back() == '.' ? " " : ". ") + *value;
     // Charts of different scales break the same text at different places.
@@ -369,19 +389,9 @@ std::string chartedNote(const Feature &f) {
     text.erase(rest.begin(), rest.end());
     return text;
 }
-
-std::string regulation(std::string_view note) {
-    const auto at = note.find(" CFR ");
-    if (at == std::string_view::npos)
-        return {};
-    const auto digit = [&](size_t i) { return i < note.size() && std::isdigit(static_cast<unsigned char>(note[i])); };
-    auto begin = at, end = at + 5;
-    while (begin && digit(begin - 1))
-        --begin;
-    while (digit(end) || (end < note.size() && note[end] == '.' && end + 1 < note.size() && note[end + 1] != ' '))
-        ++end;
-    return std::string(note.substr(begin, end - begin));
-}
+} // namespace
+std::string chartedName(const Feature &f) { return chartedText(f, {"OBJNAM", "featureName.name"}); }
+std::string chartedNote(const Feature &f) { return chartedText(f, {"INFORM", "information.text"}); }
 
 // A suspension bridge, a viaduct and an aqueduct do not open either.
 bool fixedBridge(const Feature &f) {
@@ -510,14 +520,31 @@ std::optional<double> notedHeight(const Feature &f, double charted) {
     const auto *note = attribute(f, "INFORM");
     if (!note)
         return charted;
-    const auto text = lowercase(*note);
-    if (const auto at = text.find("reduces vertical clearance"); at != std::string::npos) {
-        const auto cut = metresIn(std::string_view(text).substr(at));
-        return cut.empty() ? std::nullopt : std::optional{charted - *std::ranges::max_element(cut)};
+    auto text = lowercase(*note);
+    // 1,280 meters
+    for (size_t i = 1; i + 3 < text.size(); ++i)
+        if (const auto digit = [&](size_t at) { return std::isdigit(static_cast<unsigned char>(text[at])) != 0; };
+            text[i] == ',' && digit(i - 1) && digit(i + 1) && digit(i + 2) && digit(i + 3))
+            text.erase(i, 1);
+    // A maintenance platform takes its height from what the rest of the note
+    // and the chart leave. Any other height is a limit.
+    double reduction = 0;
+    constexpr std::string_view reduces = "reduces vertical clearance";
+    if (const auto at = text.find(reduces); at != std::string::npos) {
+        auto rest = std::string_view(text).substr(at + reduces.size());
+        if (rest.starts_with('s'))
+            rest.remove_prefix(1);
+        const auto heights = heightsIn(rest);
+        if (!rest.starts_with(" by ") || heights.empty())
+            return {};
+        reduction = heights.front();
+        for (auto value : heights | std::views::drop(1))
+            charted = std::min(charted, value);
+        text.resize(at);
     }
-    for (auto value : metresIn(text))
+    for (auto value : heightsIn(text))
         charted = std::min(charted, value);
-    return charted;
+    return charted - reduction;
 }
 
 // The charted height applies between the ends of the horizontal clearance.

@@ -397,6 +397,31 @@ void chartedRoute(const std::filesystem::path &folder, Point size) {
     user.tap("chevron-left-google");
     user.tap("Use route");
     require(user.surface.shows("Cautions") && user.surface.shows("Start guidance"), "The rules are gone after a check");
+    // A note that is longer than the page continues on the next one.
+    const auto rules = chart.features.back();
+    std::string words = "First words.";
+    for (int i = 0; i < 90; ++i)
+        words += " Vessels must keep clear of the cables and follow the directions of the patrol.";
+    chart.features.back().sourceAttributes.back() = {"INFORM", words + " Last words"};
+    store.replace("local", "harbour.000", "long", chart);
+    engine->processEvents();
+    user.planner.edit(*engine, app::RoutePlanner::Edit::removeLast);
+    user.draw();
+    user.tap({280, 100});
+    user.tap("Auto route");
+    user.wait();
+    user.tap("Cautions");
+    require(user.surface.mentions("First words") && !user.surface.mentions("Last words"), "The test note is too short");
+    int pages = 1;
+    for (; pages < 20 && !user.surface.mentions("Last words"); ++pages)
+        user.tap("Next");
+    require(pages > 1 && pages < 20 && !user.surface.mentions("First words"), "The end of a long note is out of reach");
+    user.tap("Next");
+    require(user.surface.mentions("First words"), "A long note does not start over");
+    user.tap("chevron-left-google");
+    chart.features.back() = rules;
+    store.replace("local", "harbour.000", "short", chart);
+    engine->processEvents();
 
     // The same trip from a berth on a shoal, about 220 m from deep water.
     const auto berth = user.planner.draft().points.front().position;
@@ -423,6 +448,23 @@ void chartedRoute(const std::filesystem::path &folder, Point size) {
     require(user.surface.shows("Use route"), "The route from the moved start failed");
     user.planner.edit(*engine, app::RoutePlanner::Edit::undo);
     require(user.planner.draft().points.front().position == berth, "Undo did not bring the berth back");
+
+    // A turn of an earlier calculation can lie there as well. Once moved, it stays.
+    const auto east = user.planner.draft().points.back().position;
+    engine->routing().saveDraft({"Turns", {{{east.latitude - .05, berth.longitude}, 1, "South"},
+                                           {.position = berth, .id = 2, .generated = true}, {east, 3, "East"}}}).value();
+    user.hide();
+    user.show();
+    user.tap("Saved");
+    user.tap("Turns");
+    user.tap("Use route");
+    require(user.points() == 3 && user.planner.draft().points[1].generated, "The saved turn is missing");
+    user.tap({180, 100});
+    user.tap("Auto route");
+    user.wait();
+    user.tap("Move to water");
+    require(!user.planner.draft().points[1].generated && user.planner.draft().points[1].position != berth,
+            "The next calculation can drop a turn that someone moved");
     user.hide();
     engine->shutdown();
 }

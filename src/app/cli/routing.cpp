@@ -337,6 +337,8 @@ int routeCommand(int argc, char **argv) {
             diagnostic["class"] = issue.feature->type;
             diagnostic["fingerprint"] = issue.feature->fingerprint;
         }
+        if (!issue.name.empty())
+            diagnostic["name"] = issue.name;
         if (!issue.note.empty())
             diagnostic["note"] = issue.note;
         return diagnostic;

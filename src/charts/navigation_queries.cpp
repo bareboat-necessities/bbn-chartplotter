@@ -439,7 +439,8 @@ struct LocatedShape {
     // The part around a section, in source coordinates. Empty geometry if
     // there is none. Null if the whole geometry has to be projected instead.
     Shape around(const Geos& geos, const QueryPart& part) {
-        if (!part.preparedStrip || !(extent.west > -180 && extent.east < 180)) return {};
+        // The longitudes of a geometry across the date line are not in order.
+        if (!part.preparedStrip || !(extent.west > -180 && extent.east < 180 && extent.east - extent.west <= 180)) return {};
         if (!read) {
             read = true;
             Shape flat(shape->clone());
@@ -1345,8 +1346,9 @@ bool addGeometryMetadata(const Geos& geos, const std::vector<QueryPart>& parts, 
 void assumeDefaults(NavigationMatch& match) {
     const auto& dataset = match.dataset.metadata;
     for (auto& value : match.chartedValues) {
-        value.datum = dataset.depthDatum;
-        value.units = value.kind == ChartedValueKind::verticalClearance ? "m" : dataset.depthUnits;
+        const bool clearance = value.kind == ChartedValueKind::verticalClearance;
+        value.datum = clearance ? dataset.elevationDatum : dataset.depthDatum;
+        value.units = clearance ? dataset.elevationUnits : dataset.depthUnits;
         value.uncertain = !value.value;
     }
 }

@@ -231,6 +231,24 @@ void testRouteMetadata(FeatureStore& writer, const FeatureStore& store) {
     const auto& observation = match(affected, "cross-datum-depth").chartedValues.front();
     require(observation.datum == "12" && observation.uncertain && affected.depth == NavigationDepthStatus::incomplete,
         "Doubtful quality in one part of a shared datum should affect the whole route observation");
+
+    // The defaults of the chart have a reference and a unit for each direction.
+    cell.metadata.elevationDatum = "17";
+    cell.metadata.elevationUnits = "ft";
+    cell.metadata.sourceAttributes = {{"DSPM_SDAT", std::int64_t{12}}, {"DSPM_VDAT", std::int64_t{17}},
+                                      {"DSPM_DUNI", std::int64_t{1}}, {"DSPM_HUNI", std::int64_t{2}}};
+    cell.features.push_back(feature("route-bridge", "Bridge", "BRIDGE", rectangle(-3.991, 50, -3.99, 50.02)));
+    cell.features.back().sourceAttributes = {{"VERCLR", 60.0}};
+    writer.replace("datum-route", "datum-route.000", "dr-1-2", cell);
+    query.featureClass.clear();
+    for (auto metadata : {NavigationMetadata::every, NavigationMetadata::defaults}) {
+        query.metadata = metadata;
+        const auto both = queryNavigation(store, query);
+        const auto& clearance = match(both, "route-bridge").chartedValues.front();
+        const auto& water = match(both, "cross-datum-depth").chartedValues.front();
+        require(clearance.value == 60 && clearance.datum == "17" && clearance.units == "ft" && water.datum == "12" &&
+                water.units == "m", "Mixed up the references of depths and heights");
+    }
 }
 
 void testUnknownHazardEvidence(FeatureStore& writer, const FeatureStore& store) {
@@ -1138,6 +1156,21 @@ void testOverviewReferral(const std::filesystem::path &path) {
                     notes.front().note.find("Call first") != std::string::npos,
                 "Lost the charted rule along a route");
     }
+    // One section can hold several rules, and each chart spells a name its way.
+    const auto rules = test;
+    for (auto [name, code, note, count] :
+         {std::tuple{"", 1, "REGULATED BY 33 CFR 1.05-1.  Call first", 1}, {"Harbour", 1, "Regulated by 33 CFR 1.05-1(b). Call first", 2},
+          {"", 8, "Regulated by 33 CFR 1.05-1. Call first", 2}}) {
+        test.features.back().sourceAttributes = {{"RESTRN", std::int64_t{1}},
+                                                 {"OBJNAM", std::string("Harbor")},
+                                                 {"INFORM", std::string("Regulated by 33 CFR 1.05-1. Call first")}};
+        test.features.push_back(feature("another", "RestrictedArea", "RESARE", box));
+        test.features.back().sourceAttributes = {{"RESTRN", std::int64_t{code}}, {"OBJNAM", std::string(name)},
+                                                 {"INFORM", std::string(note)}};
+        install(test);
+        require(check(true)->preferred().advisories.size() == std::size_t(count), "Merged two rules or repeated one");
+        test = rules;
+    }
     // The same rule can be a part of an anchorage or a fishery zone. Anchoring
     // and trawling over a cable do not concern a vessel under way.
     for (auto [codes, reason] : {std::pair{std::vector<std::int64_t>{16}, "No-discharge zone"},
@@ -1314,8 +1347,21 @@ void testChartedCrossings(const std::filesystem::path &path) {
           validatedCandidate, "Small reduction closed a high bridge");
     check({noted(span(200, 16, 350), "INFORM", "When in operation, traveler reduces vertical clearance by 2.1 meters")},
           insufficientHeight, "Traveler under the deck ignored");
-    check({noted(span(200, 20, 350), "INFORM", "When in operation, traveler reduces vertical clearance")},
-          insufficientEvidence, "Reduction without a figure ignored");
+    for (const char *text : {"When in operation, traveler reduces vertical clearance",
+                             "When in operation, traveler reduces vertical clearance to 5 meters"})
+        check({noted(span(200, 20, 350), "INFORM", text)}, insufficientEvidence, "Reduction without a figure ignored");
+    // A note can give both. Heights without metres count as well.
+    for (const char *text :
+         {"Clearance 14.2 meters at the sides. When in operation, traveler reduces vertical clearance by 2.1 meters",
+          "When in operation, traveler reduces vertical clearance by 2.1 meters/7 feet. Clearance 14.2 meters at the sides",
+          "Clearance 47 feet at the sides", "Clearance 47 feet (14.2 meters) at the sides"})
+        check({noted(span(200, 20, 350), "INFORM", text)}, insufficientHeight, "Lower height beside a reduction ignored");
+    for (auto [text, height] :
+         {std::pair{"Horizontal clearance 1,280.2 meters/4,200 feet, vertical clearance 19 meters/62 feet at center", 19.},
+          {"Vertical clearance 19 m / 62ft. A platform when in operation reduces vertical clearances by 2 meters/6 feet", 17.}})
+        require(std::abs(check({noted(span(200, 20, 350), "INFORM", text)}, validatedCandidate, "Misread a bridge note")
+                             ->preferred().crossings.front().availableHeightMeters - height) < .01,
+                "Wrong height from a bridge note");
     for (const char *text : {"Under construction", "Bridge is closed to navigation", "Clearance reported 2019",
                              "Under construction. When in operation, platform reduces vertical clearance by 2 meters"})
         check({noted(span(200, 20, 350), "INFORM", text)}, insufficientEvidence, "Bridge at work treated as finished");
@@ -1499,9 +1545,44 @@ void testDateLineDetour(const std::filesystem::path &path) {
                     report->preferred().waypoints.size() > 2,
                 "No way around an island on the date line");
     }
+    // Land across the date line, seen from a place far from it.
+    const auto sea = rectangle(178.4, -.1, 178.6, .1);
+    chart.features = {coverage("included", sea), RouteBench::depth("water", sea, 9.1, 20),
+                      RouteBench::survey("quality", sea, 3),
+                      feature("land", "LandArea", "LNDARE", rectangle(178, -.002, -178, .002))};
+    bench.install(chart);
+    bench.request.start = {-.05, 178.5};
+    bench.request.destination = {.05, 178.5};
+    require(bench.validate()->status == chart_api::chart::RouteStatus::prohibitedPassage,
+            "Missed land that continues across the date line");
 }
 
 // A berth is often in water that a chart does not vouch for.
+// A round island has more corners than a visibility graph takes.
+void testDetailedShore(const std::filesystem::path &path) {
+    RouteBench bench(path);
+    const auto box = rectangle(-.03, -.03, .03, .03);
+    OGRLinearRing shore;
+    for (int i = 0; i <= 4000; ++i) {
+        const double angle = i % 4000 * std::numbers::pi / 2000, radius = .004 + .0001 * (i % 2);
+        shore.addPoint(radius * std::cos(angle), radius * std::sin(angle));
+    }
+    OGRPolygon island;
+    island.addRing(&shore);
+    auto chart = RouteBench::noaa("US5TESTB", 12000);
+    chart.features = {coverage("included", box), RouteBench::depth("water", box, 9.1, 20),
+                      RouteBench::survey("quality", box, 3), feature("island", "LandArea", "LNDARE", island)};
+    bench.install(chart);
+    bench.request.start = {0, -.015};
+    bench.request.destination = {0, .015};
+    const auto around = bench.calculate();
+    require(around->hasValidatedRoute() && around->statistics.visibilityTests > 10, "No way around a detailed shore");
+    bench.request.edgeBudget = 5;
+    const auto bounded = bench.calculate();
+    require(!bounded->hasValidatedRoute() && bounded->status == chart_api::chart::RouteStatus::searchLimitReached,
+            "The search of a detailed shore ignored its budget");
+}
+
 void testNearbyWater(const std::filesystem::path &path) {
     RouteBench bench(path);
     const auto box = rectangle(-.04, -.04, .04, .04);
@@ -3038,6 +3119,7 @@ int main(int argc,char** argv) {
         testOptionalDepths(std::filesystem::path(directory) / "depths.sqlite");
         testLongDetour(std::filesystem::path(directory) / "detour.sqlite");
         testDateLineDetour(std::filesystem::path(directory) / "meridian.sqlite");
+        testDetailedShore(std::filesystem::path(directory) / "shore.sqlite");
         testNearbyWater(std::filesystem::path(directory) / "berth.sqlite");
         testRouting(std::filesystem::path(directory) / "routing-test.sqlite");
         testGeographicSummary(std::filesystem::path(directory) / "channel.sqlite");
