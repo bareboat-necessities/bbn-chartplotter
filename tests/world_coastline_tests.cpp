@@ -31,6 +31,13 @@ int main() try {
                "Open ocean must show through the coastline mesh");
     }
 
+    using chart::ChartPalette, chart::color;
+    expect(chart::noDataColor(ChartPalette::day) == color(147, 174, 187) &&
+               chart::worldCoastlineColor(chart::noDataColor(ChartPalette::day)) == color(191, 190, 143) &&
+               chart::worldCoastlineColor(chart::noDataColor(ChartPalette::dusk)) == color(64, 64, 46) &&
+               chart::worldCoastlineColor(chart::noDataColor(ChartPalette::night)) == color(23, 22, 14),
+           "Uncharted land and water must have the colors of the S-101 palettes");
+
     const auto tiles = chart::chartTiles(coastline);
     const std::array active{&tiles};
     bool west{}, east{};
