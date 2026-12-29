@@ -3252,6 +3252,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Mélységvonalak"sv, // hu
     },
     {
+        "Coordinate frame"sv, // en
+        "Marco de coordenadas"sv, // es
+        "Cadre de coordonnées"sv, // fr
+        "Рамка координат"sv, // ru
+        "Koordinatenrahmen"sv, // de
+        "Moldura de coordenadas"sv, // pt
+        "Cornice delle coordinate"sv, // it
+        "Coördinatenkader"sv, // nl
+        "Koordinatramme"sv, // nb
+        "Koordinatram"sv, // sv
+        "Koordinaattikehys"sv, // fi
+        "経緯度枠"sv, // ja
+        "좌표 테두리"sv, // ko
+        "Ramka współrzędnych"sv, // pl
+        "Рамка координат"sv, // uk
+        "Koordinat çerçevesi"sv, // tr
+        "إطار الإحداثيات"sv, // ar
+        "Πλαίσιο συντεταγμένων"sv, // el
+        "经纬图框"sv, // zh
+        "کادر مختصات"sv, // fa
+        "Координатни оквир"sv, // sr
+        "Souřadnicový rám"sv, // cs
+        "Cadru de coordonate"sv, // ro
+        "Koordinátakeret"sv, // hu
+    },
+    {
         "Coordinate grid"sv, // en
         "Cuadrícula de coordenadas"sv, // es
         "Grille de coordonnées"sv, // fr

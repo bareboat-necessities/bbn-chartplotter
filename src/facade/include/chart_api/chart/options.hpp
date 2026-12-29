@@ -48,6 +48,7 @@ struct DisplayOptions {
     unsigned samples{}, layers{2047};
     bool mailbox{}, nautical{true}, soundings{true};
     std::optional<bool> graticule, nightShadow;
+    bool graticuleFrame{true}; // The scale frame around the graticule.
     Density declutter{Density::standard};
     float symbolDensity{1}, soundingDensity{1};
     Units soundingUnits{Units::metres};

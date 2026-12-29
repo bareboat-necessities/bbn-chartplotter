@@ -23,7 +23,7 @@ struct SessionOptions {
     EngineOptions configuration;
     int width{}, height{}, pickTolerance{};
     bool explicitSize{}, batchMode{}, exactView{}, fixedSnapshot{}, reliefEnabled{}, touchCrosshair{}, profile{};
-    bool basemapOnly{}, localInputs{}, importedCm93{}, customCache{}, graticule{}, nightShadow{};
+    bool basemapOnly{}, localInputs{}, importedCm93{}, customCache{}, graticule{}, graticuleFrame{true}, nightShadow{};
     bool noTides{}, noCurrents{}, broad{}, allowOriginal{};
     bool overlayDemo{}; // The host supplies a simulated boat and traffic.
     unsigned hydroDays{};

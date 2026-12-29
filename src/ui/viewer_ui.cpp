@@ -339,7 +339,7 @@ void ViewerUi::updateAttribution(bool visible, const UiFrame& frame, bool commun
         }
         return;
     }
-    const double inset = layers_.graticule ? graticuleBand - 2 : 0; // Clear of the scale frame.
+    const double inset = layers_.graticule && layers_.graticuleFrame ? graticuleBand - 2 : 0; // Clear of the scale frame.
     const auto found = searchPanel();
     const double left = found.valid() ? found.east + 8 : 8 + inset;
     const Point position{left, std::max(12., logical.y - inset - statusHeight() - (crosshair_.visible() ? 109 : 14) -
@@ -626,7 +626,7 @@ void ViewerUi::draw(UiFrame frame, const chart_api::chart::StackSummary& plan) {
     // The frame ends above the bars that fill the width of the window. The
     // narrower piano floats over it, so that it does not move the frame.
     renderer_.grid(layers_.graticule ? std::optional{static_cast<chart_api::chart::Palette>(frame.palette)} : std::nullopt,
-                   statusHeight() + (crosshair_.visible() ? 96 : 0));
+                   statusHeight() + (crosshair_.visible() ? 96 : 0), layers_.graticuleFrame);
     nightDrawn_.reset();
     if (layers_.nightShadow && nightShadowStrength(frame.view, frame.logical) > 0) nightDrawn_ = utcNow();
     renderer_.setNightShadow(nightDrawn_ ? std::optional{subsolarPoint(*nightDrawn_)} : std::nullopt);

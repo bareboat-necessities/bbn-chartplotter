@@ -164,6 +164,28 @@ void testScene() {
            std::ranges::any_of(scene.vertices(), [](const auto& vertex) { return vertex.u < 0 && vertex.v > 0; }),
            "Slanted lines should be smoothed");
 
+    // Without the frame, the lines and labels take the room of its band.
+    const auto edge = [&](auto&& matches) {
+        return std::ranges::count_if(scene.vertices(), [&](const auto& vertex) {
+            return matches(vertex) && (vertex.x < graticuleBand || vertex.x > window.x - graticuleBand ||
+                                       vertex.y < graticuleBand || vertex.y > window.y - 36 - graticuleBand);
+        });
+    };
+    const auto isText = [](const auto& vertex) { return vertex.u >= 0; };
+    expect(scene.project(view, window, window, {}) && !edge(isText), "A label covers the scale frame");
+    const auto framed = scene.vertices().size();
+    scene.setStyle(GraticuleStyle{ChartPalette::day, 36, false});
+    expect(scene.project(view, window, window, {}) && scene.vertices().size() < framed, "The scale frame could not be turned off");
+    expect(text() > 0 && edge(isText) > 0, "The labels did not move to the edge of the window");
+    const auto lines = layoutGraticule(ChartCoordinates(view, window, window), {0, 0, window.x, window.y - 36}).lines.size();
+    expect(lines > 0 && scene.vertices().size() - static_cast<std::size_t>(text()) == 6 * lines,
+           "A grid without its frame should hold lines and labels only");
+    for (const auto& vertex : scene.vertices())
+        expect(vertex.u >= 0 || (vertex.x >= 0 && vertex.x <= window.x && vertex.y >= 0 && vertex.y <= window.y - 36),
+               "The lines cover the controls below them");
+    scene.setStyle(GraticuleStyle{ChartPalette::day, 36});
+    expect(scene.project(view, window, window, {}) && scene.vertices().size() == framed, "The scale frame did not return");
+
     expect(scene.project(view, {90, 60}, {90, 60}, {}) && scene.vertices().empty(), "A tiny window has no room for a frame");
     expect(scene.project(view, window, window, {}), "The grid did not return with the window");
     scene.setStyle({});

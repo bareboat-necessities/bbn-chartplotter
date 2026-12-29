@@ -443,6 +443,11 @@ def run_suite(args, work):
         expect="Presented 2 frame(s)", headless=False)
     if natural.read_bytes() == plain.read_bytes():
         raise AssertionError("The coordinate grid is missing from the default view")
+    frameless = work / "without-frame.png"
+    cli("opt out of the coordinate frame", *view, "--no-basemap", "--no-relief", "--grid-frame", "off", "--snapshot", frameless,
+        expect="Presented 2 frame(s)", headless=False)
+    if frameless.read_bytes() in (natural.read_bytes(), plain.read_bytes()):
+        raise AssertionError("The coordinate frame does not have its own switch")
     world = {}
     for shadow in ("default", "off", "on"):
         world[shadow] = work / f"world-{shadow}.png"
@@ -534,7 +539,7 @@ def run_suite(args, work):
         status=1, expect="Native portrayal settings")
     for option, bad_value in (
         ("--tilt", "81"), ("--msaa", "3"), ("--prefetch-nm", "501"), ("--frames", "0"),
-        ("--date-range", "2025-02-30,2025-12-31"), ("--soundings", "false"), ("--grid", "yes"), ("--download-radius", "0,0,0"),
+        ("--date-range", "2025-02-30,2025-12-31"), ("--soundings", "false"), ("--grid", "yes"), ("--grid-frame", "yes"), ("--download-radius", "0,0,0"),
         ("--download-relief-bbox", "bad"),
         ("--relief-mode", "terrain"),
         ("--relief-shading", "3"), ("--relief-light-azimuth", "nan"), ("--relief-light-elevation", "-1"),

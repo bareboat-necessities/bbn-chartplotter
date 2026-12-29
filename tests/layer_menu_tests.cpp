@@ -183,6 +183,14 @@ void testViewerLayers() {
     menu.toggle(row("Coordinate grid"));
     layers.apply(menu.apply(), View{});
     expect(!layers.graticule && layers.showUnits && layers.showZoom, "The coordinate grid switch changed another layer");
+    expect(layers.graticuleFrame && menu.visible(row("Coordinate frame")), "The coordinate frame should start visible");
+    layers.graticule = true;
+    menu.setEntries(layers.entries(options));
+    menu.open();
+    menu.toggle(row("Coordinate frame"));
+    layers.apply(menu.apply(), View{});
+    expect(!layers.graticuleFrame && layers.graticule, "The coordinate frame switch changed the grid lines");
+    layers.graticule = false;
     expect(layers.nightShadow && menu.visible(row("Night shadow")), "The night shadow should start visible");
     menu.setEntries(layers.entries(options));
     menu.open();

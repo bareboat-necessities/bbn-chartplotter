@@ -31,6 +31,7 @@ constexpr auto nightShadowId = nauticalLayerId - 4;
 constexpr auto buttonSizeId = nauticalLayerId - 5;
 constexpr auto symbolSizeId = nauticalLayerId - 6;
 constexpr auto magnificationId = nauticalLayerId - 7;
+constexpr auto graticuleFrameId = nauticalLayerId - 8;
 
 struct TerrainSettingOption {
     float chart::ReliefStyle::*value;
@@ -105,6 +106,7 @@ std::vector<LayerMenuEntry> ViewerLayers::entries(const LayerMenuOptions& option
     size(symbolSizeId, "Chart symbol size", magnification.symbolSize());
     size(buttonSizeId, "Button size", magnification.buttonSize());
     entries.push_back({.id = graticuleId, .label = "Coordinate grid", .visible = graticule, .notifyWhenHidden = false});
+    entries.push_back({.id = graticuleFrameId, .label = "Coordinate frame", .visible = graticuleFrame, .notifyWhenHidden = false});
     entries.push_back({.id = nightShadowId, .label = "Night shadow", .visible = nightShadow, .notifyWhenHidden = false});
     entries.push_back({.id = unitsId, .label = "Sounding units", .visible = showUnits, .notifyWhenHidden = false});
     entries.push_back({.id = zoomId, .label = "Overzoom", .visible = showZoom, .notifyWhenHidden = false});
@@ -129,6 +131,7 @@ void ViewerLayers::apply(std::span<const LayerVisibilityChange> changes, const V
             continue;
         }
         if (change.id == graticuleId) { graticule = change.visible; continue; }
+        if (change.id == graticuleFrameId) { graticuleFrame = change.visible; continue; }
         if (change.id == nightShadowId) { nightShadow = change.visible; continue; }
         if (change.id == unitsId) { showUnits = change.visible; continue; }
         if (change.id == zoomId) { showZoom = change.visible; continue; }

@@ -222,6 +222,8 @@ Portrayal and inspection
   --soundings on|off              Toggle depth soundings (default on).
   --grid on|off                   Toggle latitude and longitude lines and the scale
                                   frame (default on, off with an isolated --layer).
+  --grid-frame on|off             Toggle the scale frame around the chart and keep
+                                  the grid lines (default on).
   --night-shadow on|off           Toggle the shadow over the night side of the world
                                   when zoomed out (default on, off with --snapshot,
                                   --frames or an isolated --layer).

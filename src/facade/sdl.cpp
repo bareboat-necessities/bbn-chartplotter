@@ -193,8 +193,10 @@ struct Session : native::app::ChartRuntime {
                 s.bus->publish(RenderingLimited{update->error.empty() ? "Incompatible palette" : update->error});
         }
         renderer.setBasemapPalette(palette);
-        renderer.setGraticule(s.requested[unsigned(Layer::graticule)] ? std::optional{native::GraticuleStyle{palette}}
-                                                                      : std::nullopt);
+        renderer.setGraticule(
+            s.requested[unsigned(Layer::graticule)]
+                ? std::optional{native::GraticuleStyle{.palette = palette, .framed = s.settings.display.graticuleFrame}}
+                : std::nullopt);
         renderer.setNightShadow(s.requested[unsigned(Layer::nightShadow)]
                                     ? std::optional{native::subsolarPoint(native::utcNow())}
                                     : std::nullopt);

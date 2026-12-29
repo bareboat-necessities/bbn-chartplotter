@@ -24,17 +24,18 @@ int main() {
         initial.diskCacheMiB != defaults.storage.diskCacheMiB ||
         initial.sources.downloadJobs != defaults.network.downloadJobs ||
         initial.sources.portrayal.two_shades.value_or(false) || initial.display.layers != defaults.display.layers ||
-        initial.reliefStyle.depthExaggeration != defaults.terrain.depthExaggeration)
+        initial.reliefStyle.depthExaggeration != defaults.terrain.depthExaggeration || !initial.showGraticuleFrame ||
+        !defaults.display.graticuleFrame)
         throw std::runtime_error("CLI and API defaults disagree");
     auto parsed = parseArgs({"chartplotter", "--cache-dir=.", "--packs-only", "--depth-shades", "2", "--size=900x700",
                              "--chart-provider=noaa", "--gpu-cache-mib=80", "--prepare-jobs=3", "--safety-depth=7.5",
-                             "--grid=off", "--tilt=80"});
+                             "--grid=off", "--grid-frame=off", "--tilt=80"});
     if (!parsed.sources.portrayalOffline() || parsed.packsOffline())
         throw std::runtime_error("Packs-only must keep portrayal offline and permit explicit pack requests");
     if (parsed.sources.portrayal.two_shades != true || parsed.width != 900 || parsed.height != 700 ||
         !parsed.sources.enableNoaa || !parsed.sources.providers.empty() || parsed.rendering.cacheMiB != 80 ||
         parsed.preparationJobs != 3 || parsed.sources.portrayal.safety_depth != 7.5 || parsed.showGraticule != false ||
-        parsed.tilt != 80)
+        parsed.showGraticuleFrame || parsed.tilt != 80)
         throw std::runtime_error("CLI options lost");
     api::EngineOptions custom;
     custom.network.offline = true;

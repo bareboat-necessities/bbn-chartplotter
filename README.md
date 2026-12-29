@@ -279,7 +279,7 @@ help, technical diagnostics and some detailed notices remain in English.
 | Set safety thresholds | `F7` edits the contour. `F8` edits the depth. Enter metres and press `Enter`. |
 | Check chart visibility | `F9` prints chart status and effective contours in the terminal. |
 | [Status bar](docs/user-guide.md#status-bar) | `Ctrl+S` hides or shows the bottom row. Tap it or press `F10` for details. |
-| [Coordinate grid](docs/navigation-overlays.md#coordinate-grid) | Latitude and longitude lines with a scale frame. `G` or `--grid off` hides them. |
+| [Coordinate grid](docs/navigation-overlays.md#coordinate-grid) | Latitude and longitude lines with a scale frame. `G` or `--grid off` hides them. `--grid-frame off` hides only the frame. |
 | [Night shadow](docs/navigation-overlays.md#night-shadow) | Zoom all the way out to see day and night around the world. `--night-shadow off` hides it. |
 | [Chart indicators](docs/navigation-overlays.md) | `Ctrl+U` toggles sounding units and `Ctrl+O` toggles scale warnings. |
 | [Vessel display](docs/navigation-api.md) | With an external position feed, press `Space` to follow and `N` to change orientation. |

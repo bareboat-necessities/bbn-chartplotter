@@ -66,6 +66,7 @@ std::vector<OptionDescriptor> describe(const EngineOptions& o) {
     OPTION(display.nautical, nextFrame);
     OPTION(display.soundings, nextFrame);
     OPTION(display.graticule, nextFrame);
+    OPTION(display.graticuleFrame, nextFrame);
     OPTION(display.nightShadow, nextFrame);
     OPTION(display.declutter, relayout, 0, 2, "", {"standard", "overview", "full"});
     OPTION(display.symbolDensity, relayout, 0.25, 2);
