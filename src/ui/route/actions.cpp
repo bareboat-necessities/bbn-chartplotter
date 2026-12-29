@@ -579,10 +579,19 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
         add("Save", "check-google", [this] { confirmProfile(); }, primary);
         break;
     }
-    case Page::margins:
+    case Page::margins: {
         heading = tr("Clearance");
-        if (detail.empty())
-            detail = boatName;
+        // Show what changes when editing the steering tolerance. The
+        // turning radius itself is a different, independently set value.
+        if (detail.empty()) {
+            const auto metres = [&](route::BoatField field) { return boatValue(field).value_or(0); };
+            const double extra = metres(route::position) + metres(route::chartPosition) +
+                                 metres(route::lateral) + metres(route::crossTrack);
+            const double side = .25 + 1.001 * (.5 * metres(route::beam) + extra);
+            const double units = feet ? .3048 : 1.;
+            detail = std::format("{} {:.1f} {} · {} {:.1f} {}", tr("Each side"), side / units, feet ? "ft" : "m",
+                                 tr("XTE ±"), metres(route::crossTrack) / units, feet ? "ft" : "m");
+        }
         for (auto [title, which] : {std::pair{"Under-keel clearance", route::underKeel},
                                     std::pair{"Overhead clearance", route::overhead},
                                     std::pair{"Lateral", route::lateral},
@@ -595,7 +604,14 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
                                     std::pair{"Motion", route::motion},
                                     std::pair{"XTE ±", route::crossTrack}})
             list.push_back(boatItem(title, which));
+        // An explicit edit for confined water. Keep the GPS and chart
+        // allowances, and require the usual Save before changing a profile.
+        if (boatValue(route::crossTrack).value_or(0) > 3.) {
+            add("Set XTE", "", [this] { boatValues[route::crossTrack] = 3.; });
+            list.back().value = feet ? "9.8 ft" : "3.0 m";
+        }
         break;
+    }
     case Page::modes:
         heading = tr("Mode");
         for (size_t i = 0; i < modes.size(); ++i)
@@ -734,6 +750,15 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
             configure(*profile);
             resume = again;
         };
+        if (profile && result && !result->issues.empty() && result->issues[issue].endpointRadiusMeters) {
+            add("Clearance", "", [this] {
+                const auto again = previous;
+                notice.clear();
+                configure(*profile);
+                resume = again;
+                go(Page::margins);
+            });
+        }
         if (result && !result->nearbyWater.empty()) {
             double farthest = 0;
             for (const auto &place : result->nearbyWater)

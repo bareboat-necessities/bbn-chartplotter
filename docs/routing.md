@@ -302,6 +302,22 @@ On overlapping NOAA cells the regional planner tries a course using detailed cha
 
 The [offline pack test](routing/regional-validation.md#installed-noaa-east-pack-with-the-boat-form-allowances) checks the main Cuomo Bridge spans, the detour around the Battery and a GPX round trip with the boat form allowances. Depth and required depth are in metres. The distance beside **Move to water** is the horizontal distance to a suggested position.
 
+### Narrow channels
+
+**Nearby depth** means the shallow area is beside the selected position.
+**Offset** measures how far away it is. **Checked radius** shows how far
+the endpoint check extends. Open **Clearance** to review the allowances.
+**Each side** includes half the beam, lateral clearance, GPS and chart
+uncertainty, cross-track tolerance and a small geometry allowance.
+Turns include room for the bow and stern to swing.
+
+Use **XTE ±** to enter the distance off the leg you can maintain.
+**Set XTE** previews 3 m (9.8 ft) if the current tolerance is larger.
+The profile changes only after **Save**. The same limit applies during
+guidance. Use it only if you can hold that track. This leaves the GPS,
+chart uncertainty and depth checks in place. See the
+[ICW tests](routing/regional-validation.md#atlantic-intracoastal-waterway).
+
 ### Haverstraw to Westbrook
 
 This trip leads down the Hudson, around the Battery, through Hell Gate and along Long Island Sound. The direct line crosses land.

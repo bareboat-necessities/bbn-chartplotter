@@ -1669,6 +1669,45 @@ void testDetailedShore(const std::filesystem::path &path) {
             "The search of a detailed shore ignored its budget");
 }
 
+void testRecommendedTrack(const std::filesystem::path &path) {
+    RouteBench bench(path);
+    auto chart = RouteBench::noaa("US5TESTB", 12000);
+    const auto box = rectangle(-.04, -.04, .04, .04);
+    const auto bank = rectangle(-.001, -.001, .001, .001);
+    auto water = box;
+    water.addRing(bank.getExteriorRing());
+    chart.features = {coverage("included", box), RouteBench::depth("river", water, 9.1, 20),
+                      feature("bank", "LandArea", "LNDARE", bank), RouteBench::survey("quality", box, 3)};
+    // The two recommended tracks meet exactly. They are encoded in
+    // opposite directions and the requested endpoints are interior.
+    for (const int sign : {-1, 1}) {
+        OGRLineString line;
+        line.addPoint(sign * .012, -.001);
+        line.addPoint(sign * .004, .003);
+        line.addPoint(0, .003);
+        auto track = feature(sign < 0 ? "west" : "east", "RecommendedTrack", "RECTRC", line);
+        track.sourceAttributes = {{"INFORM", std::string("Follow channel marks")}};
+        chart.features.push_back(track);
+    }
+    bench.install(chart);
+    bench.request.start = {0, -.01};
+    bench.request.destination = {0, .01};
+    for (int i = 0; i < 2; ++i) {
+        const auto result = bench.calculate();
+        require(result->hasValidatedRoute() && result->preferred().waypoints.size() == 5 &&
+                    result->preferred().waypoints[2] == chart_api::chart::GeoPosition{.003, 0} &&
+                    result->preferred().waypoints.front() == bench.request.start &&
+                    result->preferred().waypoints.back() == bench.request.destination &&
+                    writeRouteGpx(result->preferred()).find("Follow channel marks") != std::string::npos,
+                "Missed the charted track or its caution");
+        std::swap(bench.request.start, bench.request.destination);
+    }
+    // The recommended line cannot approve an otherwise blocked passage.
+    chart.features.push_back(feature("closed", "LandArea", "LNDARE", rectangle(-.001, -.04, .001, .04)));
+    bench.install(chart);
+    require(!bench.calculate()->hasValidatedRoute(), "A charted track cut through land");
+}
+
 void testNearbyWater(const std::filesystem::path &path) {
     RouteBench bench(path);
     const auto box = rectangle(-.04, -.04, .04, .04);
@@ -3222,6 +3261,7 @@ int main(int argc,char** argv) {
         testDateLineDetour(std::filesystem::path(directory) / "meridian.sqlite");
         testDetailedShore(std::filesystem::path(directory) / "shore.sqlite");
         testNearbyWater(std::filesystem::path(directory) / "berth.sqlite");
+        testRecommendedTrack(std::filesystem::path(directory) / "track.sqlite");
         testRouting(std::filesystem::path(directory) / "routing-test.sqlite");
         testGeographicSummary(std::filesystem::path(directory) / "channel.sqlite");
         testStableSpatialPages(std::filesystem::path(directory) / "pages.sqlite");

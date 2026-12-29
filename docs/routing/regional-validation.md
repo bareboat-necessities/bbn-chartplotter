@@ -132,6 +132,28 @@ Chesapeake destination overlaps shallow areas. Both checks rejected
 the original routes. Separate tests with the suggested water positions
 validated. Never substitute a suggested position without reviewing it.
 
+### Atlantic Intracoastal Waterway
+
+Run the independent offline ICW suite against the same installation.
+
+```sh
+python3 tests/routing_noaa.py build/chartplotter /path/to/packs icw-report --icw
+```
+
+On the pack above, short sections in North Carolina, South Carolina and
+Florida passed in both directions. A separate section in US5FL7WE
+failed with 10 m cross-track tolerance and passed with 3 m while all
+other settings stayed the same. NOAA labels the 3.6 m dredged area
+as project depth only. Check current USACE controlling depths and
+USCG notices before relying on this channel.
+
+On the longer test from US5NC1DI to US5JAXFE, both endpoints were on
+recommended tracks. The side of the departure corridor reached charted
+flats 10.25 m from its centre, even with the smaller steering allowance.
+Another test from Cape Fear to northeast Florida passed both endpoint
+checks but the recommended tracks were disconnected and the planner
+could not validate a through passage. Neither result permits GPX export.
+
 ## Reproduction
 
 Prepare the two provider caches independently, with a network connection.

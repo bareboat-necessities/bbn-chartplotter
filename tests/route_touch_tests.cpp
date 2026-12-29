@@ -306,7 +306,10 @@ void newBoat(api::Engine &engine, Point size) {
                 user.surface.shows(std::format("≈ {:.1f} m", *estimate(Hull::motor, length, beam))),
             "A saved boat forgot what was estimated");
     user.tap("Clearance");
-    require(user.surface.shows("Squat"), "The margins are out of reach");
+    require(user.surface.shows("Squat") && user.surface.mentions("Each side"), "The margins are out of reach");
+    user.tap("Set XTE");
+    require(user.surface.mentions("XTE ± 3.0 m") && engine.routing().effectiveProfile().value() == boat,
+            "Changing the steering tolerance did not update the form or saved it before confirmation");
     user.tap("chevron-left-google");
     require(user.surface.shows("Save"), "Back left the boat form");
     user.press(SDLK_ESCAPE);
@@ -451,6 +454,18 @@ void chartedRoute(const std::filesystem::path &folder, Point size) {
                 user.surface.shows("Move to water") &&
                 user.planner.draft().points.front().position == berth,
             "A berth in shoal water leads nowhere");
+    const auto bottom = user.frame.bottom;
+    user.frame.bottom = 144;
+    user.draw();
+    bool required = false, distance = false;
+    for (int i = 0; i < 8 && user.surface.shows("Next"); ++i) {
+        user.tap("Next");
+        required |= user.surface.mentions("Required");
+        distance |= user.surface.mentions("Distance");
+    }
+    require(required && distance, "A short screen hid the required depth or move distance");
+    user.frame.bottom = bottom;
+    user.draw();
     user.tap("Move to water");
     const auto moved = user.planner.draft().points.front().position;
     require(user.planner.pending() && user.points() == 2 && moved != berth &&

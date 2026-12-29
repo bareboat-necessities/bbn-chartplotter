@@ -1272,6 +1272,21 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
             return std::move(*blocked);
     RoutingStatistics stats;
     stats.validationPasses = passes;
+    bool disconnectedTracks = false;
+    if (!report.hasValidatedRoute() && points.size() == 2 && request.alternatives == 1 &&
+        (request.mode == RoutingMode::balanced || request.mode == RoutingMode::preferredChannels) &&
+        std::ranges::any_of(report.sources, scaledChart)) {
+        auto track = recommendedTrack(q, request, stop);
+        disconnectedTracks = track.disconnected;
+        if (track.points.size() > 2 && !stop.stop_requested()) {
+            ++stats.validationPasses;
+            auto checked = validate(q, track.points, profile, stop, &request);
+            if (checked.hasValidatedRoute()) {
+                checked.statistics = stats;
+                return checked;
+            }
+        }
+    }
     const bool sectioned = request.mode == RoutingMode::balanced || request.mode == RoutingMode::shortestDistance;
     // Water between two distant places can lead far away from the line
     // between them. One search window cannot hold all of it.
@@ -1496,6 +1511,8 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
         report.status = RouteStatus::searchLimitReached;
         // The other issues concern the direct line only.
         RouteIssue summary{report.status, "No way around found. Add a point where you would pass", {}};
+        if (disconnectedTracks)
+            summary.reason = "No connected charted track found. Check shorter legs and add via points";
         if (!report.issues.empty())
             summary.position = report.issues.front().position;
         report.issues.insert(report.issues.begin(), std::move(summary));

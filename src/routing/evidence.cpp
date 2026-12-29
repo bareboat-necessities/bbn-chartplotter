@@ -345,6 +345,10 @@ std::optional<RouteIssue> chartedRule(const Feature &f, bool omissionResolved) {
             return issue(validatedCandidate, "Entry is restricted. Read the rule before you enter");
         if (const auto codes = restrictionCodes(f); codes && concernsPassage(*codes))
             return issue(validatedCandidate, activityRule(*codes));
+        if (type(f, {"DRGARE", "DredgedArea"}) && explained(f))
+            return issue(validatedCandidate, "Check current controlling depths in the dredged channel");
+        if (type(f, {"RECTRC", "RecommendedTrack"}) && explained(f))
+            return issue(validatedCandidate, "Read the charted note on the recommended track");
         return {};
     }
     const auto category = number(f, "CATREA");

@@ -518,7 +518,8 @@ Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const Geo
                     // (e.g. Hell Gate currents). Read the immutable sibling
                     // from the same store, including installed packs.
                     const bool caution = entry.restricted || entry.id.type == "PRCARE" ||
-                                         entry.objectClass == "PrecautionaryArea";
+                                         entry.objectClass == "PrecautionaryArea" || entry.id.type == "RECTRC" ||
+                                         entry.id.type == "DRGARE";
                     if (routing && !provisional && caution && native::hasSupportingTextReferences(match.record) &&
                         native::datasetGenerationFingerprint(match.dataset.version.fingerprint)) {
                         const auto pack = packedAt.find(db.get());

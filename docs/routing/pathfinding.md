@@ -21,12 +21,22 @@ use a separate itinerary search with multiple proposals. On static trips
 it checks the mandatory endpoints before spending time on a long direct
 track. There is no 100 NM cutoff. On overlapping NOAA scales a course
 through the detailed coverage can be tried before the regional grid.
-For the grid, one indexed
-scan per store reads depth areas, land, spans and selected hazards into a
+For the grid, one indexed scan per store reads depth areas, land,
+spans and selected hazards into a
 temporary grid of at most 2,500 × 2,500 cells. The window extends beyond
 both endpoints so the path can double back around a peninsula. It uses a
 local longitude/latitude scale, excluding polar and date-line windows.
 Cell size starts at 40 m. The grid may miss narrow channels or obstacles.
+
+In balanced or preferred-channel mode, when a direct leg fails, a single
+proposal can follow connected NOAA recommended tracks (`RECTRC`). The
+planner looks for a track within 30 m of both requested endpoints, joins
+at shared chart vertices and checks the resulting passage with the original
+boat and endpoints. Directional tracks are excluded from this proposal.
+If the lines break, the usual water search can still try a detour. It may
+leave the ICW. Review the actual path and use via points for required stops.
+When no path passes, a track gap is reported separately from chart hazards
+on the direct line. No unverified connections are exported.
 
 Eight-way search starts at the more confined end to limit work in open
 water. Balanced mode puts an extra cost on passages only a pixel from the

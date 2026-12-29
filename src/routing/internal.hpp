@@ -11,6 +11,11 @@ namespace chart_api::chart::routing {
 using Stores = std::vector<std::shared_ptr<::chart::FeatureStore>>;
 Result<Stores> planningStores(Queries &, RoutingDataPolicy);
 bool regionalRequest(const RoutingRequest &);
+struct ChartTrack {
+    std::vector<GeoPosition> points;
+    bool disconnected{};
+};
+ChartTrack recommendedTrack(Queries &, const RoutingRequest &, std::stop_token);
 std::optional<RoutingResult> gridRoute(Queries &, const RoutingRequest &, RoutingStatistics &, std::stop_token,
                                        std::vector<GeoPosition> *sketch = nullptr);
 std::span<const std::filesystem::path> observedPacks(const Observations &);

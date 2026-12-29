@@ -659,7 +659,7 @@ bool routeRelevant(const FeatureSearchResult& f) {
         "TSEZNE", "TrafficSeparationZone", "TSSBND", "TrafficSeparationSchemeBoundary",
         "TSSCRS", "TrafficSeparationSchemeCrossing", "TSSLPT", "TrafficSeparationSchemeLanePart",
         "TSSRON", "TrafficSeparationSchemeRoundabout", "TSELNE", "TrafficSeparationLine",
-        "FAIRWY", "Fairway", "NAVLNE", "NavigationLine", "ISTZNE", "InshoreTrafficZone",
+        "FAIRWY", "Fairway", "NAVLNE", "NavigationLine", "RECTRC", "RecommendedTrack", "ISTZNE", "InshoreTrafficZone",
         "BRIDGE", "Bridge", "BridgeArea", "SpanFixed", "SpanOpening", "CBLOHD", "CableOverhead", "PYLONS", "PylonBridgeSupport",
         "PIPOHD", "PipelineOverhead", "CONVYR", "Conveyor", "RUNWAY", "Runway", "DRYDOC", "DryDock",
         "ACHARE", "AnchorageArea", "ACHBRT", "AnchorBerth", "SBDARE", "SeabedArea",
