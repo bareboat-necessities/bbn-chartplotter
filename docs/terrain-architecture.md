@@ -367,8 +367,13 @@ Regional relief stores only the terrain and its coverage index. When the
 matching chart or a referenced feature is unavailable, the viewer selects
 the finest covering `world-3d` tile. Above zoom 9 it samples that tile's
 triangles in memory without writing another tile to disk.
-At close zoom the viewer also applies the active chart's water and land
-outlines to the refined world grid. This step leaves bed heights alone.
+The active chart supplies water, land and drying constraints on the refined
+world grid. When the vector pack is installed without regional terrain,
+levels 12 through 18 also query its depth index. The chart generation keeps
+the matching revision open. An unavailable index leaves the world grid and
+active outlines in view. An installed regional archive retains its own
+coverage decisions. The viewer does not retry the same chart index on
+the world fallback outside that archive.
 
 The pack stores each 35 by 35 elevation grid as signed differences with
 zigzag encoding, split into low and high byte planes. Each surface class
@@ -461,7 +466,7 @@ western Lake Superior overview report 176 m. The viewer applies 74.2 m near
 Oswego and 183.2 m near Duluth. It also supplies the published lake level for
 14 single-lake cells with missing notes. The original records remain in the
 pack. River reaches with sloping reference surfaces and ambiguous charts
-retain the base elevation wherever there is no other usable observation. A 7 m
+retain the base elevation outside supported observations and depth areas. A 7 m
 sounding on Lake Michigan with a 176 m plane produces a 169 m bed elevation.
 This can replace a flat positive Copernicus lake surface. These heights are
 approximate visual relief only and cannot establish navigable clearance.
@@ -480,7 +485,10 @@ a depth range to estimate a height. On elevated land samples, explicit
 depth and unsurveyed water polygons also work with unresolved IGLD85,
 local and low-water references. On an elevated land DEM, supported
 observations can supply relative relief along a sloping river or lake
-without a single published level. Datum 13 can also occur on tidal charts,
+without a single published level. For unresolved IGLD85 channels, a narrow
+depth band (up to 10 m wide) can supply relative relief between observations
+on a land DEM or a positive sample mixed with a land DEM. A global bed
+alone does not qualify. Datum 13 can also occur on tidal charts,
 so this treatment is limited to the NOAA Lakes and Rivers pack for that
 datum. Where only the outline is known the
 viewer preserves elevation and source. Chart coverage alone supplies no
@@ -492,6 +500,33 @@ In OSEA geography cells the viewer intersects lake, river and canal polygons
 with the cell's unsurveyed water footprint. This keeps islands and banks
 intact and prevents offshore backgrounds and river centrelines from flooding
 land. These masks supply no soundings or tidal corrections.
+
+### Lake outlines at overview and detail scales
+
+The near and far ends of a tilted view may use different terrain levels.
+From level 3 up, the viewer rasterizes the bundled [Natural Earth lake
+outlines](https://www.naturalearthdata.com/downloads/10m-physical-vectors/10m-lakes/)
+directly on each tile and its halo. This includes the North America
+supplement. Both datasets are [public domain](https://www.naturalearthdata.com/about/terms-of-use/).
+The generated table includes polygon holes. Regenerate it with
+`python3 tools/build_lake_outlines.py <geojson-directory>`.
+
+These generalized shapes can fill missing water on global grids and land
+DEMs, including lakes omitted from overview mainland polygons. They are
+approximate and supply no soundings. Detailed chart land, barriers and
+drying areas take precedence. For the Great Lakes and Lake St Clair,
+the display can reference the underlying global bed to the corresponding
+[NOAA low-water datum](https://tidesandcurrents.noaa.gov/gldatums.html).
+Where a fine sample interpolates across a land DEM and a bathymetric grid,
+the renderer checks which corners contributed before trusting the nearest
+source label. Charted depth bounds still constrain the replacement bed.
+
+With the v5 vector, regional relief and world relief packs installed,
+`python3 tools/check_inland_relief.py <viewer> <packs> <cache> <output>`
+renders the offline camera matrix. Compare against earlier tidal captures
+on the same GPU with `--baseline <directory>`. With the OSEA North Sea
+chart, use `--harbors` to compare the same cameras with and without regional
+relief. Choose a separate output directory for each run.
 
 ### Live NOAA harbor depths
 

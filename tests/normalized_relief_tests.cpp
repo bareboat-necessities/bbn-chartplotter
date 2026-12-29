@@ -5,6 +5,7 @@
 #include "charts/dataset_generation.hpp"
 #include "charts/feature_store.hpp"
 #include "terrain/chart_surface.hpp"
+#include "terrain/lake_outlines.hpp"
 #include "terrain/packed_depth.hpp"
 #include "sqlite/sqlite.hpp"
 #include "scheduler/resource_manager.hpp"
@@ -60,6 +61,86 @@ ChartFeature feature(std::string type, std::string id, const char* wkt, std::vec
     feature.geometry.resize(shape->WkbSize());
     require(shape->exportToWkb(wkbNDR, feature.geometry.data(), wkbVariantIso) == OGRERR_NONE, "bad fixture WKB");
     return feature;
+}
+
+void testLakeOutlines() {
+    const auto sample = [](double lon, double lat, int z, int elevation) {
+        const auto p = toProjected({lon,lat});
+        const double x = (.5 + p.x/worldWidth)*(1<<z), y = (.5 - p.y/worldWidth)*(1<<z);
+        auto tile = std::make_shared<HeightTile>();
+        tile->id = {z, static_cast<int>(x), static_cast<int>(y)};
+        tile->elevations.fill(elevation);
+        tile->classification.fill(TerrainSurface::land);
+        tile->provenance.source = "GEBCO";
+        return std::pair{tile, HeightTile::sampleIndex(std::lround((x-tile->id.x)*HeightTile::intervals),
+                                                       std::lround((y-tile->id.y)*HeightTile::intervals))};
+    };
+    for (int z : {6,7,8,9,10,11,12,14,18}) {
+        const auto [tile,i] = sample(-87.1,43.2,z,96);
+        const auto wet = applyLakeOutlines(tile);
+        require(wet->classification[i] == TerrainSurface::water && wet->reliefElevation(i) == -80 &&
+                wet->displayElevation(i) == 96 && tile->classification[i] == TerrainSurface::land,
+                "Lake Michigan lost its reference across an overview or detail transition");
+    }
+    const auto [overlap,o] = sample(-83.7146,43.6131,18,150);
+    require(lakeOverlayPossible(overlap->id) && applyLakeOutlines(overlap)->shorePlane(o) == 176,
+            "An overlapping outline erased the Lake Huron reference");
+    LakeConstraints drying{};
+    drying[o] = LakeConstraint::blocked;
+    auto coarse = sample(-87.1,43.2,10,96);
+    drying[coarse.second] = LakeConstraint::blocked;
+    require(applyChartDepths({},coarse.first,{},nullptr,&drying)->classification[coarse.second] == TerrainSurface::land,
+            "The installed terrain path discarded an active drying constraint");
+    const auto [alaska,a] = sample(-158.90625,60.24,3,30);
+    require(applyLakeOutlines(alaska)->classification[a] == TerrainSurface::water,
+            "The western halo of column zero wrapped across the date line");
+    const auto bank = sample(-87.60,41.90,10,178).first;
+    const auto shore = applyLakeOutlines(bank);
+    bool crossing{};
+    for (int y=0;y<HeightTile::intervals;++y) for (int x=0;x<HeightTile::intervals;++x) {
+        const auto j = HeightTile::sampleIndex(x,y);
+        if (shore->classification[j] == shore->classification[j+1]) continue;
+        require(shore->reliefElevation(j) == 2 && shore->reliefElevation(j+1) == 2,
+                "A flat Chicago shoreline gained a lake-height cliff");
+        crossing = true;
+    }
+    require(crossing,"Chicago fixture does not cross the shoreline");
+    const auto [tile,i] = sample(-87.2,47.8,14,-55);
+    tile->classification.fill(TerrainSurface::water);
+    tile->shorePlanes.resize(tile->elevations.size(),183.2f);
+    tile->shorePlanes[i] = 0;
+    const auto repaired = applyLakeOutlines(tile);
+    require(repaired->reliefElevation(i) == repaired->reliefElevation(i+1) &&
+            std::abs(repaired->reliefElevation(i) + 238.2) < 1e-4,
+            "A missing grid reference raised a spike in Lake Superior");
+
+    auto parent = sample(-87.2,47.8,12,-2).first;
+    parent->contributions.push_back({.source="GEBCO",.generation="2026",.datum="MSL"});
+    parent->contributions.push_back({.source="Copernicus GLO-30 Public",.generation="2021",.datum="EGM2008"});
+    parent->sampleSources.resize(parent->elevations.size());
+    constexpr auto index = HeightTile::sampleIndex;
+    parent->sampleSources[index(0,0)] = 1;
+    parent->elevations[index(0,0)] = 181;
+    LandSupport support;
+    const auto id = parent->id;
+    const auto child = refinePackedTerrain(*parent,{13,id.x*2,id.y*2},&support);
+    require(child->sampleSource(index(1,0)) == 0 && support[index(1,0)] && !support[index(2,0)] &&
+            !support[index(1,1)], "Mixed surface and bed lost the interpolation weights");
+
+    const auto [small,j] = sample(-89.42,43.099,15,259);
+    small->classification[j+1] = TerrainSurface::drying;
+    small->elevations[j+2] = HeightTile::noData;
+    std::array<LakeConstraint,HeightTile::side*HeightTile::side> mask{};
+    mask[j+3] = LakeConstraint::blocked;
+    const auto mendota = applyLakeOutlines(small,{},&mask);
+    require(mendota->classification[j] == TerrainSurface::water && mendota->shorePlane(j) == 0 &&
+            mendota->elevations == small->elevations && mendota->classification[j+1] == TerrainSurface::drying &&
+            mendota->classification[j+2] == TerrainSurface::land && mendota->classification[j+3] == TerrainSurface::land,
+            "Lake Mendota lost its outline or overwrote a barrier, drying area, gap or elevation");
+    const auto [island,k] = sample(-88.84,48.0,15,140);
+    require(applyLakeOutlines(island)->classification[k] == TerrainSurface::land, "Isle Royale flooded");
+    const auto harbor = sample(-74.04,40.692,14,10).first;
+    require(applyLakeOutlines(harbor) == harbor, "A tidal tile changed");
 }
 
 void testLiveDepths(const fs::path& root, bool inland) {
@@ -173,8 +254,8 @@ void testLiveDepths(const fs::path& root, bool inland) {
     constexpr auto inlet = "POLYGON ((-179.998 -.002,-179.995 -.002,-179.995 .002,-179.998 .002,-179.998 -.002))";
     harbor.features = {
         feature("osea:DataCoverage", "inlet", inlet),
-        feature("osea:LandArea", "pier", "POLYGON ((-179.9963 -.0004,-179.9961 -.0004,"
-                "-179.9961 .0004,-179.9963 .0004,-179.9963 -.0004))"),
+        feature("osea:LandArea", "pier", "GEOMETRYCOLLECTION (POLYGON ((-179.9963 -.0004,-179.9961 -.0004,"
+                "-179.9961 .0004,-179.9963 .0004,-179.9963 -.0004)))"),
         feature("osea:DepthArea", "channel", inlet, {{"osea:datum",std::string("MSL")},
                 {"DRVAL1",1.},{"DRVAL2",20.}}),
         // The shoal and deeper sounding share a grid point at all three close zooms.
@@ -201,6 +282,22 @@ void testLiveDepths(const fs::path& root, bool inland) {
     exportChartDepths(root,root/"depth-index");
     const auto packed=root/"depths.sqlite";
     fs::rename(root/"depth-index",packed);
+    {
+        auto packs = std::make_shared<pack_roots_detail::Registry>();
+        PackScope scope(packs);
+        packs->roots.push_back(root);
+        ++packs->generation;
+        const ChartSurface active(charts);
+        require(active.depthIndex(base->id) == packed && active.depthIndex({16,100,100}).empty() &&
+                active.depthIndex({10,512,512}).empty() && surface.depthIndex(base->id).empty(),
+                "World terrain must use the covering vector generation only at depth levels");
+        const auto region = root.parent_path().filename().string();
+        packs->roots.push_back(root.parent_path().parent_path()/(region+"-3d")/"another-revision");
+        ++packs->generation;
+        const ChartSurface paired(charts);
+        require(paired.depthIndex(base->id).empty(),
+                "World fallback replayed chart observations outside the paired relief footprint");
+    }
     const auto replay=applyChartDepths(packed,base);
     auto edge = std::make_shared<HeightTile>(*base);
     edge->id.x = 0;
@@ -414,6 +511,29 @@ void testLiveDepths(const fs::path& root, bool inland) {
                 river->classification[index(6,6)] == TerrainSurface::water &&
                 river->shorePlane(index(0,0)) == 176 && river->shorePlane(index(8,0)) == 168,
                 "An unresolved river lost its wet mask or inherited a flat lake reference");
+        // A river can be above sea level while the nearest contributing
+        // sample is a negative global bed. Resolve a narrow chart range
+        // locally, including the adjacent island, only on the mixed grid.
+        auto reach = std::make_shared<HeightTile>(*detail);
+        reach->contributions.front().source = "GEBCO";
+        reach->contributions.push_back({.source="Copernicus GLO-30 Public",.generation="2021",.datum="EGM2008"});
+        reach->interpolatedSources = 2;
+        reach->classification.fill(TerrainSurface::water);
+        reach->elevations.fill(17);
+        LandSupport mixed{};
+        mixed.fill(true);
+        const auto channel = applyChartDepths(packed,reach,{},&mixed);
+        require(channel->reliefElevation(offshore) == -11 && channel->shorePlane(offshore) == 17 &&
+                channel->classification[index(4,1)] == TerrainSurface::land &&
+                channel->displayElevation(index(6,6)) == 17 &&
+                applyChartDepths(packed,reach)->displayElevation(offshore) == 17,
+                "Mixed channel lost a contour or changed unmixed or unsurveyed water");
+        // Replay opens its own read-only connection. Commit the fixture without points and contours.
+        sqlite::execute(db.get(),"CREATE TEMP TABLE observations AS SELECT * FROM shapes WHERE kind IN (5,6);"
+                                 "DELETE FROM shapes WHERE kind IN (5,6)");
+        require(applyChartDepths(packed,reach,{},&mixed)->reliefElevation(offshore) == -7,
+                "Mixed channel dropped its bounded depth area between observations");
+        sqlite::execute(db.get(),"INSERT INTO shapes SELECT * FROM observations; DROP TABLE observations");
         auto broad = data;
         broad.features[1] = feature("DEPARE", "deep", box, {{"DRVAL1",50.},{"DRVAL2",200.}});
         broad.features[5] = feature("M_SDAT", "different", "POLYGON ((0 -.0015,.002 -.0015,.002 -.0005,0 -.0005,0 -.0015))",
@@ -743,6 +863,7 @@ void testSmallSpatialQuery(const fs::path& database) {
 int main() {
     try {
         Workspace root;
+        testLakeOutlines();
         testLiveDepths(root.path/"noaa-lakes-rivers"/"revision",true);
         testLiveDepths(root.path/"noaa-east"/"revision",false);
         testInlandGeography(root.path/"osea-fixture"/"revision");

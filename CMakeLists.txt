@@ -225,7 +225,7 @@ set(TERRAIN_DATA_DESTINATION "${CMAKE_INSTALL_DATADIR}/${chartplotter_package_na
 # The IHO feature catalogue names the types and attributes of S-101 charts.
 set(S101_CATALOGUE_ASSET "${CMAKE_CURRENT_SOURCE_DIR}/assets/s101/101_Feature_Catalogue_2.1.0.xml")
 set(TERRAIN_SOURCES
-    src/terrain/chart_depth.cpp src/terrain/elevation_raster.cpp src/terrain/terrain.cpp
+    src/terrain/chart_depth.cpp src/terrain/lake_outlines.cpp src/terrain/elevation_raster.cpp src/terrain/terrain.cpp
     src/terrain/terrain_canvas.cpp src/terrain/terrain_engine.cpp src/terrain/terrain_source.cpp
     src/terrain/terrain_store.cpp src/terrain/world_elevation_raster.cpp src/terrain/regional_terrain.cpp
     src/terrain/regional_terrain_store.cpp src/terrain/terrain_trace.cpp)

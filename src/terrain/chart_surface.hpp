@@ -5,7 +5,9 @@
 #pragma once
 
 #include "terrain/height_tile.hpp"
+#include "terrain/lake_outlines.hpp"
 
+#include <filesystem>
 #include <span>
 #include <stop_token>
 
@@ -34,11 +36,14 @@ public:
         for (const auto& cell : cells_) {
             if (!cell.bounds.intersects(localArea(area, cell.bounds))) continue;
             // Projected spacing of 38 m for water masks and 4.8 m for harbour depths.
-            if (cell.depth) return depthZoom;
+            if (cell.depth || !cell.depthIndex.empty()) return depthZoom;
             zoom = 15;
         }
         return zoom;
     }
+
+    // The active generation owns its pack lease, even with just the global DEM.
+    [[nodiscard]] std::filesystem::path depthIndex(TerrainTileId id) const;
 
     [[nodiscard]] bool intersects(TerrainTileId id) const { return detailZoom(id) != 0; }
 
@@ -63,7 +68,8 @@ public:
     }
 
     [[nodiscard]] std::shared_ptr<const HeightTile> apply(std::shared_ptr<const HeightTile> tile,
-                                                          std::stop_token stop = {}, bool includeDepths = true) const {
+                                                          std::stop_token stop = {}, bool includeDepths = true,
+                                                          LakeConstraints* constraints = nullptr) const {
         if (!tile || tile->id.zoom < firstZoom || cells_.empty()) return tile;
         const bool depths = includeDepths && tile->id.zoom >= 12 && detailZoom(tile->id) == depthZoom;
         if (!depths && std::ranges::none_of(tile->elevations, [](auto z) { return z > 0; })) return tile;
@@ -92,7 +98,14 @@ public:
                         auto point = [&](const Vertex& v) {
                             return Point{(origin.x + v.x) / step, (origin.y - v.y) / step};
                         };
-                        paint(mask, surface, point(vertices[0]), point(vertices[1]), point(vertices[2]));
+                        // Overview mainland can include uncharted inland
+                        // lakes. Preserve explicit drying at every scale.
+                        const auto band = cell.owner->usageBand;
+                        const bool overview = band == 1 || band == 2;
+                        const bool block = surface == Surface::drying ||
+                            (surface == Surface::land && !overview && tile->id.zoom >= 12);
+                        paint(mask, surface, point(vertices[0]), point(vertices[1]), point(vertices[2]),
+                              constraints, block ? LakeConstraint::blocked : LakeConstraint::none);
                     }
                 }
             }
@@ -117,7 +130,12 @@ public:
     }
 
 private:
-    struct Cell { Owner owner; Bounds bounds; std::shared_ptr<ChartDepth> depth; };
+    struct Cell {
+        Owner owner;
+        Bounds bounds;
+        std::shared_ptr<ChartDepth> depth;
+        std::filesystem::path depthIndex;
+    };
     std::vector<Cell> cells_;
     using Mask = std::array<Surface, HeightTile::side * HeightTile::side>;
 
@@ -138,7 +156,8 @@ private:
 
     // Rasterize at the actual CDLOD knots, including the one-sample halo.
     // Both windings occur in cached charts. Clip before integer conversion.
-    static void paint(Mask& mask, Surface surface, Point a, Point b, Point c) {
+    static void paint(Mask& mask, Surface surface, Point a, Point b, Point c,
+                      LakeConstraints* constraints, LakeConstraint value) {
         constexpr double last = HeightTile::side - 1;
         const auto left = std::max(0.0, std::min({a.x, b.x, c.x}));
         const auto right = std::min(last, std::max({a.x, b.x, c.x}));
@@ -154,7 +173,9 @@ private:
         for (int y = static_cast<int>(std::ceil(top)); y <= bottom; ++y) {
             for (int x = static_cast<int>(std::ceil(left)); x <= right; ++x) {
                 if (edge(a, b, x, y) >= 0 && edge(b, c, x, y) >= 0 && edge(c, a, x, y) >= 0) {
-                    mask[y * HeightTile::side + x] = surface;
+                    const auto index = y * HeightTile::side + x;
+                    mask[index] = surface;
+                    if (constraints) (*constraints)[index] = value;
                 }
             }
         }
