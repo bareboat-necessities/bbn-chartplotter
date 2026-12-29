@@ -34,7 +34,7 @@ struct ChartedWaterSample {
 };
 
 struct WaterPolygon {
-    enum class Kind { coverage, exclusion, land, barrier, unsurveyed, depth };
+    enum class Kind { coverage, exclusion, land, barrier, unsurveyed, depth, inland };
     Kind kind;
     chart::Bounds bounds;
     ChartedWaterArea area;
@@ -46,15 +46,18 @@ struct ChartedWaterDepth {
     std::optional<double> observation, shallow, deep;
     bool land{}, unsurveyed{};
     std::uint8_t shoreDistance{};
+    bool inland{}, barrier{};
 };
 
 // The spatial query, mask padding and observation search share this radius.
 double chartedWaterRadius(double step, bool inland = false);
 
 // Visit covered CDLOD knots, including the halo.
+enum class WaterSearch { coastal, lake, local };
 void sampleChartedWater(chart::Bounds knots, double step, std::span<const WaterPolygon> polygons,
     std::span<const ChartedWaterSample> observations,
-    const std::function<void(std::size_t, ChartedWaterDepth)>& visit, std::stop_token stop, bool inland = false);
+    const std::function<void(std::size_t, ChartedWaterDepth)>& visit, std::stop_token stop,
+    WaterSearch search = WaterSearch::coastal);
 
 inline std::filesystem::path chartedWaterFootprint(std::filesystem::path raster) {
     raster += ".wkb";

@@ -332,10 +332,9 @@ void main() {
             offset = mix(offset, end, t);
             sampleValue = blendSurface(a.sampleValue, b.sampleValue, t);
             sampleValue.shoreline = 0.0;
-            float plane = sampleValue.waterPlane;
-            float z = projectedHeight(plane, mercatorScale(view.centerNorthing + offset.y));
-            sampleValue.projected = mix(sampleValue.projected, z, support);
-            sampleValue.elevation = mix(sampleValue.elevation, plane, support);
+            // Heights are relative to the local water surface on upload.
+            sampleValue.projected = mix(sampleValue.projected, 0.0, support);
+            sampleValue.elevation = mix(sampleValue.elevation, 0.0, support);
             slopeNormal = mix(a.normal, b.normal, t);
         }
     }
@@ -347,7 +346,8 @@ void main() {
 
     surfacePosition = vec4(offset, sampleValue.projected, sampleValue.chartEdge);
     // The fragment selects the palette after interpolating the shore.
-    elevation = sampleValue.elevation;
+    // Restore absolute altitude for the land palette only.
+    elevation = sampleValue.elevation + sampleValue.waterPlane;
     waterPlane = sampleValue.waterPlane;
     shoreNormal = sampleValue.shoreGradient;
     shoreline = sampleValue.shoreline;

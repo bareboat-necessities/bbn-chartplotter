@@ -367,6 +367,8 @@ Regional relief stores only the terrain and its coverage index. When the
 matching chart or a referenced feature is unavailable, the viewer selects
 the finest covering `world-3d` tile. Above zoom 9 it samples that tile's
 triangles in memory without writing another tile to disk.
+At close zoom the viewer also applies the active chart's water and land
+outlines to the refined world grid. This step leaves bed heights alone.
 
 The pack stores each 35 by 35 elevation grid as signed differences with
 zigzag encoding, split into low and high byte planes. Each surface class
@@ -422,8 +424,10 @@ all grid knots can still be missed.
 A display tile with nonzero reference heights carries an optional second
 block of texture rows. Water color uses depth below the local reference,
 including where the existing bed already fits a charted range far from
-shore. Land color and camera projection use absolute elevation. The rows and shore
-distances exist only in memory.
+shore. Projection, shading, level of detail and mooring chains use height
+relative to the local water surface. The land palette uses absolute elevation.
+A zero plane preserves the tidal projection. The rows and shore distances
+exist only in memory.
 
 Without nearby observations, a range up to 10 m wide can supply a midpoint
 on a global grid or land DEM. Existing water depths within the range retain
@@ -461,6 +465,33 @@ retain the base elevation wherever there is no other usable observation. A 7 m
 sounding on Lake Michigan with a 176 m plane produces a 169 m bed elevation.
 This can replace a flat positive Copernicus lake surface. These heights are
 approximate visual relief only and cannot establish navigable clearance.
+
+Where a wide lake depth band covers a land DEM, the viewer looks for
+compatible chart observations up to 1,000 projected metres away. Without
+an observation it can use the installed global bathymetry if the model's
+depth falls within the charted band. The model keeps its own provenance.
+Explicit lake, river and canal areas can cut through an enclosing land
+polygon in the same cell. Their holes stay dry and these separate waters
+do not inherit the surrounding Great Lake's depth reference.
+
+The viewer treats the water outline and the bed height separately. Great
+Lakes depth polygons can identify water even when the chart gives too wide
+a depth range to estimate a height. On elevated land samples, explicit
+depth and unsurveyed water polygons also work with unresolved IGLD85,
+local and low-water references. On an elevated land DEM, supported
+observations can supply relative relief along a sloping river or lake
+without a single published level. Datum 13 can also occur on tidal charts,
+so this treatment is limited to the NOAA Lakes and Rivers pack for that
+datum. Where only the outline is known the
+viewer preserves elevation and source. Chart coverage alone supplies no
+water classification.
+Land, dry walls, datum exclusions, missing samples and drying ground stay
+protected.
+
+In OSEA geography cells the viewer intersects lake, river and canal polygons
+with the cell's unsurveyed water footprint. This keeps islands and banks
+intact and prevents offshore backgrounds and river centrelines from flooding
+land. These masks supply no soundings or tidal corrections.
 
 ### Live NOAA harbor depths
 

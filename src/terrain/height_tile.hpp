@@ -172,6 +172,14 @@ struct HeightTile {
     double displayElevation(std::size_t i) const {
         return elevations[i] + (residualCentimetres.empty() ? 0.0 : residualCentimetres[i] * 0.01);
     }
+    // Chart symbols float at display zero. Use the same local origin
+    // for the bed, the banks, the LOD error and the CPU overlay sampler.
+    // Source heights and survey attribution remain in their original datum.
+    [[nodiscard]] double reliefElevation(std::size_t i) const {
+        const double z = displayElevation(i);
+        if (shorePlanes.empty() || !shorePlanes[i] || elevations[i] == noData) return z;
+        return std::round((z - shorePlanes[i]) * 100) * .01;
+    }
     void setDisplayElevation(std::size_t i, double metres) {
         elevations[i] = static_cast<std::int16_t>(std::lround(metres));
         const auto residual = std::lround((metres - elevations[i]) * 100);
