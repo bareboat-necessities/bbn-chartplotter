@@ -917,9 +917,10 @@ bool current_portrayal_cache_file(std::string_view name) {
 }
 
 int prepare_portrayal_catalogue(const std::filesystem::path& cache_directory,
-                                const std::filesystem::path& local_catalogue, bool offline) {
+                                const std::filesystem::path& local_catalogue, bool offline, std::stop_token stop) {
     int built = 0;
     for (const auto palette : all_palettes) {
+        if (stop.stop_requested()) break;
         built += !load_portrayal_atlas(cache_directory, local_catalogue, offline, palette).cache_hit;
     }
     return built;

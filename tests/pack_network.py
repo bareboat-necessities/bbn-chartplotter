@@ -65,7 +65,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif i + chunk < len(body):
                     time.sleep(delay)
         except ConnectionError:
-            if s.mode != "cancel":
+            if s.mode not in ("cancel", "flush"):
                 raise
         finally:
             with s.lock:
@@ -111,6 +111,10 @@ def run(binary, work, mode):
     elif mode == "disk":
         assert len(spans) == 16 and len(list(work.rglob("*.part"))) == 2, spans
         assert not list(work.rglob(".stage-*")), "Unrecoverable partial extraction"
+    elif mode == "flush":
+        assert not list(work.rglob(".stage-*")), "Cancelled extraction left on disk"
+    elif mode == "again":
+        assert not list(work.rglob(".stage-*")) and not list(work.rglob("*.part")), "Leftover files"
     elif mode == "fail":
         assert any(row[2].startswith("osea-test-7-") for row in spans), spans
     else:
@@ -174,7 +178,8 @@ def main(binary):
         run(binary, Path(work), "stall")
     with TemporaryDirectory() as work:
         run(binary, Path(work), "basemap")
-    for first, second in [("cancel", "resume"), ("fail", "retry"), ("disk", "recover")]:
+    for first, second in [("cancel", "resume"), ("fail", "retry"), ("disk", "recover"),
+                          ("flush", "again")]:
         with TemporaryDirectory() as work:
             run(binary, Path(work), first)
             run(binary, Path(work), second)

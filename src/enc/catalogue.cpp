@@ -604,7 +604,9 @@ int prepareCatalogue(const std::filesystem::path& cacheDirectory, const std::fil
     const bool builtDay = !openAtlas(directory, catalogue, offline, ChartPalette::day, stop).cache_hit;
     checkStop(stop);
     // The archive is local now, so the remaining palettes never download.
-    return builtDay + prepare_portrayal_catalogue(directory, catalogue, true);
+    const int built = builtDay + prepare_portrayal_catalogue(directory, catalogue, true, stop);
+    checkStop(stop);
+    return built;
 }
 
 CatalogueCompiler::CatalogueCompiler(const std::filesystem::path& cacheDirectory,

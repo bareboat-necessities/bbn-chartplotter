@@ -133,6 +133,9 @@ std::FILE* openStream(const fs::path& path, const char* mode);
 void startWriteback(int fd, std::uint64_t offset, std::uint64_t size);
 void dropCache(int fd, std::uint64_t offset, std::uint64_t size);
 void readAhead(int fd, std::uint64_t offset, std::uint64_t size);
+// Waits for the writes that startWriteback began. It makes nothing durable and
+// does not report errors, which remain for sync(). No effect outside Linux.
+void awaitWriteback(int fd, std::uint64_t offset, std::uint64_t size);
 // On Linux, sync() waits until all writes to the filesystem that holds this
 // directory are durable. One call replaces a flush per file. Construct it
 // before the first write: another process can otherwise be the only one that

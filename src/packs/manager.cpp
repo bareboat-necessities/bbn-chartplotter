@@ -272,6 +272,9 @@ void integrity(const fs::path& path,std::stop_token stop,const std::function<voi
         if (page.row()) scan.pageSize=static_cast<U64>(page.integer(0));
     }
     sqlite3_progress_handler(db.get(),4096,DatabaseCheck::tick,&scan);
+    // The handler runs once per 4096 pages, which a card can take half a
+    // second or more to read. An interrupt ends the scan at the next page.
+    const std::stop_callback interrupt(stop,[&db]{sqlite3_interrupt(db.get());});
     try {
         Statement test(db.get(),"PRAGMA quick_check");
         require(test.row() && test.textView(0)=="ok" && !test.row(),"Corrupt pack database");
@@ -491,7 +494,7 @@ void download(const std::string& url, const fs::path& dest, const Json& part,
         require(!fs::is_symlink(dest) && (!fs::exists(dest) ||
                 (fs::is_regular_file(dest) && fs::hard_link_count(dest)==1)), "Unsafe partial download");
         Hash digest;
-        VolumeCache cache(dest,VolumeCache::download);
+        VolumeCache cache(dest,VolumeCache::download,stop);
         U64 position=0;
         auto next=Progress::Clock::now();
         options.onWrite=[&](const char* p,size_t n){
@@ -753,6 +756,23 @@ public:
         return pack;
     }
 };
+// The kernel cannot interrupt a flush, which takes minutes for a large pack on
+// a slow card. The thread owns all it uses, so that a cancelled installation
+// can leave it behind. The files deleted meanwhile are no longer written.
+std::future<void> flush(const std::shared_ptr<chart::platform::FilesystemSync>& storage) {
+    std::packaged_task<void()> work([storage]{storage->sync();});
+    auto saved=work.get_future();
+    std::thread(std::move(work)).detach();
+    return saved;
+}
+// A flush that is about to finish still keeps the complete revision for the
+// next run. A longer one must not hold up the cancellation.
+void finish(std::future<void> saving,std::stop_token stop) {
+    constexpr auto grace=1s;
+    while (saving.wait_for(50ms)!=std::future_status::ready)
+        if (stop.stop_requested() && saving.wait_for(grace)!=std::future_status::ready) check(stop);
+    saving.get();
+}
 // Reads a volume while it is being downloaded. The file only grows, and its
 // new bytes are still in the page cache. They are not verified yet.
 void follow(const fs::path& path,U64 size,Unpacker& files,Transfers& lane,const Transfer& job) {
@@ -779,7 +799,8 @@ void follow(const fs::path& path,U64 size,Unpacker& files,Transfers& lane,const 
 }
 // With a transfer lane, the volumes may still be downloading.
 std::future<void> unpack(const Json& m,const fs::path& stage,const fs::path& source,std::stop_token stop,
-                         std::ostream& out,Transfer& job,Transfers* lane,chart::platform::FilesystemSync& storage) {
+                         std::ostream& out,Transfer& job,Transfers* lane,
+                         const std::shared_ptr<chart::platform::FilesystemSync>& storage) {
     auto& meter=job.meter;
     const auto id=field(m,"id");
     const auto bytes=m.at("installed_size").get<U64>(), count=m.at("file_count").get<U64>();
@@ -829,7 +850,7 @@ std::future<void> unpack(const Json& m,const fs::path& stage,const fs::path& sou
             // check in the network lane. Both verify the decoded stream.
             std::optional<Hash> hash;
             if (!source.empty()) hash.emplace();
-            VolumeCache cache(path,VolumeCache::source);
+            VolumeCache cache(path,VolumeCache::source,stop);
             blocks(path,stop,[&](const char* data,size_t n) {
                 if (hash) hash->add(data,n);
                 cache.advance(n);
@@ -843,7 +864,7 @@ std::future<void> unpack(const Json& m,const fs::path& stage,const fs::path& sou
     // flush with the remaining SQLite scans as well as the layout check.
     check(stop);
     std::future<void> saving;
-    if (bytes >= (8ULL<<20)) saving=std::async(std::launch::async,[&storage]{storage.sync();});
+    if (bytes >= (8ULL<<20)) saving=flush(storage);
     out << "Checking " << id << '\n' << std::flush;
     meter.extracted(bytes);
     meter.send(Stage::validating);
@@ -1130,7 +1151,7 @@ void install(Registry& registry,Json m,const fs::path& source,bool offline,std::
         if (raster) recordRaster(dest);
         else verify(m,dest,stop,meter.verification());
     } else {
-        chart::platform::FilesystemSync storage(parent);
+        const auto storage=std::make_shared<chart::platform::FilesystemSync>(parent);
         if (!raster) fs::remove_all(extendedPath(stage));
         fs::create_directories(stage);
         try {
@@ -1147,8 +1168,7 @@ void install(Registry& registry,Json m,const fs::path& source,bool offline,std::
             check(stop);
             meter.send(Stage::saving);
             out << "Saving " << id << '\n' << std::flush;
-            if (saving.valid()) saving.get();
-            else storage.sync();
+            finish(saving.valid()?std::move(saving):flush(storage),stop);
             fs::rename(stage,dest);
         } catch (...) {
             // Provider imports can resume from their own cache. A partial

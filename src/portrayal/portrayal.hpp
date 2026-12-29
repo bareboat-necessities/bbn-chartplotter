@@ -80,9 +80,10 @@ bool current_portrayal_cache_file(std::string_view name);
 
 // Download and prepare everything portrayal needs, for every palette, so that
 // later runs can work offline from the cache alone. Returns the number of
-// atlases built (the rest were already cached).
+// atlases built (the rest were already cached). A stop request skips the rest.
 int prepare_portrayal_catalogue(const std::filesystem::path& cache_directory,
-                                const std::filesystem::path& local_catalogue = {}, bool offline = false);
+                                const std::filesystem::path& local_catalogue = {}, bool offline = false,
+                                std::stop_token stop = {});
 
 inline bool isDepthPortrayalSymbol(std::string_view symbol) {
     return symbol.starts_with("SOUNDS") || symbol.starts_with("SOUNDG") || symbol.starts_with("SAFCON");

@@ -13,7 +13,8 @@ namespace {
 using namespace std::chrono_literals;
 using Stage = chart_api::chart::PackInstallStage;
 std::string server;
-std::atomic_bool stall{}, failWrite{};
+std::atomic_bool stall{}, failWrite{}, hold{}, letGo{}, flushed{};
+std::stop_source stop;
 
 auto now() {
     // Same Linux monotonic clock as the Python server.
@@ -37,7 +38,7 @@ void publish(const fs::path& work, chart_api::chart::PackRequest& request, std::
     Files files{{"normalized-terrain-v5/pack.sqlite3", readFile(path)},
                 {"normalized-terrain-v5/runs.txt", runs}};
     // Whichever download finishes first must hit the asynchronous flush.
-    if (mode == "disk" || mode == "recover")
+    if (mode == "disk" || mode == "recover" || mode == "flush" || mode == "again")
         files["large.bin"] = std::string(8 << 20, 'x');
     auto packs = json::array();
     for (int i = 0; i < 8; ++i) {
@@ -89,6 +90,12 @@ extern "C" CURLMcode __wrap_curl_multi_add_handle(CURLM* multi, CURL* easy) {
 extern "C" int __real_syncfs(int);
 extern "C" int __wrap_syncfs(int fd) {
     if (stall.exchange(false)) std::this_thread::sleep_for(950ms);
+    if (hold.exchange(false)) {
+        // A slow card with much left to write when the user cancels.
+        stop.request_stop();
+        for (int i = 0; i < 1000 && !letGo; ++i) std::this_thread::sleep_for(10ms);
+        flushed = true;
+    }
     if (failWrite.exchange(false)) {
         errno = EIO;
         return -1;
@@ -103,6 +110,7 @@ int main(int argc, char** argv) try {
     const std::string mode = argv[3];
     stall = mode == "stall";
     failWrite = mode == "disk";
+    hold = mode == "flush";
     chart_api::packs::Session session{};
     session.directory = work / "packs";
     if (mode == "serial") session.transferLimit = 1;
@@ -145,7 +153,6 @@ int main(int argc, char** argv) try {
             events.push_back({now(), e.packId, e.stage == Stage::extracting ? "extract" :
                                                e.stage == Stage::registering ? "register" : "done"});
     };
-    std::stop_source stop;
     std::jthread watcher;
     if (mode == "cancel") {
         watcher = std::jthread([&](std::stop_token quit) {
@@ -164,18 +171,21 @@ int main(int argc, char** argv) try {
         failed = true;
     }
     const auto end = now();
+    expect(!hold && !flushed, "Cancellation waited for the disk");
+    letGo = true;
+    const bool stopped = mode == "cancel" || mode == "flush";
     expect(!invalidProgress && std::ranges::all_of(active, [](const auto& p) { return !p.second; }),
            "Invalid progress or transfer still active");
-    expect(!stall && !failWrite && cancelled == (mode == "cancel"), "Unexpected cancellation or missing disk sync");
+    expect(!stall && !failWrite && cancelled == stopped, "Unexpected cancellation or missing disk sync");
     // Others finish behind a slow map or a slow disk.
     expect(waited || (mode != "stall" && mode != "basemap"), "No pack waited for the installer");
     const bool partial = mode == "fail" || mode == "disk";
-    expect(failed == (mode == "cancel" || partial), "Unexpected install status");
+    expect(failed == (stopped || partial), "Unexpected install status");
     chart_api::chart::PackRequest verify;
     verify.action = chart_api::chart::PackAction::verify;
     verify.allInstalled = true;
     const auto verified = chart_api::packs::manage(session, verify, true, {}, {}).verified;
-    expect(verified.size() == (mode == "cancel" ? 0u : partial ? 7u : 8u), "Wrong registry contents");
+    expect(verified.size() == (stopped ? 0u : partial ? 7u : 8u), "Wrong registry contents");
     rusage usage{};
     getrusage(RUSAGE_SELF, &usage);
     std::cout << json{{"events", events}, {"elapsed", end - begin}, {"end", end},

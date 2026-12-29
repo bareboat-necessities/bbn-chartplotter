@@ -25,7 +25,7 @@ std::vector<std::pair<std::string, Point>> textBoxes;
 std::vector<DynamicOverlay> shapes;
 std::vector<OverlayAnnotation> textLines;
 std::atomic_int downloads{}, installs{}, onlineRequests{}, offlineRequests{};
-std::atomic_bool checked{}, activated{};
+std::atomic_bool checked{}, activated{}, settled{};
 
 void expect(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
@@ -74,7 +74,9 @@ api::Result<api::PackReport> process(const api::PackRequest& args, std::stop_tok
                              .overallFraction=1., .remaining={}, .message={}});
             args.onProgress({.packId="osea-japan", .stage=api::PackInstallStage::extracting,
                              .bytesExtracted=50, .bytesToExtract=100, .overallFraction=.25, .remaining={}, .message={}});
+            // A slow card answers some time after the request to stop.
             while (!stop.stop_requested()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            for (int i = 0; i < 5000 && !settled; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
             return api::Error{api::ErrorCode::cancelled,"Cancelled"};
         }
         activated = true;
@@ -334,6 +336,14 @@ void exercise() {
     s.toggle();
     s.await("Installing");
     s.tap("Cancel");
+    // The tap itself changes the page, however long the card takes.
+    expect(buttons.contains("Stopping…") && !buttons.contains("Cancel") && !buttons.contains("Installing"),
+           "Cancel gave no sign of life");
+    s.tap("Hide");
+    expect(!panel.open() && panel.waiting(), "Stopping blocked the way back to the chart");
+    s.toggle();
+    s.await("Stopping…");
+    settled = true;
     s.await("Retry");
     s.tap("Retry");
     s.await("All set");
