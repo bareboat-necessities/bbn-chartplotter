@@ -72,6 +72,22 @@ returns a simplified course. The region extends beyond both ends by 35% of the
 distance plus 20 km, and by the whole distance plus 60 km if that has no way
 through.
 
+For sketches of at least 131,072 cells, group the cells into 8 × 8 blocks.
+A single open cell makes a block open. A reverse flood from all candidate
+arrival blocks rules out disconnected departures. It also bounds the number
+of fine moves left. If the nearest arrival is `d` block moves away, at least
+`8 × (d − 1) + 1` fine moves are needed for `d > 0`. Sampling any fine path
+every eight moves can only stay in the same block or reach a neighbour,
+including diagonals. The flood never confines the search to one guessed
+corridor.
+
+A* uses the larger of that bound in metres and octile distance, which prices
+the shared east and north displacement as diagonal steps. The narrowest
+longitude spacing across the rows keeps the estimate conservative. Dijkstra
+uses zero for both estimates. The planner can remove bends over open water
+if all cells along a shortcut have the maximum sketch clearance. It looks
+ahead up to 32 simplified points and leaves bank-side bends in place.
+
 The course only says where to search. If the grid shows no way through, or the
 search along the course fails, wider windows are skipped. A channel narrower
 than a cell, 40 m or more depending on the region, can be missed. Regions
@@ -112,6 +128,26 @@ less confirmed transit allowance respectively. The last measure includes
 operating time and is a proxy for waiting. This heuristic can miss a better
 passage that still involves a lock or an opening. The vessel permissions on
 locks and bridges are hard constraints in every mode.
+
+## CPU use and cancellation
+
+A calculation uses up to `max(1, available CPUs − 1)` routing threads,
+including the engine worker. The default respects process affinity where
+available. Other engine tasks have their own scheduling. This limit leaves
+room for other work on multicore systems without pinning a particular CPU.
+
+Grid clearance uses independent strips with an overlap as wide as the
+maximum clearance in cells. Only the centre rows of each strip are copied
+out. Large corridor queries can resolve metadata for separate datasets in
+parallel with private GEOS contexts. The SQLite candidate scan stays
+ordered, as do queries sharing a resource budget. Helpers join before
+the next phase. Short jobs can stay on the engine worker alone.
+
+Search queues, grid strips, chart scans and metadata and validation loops
+periodically yield to the operating system and check for cancellation.
+Scheduling is cooperative. Individual database and geometry calls may
+take longer than one batch. See the [routing measurements](benchmarks.md)
+for the test cases and limits of the comparison.
 
 ## Balanced passage comparison
 

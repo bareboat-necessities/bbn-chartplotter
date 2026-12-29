@@ -64,27 +64,6 @@ struct Raster {
             }
         });
     }
-    // Number of steps to the nearest cell that is not open, up to a limit.
-    std::vector<std::uint8_t> clearance(const auto &open, std::uint8_t limit) const {
-        std::vector<std::uint8_t> room(count());
-        for (size_t i = 0; i < room.size(); ++i)
-            room[i] = open(i) ? limit : 0;
-        const auto relax = [&](int x, int y, std::initializer_list<std::pair<int, int>> steps) {
-            auto &here = room[size_t(y) * columns + x];
-            for (auto [dx, dy] : steps) {
-                const int u = x + dx, v = y + dy;
-                if (here && u >= 0 && v >= 0 && u < columns && v < rows)
-                    here = std::min<std::uint8_t>(here, room[size_t(v) * columns + u] + 1);
-            }
-        };
-        for (int y = 0; y < rows; ++y)
-            for (int x = 0; x < columns; ++x)
-                relax(x, y, {{-1, 0}, {-1, -1}, {0, -1}, {1, -1}});
-        for (int y = rows; y--;)
-            for (int x = columns; x--;)
-                relax(x, y, {{1, 0}, {1, 1}, {0, 1}, {-1, 1}});
-        return room;
-    }
 
 private:
     double column(double x) const { return (x - west) / dx; }

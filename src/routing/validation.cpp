@@ -7,6 +7,7 @@
 #include <atomic>
 #include <deque>
 #include <mutex>
+#include <thread>
 
 namespace chart_api::chart {
 struct Routing::History {
@@ -698,7 +699,12 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
     std::vector<std::chrono::seconds> delays(route.legs.size());
     std::string datum;
     std::optional<LocalDatumOrigin> localOrigin;
+    size_t processed = 0;
     for (auto &f : data.features) {
+        if (stop.stop_requested())
+            return fail(failed, "Routing cancelled");
+        if (++processed % 64 == 0)
+            std::this_thread::yield();
         if (auto problem = exclusion(f, p, water)) {
             problem->chart = f.chart;
             if (problem->datum.empty() && f.depths.size() == 1)
@@ -800,6 +806,9 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
             else
                 area.coverage.push_back(f.geometryWkb);
         }
+        // A SOUNDG multipoint can hold hundreds of observations. The
+        // affected legs depend on the feature's geometry, not on its Z values.
+        std::optional<std::vector<std::size_t>> depthLegs;
         for (auto &d : f.depths)
             if (d.kind == DepthKind::sounding || d.kind == DepthKind::contour ||
                 (d.kind == DepthKind::area && type(f, {"DEPARE", "DepthArea", "DRGARE", "DredgedArea"}))) {
@@ -815,7 +824,9 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
                 double charted = *depth;
                 if (water)
                     *depth += water->lowLevel();
-                for (auto i : legs(f)) {
+                if (!depthLegs)
+                    depthLegs = legs(f);
+                for (auto i : *depthLegs) {
                     auto &detail = route.legs[i];
                     lower(detail.minimumChartedDepthMeters, charted);
                     lower(detail.minimumAvailableDepthMeters, *depth);

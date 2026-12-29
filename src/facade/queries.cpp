@@ -4,6 +4,7 @@
 #include "navigation/contexts.hpp"
 #include "pin.hpp"
 #include "routing/internal.hpp"
+#include "scheduler/worker_pool.hpp"
 #include "scene.hpp"
 #include <charconv>
 #include <format>
@@ -483,6 +484,7 @@ Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const Geo
         }
         std::size_t bytes{};
         request.limit = 1000;
+        const unsigned workers = routing ? native::defaultWorkerCount() : 1;
         for (auto &db : stores) {
             std::shared_ptr<detail::Pin> origin;
             if (routing) {
@@ -490,7 +492,7 @@ Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const Geo
                 origin->evidence = db;
             }
             do {
-                auto results = native::queryNavigation(*db, request, stop);
+                auto results = native::queryNavigation(*db, request, stop, workers);
                 if (stop.stop_requested())
                     return cancelled();
                 using Issue = native::NavigationQueryIssue;
