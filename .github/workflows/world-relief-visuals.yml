@@ -37,7 +37,7 @@ jobs:
   compare:
     runs-on: ubuntu-24.04
     container: ${{ github.run_attempt == '1' && 'docker.io/library/debian:trixie' || 'public.ecr.aws/docker/library/debian:trixie' }}
-    timeout-minutes: 25
+    timeout-minutes: 40 # Building both revisions takes 11 to 19 minutes depending on the runner.
     defaults:
       run:
         shell: bash
