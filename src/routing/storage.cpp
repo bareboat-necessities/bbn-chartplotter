@@ -46,6 +46,7 @@ sqlite::Connection navigation(const StorageOptions &options) {
         depth_error REAL,height_error REAL,squat REAL,motion REAL);
       CREATE TABLE IF NOT EXISTS access_v1(name TEXT PRIMARY KEY,openings INTEGER,locks INTEGER);
       CREATE TABLE IF NOT EXISTS tracking_v1(name TEXT PRIMARY KEY,cross_track REAL NOT NULL);
+      CREATE TABLE IF NOT EXISTS estimates_v1(name TEXT PRIMARY KEY,marks INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS profile_settings(
         id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, revision INTEGER NOT NULL DEFAULT 1,
         active INTEGER NOT NULL DEFAULT 0, mode INTEGER NOT NULL DEFAULT 0,
@@ -129,6 +130,10 @@ Result<void> Routing::storeProfile(std::string_view name, const RoutingProfile &
     tracking.bind(1, name);
     tracking.bind(2, p.crossTrackLimitMeters);
     tracking.run();
+    sqlite::Statement estimates(db.get(), "INSERT OR REPLACE INTO estimates_v1 VALUES(?,?)");
+    estimates.bind(1, name);
+    estimates.bind(2, std::int64_t(p.estimated));
+    estimates.run();
     if (activate)
         sqlite::execute(db.get(), "UPDATE profile_settings SET active=0 WHERE active=1");
     sqlite::Statement settings(db.get(), R"(
@@ -172,7 +177,7 @@ Result<void> Routing::clearActiveProfile() const try {
 Result<void> Routing::deleteProfile(std::string_view name) const try {
     auto db = navigation(engine.options().snapshot().storage);
     sqlite::execute(db.get(), "BEGIN IMMEDIATE");
-    for (auto table : {"profile_settings", "tracking_v1", "access_v1", "profiles_v1"}) {
+    for (auto table : {"profile_settings", "estimates_v1", "tracking_v1", "access_v1", "profiles_v1"}) {
         sqlite::Statement remove(db.get(), std::format("DELETE FROM {} WHERE name=?", table));
         remove.bind(1, name);
         remove.run();
@@ -186,8 +191,9 @@ Result<void> Routing::deleteProfile(std::string_view name) const try {
 static Result<RoutingProfile> loadProfile(const StorageOptions &options, std::optional<std::string_view> name) try {
     auto db = navigation(options);
     sqlite::Statement s(db.get(), std::string(
-        "SELECT p.*,a.openings,a.locks,m.id,m.revision,m.mode,m.tides,m.currents,t.cross_track FROM profiles_v1 p "
-        "LEFT JOIN access_v1 a USING(name) LEFT JOIN tracking_v1 t USING(name) JOIN profile_settings m USING(name) WHERE ") +
+        "SELECT p.*,a.openings,a.locks,m.id,m.revision,m.mode,m.tides,m.currents,t.cross_track,e.marks "
+        "FROM profiles_v1 p LEFT JOIN access_v1 a USING(name) LEFT JOIN tracking_v1 t USING(name) "
+        "LEFT JOIN estimates_v1 e USING(name) JOIN profile_settings m USING(name) WHERE ") +
         (name ? "p.name=?" : "m.active=1"));
     if (name)
         s.bind(1, *name);
@@ -210,6 +216,8 @@ static Result<RoutingProfile> loadProfile(const StorageOptions &options, std::op
     p.requireCurrents = s.integer(22);
     if (!s.null(23))
         p.crossTrackLimitMeters = s.real(23);
+    if (!s.null(24))
+        p.estimated = std::uint32_t(s.integer(24));
     if (!routing::valid(p))
         return Error{ErrorCode::corruptData, "Invalid saved dimensions"};
     return p;

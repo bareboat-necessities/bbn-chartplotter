@@ -385,6 +385,9 @@ foreach(ICON sensor-gps-bad sensor-gps-full sensor-gps-medium sensor-gps-low sat
              arrow-bidirectional-vertical arrow-bidirectional-horizontal refresh-google media-play
              pending backspace-google chart chart-search edit-google configure altitude satellite-full
              speed depth shift
+             content-copy-google palette-dusk palette-night plus-minus redo-iec save-proposal widget-add-google
+             screen-split-bottom chevron-left-google chevron-right-google menu-iec more-google shift-lock
+             screen-full-exit-google
              bbn-catamaran bbn-folder)
     # BBN draws what the OpenBridge set lacks.
     if(ICON MATCHES "^bbn-")

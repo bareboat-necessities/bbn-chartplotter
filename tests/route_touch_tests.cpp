@@ -1,4 +1,6 @@
 #include "../src/ui/route/planner.hpp"
+#include "../src/sqlite/sqlite.hpp"
+#include <filesystem>
 #include <iostream>
 
 namespace {
@@ -21,17 +23,333 @@ struct Surface : api::Presentation {
                 return label->position;
         throw std::runtime_error("Missing label " + name);
     }
+    bool shows(std::string_view name) const {
+        return std::ranges::any_of(batch.upsert, [&](auto &item) {
+            auto label = std::get_if<OverlayAnnotation>(&item.geometry);
+            return label && label->text == name;
+        });
+    }
+    bool mentions(std::string_view words) const {
+        return std::ranges::any_of(batch.upsert, [&](auto &item) {
+            auto label = std::get_if<OverlayAnnotation>(&item.geometry);
+            return label && label->text.find(words) != std::string::npos;
+        });
+    }
 };
 void require(bool ok, const char *reason) {
     if (!ok)
         throw std::runtime_error(reason);
 }
+
+// Someone who opens the editor for the first time, with a finger on a real library.
+struct Skipper {
+    api::Engine &engine;
+    Point size;
+    Surface surface;
+    app::RoutePlanner planner;
+    MeasureTool::Frame frame{
+        .size = size, .view = {{0, 0}, 10, 0, 0}, .bottom = size.y - 48, .allow = true, .routes = true};
+
+    void draw() { planner.layout(surface, frame); }
+    void show() {
+        planner.show(engine);
+        draw();
+    }
+    void hide() {
+        planner.hide(engine);
+        draw();
+    }
+    void tap(Point p) {
+        for (auto type : {SDL_FINGERDOWN, SDL_FINGERUP}) {
+            SDL_Event event{};
+            event.type = type;
+            event.tfinger.touchId = event.tfinger.fingerId = 1;
+            event.tfinger.x = float(p.x / size.x);
+            event.tfinger.y = float(p.y / size.y);
+            if (!planner.handle(engine, event, size, false))
+                planner.chartTap(event, size, false);
+            draw();
+        }
+    }
+    void tap(const char *label) { tap(surface.find(label)); }
+    void press(SDL_Keycode key) {
+        SDL_Event event{};
+        event.type = SDL_KEYDOWN;
+        event.key.keysym.sym = key;
+        planner.handle(engine, event, size, false);
+        draw();
+    }
+    std::size_t points() const { return planner.draft().points.size(); }
+};
+
+void estimates() {
+    using namespace route;
+    // Length, beam, draft and air draft of typical boats, in metres. The estimates lean high.
+    struct Boat {
+        Hull hull;
+        double length, beam, draft, airDraft;
+    };
+    for (auto &b : {Boat{Hull::sail, 9.45, 3.23, 1.87, 14.5}, Boat{Hull::sail, 12.35, 3.99, 2.1, 18.7},
+                    Boat{Hull::sail, 14.6, 4.5, 2.35, 21.}, Boat{Hull::motor, 7.4, 2.55, .9, 2.8},
+                    Boat{Hull::motor, 12.9, 4.1, 1.1, 5.4}, Boat{Hull::catamaran, 11.74, 6.42, 1.2, 18.}}) {
+        auto near = [&](BoatField field, double real, double share) {
+            auto guess = estimate(b.hull, b.length, field);
+            return guess && std::abs(*guess - real) <= share * real;
+        };
+        require(near(beam, b.beam, .15) && near(draft, b.draft, .5) && near(airDraft, b.airDraft, .45),
+                "An estimate is far from real boats of this length");
+        require(*estimate(b.hull, b.length, airDraft) >= b.airDraft, "The mast is taller than estimated");
+    }
+    require(!estimate(Hull::sail, {}, beam) && !estimate(Hull::sail, 0, beam) && !estimate(Hull::sail, 12, length),
+            "A dimension came from nowhere");
+    for (auto field : {underKeel, overhead, position, crossTrack})
+        require(*estimate(Hull::motor, {}, field) > 0, "A new boat has no margin");
+    BoatValues values{};
+    values[length] = 11;
+    for (auto field : {beam, draft, airDraft})
+        values[field] = estimate(Hull::catamaran, 11, field);
+    require(likelyHull(values) == Hull::catamaran, "A saved catamaran came back as something else");
+}
+
+// A route that only the keyboard saved is within reach of a finger.
+void viewerRoute(api::Engine &engine) {
+    api::RouteCandidate route;
+    route.waypoints = {{0, -.01}, {0, .01}};
+    require(engine.routing().drafts().value().empty() && engine.routing().saveRoute("viewer", route),
+            "Cannot prepare the saved route");
+    Skipper user{engine, {800, 480}};
+    user.show();
+    user.tap("Saved");
+    user.tap("Viewer");
+    require(user.points() == 2, "The saved route did not open");
+    user.hide();
+}
+
+// What setup knows about a boat is offered next to the saved ones.
+void setupBoat(api::Engine &engine) {
+    using namespace route;
+    api::RoutingProfile dinghy{.lengthMeters = 3, .beamMeters = 1.5, .draftMeters = .3, .airDraftMeters = 1};
+    require(bool(engine.routing().saveProfile("Dinghy", dinghy)), "Cannot prepare a saved boat");
+    Skipper user{engine, {800, 480}};
+    user.planner.useBoat({.lengthMeters = 9.2, .beamMeters = 3.3}, false, Hull::motor, false);
+    user.show();
+    user.tap("Boat");
+    user.tap("My boat");
+    require(user.surface.shows("9.2 m") && user.surface.shows("3.3 m") &&
+                user.surface.shows(std::format("≈ {:.1f} m", *estimate(Hull::motor, 9.2, draft))),
+            "The form lost the dimensions from setup");
+    user.hide();
+    require(bool(engine.routing().deleteProfile("Dinghy")), "Cannot reset the boat");
+}
+
+// A full disk or a busy library costs no route.
+void failingLibrary(api::Engine &engine, const std::filesystem::path &file) {
+    const auto before = engine.routing().drafts().value().size();
+    Skipper user{engine, {800, 480}};
+    user.show();
+    user.tap({80, 100});
+    user.tap({280, 100});
+    const auto old = user.planner.draft().points;
+    {
+        const auto other = sqlite::open(file.string().c_str(), SQLITE_OPEN_READWRITE);
+        sqlite::execute(other.get(), "BEGIN IMMEDIATE");
+        user.hide();
+        user.show();
+        user.tap("New");
+        require(!user.points() && user.surface.mentions("locked"), "Nobody heard that the route was not saved");
+        user.hide();
+        user.show();
+        user.tap("undo-iec");
+        require(user.planner.draft().points == old, "Closing the editor lost the only copy of a route");
+        user.hide();
+        user.show();
+        user.tap("New");
+        require(engine.routing().drafts().value().size() == before, "The library was not locked");
+    }
+    user.hide();
+    user.show();
+    const auto names = engine.routing().drafts().value();
+    require(names.size() == before + 1 && engine.routing().draft(names.back()).value().draft.points == old,
+            "The library did not get the route later");
+    require(bool(engine.routing().deleteDraft(names.back(), engine.routing().draft(names.back()).value().revision)),
+            "Cannot reset the library");
+    user.hide();
+}
+
+// A new route never joins an earlier one, which goes to the library.
+void newRoute(api::Engine &engine, Point size) {
+    const auto before = engine.routing().drafts().value().size();
+    Skipper user{engine, size};
+    user.show();
+    user.tap({80, 100});
+    user.tap({280, 100});
+    require(user.points() == 2, "Cannot place two points at once");
+    user.tap({280, 100}); // The last point again ends the route.
+    require(user.points() == 2 && user.surface.shows("Auto route") && user.surface.shows("More"),
+            "Tapping the last point did not finish the route");
+    user.tap({180, 220});
+    require(user.points() == 2, "A finished route still grows");
+    const auto old = user.planner.draft();
+    user.hide();
+    user.show();
+    require(user.surface.shows("New") && user.surface.shows("Draft"), "The choice between new and old is missing");
+    user.tap({180, 220});
+    require(user.planner.draft() == old, "A tap changed the old route before anything was chosen");
+    user.tap("New");
+    require(!user.points(), "A new route started with old points");
+    user.tap({180, 220});
+    require(user.points() == 1, "The first point of a new route joined the old route");
+    auto saved = engine.routing().drafts().value();
+    require(saved.size() == before + 1, "The old route is lost");
+    require(engine.routing().draft(saved.back()).value().draft.points == old.points, "The old route changed");
+
+    user.hide();
+    user.planner.mark(engine, {.001, .001}, true);
+    user.draw();
+    require(user.points() == 1 && user.planner.draft().points.front().position.latitude == .001,
+            "A shortcut added to a route that was not in view");
+    user.tap({80, 140});
+    user.press(SDLK_RETURN);
+    require(user.surface.shows("Auto route") && user.planner.open(), "Enter did not finish the route");
+
+    // An untouched route from the library is not stored twice.
+    const auto stored = engine.routing().drafts().value();
+    user.hide();
+    user.show();
+    user.tap("Saved");
+    user.tap(saved.back().c_str());
+    user.tap("Use route");
+    require(user.planner.draft().points == old.points, "The library opened another route");
+    const auto count = engine.routing().drafts().value().size();
+    user.hide();
+    user.show();
+    user.tap("New");
+    require(engine.routing().drafts().value().size() == count && count == stored.size() + 1,
+            "The library filled up with copies");
+    user.hide();
+}
+
+// One number is enough, and the calculation that asked for the boat goes on.
+void newBoat(api::Engine &engine, Point size) {
+    using namespace route;
+    Skipper user{engine, size};
+    user.show();
+    user.tap({80, 100});
+    user.tap({280, 100});
+    user.tap("Auto route");
+    require(user.surface.shows("Length") && user.surface.shows("Catamaran") && !user.surface.shows("Beam") &&
+                !user.surface.shows("Save") && !user.planner.pending(),
+            "The boat form asks for more than type and length");
+    user.tap("Length");
+    user.tap("4");
+    user.tap("0");
+    user.tap("ft"); // What was typed is in feet.
+    user.tap("check-google");
+    require(user.surface.shows("40.0 ft") && user.surface.shows("Beam") && user.surface.shows("Save"),
+            "The length was lost");
+    const double length = 40 * .3048;
+    auto feet = [](double metres) { return std::format("≈ {:.1f} ft", metres / .3048); };
+    require(user.surface.shows(feet(*estimate(Hull::sail, length, draft))), "The draft was not estimated");
+    user.tap("Motorboat");
+    require(user.surface.shows(feet(*estimate(Hull::motor, length, draft))), "The estimate ignored the type of boat");
+
+    user.tap("Boat draft");
+    user.tap("check-google");
+    require(user.surface.shows(feet(*estimate(Hull::motor, length, draft))), "Looking at an estimate confirmed it");
+    // Without a number the estimate stands in, in whichever unit is shown.
+    user.tap("Boat draft");
+    user.tap("backspace-google");
+    user.tap("m");
+    user.tap("+");
+    user.tap("check-google");
+    require(user.surface.shows(std::format("{:.1f} m", *estimate(Hull::motor, length, draft) + .1)),
+            "The estimate kept its number in another unit");
+    user.tap("Boat draft");
+    user.tap("m");
+    for (auto key : {"1", ".", "2"})
+        user.tap(key);
+    user.tap("check-google");
+    require(user.surface.shows("1.2 m"), "The first digit did not replace the estimate");
+    user.tap("Air draft");
+    user.tap("+");
+    user.tap("check-google");
+    require(user.surface.shows(std::format("{:.1f} m", *estimate(Hull::motor, length, airDraft) + .1)),
+            "A step did not change the number");
+    user.tap("Save");
+    require(user.planner.pending() && user.points() == 2, "The auto route did not continue with the new boat");
+    auto boat = engine.routing().effectiveProfile().value();
+    require(std::abs(*boat.lengthMeters - length) < 1e-9 && boat.draftMeters == 1.2 &&
+                boat.beamMeters == estimate(Hull::motor, length, beam) && boat.minimumUnderKeelClearanceMeters > 0 &&
+                boat.crossTrackLimitMeters > 0 && boat.minimumTurningRadiusMeters == 0 && boat.name == "My boat",
+            "The saved boat differs from the form");
+    user.tap("Cancel");
+    require(!user.planner.pending() && user.points() == 2, "Cancelling lost the route");
+    user.hide();
+
+    // The next route uses the boat without asking again. Its estimates still follow the length.
+    user.show();
+    user.tap("Boat");
+    user.tap("Edit");
+    require(user.surface.shows("1.2 m") && user.surface.shows("12.2 m") &&
+                user.surface.shows(std::format("≈ {:.1f} m", *estimate(Hull::motor, length, beam))),
+            "A saved boat forgot what was estimated");
+    user.tap("Clearance");
+    require(user.surface.shows("Squat"), "The margins are out of reach");
+    user.tap("chevron-left-google");
+    require(user.surface.shows("Save"), "Back left the boat form");
+    user.press(SDLK_ESCAPE);
+    user.press(SDLK_ESCAPE);
+    require(user.surface.shows("New"), "Escape did not go back one page at a time");
+
+    // A number that someone entered stays, even if it was the estimate.
+    const auto edit = [&] {
+        user.tap("Boat");
+        user.tap("Edit");
+    };
+    edit();
+    user.tap("Boat draft");
+    const auto typed = std::format("{:.1f}", *estimate(Hull::motor, length, draft));
+    for (auto digit : typed)
+        user.tap(std::string(1, digit).c_str());
+    user.tap("check-google");
+    user.tap("Save");
+    edit();
+    user.tap("Sailing yacht");
+    require(user.surface.shows(typed + " m") &&
+                user.surface.shows(std::format("≈ {:.1f} m", *estimate(Hull::sail, length, beam))),
+            "Another type of boat replaced a measured draft");
+    user.hide();
+    require(bool(engine.routing().deleteProfile("My boat")), "Cannot reset the boat");
+}
 } // namespace
 int main() try {
+    estimates();
     require(MeasureTool::pointName(701) == "ZZ" && MeasureTool::pointName(702) == "AAA",
             "Waypoint labels repeated in a long route");
-    auto engine = api::Engine::create().value();
+    const struct Folder {
+        std::filesystem::path path = std::filesystem::temp_directory_path() / "bbn-route-touch-tests";
+        Folder() {
+            std::filesystem::remove_all(path);
+            std::filesystem::create_directories(path);
+        }
+        ~Folder() {
+            std::error_code ignored;
+            std::filesystem::remove_all(path, ignored);
+        }
+    } folder;
+    api::EngineOptions options;
+    options.network.offline = true;
+    options.storage.cacheDirectory = folder.path / "cache";
+    options.storage.navigationDatabase = folder.path / "navigation.sqlite";
+    auto engine = api::Engine::create(options).value();
     engine->start().value();
+    viewerRoute(*engine);
+    setupBoat(*engine);
+    failingLibrary(*engine, options.storage.navigationDatabase);
+    for (auto size : {Point{800, 480}, Point{360, 640}, Point{320, 568}, Point{844, 390}}) {
+        newRoute(*engine, size);
+        newBoat(*engine, size);
+    }
     for (auto size : {Point{800, 480}, Point{360, 640}}) {
         Surface surface;
         app::RoutePlanner planner;
@@ -65,7 +383,7 @@ int main() try {
         tap({70, 100});
         tap({280, 100});
         require(planner.draft().points.size() == 2, "Tap release lost");
-        tap(surface.find("Add"));
+        tap(surface.find("check-google"));
         tap({70, 100});
         auto old = planner.draft();
         Point grip{70, 154};
@@ -79,7 +397,7 @@ int main() try {
         finger(SDL_FINGERMOTION, {130, 160});
         finger(SDL_FINGERUP, {130, 160});
         require(planner.draft() != old, "Drag lost");
-        tap(surface.find("Undo"));
+        tap(surface.find("undo-iec"));
         require(planner.draft() == old, "Drag required multiple undo steps");
         tap({280, 100});
         finger(SDL_FINGERDOWN, {280,154});
@@ -91,6 +409,7 @@ int main() try {
         tap({70,100});
         tap(surface.find("Details"));
         tap(surface.find("Name"));
+        require(!surface.shows("Details") && surface.shows("Q") && surface.shows("shift"), "No typewriter keys");
         for (const char *word : {"Undo", "Apply", "Cancel"}) {
             SDL_Event text{};
             text.type = SDL_TEXTINPUT;

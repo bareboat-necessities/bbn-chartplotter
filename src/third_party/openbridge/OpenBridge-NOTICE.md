@@ -12,5 +12,6 @@ Distributed under Apache License 2.0 (COPYING.openbridge in installed packages).
 See the release's LICENSE.TXT and README.md for licensing and the six-month transition.
 
 The touch menu, ruler, passage editor and setup screens use the same v1.0.0
-source for their boat, storage, network, menu, chart, route, waypoint, pin, check, undo, import, export
-and person-overboard symbols. The embedded list is in CMakeLists.txt.
+source for their boat, storage, network, menu, chart, route, waypoint, pin, check,
+undo, redo, copy, delete, save, import, export, palette, keyboard and
+person-overboard symbols. The embedded list is in CMakeLists.txt.

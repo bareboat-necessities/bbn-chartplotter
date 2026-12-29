@@ -608,10 +608,16 @@ bool show(chart_api::chart::sdl::SessionPlan plan, navigation::NavigationState* 
 #ifdef CHART_API_CHART_QUERIES
         // Routing treats numeric zero allowances as confirmed. Do not
         // promote blank wizard fields to explicit routing instructions.
+        // They only leave more for the boat form of the route editor to ask.
         const auto& margins = profile->data.at("routing");
-        if (vessel.lengthMeters && vessel.beamMeters && vessel.draftMeters && vessel.airDraftMeters &&
-            margins.contains("underKeelClearanceMeters") && margins.contains("overheadClearanceMeters"))
-            state.planner.useBoat(profile->routing());
+        const bool complete = vessel.lengthMeters && vessel.beamMeters && vessel.draftMeters &&
+            vessel.airDraftMeters && margins.contains("underKeelClearanceMeters") &&
+            margins.contains("overheadClearanceMeters");
+        const auto type = profile->data.at("vessel").value("type", "");
+        state.planner.useBoat(profile->routing(), complete,
+            type == "Catamaran" ? route::Hull::catamaran
+                : type.empty() || type == "Sailing yacht" || type == "Other" ? route::Hull::sail : route::Hull::motor,
+            profile->data.at("units").value("dimensions", "m") == "ft");
 #endif
     }
     state.run();

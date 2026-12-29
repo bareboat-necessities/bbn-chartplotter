@@ -7,6 +7,7 @@ using ui::tr;
 using widgets::contains;
 namespace {
 constexpr double hitRadius = route::gripSize / 2;
+constexpr double finishRadius = 18; // Tapping the last point again ends the route.
 Bounds square(Point p, double r) {
     return {p.x - r, p.y - r, p.x + r, p.y + r};
 }
@@ -49,6 +50,15 @@ std::vector<OverlayScreenPath> RoutePlanner::screenLeg(Position from, Position t
 }
 void RoutePlanner::at(Point p) {
     if (adding && page == Page::edit) {
+        const auto &placed = editor.points();
+        if (!placed.empty() && separation(p, screen(placed.back())) <= finishRadius) {
+            point = placed.size() - 1;
+            if (placed.size() > 1)
+                place(false);
+            else
+                go(Page::point);
+            return;
+        }
         nearby.clear();
         for (auto &mark : marks)
             if (separation(p, screen(mark.position)) <= hitRadius)
@@ -96,7 +106,7 @@ void RoutePlanner::cancel() {
     press.reset();
     dragPoint.reset();
 }
-bool RoutePlanner::handle(api::Engine &e, const SDL_Event &event, Point size, bool busy) {
+bool RoutePlanner::handle(api::Engine &, const SDL_Event &event, Point size, bool busy) {
     if (!visible)
         return false;
     if (event.type == SDL_WINDOWEVENT &&
@@ -107,7 +117,7 @@ bool RoutePlanner::handle(api::Engine &e, const SDL_Event &event, Point size, bo
     }
     if (submit) {
         if (event.type == SDL_TEXTINPUT) {
-            type(event.text.text);
+            entry.insert(event.text.text);
             return true;
         }
         if (event.type == SDL_KEYDOWN) {
@@ -116,22 +126,32 @@ bool RoutePlanner::handle(api::Engine &e, const SDL_Event &event, Point size, bo
                 fieldKey(FieldKey::cancel);
                 break;
             case SDLK_RETURN:
+            case SDLK_KP_ENTER:
                 fieldKey(FieldKey::apply);
                 break;
             case SDLK_BACKSPACE:
                 fieldKey(FieldKey::erase);
+                break;
+            case SDLK_RIGHT:
+            case SDLK_END:
+                entry.selected = false;
                 break;
             default:
                 break;
             }
             return true;
         }
-    } else if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE) {
-        if (page == Page::edit)
-            hide(e);
-        else
-            changed();
-        return true;
+    } else if (event.type == SDL_KEYDOWN) {
+        const bool placed = page == Page::edit && adding && editor.points().size() > 1;
+        const auto pressed = event.key.keysym.sym;
+        if (placed && (pressed == SDLK_ESCAPE || pressed == SDLK_RETURN || pressed == SDLK_KP_ENTER)) {
+            place(false);
+            return true;
+        }
+        if (pressed == SDLK_ESCAPE) {
+            back();
+            return true;
+        }
     }
     auto input = widgets::pointerEvent(event, size);
     if (!input || !panel.valid())
@@ -146,13 +166,13 @@ bool RoutePlanner::handle(api::Engine &e, const SDL_Event &event, Point size, bo
             return true;
         }
         auto origin = press->start;
-        press->moved |= separation(p, origin) > 5;
+        press->moved |= separation(p, origin) > (input->finger ? 12 : 5);
         if (press->drag && press->moved)
             dragPoint = position({anchor.x + p.x - origin.x, anchor.y + p.y - origin.y});
         if (step == Step::up) {
             auto capture = std::exchange(press, {});
             auto target = std::exchange(dragPoint, {});
-            if (capture->drag && target) {
+            if (capture->drag && capture->moved && target) {
                 if (page == Page::leg)
                     changed(editor.insert(segment + 1, *target));
                 else
@@ -171,10 +191,14 @@ bool RoutePlanner::handle(api::Engine &e, const SDL_Event &event, Point size, bo
         return true;
     }
     if (input->phase == Phase::down && input->primary() && !busy) {
-        bool drag = grip.valid() && contains(grip, p);
+        // The point itself moves too, not only the handle beside it.
+        const bool marker = grip.valid() && page != Page::leg && !contains(panel, p) && separation(p, anchor) <= hitRadius;
+        const bool drag = grip.valid() && (marker || contains(grip, p));
         if (drag || contains(panel, p)) {
             tap.cancel();
             press = Capture{widgets::PointerOwner(*input), p, {}, drag};
+            if (marker && !contains(grip, p))
+                press->action = [this, p] { at(p); };
             if (!drag)
                 for (auto &b : buttons)
                     if (contains(b.area, p)) {
@@ -202,6 +226,76 @@ bool RoutePlanner::chartTap(const SDL_Event &event, Point size, bool busy) {
     }
     return false;
 }
+// The entry on the left and the keys on the right, or below it on a narrow screen.
+void RoutePlanner::editField(widgets::OverlayPainter &paint, const Draw &button, std::uint32_t accent) {
+    using enum Item::Look;
+    const auto [base, edge, control, ink] = widgets::panelColors(frame.palette);
+    const bool words = keys == Keys::name || keys == Keys::text;
+    const bool steps = keys == Keys::measure || keys == Keys::speed;
+    const bool beside = !words && frame.size.x >= 560;
+    const double bottom = frame.bottom - 4, room = bottom - 8;
+    const double width = std::min(frame.size.x - 8, words ? 720. : beside ? 580. : 420.);
+    const double x = std::floor((frame.size.x - width) / 2);
+    constexpr double top = 56;
+    const double rows = beside ? 4 : words ? (room - top >= 5 * 46 ? 5 : 4) : steps ? 5 : 4;
+    const double stride = std::clamp((room - (beside ? 0 : top)) / rows, 34., 52.);
+    panel = {x, bottom - rows * stride - (beside ? 0 : top) - 5, x + width, bottom};
+    paint.box(panel, {edge, widgets::withAlpha(base, 250), 1}, 104, 9);
+
+    const double y = panel.south + 5, left = x + 5, right = x + width - 5;
+    const double split = beside ? left + (width - 10) * .42 : right;
+    button({left, y, left + 48, y + 48}, {"", "chevron-left-google", [this] { fieldKey(FieldKey::cancel); }});
+    // Tapping the value switches between replacing it and adding to it.
+    const Bounds box = beside ? Bounds{left, y + stride, split - 6, y + 2 * stride - 4} : Bounds{left + 52, y, right, y + 48};
+    paint.box(box, {accent, entry.selected ? accent : control, 1.5}, 106, 7);
+    buttons.push_back({box, [this] { entry.selected = !entry.selected && !entry.text.empty(); }});
+    const auto tint = entry.selected ? base : ink;
+    const auto unit = keys == Keys::speed ? " kn" : keys == Keys::measure ? feet ? " ft" : " m" : "";
+    auto text = entry.text + (entry.selected ? "" : "│");
+    if (entry.text.empty() && !placeholder.empty())
+        text = "│ ≈ " + placeholder;
+    const double line = beside ? box.center().y : y + 32;
+    paint.text({box.west + 10, line}, text + unit, box.east - box.west - 20, beside ? 24 : 19, tint, 107, true);
+    if (beside)
+        paint.text({left + 58, y + 24}, field, split - left - 66, 16, ink, 107, true);
+    else
+        paint.text({box.west + 10, y + 12}, field, box.east - box.west - 20, 12, entry.selected ? base : accent, 107, true);
+
+    auto row = [&](int index, std::vector<Item> list) {
+        const double south = beside ? y + index * stride : y + top - 4;
+        const double each = (split - (beside ? 2 : -4) - left) / double(list.size());
+        for (std::size_t i = 0; i < list.size(); ++i)
+            button({left + i * each, south, left + (i + 1) * each - 4, south + stride - 4}, std::move(list[i]));
+    };
+    if (steps) {
+        std::vector<Item> change{{"−", "", [this] { step(-1); }}, {"+", "", [this] { step(1); }}};
+        std::vector<Item> units;
+        if (keys == Keys::measure)
+            units = {{"m", "", [this] { useUnit(false); }, feet ? normal : chosen},
+                     {"ft", "", [this] { useUnit(true); }, feet ? chosen : normal}};
+        if (beside) {
+            row(2, std::move(change));
+            if (!units.empty())
+                row(3, std::move(units));
+        } else {
+            std::ranges::move(units, std::back_inserter(change));
+            row(0, std::move(change));
+        }
+    }
+    const Bounds pad{beside ? split : left, beside ? y : y + top - 4 + (steps ? stride : 0), right, bottom - 5};
+    for (auto &key : words ? widgets::letterPad(pad, entry) : widgets::numberPad(pad, keys == Keys::number)) {
+        using Action = widgets::PadKey::Action;
+        const bool lit = key.action == Action::shift && entry.shift != widgets::TextField::Shift::off;
+        const auto look = key.action == Action::apply ? primary : lit ? chosen : normal;
+        const auto area = key.area;
+        button(area, {key.text == " " ? "␣" : key.text, widgets::keySymbol(key, entry), [this, key] {
+                          if (key.action == Action::apply)
+                              fieldKey(FieldKey::apply);
+                          else
+                              entry.press(key);
+                      }, look});
+    }
+}
 void RoutePlanner::layout(api::Presentation &renderer, const MeasureTool::Frame &next) {
     auto paint = controls.painter();
     if (frame.size != next.size || frame.view.rotation != next.view.rotation || frame.view.tilt != next.view.tilt)
@@ -222,52 +316,65 @@ void RoutePlanner::layout(api::Presentation &renderer, const MeasureTool::Frame 
     auto accent = frame.palette == ChartPalette::night  ? color(236, 141, 64)
                   : frame.palette == ChartPalette::dusk ? color(132, 203, 204)
                                                         : color(140, 233, 208);
+    using enum Item::Look;
     auto button = [&](Bounds area, Item item) {
-        auto text = item.primary ? base : ink;
+        const bool main = item.look == primary, off = item.look == disabled, lit = item.look == chosen;
+        const auto text = main ? base : off ? edge : ink, tint = main ? base : off ? edge : accent;
+        const double room = area.east - area.west - 8;
         auto c = area.center();
-        paint.box(area, {edge, item.primary ? accent : key, 1}, 106, 7);
-        if (!item.icon.empty()) {
-            paint.add(
-                OverlayAnnotation{{c.x, area.south + 14}, item.icon, false, 0, OverlayAnnotation::Style::openBridge},
-                {item.primary ? base : accent, 0, 1, 22}, 107);
-            c.y = area.south + 36;
-        }
-        paint.text(c, item.title, area.east - area.west - 6, 13, text, 107);
-        buttons.push_back({area, std::move(item.action)});
+        const bool pressed = press && !press->moved && !off && contains(area, press->start);
+        paint.box(area, {lit ? accent : edge, pressed ? edge : main ? accent : off ? base : key, lit ? 2. : 1.}, 106, 7);
+        auto symbol = [&](Point at, double side) {
+            paint.add(OverlayAnnotation{at, item.icon, false, 0, OverlayAnnotation::Style::openBridge},
+                      {tint, 0, 1, side}, 107);
+        };
+        if (!item.icon.empty() && item.title.empty())
+            symbol(c, 26);
+        else if (!item.icon.empty()) {
+            if (item.value.empty())
+                symbol({c.x, area.south + 14}, 22);
+            else {
+                symbol({area.west + 16, area.south + 14}, 20);
+                paint.text({(area.west + 28 + area.east) / 2, area.south + 14}, item.value, room - 24, 13, tint, 107);
+            }
+            paint.text({c.x, area.south + 36}, item.title, room, 13, text, 107);
+        } else if (!item.value.empty()) {
+            paint.text({c.x, area.south + 13}, item.title, room, 12, tint, 107);
+            paint.text({c.x, area.south + 33}, item.value, room, 16, text, 107);
+        } else
+            paint.text(c, item.title, room, submit ? 20 : 13, text, 107);
+        buttons.push_back({area, off ? std::function<void()>{} : std::move(item.action)});
     };
+    auto show = [&] {
+        if (renderer.applyUiBatch(controls.replace(std::move(paint))).rejected.empty())
+            return;
+        cancel();
+        buttons.clear();
+        panel = {};
+        grip = {};
+        renderer.applyUiBatch(controls.clear());
+    };
+    if (submit) {
+        editField(paint, button, accent);
+        show();
+        return;
+    }
     const double width = std::min(frame.size.x - 8, 792.);
     const double x = std::floor((frame.size.x - width) / 2), bottom = frame.bottom - 4;
     const bool narrow = width < 630;
     auto list = items();
-    bool tracking = live && (page == Page::console || page == Page::summary);
-    size_t cols = std::min<size_t>(4, size_t((width - 8) / 54));
-    if (submit) {
-        heading = field;
-        detail = entry;
-        list.clear();
-        auto letter = [this, &list](std::string key, std::string title) {
-            list.push_back({std::move(title), "", [this, key] { type(key); }});
-        };
-        std::string keys = keyboardNumbers ? "1234567890.-"
-                           : upper         ? "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-                                           : "abcdefghijklmnopqrstuvwxyz";
-        for (auto c : keys)
-            letter({c}, {c});
-        if (!keyboardNumbers) {
-            letter(" ", "␣");
-            list.push_back({"Aa", "", [this] { upper = !upper; }});
+    const bool tracking = live && (page == Page::console || page == Page::summary);
+    size_t cols = std::min<size_t>(narrow ? 4 : 6, size_t((width - 8) / 54));
+    if (page == Page::home && narrow)
+        cols = 2;
+    const bool horizontal = !tracking && !narrow && list.size() * 90 < width * .61 && !minimized;
+    std::optional<Item> corner;
+    if (!horizontal)
+        if (auto item = std::ranges::find_if(list, &Item::header); item != list.end()) {
+            corner = std::move(*item);
+            list.erase(item);
         }
-        list.push_back({keyboardNumbers ? "ABC" : "123", "", [this] {
-                            keyboardNumbers = !keyboardNumbers;
-                            offset = 0;
-                        }});
-        list.push_back({"⌫", "", [this] { fieldKey(FieldKey::erase); }});
-        list.push_back({tr("Cancel"), "", [this] { fieldKey(FieldKey::cancel); }});
-        list.push_back({tr("Apply"), "", [this] { fieldKey(FieldKey::apply); }});
-        cols = std::max<size_t>(4, size_t((width - 8) / 52));
-    }
-    bool horizontal = !tracking && !submit && !narrow && list.size() <= 4 && !minimized;
-    auto maxRows = std::min<size_t>(submit ? 7 : 3, std::max(1, int((bottom - 160) / 52)));
+    const auto maxRows = std::min<size_t>(3, std::max(1, int((bottom - 160) / 52)));
     auto capacity = cols * maxRows;
     bool paging = list.size() > capacity;
     if (!paging || offset >= list.size())
@@ -275,11 +382,16 @@ void RoutePlanner::layout(api::Presentation &renderer, const MeasureTool::Frame 
     if (paging) {
         auto stride = capacity - 2;
         auto end = std::min(list.size(), offset + stride);
+        const bool more = end < list.size();
         list = {list.begin() + offset, list.begin() + end};
-        list.push_back({"‹", "", [this, stride] { offset = offset > stride ? offset - stride : 0; }});
-        list.push_back({"›", "", [this, end] { offset = end; }});
+        list.push_back({"", "chevron-left-google", [this, stride] { offset = offset > stride ? offset - stride : 0; },
+                        offset ? normal : disabled});
+        list.push_back({"", "chevron-right-google", [this, end] { offset = end; }, more ? normal : disabled});
     }
     size_t rows = minimized ? 0 : (list.size() + cols - 1) / cols;
+    // Rows of the same length.
+    if (rows && !paging)
+        cols = (list.size() + rows - 1) / rows;
     double topHeight = tracking ? (narrow ? 116 : 86) + (page == Page::summary ? 72 : 0) : 56;
     double height = topHeight + (horizontal ? 0 : rows * 52) + 4;
     panel = {x, bottom - height, x + width, bottom};
@@ -293,21 +405,23 @@ void RoutePlanner::layout(api::Presentation &renderer, const MeasureTool::Frame 
         y += topHeight;
     } else {
         auto headingWidth = horizontal ? width * .39 : width - 8;
-        if (!submit) {
-            button({left, y, left + 48, y + 48}, {page == Page::edit ? "×" : "‹", "", [this] {
-                                                      if (task || page == Page::proposal)
-                                                          changed();
-                                                      else if (page == Page::edit)
-                                                          hide(*engine);
-                                                      else
-                                                          go(Page::edit);
-                                                  }});
-            left += 54;
-            headingWidth -= 54;
+        const bool first = page == Page::home || page == Page::edit;
+        button({left, y, left + 48, y + 48}, {"", first ? "close-google" : "chevron-left-google", [this, first] {
+                                                  if (first && !task)
+                                                      hide(*engine);
+                                                  else
+                                                      back();
+                                              }});
+        left += 54;
+        headingWidth -= 54;
+        if (corner) {
+            headingWidth -= 52;
+            corner->title.clear();
+            button({left + headingWidth, y, left + headingWidth + 48, y + 48}, std::move(*corner));
         }
         paint.text({left + 4, y + 13}, heading, headingWidth - 12, 16, ink, 107, true);
         paint.text({left + 4, y + 35}, detail, headingWidth - 12, 13, accent, 107, true);
-        if (!submit && !horizontal)
+        if (!horizontal)
             buttons.push_back({{left, y, left + headingWidth, y + 48}, [this] { minimized = !minimized; }});
         if (horizontal)
             left += headingWidth;
@@ -321,10 +435,12 @@ void RoutePlanner::layout(api::Presentation &renderer, const MeasureTool::Frame 
         double stride = (panel.east - left - 1) / cols;
         for (size_t i = 0; i < list.size(); ++i) {
             double a = left + (i % cols) * stride, b = y + (i / cols) * 52;
-            button({a, b, a + stride - 4, b + 48}, std::move(list[i]));
+            // The main action takes the rest of the last row.
+            const bool wide = i + 1 == list.size() && list[i].look == primary;
+            button({a, b, wide ? panel.east - 5 : a + stride - 4, b + 48}, std::move(list[i]));
         }
     }
-    if (!tracking && !submit && !proposal && !pending()) {
+    if (!tracking && !proposal && !pending()) {
         if (adding)
             for (auto &mark : marks) {
                 auto pos = screen(mark.position);
@@ -350,7 +466,7 @@ void RoutePlanner::layout(api::Presentation &renderer, const MeasureTool::Frame 
             paint.text(pos, MeasureTool::pointName(i), 22, 12, points[i].generated ? ink : base, 102);
         }
     }
-    if (!submit && (page == Page::point || page == Page::leg || page == Page::details)) {
+    if (page == Page::point || page == Page::leg || page == Page::details) {
         auto p = page == Page::leg ? insertion : editor.points()[point];
         if (!press || !press->drag)
             anchor = screen(p);
@@ -382,12 +498,6 @@ void RoutePlanner::layout(api::Presentation &renderer, const MeasureTool::Frame 
         paint.box(grip, {base, accent, 2}, 103, hitRadius);
         paint.text(center, page == Page::leg ? "+" : MeasureTool::pointName(point), 40, 16, base, 104);
     }
-    if (!renderer.applyUiBatch(controls.replace(std::move(paint))).rejected.empty()) {
-        cancel();
-        buttons.clear();
-        panel = {};
-        grip = {};
-        renderer.applyUiBatch(controls.clear());
-    }
+    show();
 }
 } // namespace chart::app

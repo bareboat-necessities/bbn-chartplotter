@@ -23,6 +23,11 @@ double lateralAllowance(const RoutingProfile &);
 bool valid(const RoutingProfile &);
 std::vector<OverviewReplacement> selectDetail(Observations &, std::span<const GeoPosition>, double,
                                               const RoutingProfile &, const PassageConditions *, std::stop_token);
+// The charts and features between which an explicit survey referral can transfer responsibility.
+bool overviewChart(const Source &);
+bool detailedChart(const Source &);
+bool refersToDetail(const Feature &);
+bool yieldsToDetail(const Feature &, const Source &overview, const RoutingProfile &, const PassageConditions *);
 std::optional<RouteIssue> exclusion(const Feature &, const RoutingProfile &, const PassageConditions * = nullptr);
 RoutingResult validate(Queries &, const std::vector<GeoPosition> &, const RoutingProfile &, std::stop_token,
                        const RoutingRequest * = nullptr, bool endpoint = false, const StorageOptions *cache = nullptr,

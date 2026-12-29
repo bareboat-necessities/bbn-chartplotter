@@ -210,10 +210,69 @@ struct Graph {
         };
         std::map<std::tuple<std::string, std::string, std::string>, Cell> cells;
         const Generations generations(data);
+        const auto localShape = [&](const Feature &f) {
+            OGRGeometry *raw{};
+            if (OGRGeometryFactory::createFromWkb(f.geometryWkb.data(), nullptr, &raw, f.geometryWkb.size(),
+                                                  wkbVariantIso) != OGRERR_NONE)
+                return Shape{};
+            Shape shape(raw);
+            shape->flattenTo2D();
+            shape->accept(&projection);
+            return Shape(shape->Intersection(window.get()));
+        };
+        // Validation lets one detailed chart replace an overview only if it
+        // proves the entire corridor. No chart does so for a search window
+        // with a shoal or a shore in it, and the overview then closes all of
+        // it. Propose tracks from the detailed charts wherever they have
+        // coverage. Validation of the proposal applies its own rule.
+        std::map<std::tuple<std::string, std::string, std::string, std::string>, Cell> detailed;
+        std::set<std::string> referring;
+        for (auto &f : data.features)
+            if (refersToDetail(f) && overviewChart(f.chart) && !generations.superseded(f.chart))
+                referring.insert(f.chart.cell);
+        for (auto &f : data.features) {
+            if (referring.empty() || stop.stop_requested())
+                break;
+            if (f.id.type != "M_COVR" || !detailedChart(f.chart) || generations.superseded(f.chart))
+                continue;
+            auto local = localShape(f);
+            if (!local)
+                return false;
+            auto &cell = detailed[{f.chart.datum, f.id.source, f.id.member, f.id.fingerprint}];
+            if (!local->IsEmpty() &&
+                (excludedCoverage(f) ? cell.gaps : cell.coverage).addGeometry(local.get()) != OGRERR_NONE)
+                return false;
+        }
+        // A chart's gaps say nothing about its neighbours.
+        std::map<std::string, OGRGeometryCollection> covered;
+        for (auto &[key, cell] : detailed) {
+            if (cell.coverage.IsEmpty())
+                continue;
+            Shape mask(cell.coverage.UnaryUnion());
+            if (mask && !cell.gaps.IsEmpty()) {
+                Shape gaps(cell.gaps.UnaryUnion());
+                mask.reset(gaps ? mask->Difference(gaps.get()) : nullptr);
+            }
+            if (!mask || covered[std::get<0>(key)].addGeometry(mask.get()) != OGRERR_NONE)
+                return false;
+        }
+        std::map<std::string, Shape> replacements;
+        for (auto &[datum, masks] : covered) {
+            Shape mask(masks.UnaryUnion());
+            if (!mask)
+                return false;
+            if (!mask->IsEmpty())
+                replacements[datum] = std::move(mask);
+        }
         for (auto &f : data.features) {
             if (stop.stop_requested())
                 return false;
-            bool blocked = exclusion(f, p, levels).has_value();
+            // A contour bounds depth areas that are tested themselves. Over a
+            // whole window its survey quality is often unresolved. One that is
+            // known to be too shallow still saves a failed proposal.
+            const auto problem = exclusion(f, p, levels);
+            const bool contour = f.id.type == "DEPCNT" || f.id.type == "DepthContour";
+            bool blocked = problem && (!contour || problem->status == RouteStatus::insufficientDepth);
             // This changes only proposal generation. A valid direct
             // passage is retained if the preference has no detour.
             const bool lock = f.id.type == "LOKBSN" || f.objectClass == "LOKBSN" ||
@@ -232,16 +291,16 @@ struct Graph {
                             f.objectClass == "DataCoverage";
             if (!blocked && !depth && !channel && !coverage)
                 continue;
-            OGRGeometry *raw{};
-            if (OGRGeometryFactory::createFromWkb(f.geometryWkb.data(), nullptr, &raw, f.geometryWkb.size(),
-                                                  wkbVariantIso) != OGRERR_NONE)
-                return false;
-            Shape shape(raw);
-            shape->flattenTo2D();
-            shape->accept(&projection);
-            Shape local(shape->Intersection(window.get()));
+            Shape local = localShape(f);
             if (!local)
                 return false;
+            if (blocked && referring.contains(f.chart.cell))
+                if (auto detail = replacements.find(f.chart.datum);
+                    detail != replacements.end() && yieldsToDetail(f, f.chart, p, levels)) {
+                    local.reset(local->Difference(detail->second.get()));
+                    if (!local)
+                        return false;
+                }
             if (channel && !blocked && !depth) {
                 if (!local->IsEmpty() && local->getDimension() == 2 && fairways.addGeometry(local.get()) != OGRERR_NONE)
                     return false;

@@ -34,6 +34,9 @@ struct RoutingProfile {
     ProfileOrigin origin{ProfileOrigin::explicitInput};
     std::string name{};
     std::int64_t profileId{}, revision{};
+    // A mark for each value that the application estimated, in its own order.
+    // Stored with the profile. Planning treats all values alike.
+    std::uint32_t estimated{};
     bool operator==(const RoutingProfile &) const = default;
 };
 

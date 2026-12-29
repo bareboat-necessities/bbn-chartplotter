@@ -4,7 +4,7 @@ These are unmodified captures of the SDL and Vulkan viewer on Linux. For normal 
 
 ## Plan a passage
 
-The English, Spanish and Arabic menus use the same embedded OpenBridge symbols. The red man-overboard action stays available on the menu. On the chart the separate MOB button moves above the route panel.
+The menu shows symbols from [OpenBridge](../../../src/third_party/openbridge/OpenBridge-NOTICE.md) in every language. Panels have a name. Switches light up when they are on and settings show their value. Holding a symbol shows its name and state without using it. The red man-overboard action stays available on the menu. On the chart the separate MOB button moves above the route panel.
 
 | 800 × 480 · English | 360 × 640 · Spanish |
 | --- | --- |
@@ -14,9 +14,28 @@ The English, Spanish and Arabic menus use the same embedded OpenBridge symbols. 
 | --- | --- |
 | ![Arabic touch menu](captures/menu-ar.png) | ![Arabic route actions](captures/route-ar.png) |
 
-**M** opens the ruler. **Make route** copies its points. Alternatively open **Routes**, add positions on the chart, or use **More → Routes → Island** in the playback fixture. Dragging the chart does not place a point. Turn off Add before selecting a point or leg.
+Open **Routes** and tap the chart. Each tap adds a point. Dragging the chart does not place one. The last point again, **✓** or **Enter** finishes. **M** opens the ruler and **Make route** copies its points. **Saved → Island** opens the draft of the playback fixture.
 
+![A plain leg across the island](captures/draw-day.png)
 ![Ruler](captures/ruler.png)
+
+**New** starts an empty route. An unsaved route that was open goes to the library first.
+
+The first calculation asks for the boat. The type and length are enough. Values marked **≈** are estimates that follow the length until someone enters a number.
+
+| Length | Estimates |
+| --- | --- |
+| ![Number pad](captures/number-day.png) | ![Boat form](captures/chart-boat.png) |
+
+Names use a keyboard. The value is highlighted when it opens, so the first key replaces it. A tap on it keeps the text.
+
+![Keyboard](captures/keyboard-day.png)
+
+On the NOAA charts of Chicago (US5CHIJM, US4IL1XY and US2GRLAB) the leg below passes too close to a wreck with 7.6 m over it. **Auto route** goes around it. The thin line is the original leg.
+
+| Leg | Proposal for a 12 m yacht |
+| --- | --- |
+| ![Leg over a wreck](captures/chart-leg.png) | ![Route around the wreck](captures/chart-proposal.png) |
 
 **Check** keeps the direct leg and marks the first land conflict. **Show issue** centers the reported position. Data gaps and exhausted search have separate outcomes.
 
@@ -27,12 +46,12 @@ The English, Spanish and Arabic menus use the same embedded OpenBridge symbols. 
 
 ![Proposal around the island](captures/proposal-day.png)
 
-**Use route** accepts the proposal into the draft. Circular points are required. Diamonds are generated turns. Selecting a turn reveals the offset grip. Moving it pins it and invalidates the previous assessment. **Undo** reverses one drag.
+**Use route** accepts the proposal into the draft. Circular points are required. Diamonds are generated turns. Selecting a turn reveals the offset grip. The point itself can be dragged too. Moving it pins it and invalidates the previous assessment. **Undo** reverses one drag.
 
 ![Accepted proposal](captures/accepted-day.png)
 ![Selected generated turn](captures/turn.png)
 
-**Start guidance** requires a current assessment and an eligible position. **Save** is independent. Navigation tracks an immutable revision. A new calculation or edit cannot replace the active route. Rejoin creates a separate draft from a fresh fix through remaining stops. Review and accept the replacement, stop the old guidance, then start the new revision.
+**Start guidance** requires a current assessment and an eligible position. If the boat is too far from the leg, the panel shows the distance and the limit. **Save** is independent. Navigation tracks an immutable revision. A new calculation or edit cannot replace the active route. Rejoin creates a separate draft from a fresh fix through remaining stops. Review and accept the replacement, stop the old guidance, then start the new revision.
 
 ## Underway
 
