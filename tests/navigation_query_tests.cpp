@@ -1155,6 +1155,11 @@ void testOverviewReferral(const std::filesystem::path &path) {
                     notes.front().feature->sourceId == "rule" && notes.front().position && notes.front().leg == 0 &&
                     notes.front().note.find("Call first") != std::string::npos,
                 "Lost the charted rule along a route");
+        const auto xml = api::writeRouteGpx(advised->preferred());
+        const auto description = api::readGpx(xml).value().routeDescription;
+        require(description.find("Leg 1") != std::string::npos && description.find(reason) != std::string::npos && description.find("Call first") != std::string::npos &&
+                    api::readRouteGpx(xml).value() == advised->preferred().waypoints,
+                "GPX lost the charted restriction or changed the validated path");
     }
     // One section can hold several rules, and each chart spells a name its way.
     const auto rules = test;
@@ -1169,6 +1174,41 @@ void testOverviewReferral(const std::filesystem::path &path) {
                                                  {"INFORM", std::string(note)}};
         install(test);
         require(check(true)->preferred().advisories.size() == std::size_t(count), "Merged two rules or repeated one");
+        test = rules;
+    }
+    // Two different rules can share a CFR citation and an entry warning.
+    test.features.back().sourceAttributes = {{"RESTRN", std::vector<std::int64_t>{8, 25}},
+                                             {"OBJNAM", std::string("Harbor & <river>")},
+                                             {"INFORM", std::string("Security zone, 33 CFR 165.169")}};
+    auto second = feature("speed", "RestrictedArea", "RESARE", box);
+    second.sourceAttributes = {{"RESTRN", std::vector<std::int64_t>{8, 27}},
+                               {"INFORM", std::string("Security zone, 33 CFR 165.169")}};
+    test.features.push_back(second);
+    install(test);
+    auto security = check(true);
+    const auto exported = api::readGpx(api::writeRouteGpx(security->preferred())).value();
+    require(security->preferred().advisories.size() == 2 && exported.routeDescription.find("Stopping Prohibited") != std::string::npos &&
+                exported.routeDescription.find("Speed Restricted") != std::string::npos && exported.routeDescription.find("Harbor & <river>") != std::string::npos &&
+                exported.routeDescription.find("33 CFR 165.169") != std::string::npos,
+            "Merged different restrictions or lost charted text in GPX");
+    test = rules;
+    // A no-discharge zone starts at departure, even if the chart at the
+    // other end of the passage was visited first.
+    for (int reverse = 0; reverse < 2; ++reverse) {
+        test.features.back() = feature("east", "RestrictedArea", "RESARE", rectangle(.002, -.04, .03, .04));
+        test.features.push_back(feature("west", "RestrictedArea", "RESARE", rectangle(-.03, -.04, -.002, .04)));
+        for (auto &f : test.features)
+            if (f.sourceType == "RESARE")
+                f.sourceAttributes = {{"RESTRN", std::vector<std::int64_t>{16}}, {"INFORM", std::string("40 CFR 140")}};
+        install(test);
+        auto points = std::vector{request.start, api::GeoPosition{0, 0}, request.destination};
+        if (reverse)
+            std::ranges::reverse(points);
+        auto trip = engine->routing().validate(points, request.vessel).waitForResult().value();
+        const auto &notes = trip->preferred().advisories;
+        require(notes.size() == 1 && notes.front().leg == 0 && notes.front().position && notes.front().feature &&
+                    notes.front().feature->sourceId == (reverse ? "east" : "west"),
+                "A repeated rule is attached to the wrong leg");
         test = rules;
     }
     // The same rule can be a part of an anchorage or a fishery zone. Anchoring
@@ -1200,6 +1240,33 @@ void testOverviewReferral(const std::filesystem::path &path) {
     };
     install(sketchy(overview));
     require(check(true)->preferred().advisories.empty(), "Overview warned about detail that another chart has");
+    auto discharge = sketchy(overview);
+    discharge.features.back().sourceAttributes.push_back({"RESTRN", std::vector<std::int64_t>{16}});
+    install(discharge);
+    const auto marked = check(true);
+    require(marked->preferred().advisories.size() == 1 &&
+                marked->preferred().advisories.front().reason == "No-discharge zone",
+            "A more detailed survey must resolve the omission but preserve the discharge rule");
+    auto closed = sketchy(overview);
+    closed.features.back().sourceAttributes.push_back({"RESTRN", std::vector<std::int64_t>{16, 7}});
+    require(change(closed)->status == api::RouteStatus::prohibitedPassage,
+            "A detailed survey erased a prohibition on a caution area");
+    install(sketchy(overview));
+    // A tap on shore has no surveyed water. Report the actual land first
+    // even if the overview was read before the harbour chart.
+    auto shore = detail;
+    shore.features[1] = feature("land", "LandArea", "LNDARE", box);
+    install(shore);
+    const auto ashore = engine->routing().calculate(request).waitForResult().value();
+    require(!ashore->hasValidatedRoute() && ashore->status == api::RouteStatus::prohibitedPassage &&
+                !ashore->issues.empty() && ashore->issues.front().feature &&
+                ashore->issues.front().feature->type == "LNDARE" && ashore->issues.front().chart &&
+                ashore->issues.front().chart->cell == "US5TESTB" &&
+                std::ranges::any_of(ashore->issues, [](const auto &issue) {
+                    return issue.feature && issue.feature->type == "M_QUAL";
+                }),
+            "An overview warning hid the detailed chart's land at departure");
+    install(detail);
     require(change(sketchy(detail))->status == api::RouteStatus::insufficientEvidence,
             "Passed an area where the best chart leaves out dangers");
     const auto avoided = engine->routing().calculate(request).waitForResult().value();
@@ -1333,6 +1400,25 @@ void testChartedCrossings(const std::filesystem::path &path) {
     require(centred->preferred().crossings.size() == 1 &&
                 std::abs(*centred->preferred().minimumOverheadClearanceMeters - 6) < .01,
             "Lost the clearance under a deck");
+    {
+        auto side = noted(span(100, 20, 290), "OBJNAM", "Twin Bridge");
+        auto main = feature("main", "Bridge", "BRIDGE", rectangle(-10 * metre, 100 * metre, 10 * metre, 460 * metre));
+        main.sourceAttributes = {{"CATBRG", std::int64_t{1}}, {"VERCLR", 25.}, {"HORCLR", 345.},
+                                 {"OBJNAM", std::string("Twin Bridge")}};
+        // The side span clears the mast, but the adjacent higher one is
+        // preferable for a new passage. Do not reroute an exact check.
+        check({side, main}, validatedCandidate, "Side span no longer validates");
+        const auto balanced = bench.calculate();
+        require(balanced->hasValidatedRoute() && balanced->preferred().crossings.size() == 1 &&
+                    balanced->preferred().crossings.front().feature.sourceId == "main",
+                "Balanced routing missed the higher, wider opening");
+        auto shoal = RouteBench::depth("shoal", rectangle(-.002, 100 * metre, .002, 470 * metre), 0, 1);
+        check({side, main, shoal}, validatedCandidate, "The legal side span was closed");
+        const auto fallback = bench.calculate();
+        require(fallback->hasValidatedRoute() && fallback->preferred().waypoints.size() == 2 &&
+                    fallback->preferred().crossings.front().feature.sourceId == "deck",
+                "A preference for the higher opening displaced a safe passage");
+    }
     check({span(200, 14.5, 350)}, insufficientHeight, "Mast passed a low deck");
     check({span(200, 20, 5)}, insufficientWidth, "Boat passed a narrow span");
     check({span(2000, 20, 350)}, insufficientWidth, "Guessed where a long deck opens");
@@ -1583,6 +1669,45 @@ void testDetailedShore(const std::filesystem::path &path) {
             "The search of a detailed shore ignored its budget");
 }
 
+void testRecommendedTrack(const std::filesystem::path &path) {
+    RouteBench bench(path);
+    auto chart = RouteBench::noaa("US5TESTB", 12000);
+    const auto box = rectangle(-.04, -.04, .04, .04);
+    const auto bank = rectangle(-.001, -.001, .001, .001);
+    auto water = box;
+    water.addRing(bank.getExteriorRing());
+    chart.features = {coverage("included", box), RouteBench::depth("river", water, 9.1, 20),
+                      feature("bank", "LandArea", "LNDARE", bank), RouteBench::survey("quality", box, 3)};
+    // The two recommended tracks meet exactly. They are encoded in
+    // opposite directions and the requested endpoints are interior.
+    for (const int sign : {-1, 1}) {
+        OGRLineString line;
+        line.addPoint(sign * .012, -.001);
+        line.addPoint(sign * .004, .003);
+        line.addPoint(0, .003);
+        auto track = feature(sign < 0 ? "west" : "east", "RecommendedTrack", "RECTRC", line);
+        track.sourceAttributes = {{"INFORM", std::string("Follow channel marks")}};
+        chart.features.push_back(track);
+    }
+    bench.install(chart);
+    bench.request.start = {0, -.01};
+    bench.request.destination = {0, .01};
+    for (int i = 0; i < 2; ++i) {
+        const auto result = bench.calculate();
+        require(result->hasValidatedRoute() && result->preferred().waypoints.size() == 5 &&
+                    result->preferred().waypoints[2] == chart_api::chart::GeoPosition{.003, 0} &&
+                    result->preferred().waypoints.front() == bench.request.start &&
+                    result->preferred().waypoints.back() == bench.request.destination &&
+                    writeRouteGpx(result->preferred()).find("Follow channel marks") != std::string::npos,
+                "Missed the charted track or its caution");
+        std::swap(bench.request.start, bench.request.destination);
+    }
+    // The recommended line cannot approve an otherwise blocked passage.
+    chart.features.push_back(feature("closed", "LandArea", "LNDARE", rectangle(-.001, -.04, .001, .04)));
+    bench.install(chart);
+    require(!bench.calculate()->hasValidatedRoute(), "A charted track cut through land");
+}
+
 void testNearbyWater(const std::filesystem::path &path) {
     RouteBench bench(path);
     const auto box = rectangle(-.04, -.04, .04, .04);
@@ -1605,6 +1730,19 @@ void testNearbyWater(const std::filesystem::path &path) {
             "No usable water offered near a berth");
     bench.request.start = closed->nearbyWater.front().position;
     require(bench.calculate()->hasValidatedRoute(), "Offered water that a route cannot use");
+    // The point itself is in the river. Its safety margin extends over
+    // the flats. A trip longer than 100 NM must still check the two caps
+    // before searching or attempting a very long direct validation.
+    bench.request.start = {0, -.00795};
+    bench.request.destination = {0, 2};
+    bench.request.vessel.crossTrackLimitMeters = 10;
+    const auto distant = bench.calculate();
+    require(!distant->hasValidatedRoute() && !distant->issues.empty() &&
+            distant->issues.front().reason.starts_with("Departure: ") &&
+            distant->issues.front().featureDistanceMeters.value_or(0) > 5 &&
+            distant->issues.front().featureDistanceMeters.value_or(99) < 6 &&
+            distant->issues.front().endpointRadiusMeters.value_or(0) > 10 &&
+            distant->statistics.regions == 0, "Long trip lost the shoal beside the departure");
     // Both ends, and a position without any water around.
     bench.request.start = {0, -.0095};
     bench.request.destination = {1, 1};
@@ -1762,6 +1900,8 @@ void testRouting(const std::filesystem::path& path) {
     auto precise=direct->preferred();
     precise.waypoints.back().longitude=.0100000000004;
     require(api::readRouteGpx(api::writeRouteGpx(precise)).value()==precise.waypoints,"Lost GPX precision");
+    require(api::readGpx(api::writeRouteGpx(precise)).value().routeDescription.empty(),
+            "Ordinary GPX acquired unrelated passage notes");
     require(direct->preferred().minimumUnderKeelClearanceMeters == 1, "Wrong minimum UKC");
     require(api::readRouteGpx(api::writeRouteGpx(direct->preferred())).value() == points, "GPX round trip");
     require(!api::readRouteGpx("<gpx><rte/></gpx>"), "Empty GPX accepted");
@@ -3121,6 +3261,7 @@ int main(int argc,char** argv) {
         testDateLineDetour(std::filesystem::path(directory) / "meridian.sqlite");
         testDetailedShore(std::filesystem::path(directory) / "shore.sqlite");
         testNearbyWater(std::filesystem::path(directory) / "berth.sqlite");
+        testRecommendedTrack(std::filesystem::path(directory) / "track.sqlite");
         testRouting(std::filesystem::path(directory) / "routing-test.sqlite");
         testGeographicSummary(std::filesystem::path(directory) / "channel.sqlite");
         testStableSpatialPages(std::filesystem::path(directory) / "pages.sqlite");

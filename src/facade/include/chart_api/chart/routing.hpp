@@ -147,6 +147,8 @@ struct RouteIssue {
     std::string datum{};
     // Name and note of the feature in the words of the chart.
     std::string name{}, note{};
+    // For a required position the limiting feature can be off the centreline.
+    std::optional<double> endpointRadiusMeters{}, featureDistanceMeters{};
 };
 
 struct RouteLeg {
@@ -315,7 +317,10 @@ struct SavedDraft {
 struct GpxDocument {
     RouteDraft route;
     std::vector<RoutePoint> marks;
+    // GPX route description. Never used as chart evidence or validation.
+    std::string routeDescription{};
 };
+std::string gpxPassageNotes(const RouteCandidate&);
 Result<GpxDocument> readGpx(std::string_view);
 std::string writeGpx(const GpxDocument&);
 // Publish only a complete, importable file, without replacing an existing destination.

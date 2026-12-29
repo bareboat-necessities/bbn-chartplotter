@@ -579,10 +579,19 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
         add("Save", "check-google", [this] { confirmProfile(); }, primary);
         break;
     }
-    case Page::margins:
+    case Page::margins: {
         heading = tr("Clearance");
-        if (detail.empty())
-            detail = boatName;
+        // Show what changes when editing the steering tolerance. The
+        // turning radius itself is a different, independently set value.
+        if (detail.empty()) {
+            const auto metres = [&](route::BoatField field) { return boatValue(field).value_or(0); };
+            const double extra = metres(route::position) + metres(route::chartPosition) +
+                                 metres(route::lateral) + metres(route::crossTrack);
+            const double side = .25 + 1.001 * (.5 * metres(route::beam) + extra);
+            const double units = feet ? .3048 : 1.;
+            detail = std::format("{} {:.1f} {} · {} {:.1f} {}", tr("Each side"), side / units, feet ? "ft" : "m",
+                                 tr("XTE ±"), metres(route::crossTrack) / units, feet ? "ft" : "m");
+        }
         for (auto [title, which] : {std::pair{"Under-keel clearance", route::underKeel},
                                     std::pair{"Overhead clearance", route::overhead},
                                     std::pair{"Lateral", route::lateral},
@@ -595,7 +604,14 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
                                     std::pair{"Motion", route::motion},
                                     std::pair{"XTE ±", route::crossTrack}})
             list.push_back(boatItem(title, which));
+        // An explicit edit for confined water. Keep the GPS and chart
+        // allowances, and require the usual Save before changing a profile.
+        if (boatValue(route::crossTrack).value_or(0) > 3.) {
+            add("Set XTE", "", [this] { boatValues[route::crossTrack] = 3.; });
+            list.back().value = feet ? "9.8 ft" : "3.0 m";
+        }
         break;
+    }
     case Page::modes:
         heading = tr("Mode");
         for (size_t i = 0; i < modes.size(); ++i)
@@ -660,8 +676,20 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
                             return;
                         }
                         doc.marks = std::move(stored).value();
-                    } else
+                    } else {
                         doc.route = editor.draft();
+                        if (accepted && reviewingResult()) {
+                            const auto &plan = result->candidates.at(selected);
+                            if (plan.waypoints == editor.points()) {
+                                try {
+                                    doc.routeDescription = api::gpxPassageNotes(plan);
+                                } catch (const std::length_error &) {
+                                    notice = tr("Invalid GPX");
+                                    return;
+                                }
+                            }
+                        }
+                    }
                     auto saved = api::exportGpx(file, doc);
                     notice = saved ? tr("Saved") : tr(saved.error().message);
                 }, Keys::text);
@@ -679,9 +707,25 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
                 heading += std::format(" · {} ", *i.leg + 1);
             if (i.feature)
                 heading += " " + i.feature->type;
-            if (i.requiredMeters && i.availableMeters)
-                heading += std::format("  {:.1f}/{:.1f} m", *i.availableMeters, *i.requiredMeters);
+            if (i.chart && !i.chart->cell.empty())
+                heading += " · " + i.chart->cell;
+            const bool beside = i.featureDistanceMeters && *i.featureDistanceMeters >= .1 && i.endpointRadiusMeters;
+            if (i.requiredMeters && i.availableMeters) {
+                if (i.status == api::RouteStatus::insufficientDepth) {
+                    const auto at = i.reason.find(": ");
+                    detail = at == i.reason.npos ? "" : tr(i.reason.substr(0, at)) + " · ";
+                    detail += beside ? tr("Nearby depth") : tr("Depth");
+                } else
+                    detail += " · " + tr("Available");
+                detail += std::format(" {:.2f} m\n{} {:.2f} m", *i.availableMeters, tr("Required"), *i.requiredMeters);
+            }
+            if (beside)
+                detail += std::format("\n{} {:.1f} m · {} {:.1f} m", tr("Offset"), *i.featureDistanceMeters,
+                                      tr("Checked radius"), *i.endpointRadiusMeters);
             add("Show issue", "warning-google", [this] {
+                noteLine = nextNoteLine;
+                if (noteLine)
+                    return;
                 auto &i = result->issues[issue];
                 if (i.position)
                     locate = i.position;
@@ -706,12 +750,22 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
             configure(*profile);
             resume = again;
         };
+        if (profile && result && !result->issues.empty() && result->issues[issue].endpointRadiusMeters) {
+            add("Clearance", "", [this] {
+                const auto again = previous;
+                notice.clear();
+                configure(*profile);
+                resume = again;
+                go(Page::margins);
+            });
+        }
         if (result && !result->nearbyWater.empty()) {
             double farthest = 0;
             for (const auto &place : result->nearbyWater)
                 farthest = std::max(farthest, place.distanceMeters);
             add("Move to water", "route-planning", [this] { moveToWater(); }, primary);
-            detail += "  ·  " + isolate(MeasureTool::distanceText(farthest));
+            detail += "\n" + tr("Move to water") + " · " + tr("Distance") + " " +
+                      isolate(MeasureTool::distanceText(farthest));
         } else if (!searched)
             add("Auto route", "route-planning", [this] { check(true, 1, previous ? previous->leg : std::nullopt); }, primary);
         break;

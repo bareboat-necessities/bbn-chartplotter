@@ -150,6 +150,19 @@ def run_suite(args, work):
             "--route-alternatives", "2", "--route-export", route, "--route-report", report, *db)
         cli("activate the saved vessel and recheck GPX", "--validate-route", route, "--vessel-profile", "test",
             "--activate-vessel-profile", *db, expect='"validated": true')
+        allowances = work / "allowances.json"
+        # The new allowances widen the corridor. Plan it afresh around the island.
+        cli("route with explicit position and clearance allowances", "--route-from", "-.01,0", "--route-to", ".01,0",
+            "--vessel-length", "8.5344", "--vessel-beam", "2.7432", "--vessel-draft", "1.3716",
+            "--vessel-air-draft", "12.192", "--position-uncertainty", "4", "--chart-position-uncertainty", "5",
+            "--depth-uncertainty", ".2", "--height-uncertainty", ".3", "--squat-allowance", ".1",
+            "--motion-allowance", ".4", "--route-report", allowances, *db)
+        profile = json.loads(allowances.read_text())["profile"]
+        if [profile[key] for key in ("positionErrorMeters", "chartErrorMeters", "depthErrorMeters",
+                                     "heightErrorMeters", "squatMeters", "motionMeters")] != [4, 5, .2, .3, .1, .4]:
+            raise AssertionError("Lost explicit vessel allowances")
+        cli("reject ambiguous allowances", "--validate-route", route, "--vessel-profile", "test",
+            "--motion-allowance", "0", *db, status=1, expect="Use either profile or explicit vessel settings")
         for limit in ("0", "2"):
             cli(f"reject a saved vessel with cross-track limit {limit}", "--validate-route", route, "--vessel-profile", "test",
                 "--cross-track-limit", limit, *db, status=1, expect="Use either profile or explicit vessel settings")

@@ -1,6 +1,7 @@
 #include "internal.hpp"
 #include "raster.hpp"
 #include "charts/spatial_partition.hpp"
+#include "charts/navigation_queries.hpp"
 #include <chart_api/chart/coordinates.hpp>
 #include <chart_api/chart/radius.hpp>
 #include <ogr_geometry.h>
@@ -73,12 +74,38 @@ struct Vertices : OGRDefaultGeometryVisitor {
             points.push_back({p->getX(), p->getY()});
     }
 };
+// Compare adjacent openings of one fixed bridge in one survey. A taller
+// opening must be at least as wide and have a usable charted clearance.
+bool hasHigherSpan(const Feature &deck, std::span<const Feature *const> spans) {
+    const auto name = chartedName(deck);
+    const auto width = number(deck, "HORCLR");
+    const auto &d = deck.depths.front();
+    const auto h = metres(d);
+    const auto height = h ? notedHeight(deck, *h) : std::nullopt;
+    if (name.empty() || !width || !height || !scaledChart(deck.chart))
+        return false;
+    for (const auto *other : spans) {
+        if (other == &deck || deck.id.fingerprint != other->id.fingerprint ||
+            other->depths.front().datum != d.datum || number(*other, "HORCLR").value_or(0) < *width ||
+            chartedName(*other) != name)
+            continue;
+        const auto limit = metres(other->depths.front());
+        if (!limit || notedHeight(*other, *limit).value_or(0) <= *height)
+            continue;
+        const auto gap = ::chart::separation(deck.geometryWkb, other->geometryWkb);
+        if (gap && *gap <= 1.)
+            return true;
+    }
+    return false;
+}
+
 struct Graph {
     Projection projection;
     Shape water, channels, banks, regulated;
     Vertices vertices;
     std::unique_ptr<std::remove_pointer_t<OGRPreparedGeometryH>, decltype(&OGRDestroyPreparedGeometry)> prepared{
         nullptr, OGRDestroyPreparedGeometry};
+    decltype(prepared) channelIndex{nullptr, OGRDestroyPreparedGeometry}, ruleIndex{nullptr, OGRDestroyPreparedGeometry};
     std::set<std::pair<size_t, size_t>> used;
     std::vector<std::vector<signed char>> visible;
     size_t tests{}, expansions{};
@@ -86,7 +113,7 @@ struct Graph {
     // Fill the mesh. Only a graph needs it and triangulation is slow.
     std::function<void(Mesh &)> triangulate;
     size_t visibilityVertexBudget{2048}, edgeBudget{500000};
-    bool dense{}, expanded{};
+    bool dense{}, expanded{}, preferredSpan{};
     double clearance{};
     double shore{}; // Cost of water close to the edge of the mask.
     double offChannel{};
@@ -208,7 +235,7 @@ struct Graph {
     // The window follows the course from its first to its last position.
     bool build(const Observations &data, std::span<const GeoPosition> course, const RoutingProfile &p,
                const PassageConditions *levels, double reach, RoutingMode mode, double channelWeight,
-               std::stop_token stop) {
+               std::stop_token stop, bool preferHigher = false) {
         const auto start = course.front(), end = course.back();
         GeoPoint a{start.longitude, start.latitude}, b{end.longitude, end.latitude};
         auto leg = ::chart::geodesicInverse(a, b);
@@ -356,6 +383,16 @@ struct Graph {
         if (areas.IsEmpty())
             return false;
         for (const auto *deck : bridges) {
+            // Only the first proposal prefers the higher opening. The
+            // regular search and exact GPX validation keep every legal span.
+            if (preferHigher && mode == RoutingMode::balanced && hasHigherSpan(*deck, bridges)) {
+                auto local = localShape(*deck);
+                if (!local)
+                    return false;
+                overview.emplace_back(deck, std::move(local));
+                preferredSpan = true;
+                continue;
+            }
             auto closed = *deck;
             const auto wkb = closedDeck(*deck, lanes);
             if (wkb && wkb->empty())
@@ -454,6 +491,7 @@ struct Graph {
             return false;
         reduced->accept(&vertices);
         if (channels) {
+            channelIndex.reset(OGRCreatePreparedGeometry(OGRGeometry::ToHandle(channels.get())));
             Shape usable(channels->Intersection(inside.get()));
             if (usable) {
                 Shape guide(usable->SimplifyPreserveTopology(std::max(1., margin)));
@@ -462,6 +500,7 @@ struct Graph {
             }
         }
         if (regulated) {
+            ruleIndex.reset(OGRCreatePreparedGeometry(OGRGeometry::ToHandle(regulated.get())));
             Shape clear(regulated->Buffer(margin, 2));
             Shape border(clear ? clear->Intersection(inside.get()) : nullptr);
             Shape guide(border ? border->SimplifyPreserveTopology(std::max(1., margin)) : nullptr);
@@ -844,19 +883,23 @@ struct Graph {
                 if (!sparseGraph && !visible[u][v])
                     continue;
                 // All penalties are nonnegative. Distance stays an admissible lower bound.
-                if (channels) {
-                    Shape outside(line.Difference(channels.get()));
-                    if (outside && !outside->IsEmpty())
-                        next += (mode == RoutingMode::balanced ? request.channelWeight : 1.) *
-                                std::max(0., OGR_G_Length(OGRGeometry::ToHandle(outside.get())));
-                }
+                // A single regulated area can cover an entire river. Only
+                // edges crossing a boundary need a geometric overlay.
+                const auto portion = [&](const Shape &area, OGRPreparedGeometryH index, bool inside) {
+                    auto segment = OGRGeometry::ToHandle(&line);
+                    if (index && !OGRPreparedGeometryIntersects(index, segment))
+                        return inside ? 0. : length;
+                    if (index && OGRPreparedGeometryContains(index, segment))
+                        return inside ? length : 0.;
+                    Shape part(inside ? line.Intersection(area.get()) : line.Difference(area.get()));
+                    return part && !part->IsEmpty() ? std::max(0., OGR_G_Length(OGRGeometry::ToHandle(part.get()))) : 0.;
+                };
+                if (channels)
+                    next += offChannel * portion(channels, channelIndex.get(), false);
                 // Go around a security zone or a caution area if that is
                 // no more than twice as far as through it.
-                if (regulated) {
-                    Shape inside(line.Intersection(regulated.get()));
-                    if (inside && !inside->IsEmpty())
-                        next += OGR_G_Length(OGRGeometry::ToHandle(inside.get()));
-                }
+                if (regulated)
+                    next += portion(regulated, ruleIndex.get(), true);
                 if (banks) {
                     auto clearance = line.Distance(banks.get());
                     next += length / (1 + std::max(0., clearance) / 10.);
@@ -944,7 +987,7 @@ std::vector<Prefix> crossSection(Queries &q, const StorageOptions &storage, cons
     graph.edgeBudget = request.edgeBudget;
     graph.triangulate = [&](Mesh &mesh) { (void)prepareGeometry(survey.value(), storage, stop, &mesh); };
     if (!graph.build(survey.value(), section, request.vessel, request.accountForTides ? &*request.conditions : nullptr,
-                     reach, request.mode, request.channelWeight, stop))
+                     reach, request.mode, request.channelWeight, stop, provisional))
         return {};
     graph.addPortals(portals, request.portalBudget);
     const auto extend = [](Prefix known, const Path &way) {
@@ -1161,6 +1204,34 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
             return std::move(*blocked);
     ++passes;
     auto report = validate(q, points, profile, stop, &request, false, &storage);
+    // A short straight line may already clear a side span. Try a local
+    // detour before accepting it, and retain it if the main opening is
+    // inaccessible or would lead to a lower clearance elsewhere.
+    if (report.hasValidatedRoute() && request.mode == RoutingMode::balanced && request.alternatives == 1 &&
+        points.size() == 2 && report.preferred().distanceNauticalMiles <= 10 && !stop.stop_requested() &&
+        std::ranges::any_of(report.preferred().crossings, [](const auto &c) { return c.feature.type == "BRIDGE"; })) {
+        constexpr double reach = 1000.;
+        auto survey = q.provisionalEvidence(points, reach, stop, request.dataPolicy);
+        Graph graph;
+        graph.visibilityVertexBudget = request.visibilityVertexBudget;
+        graph.edgeBudget = request.edgeBudget;
+        if (survey && survey.value().complete &&
+            graph.build(survey.value(), points, profile, request.accountForTides ? &*request.conditions : nullptr,
+                        reach, request.mode, request.channelWeight, stop, true) && graph.preferredSpan) {
+            auto path = graph.search(points.front(), points.back(), request, stop);
+            if (path.size() > 2) {
+                ++passes;
+                auto checked = validate(q, path, profile, stop, &request);
+                if (checked.hasValidatedRoute() && !checked.preferred().crossings.empty() &&
+                    checked.preferred().minimumOverheadClearanceMeters > report.preferred().minimumOverheadClearanceMeters)
+                    report = std::move(checked);
+            }
+            report.statistics.graphVertices = graph.vertices.points.size();
+            report.statistics.visibilityTests = graph.tests;
+            report.statistics.searchExpansions = graph.expansions;
+            report.statistics.regions = 1;
+        }
+    }
     // If a legal direct passage runs close to the minimum depth, price a
     // second proposal through deeper water. The larger margin only guides
     // this proposal. The original assessment and vessel remain unchanged.
@@ -1201,6 +1272,21 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
             return std::move(*blocked);
     RoutingStatistics stats;
     stats.validationPasses = passes;
+    bool disconnectedTracks = false;
+    if (!report.hasValidatedRoute() && points.size() == 2 && request.alternatives == 1 &&
+        (request.mode == RoutingMode::balanced || request.mode == RoutingMode::preferredChannels) &&
+        std::ranges::any_of(report.sources, scaledChart)) {
+        auto track = recommendedTrack(q, request, stop);
+        disconnectedTracks = track.disconnected;
+        if (track.points.size() > 2 && !stop.stop_requested()) {
+            ++stats.validationPasses;
+            auto checked = validate(q, track.points, profile, stop, &request);
+            if (checked.hasValidatedRoute()) {
+                checked.statistics = stats;
+                return checked;
+            }
+        }
+    }
     const bool sectioned = request.mode == RoutingMode::balanced || request.mode == RoutingMode::shortestDistance;
     // Water between two distant places can lead far away from the line
     // between them. One search window cannot hold all of it.
@@ -1269,15 +1355,25 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
         return drawn;
     };
     std::optional<bool> sketched;
-    if (!report.hasValidatedRoute() && regional)
+    if (!report.hasValidatedRoute() && regional) {
+        // A broad grid merges the scales. On overlapping NOAA charts it
+        // can spend two full corridor checks on shortcuts across shoals.
+        // Try the scale-aware course first and keep the grid as fallback.
+        if (std::ranges::any_of(report.sources, overviewChart)) {
+            sketched = suggested();
+            if (report.hasValidatedRoute())
+                return report;
+        }
         if (auto result = gridRoute(q, request, stats, stop))
             return std::move(*result);
+    }
     if (!report.hasValidatedRoute() && single && distant) {
         if (!request.via.empty()) {
             if (auto result = legwise())
                 return std::move(*result);
         } else {
-            sketched = suggested();
+            if (!sketched)
+                sketched = suggested();
             const Course straight(points);
             for (double reach : {narrowWindow, 5000., 20000.})
                 if (report.hasValidatedRoute() || (*sketched && reach > narrowWindow) || follow(straight, {reach}, false))
@@ -1415,6 +1511,8 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
         report.status = RouteStatus::searchLimitReached;
         // The other issues concern the direct line only.
         RouteIssue summary{report.status, "No way around found. Add a point where you would pass", {}};
+        if (disconnectedTracks)
+            summary.reason = "No connected charted track found. Check shorter legs and add via points";
         if (!report.issues.empty())
             summary.position = report.issues.front().position;
         report.issues.insert(report.issues.begin(), std::move(summary));

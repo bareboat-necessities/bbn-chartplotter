@@ -1,5 +1,6 @@
 #include "internal.hpp"
 #include "charts/navigation_queries.hpp"
+#include "enc/s101_vocabulary.hpp"
 #include <ogr_geometry.h>
 #include <algorithm>
 #include <bitset>
@@ -141,8 +142,13 @@ static bool omitsDetail(const Feature &f) {
 // Compilation at a smaller scale moves, merges and omits these. Isolated
 // dangers, soundings and restrictions are deliberate at every scale.
 bool generalized(const Feature &f) {
-    if (omitsDetail(f))
-        return true;
+    // The restricted-area query role also covers a plain CTNARE. Only its
+    // warning about missing detail can be superseded, never a coded rule.
+    if (omitsDetail(f)) {
+        const auto remaining = chartedRule(f, true);
+        return !f.modeled && !attribute(f, "CATREA") && remaining &&
+               remaining->status == RouteStatus::validatedCandidate;
+    }
     if (f.modeled || f.restricted)
         return false;
     const auto &t = f.id.type;
@@ -190,7 +196,7 @@ bool samePassage(const Feature &overview, const Feature &detail) {
 
 std::vector<OverviewReplacement> applyDetail(Observations &data, ::chart::CorridorSections &corridor,
                                              const RoutingProfile &p, const PassageConditions *water,
-                                             std::stop_token stop) {
+                                             std::stop_token stop, std::vector<Feature> *retainedRules) {
     std::vector<OverviewReplacement> decisions;
     const auto &sources = data.coverageSources;
     if (sources.size() < 2)
@@ -239,6 +245,10 @@ std::vector<OverviewReplacement> applyDetail(Observations &data, ::chart::Corrid
             continue;
         const auto detail = corridor.replacedBy(*owner[i], f.geometryWkb);
         replaced[i] = !detail.empty();
+        // The larger survey only answers the coverage question. A rule
+        // sharing the same feature still applies at the original location.
+        if (replaced[i] && retainedRules && omitsDetail(f) && (attribute(f, "RESTRN") || attribute(f, "restriction")))
+            retainedRules->push_back(f);
         for (auto j : detail) {
             auto known = std::ranges::find(decisions, sources[j].fingerprint,
                                            [](const auto &d) { return d.detailedChart.fingerprint; });
@@ -273,8 +283,10 @@ std::optional<RestrictionCodes> restrictionCodes(const Feature &f) {
             if (read.ec != std::errc{} || (read.ptr != end && *read.ptr != ',') || code < 1 || code > 27)
                 return {};
             codes.set(code);
+            if (read.ptr == end)
+                break;
             at = read.ptr + 1;
-        } while (at < end);
+        } while (true);
     }
     return codes;
 }
@@ -311,7 +323,7 @@ bool explained(const Feature &f) {
 }
 } // namespace
 
-std::optional<RouteIssue> chartedRule(const Feature &f) {
+std::optional<RouteIssue> chartedRule(const Feature &f, bool omissionResolved) {
     const auto issue = [&](RouteStatus status, const char *reason) { return RouteIssue{status, reason, f.id}; };
     if (type(f, {"NAVLNE", "NavigationLine", "RECTRC", "RecommendedTrack"})) {
         auto direction = number(f, "TRAFIC");
@@ -333,14 +345,18 @@ std::optional<RouteIssue> chartedRule(const Feature &f) {
             return issue(validatedCandidate, "Entry is restricted. Read the rule before you enter");
         if (const auto codes = restrictionCodes(f); codes && concernsPassage(*codes))
             return issue(validatedCandidate, activityRule(*codes));
+        if (type(f, {"DRGARE", "DredgedArea"}) && explained(f))
+            return issue(validatedCandidate, "Check current controlling depths in the dredged channel");
+        if (type(f, {"RECTRC", "RecommendedTrack"}) && explained(f))
+            return issue(validatedCandidate, "Read the charted note on the recommended track");
         return {};
     }
     const auto category = number(f, "CATREA");
     if (rule == Restriction::unknown || category == 9 || category == 14)
         return issue(conditional, "Restriction or operation needs confirmation");
-    if (omitsDetail(f))
+    if (!omissionResolved && omitsDetail(f))
         return issue(insufficientEvidence, "The chart leaves out dangers here. Get a more detailed chart");
-    if (type(f, {"CTNARE", "CautionArea", "PRCARE", "PrecautionaryArea"}))
+    if (rule == Restriction::none && type(f, {"CTNARE", "CautionArea", "PRCARE", "PrecautionaryArea"}))
         return issue(validatedCandidate, "Caution area. Read the charted note");
     if (rule == Restriction::entry)
         return issue(validatedCandidate, "Entry is restricted. Read the rule before you enter");
@@ -362,11 +378,17 @@ bool addAdvisory(std::vector<RouteIssue> &advisories, RouteIssue note) {
     };
     const auto text = plain(note.note);
     const bool regulation = note.note.find(" CFR ") != std::string::npos;
-    if (std::ranges::any_of(advisories, [&](const RouteIssue &known) {
-            return known.reason == note.reason && plain(known.note) == text &&
-                   (regulation || (known.name == note.name && (!text.empty() || !note.name.empty() || known.leg == note.leg)));
-        }))
-        return false;
+    const auto previous = std::ranges::find_if(advisories, [&](const RouteIssue &known) {
+        return known.reason == note.reason && plain(known.note) == text &&
+               (regulation || (known.name == note.name && (!text.empty() || !note.name.empty() || known.leg == note.leg)));
+    });
+    if (previous != advisories.end()) {
+        // Shards are read in storage order. Locate the earliest encounter
+        // even when the chart covering it was visited last.
+        if (!note.leg || (previous->leg && *previous->leg <= *note.leg))
+            return false;
+        advisories.erase(previous);
+    }
     advisories.push_back(std::move(note));
     return true;
 }
@@ -391,7 +413,37 @@ std::string chartedText(const Feature &f, std::initializer_list<std::string_view
 }
 } // namespace
 std::string chartedName(const Feature &f) { return chartedText(f, {"OBJNAM", "featureName.name"}); }
-std::string chartedNote(const Feature &f) { return chartedText(f, {"INFORM", "information.text"}); }
+std::string chartedNote(const Feature &f) {
+    auto text = chartedText(f, {"INFORM", "information.text"});
+    for (auto key : {"TXTDSC", "NTXTDS", "information.fileReference"}) {
+        const auto *file = attribute(f, key);
+        if (!file || file->empty())
+            continue;
+        const auto found = std::ranges::find(f.supportingText, *file, &Attribute::name);
+        // Adjacent cells often give the very same text different filenames.
+        // Keep the reference when no complete text could be resolved.
+        const auto &note = found != f.supportingText.end() && !found->value.empty() ? found->value : *file;
+        if (text.find(note) == std::string::npos)
+            text += (text.empty() ? "" : " ") + note;
+    }
+    // The Hudson security zone has both entry restricted and stopping
+    // prohibited (8,25). Its INFORM text only cites the regulation. Keep
+    // every listed activity visible even when two charts cite the same CFR.
+    const auto codes = restrictionCodes(f);
+    if (!codes || codes->none())
+        return text;
+    if (codes->count() == 1 && (codes->test(8) || codes->test(13) || codes->test(16)) &&
+        !type(f, {"CTNARE", "CautionArea", "PRCARE", "PrecautionaryArea"}))
+        return text; // Already named by the advisory heading.
+    std::string rules;
+    for (size_t i = 1; i < codes->size(); ++i)
+        if (codes->test(i)) {
+            if (!rules.empty())
+                rules += ", ";
+            rules += ::chart::listedValue("restriction", i);
+        }
+    return text.empty() ? rules : rules + ". " + text;
+}
 
 // A suspension bridge, a viaduct and an aqueduct do not open either.
 bool fixedBridge(const Feature &f) {

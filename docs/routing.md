@@ -25,7 +25,7 @@ chartplotter --validate-route test.gpx --cache-dir ./cache \
   --minimum-ukc 0.5 --minimum-lateral-clearance 3 --route-report report.json
 ```
 
-The routing command must come first. Supply one GPX route with 2–2048 points. Output uses longitude then latitude. Exit 0 indicates a candidate. Exit 3 means no candidate was verified and includes validation errors and exhausted searches. Inspect the report status and issues to distinguish them. Other nonzero codes indicate command or I/O errors. This CLI example assumes zero squat, motion, turning radius and position, depth and height allowances. Use RoutingProfile to configure those allowances. Resolved chart accuracy still applies.
+The routing command must come first. Supply one GPX route with 2–2048 points. Output uses longitude then latitude. Exit 0 indicates a candidate. Exit 3 means no candidate was verified and includes validation errors and exhausted searches. Inspect the report status and issues to distinguish them. Other nonzero codes indicate command or I/O errors. This CLI example assumes zero squat, motion, turning radius and position, depth and height allowances. With explicit vessel dimensions you can set these in metres with `--squat-allowance`, `--motion-allowance`, `--minimum-turning-radius`, `--position-uncertainty`, `--chart-position-uncertainty`, `--depth-uncertainty` and `--height-uncertainty`. A saved `--vessel-profile` already supplies them. Resolved chart accuracy still applies.
 
 ## Interpretation
 
@@ -68,6 +68,8 @@ Use **More → Save** for a named draft, including unfinished routes. **Saved** 
 When a draft is open in two viewers, saving from one makes the other copy stale. A stale copy remains editable. Save it under another name or reopen the latest revision. Hosts should keep the revision returned by `draft()` or `saveDraft()` and pass it back on the next save, rename, duplicate or delete.
 
 **More → GPX** imports route geometry, names, symbols and standalone marks. If a mark name is already in use, its imported namesake gets a suffix. The mark library is updated in one transaction. Export uses a new file and keeps any existing destination intact. The file limit is 8 MiB and the route limit is 2,048 points. Standalone marks do not count toward the route limit.
+
+After **Use route** or a successful **Check**, export the unchanged passage to keep its chart cautions in the GPX route description. The CLI also writes these notes on `--route-export`. Leg numbers start at one and identify the first encounter. A rule may extend farther. Check **Cautions** or the JSON report if a receiver hides or shortens descriptions. Reopen the file with **Check** or `--validate-route` to test the imported coordinates against the selected boat and current charts. A description never authorizes passage.
 
 Call `routing().guidance(candidate, activeLeg)` with a zero-based leg index to read guidance from a fresh fix. Cross-track (positive to starboard) and along-track distances share the WGS84 projection used by the monitor and tracker. Time to the waypoint requires positive closing speed. For continuous updates, call `routing().startGuidance(candidate.id, activeLeg)` on a current validated result. Read `navigation().snapshot().route` after host fixes or freshness changes. Use `suspendGuidance()`, `resumeGuidance()`, `confirmNextLeg(snapshot.revision, snapshot.leg)` and `stopGuidance()` on the routing facade. Confirm the revision and leg the operator reviewed. A lost fix blocks confirmation and restarts any required wait. A reliable fix inside the waypoint radius can restore a previously observed arrival. If a transition reports `historyLost`, refresh the navigation snapshot before acting. Multi-leg plans with positive turn radius cannot use the straight-leg tracker.
 
@@ -291,6 +293,30 @@ Many regulated areas forbid an activity and not the passage. They no longer bloc
 | Regulated area without a restriction code but with a note | Advisory, avoided where there is other water |
 | Regulated area without either, unknown codes, military areas, dumping grounds, traffic separation, one-way fairways | Not verified |
 | Caution and precautionary areas | Advisory, avoided where there is other water |
+
+When a rule requires confirmation, the viewer shows **Check first** and identifies the chart cell when available. **Incomplete data** can indicate an unassessed survey (`M_QUAL`) or a chart that omits dangers (`CTNARE`). Check the cited cell and install detailed coverage for the entire passage. **Blocked** with `LNDARE` can mean the selected point or part of the required corridor overlaps charted land. **Move to water** changes the endpoint only when you select it.
+
+### Haverstraw to western Long Island Sound
+
+On overlapping NOAA cells the regional planner tries a course using detailed chart coverage first. It can fall back to the grid search. In balanced mode the first regional proposal favors a higher adjacent fixed span of the same bridge when it is at least as wide. The planner also checks for this option on direct trips up to 10 NM. A lower opening may still qualify if the higher one is unreachable. Checking an existing GPX preserves its coordinates.
+
+The [offline pack test](routing/regional-validation.md#installed-noaa-east-pack-with-the-boat-form-allowances) checks the main Cuomo Bridge spans, the detour around the Battery and a GPX round trip with the boat form allowances. Depth and required depth are in metres. The distance beside **Move to water** is the horizontal distance to a suggested position.
+
+### Narrow channels
+
+**Nearby depth** means the shallow area is beside the selected position.
+**Offset** measures how far away it is. **Checked radius** shows how far
+the endpoint check extends. Open **Clearance** to review the allowances.
+**Each side** includes half the beam, lateral clearance, GPS and chart
+uncertainty, cross-track tolerance and a small geometry allowance.
+Turns include room for the bow and stern to swing.
+
+Use **XTE ±** to enter the distance off the leg you can maintain.
+**Set XTE** previews 3 m (9.8 ft) if the current tolerance is larger.
+The profile changes only after **Save**. The same limit applies during
+guidance. Use it only if you can hold that track. This leaves the GPS,
+chart uncertainty and depth checks in place. See the
+[ICW tests](routing/regional-validation.md#atlantic-intracoastal-waterway).
 
 ### Haverstraw to Westbrook
 
