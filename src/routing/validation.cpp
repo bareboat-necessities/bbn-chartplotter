@@ -409,6 +409,38 @@ std::optional<RouteIssue> exclusion(const Feature &f, const RoutingProfile &p, c
     return {};
 }
 
+namespace {
+bool official(const Source &s) {
+    return s.producer == "550" && s.cell.starts_with("US") && s.cell.size() == 8 &&
+           s.source == "noaa/" + s.cell + ".zip" && !s.fingerprint.empty() && versionNumber(s.edition) &&
+           versionNumber(s.update) && (s.datum == "12" || s.datum == "25") && s.units == "m";
+}
+} // namespace
+
+bool overviewChart(const Source &s) { return official(s) && s.scale >= 350000; }
+bool detailedChart(const Source &s) { return official(s) && s.scale > 0 && s.scale <= 90000; }
+bool refersToDetail(const Feature &f) {
+    return f.id.type == "M_QUAL" && number(f, "CATZOC") == 6 &&
+           std::ranges::any_of(f.sourceAttributes, [](const Attribute &a) {
+               return a.name == "INFORM" && a.value == "Use Larger Scale ENCs";
+           });
+}
+
+bool yieldsToDetail(const Feature &f, const Source &overview, const RoutingProfile &p, const PassageConditions *water) {
+    if (f.barrier || f.restricted || f.overhead || number(f, "WATLEV") || number(f, "POSACC") || number(f, "SOUACC"))
+        return false;
+    if (refersToDetail(f))
+        return true;
+    if (f.id.type != "DEPARE" || f.depths.size() != 1 || operationalNotes(f, true))
+        return false;
+    const auto &d = f.depths.front();
+    return d.kind == DepthKind::area && d.datum == overview.datum && d.units == "m" && metres(d) == 0 &&
+           d.upperValue && std::isfinite(*d.upperValue) && !d.verticalAccuracyMeters && !d.horizontalAccuracyMeters &&
+           *d.upperValue + (water ? water->lowLevel() : 0.) >
+               *p.draftMeters + p.minimumUnderKeelClearanceMeters + p.squatAllowanceMeters +
+                   p.motionAllowanceMeters + p.depthUncertaintyMeters;
+}
+
 // An explicit NOAA survey referral can transfer responsibility for area depth
 // and survey quality only. Require one detailed chart to prove each of the
 // three masks over the *entire* requested corridor, before simplification.
@@ -418,21 +450,10 @@ std::vector<OverviewReplacement> selectDetail(Observations &data, std::span<cons
     std::vector<OverviewReplacement> decisions;
     if (!data.complete || data.coverageSources.size() < 2 || (water && (!water->minimumWaterLevelMeters || water->soundingGauge)))
         return decisions;
-    const auto official = [](const Source &s) {
-        return s.producer == "550" && s.cell.starts_with("US") && s.cell.size() == 8 &&
-               s.source == "noaa/" + s.cell + ".zip" && !s.fingerprint.empty() && versionNumber(s.edition) &&
-               versionNumber(s.update) && (s.datum == "12" || s.datum == "25") && s.units == "m";
-    };
     const auto belongs = [](const Feature &f, const Source &s) {
         return !f.modeled && f.id.source == s.source && f.id.member == s.member && f.id.fingerprint == s.fingerprint;
     };
-    const auto referral = [](const Feature &f) {
-        return f.id.type == "M_QUAL" && number(f, "CATZOC") == 6 &&
-               std::ranges::any_of(f.sourceAttributes, [](const Attribute &a) {
-                   return a.name == "INFORM" && a.value == "Use Larger Scale ENCs";
-               });
-    };
-    if (std::ranges::none_of(data.features, referral))
+    if (std::ranges::none_of(data.features, refersToDetail))
         return decisions;
     ::chart::NavigationQuery corridor;
     corridor.kind = ::chart::NavigationQueryKind::corridor;
@@ -457,7 +478,7 @@ std::vector<OverviewReplacement> selectDetail(Observations &data, std::span<cons
                     cell.exclusions.push_back(f.geometryWkb);
             } else if (f.id.type == "M_QUAL") {
                 auto z = number(f, "CATZOC");
-                if (overview ? !referral(f) : !(z == 1 || z == 2 || z == 3))
+                if (overview ? !refersToDetail(f) : !(z == 1 || z == 2 || z == 3))
                     return false;
                 cell.depths.push_back(f.geometryWkb);
             } else if (!overview && f.id.type == "DEPARE" && f.depths.size() == 1 && !exclusion(f, p, water)) {
@@ -476,30 +497,16 @@ std::vector<OverviewReplacement> selectDetail(Observations &data, std::span<cons
     };
     const Generations generations(data);
     for (const auto &overview : data.coverageSources) {
-        if (!official(overview) || overview.scale < 350000 || generations.superseded(overview) ||
-            !mask(overview, true))
+        if (!overviewChart(overview) || generations.superseded(overview) || !mask(overview, true))
             continue;
         for (const auto &detail : data.coverageSources) {
-            if (!official(detail) || detail.scale == 0 || detail.scale > 90000 || detail.cell == overview.cell ||
-                detail.datum != overview.datum || generations.superseded(detail) || !mask(detail, false))
+            if (!detailedChart(detail) || detail.cell == overview.cell || detail.datum != overview.datum ||
+                generations.superseded(detail) || !mask(detail, false))
                 continue;
             OverviewReplacement decision{detail, {}};
             std::erase_if(data.features, [&](const Feature &f) {
-                if (!belongs(f, overview) || f.barrier || f.restricted || f.overhead || number(f, "WATLEV") ||
-                    number(f, "POSACC") || number(f, "SOUACC"))
+                if (!belongs(f, overview) || !yieldsToDetail(f, overview, p, water))
                     return false;
-                if (!referral(f)) {
-                    if (f.id.type != "DEPARE" || f.depths.size() != 1 || operationalNotes(f, true))
-                        return false;
-                    const auto &d = f.depths.front();
-                    if (d.kind != DepthKind::area || d.datum != overview.datum || d.units != "m" || metres(d) != 0 ||
-                        !d.upperValue || !std::isfinite(*d.upperValue) || d.verticalAccuracyMeters ||
-                        d.horizontalAccuracyMeters ||
-                        *d.upperValue + (water ? water->lowLevel() : 0.) <=
-                            *p.draftMeters + p.minimumUnderKeelClearanceMeters + p.squatAllowanceMeters +
-                                p.motionAllowanceMeters + p.depthUncertaintyMeters)
-                        return false;
-                }
                 decision.features.push_back(f.id);
                 return true;
             });

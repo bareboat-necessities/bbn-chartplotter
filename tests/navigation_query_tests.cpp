@@ -1032,6 +1032,46 @@ void testOverviewReferral(const std::filesystem::path &path) {
     require(detour->hasValidatedRoute() && detour->preferred().waypoints.size() > 2 &&
             detour->statistics.regions == 1, "No verified detour inside detailed survey");
     install(detail);
+    // A shoal keeps the detailed chart from replacing the overview over a
+    // whole search window. The detour follows water that the detailed chart
+    // proves, across a contour that goes on into an area with another datum.
+    install(overview);
+    auto shoal = detail;
+    shoal.features = {coverage("included", box)};
+    const auto near = rectangle(-.04, -.04, .04, .0018), north = rectangle(-.04, .0018, .04, .04);
+    const auto shallow = rectangle(-.001, -.001, .001, .001);
+    auto deep = near;
+    deep.addRing(shallow.getExteriorRing());
+    auto band = [&](const char *id, const OGRPolygon &area, double least, double most) {
+        shoal.features.push_back(feature(id, "DepthArea", "DEPARE", area));
+        shoal.features.back().sourceAttributes = {{"DRVAL1", least}, {"DRVAL2", most}};
+    };
+    band("shoal", shallow, 1, 3);
+    band("deep", deep, 9.1, 20);
+    band("north", north, 9.1, 20);
+    shoal.features.push_back(detail.features[2]);
+    shoal.features.push_back(feature("datum", "SoundingDatum", "M_SDAT", rectangle(-.04, .0019, .04, .04)));
+    shoal.features.back().sourceAttributes = {{"VERDAT", std::int64_t{12}}};
+    OGRLineString line;
+    line.addPoint(.005, -.039);
+    line.addPoint(.005, .039);
+    auto contour = feature("contour", "DepthContour", "DEPCNT", line);
+    contour.sourceAttributes = {{"VALDCO", 9.1}};
+    shoal.features.push_back(contour);
+    install(shoal);
+    check(false);
+    auto around = engine->routing().calculate(request).waitForResult().value();
+    require(around->hasValidatedRoute() && around->preferred().waypoints.size() > 2 &&
+                std::ranges::all_of(around->preferred().waypoints,
+                                    [](auto p) { return std::abs(p.latitude) < .0015; }) &&
+                !around->preferred().overviewReplacements.empty(),
+            "The overview chart closed the water around a charted shoal");
+    // Outside the detailed survey the overview still decides.
+    shoal.features.front() = coverage("included", rectangle(-.04, -.0005, .04, .0005));
+    install(shoal);
+    require(!engine->routing().calculate(request).waitForResult().value()->hasValidatedRoute(),
+            "A detour left the detailed survey");
+    install(detail);
     test.features.back() = feature("shore", "LandArea", "LNDARE", rectangle(-.001, -.001, .001, .001));
     change(test);
     test.features.back() = feature("rule", "RestrictedArea", "RESARE", box);
