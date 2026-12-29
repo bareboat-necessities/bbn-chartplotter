@@ -38,9 +38,14 @@ void RoutePlanner::fieldKey(FieldKey key) {
 void RoutePlanner::useUnit(bool inFeet) {
     if (std::exchange(feet, inFeet) == inFeet)
         return;
+    const auto convert = [this](std::string &text) {
+        if (const auto old = number(text))
+            text = std::format("{:.1f}", feet ? *old / .3048 : *old * .3048);
+    };
     // A number that was typed is meant in the new unit. One that was there keeps its size.
-    if (const auto old = number(entry.text); entry.selected && old)
-        entry.text = std::format("{:.1f}", feet ? *old / .3048 : *old * .3048);
+    if (entry.selected)
+        convert(entry.text);
+    convert(placeholder);
 }
 void RoutePlanner::step(int direction) {
     const double size = keys == Keys::speed || feet ? .5 : .1;

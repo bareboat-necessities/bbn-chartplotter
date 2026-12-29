@@ -104,6 +104,20 @@ void estimates() {
     require(likelyHull(values) == Hull::catamaran, "A saved catamaran came back as something else");
 }
 
+// A route that only the keyboard saved is within reach of a finger.
+void viewerRoute(api::Engine &engine) {
+    api::RouteCandidate route;
+    route.waypoints = {{0, -.01}, {0, .01}};
+    require(engine.routing().drafts().value().empty() && engine.routing().saveRoute("viewer", route),
+            "Cannot prepare the saved route");
+    Skipper user{engine, {800, 480}};
+    user.show();
+    user.tap("Saved");
+    user.tap("Viewer");
+    require(user.points() == 2, "The saved route did not open");
+    user.hide();
+}
+
 // A new route never joins an earlier one, which goes to the library.
 void newRoute(api::Engine &engine, Point size) {
     const auto before = engine.routing().drafts().value().size();
@@ -184,6 +198,14 @@ void newBoat(api::Engine &engine, Point size) {
     user.tap("Boat draft");
     user.tap("check-google");
     require(user.surface.shows(feet(*estimate(Hull::motor, length, draft))), "Looking at an estimate confirmed it");
+    // Without a number the estimate stands in, in whichever unit is shown.
+    user.tap("Boat draft");
+    user.tap("backspace-google");
+    user.tap("m");
+    user.tap("+");
+    user.tap("check-google");
+    require(user.surface.shows(std::format("{:.1f} m", *estimate(Hull::motor, length, draft) + .1)),
+            "The estimate kept its number in another unit");
     user.tap("Boat draft");
     user.tap("m");
     for (auto key : {"1", ".", "2"})
@@ -245,6 +267,7 @@ int main() try {
     options.storage.navigationDatabase = folder.path / "navigation.sqlite";
     auto engine = api::Engine::create(options).value();
     engine->start().value();
+    viewerRoute(*engine);
     for (auto size : {Point{800, 480}, Point{360, 640}, Point{320, 568}, Point{844, 390}}) {
         newRoute(*engine, size);
         newBoat(*engine, size);

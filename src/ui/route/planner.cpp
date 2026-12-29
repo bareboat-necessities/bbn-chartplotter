@@ -361,7 +361,8 @@ void RoutePlanner::go(Page next) {
     minimized = false;
     if (next == Page::home || next == Page::edit || next == Page::tools) {
         auto list = engine->routing().drafts();
-        savedCount = list ? list.value().size() : 0;
+        // The library also offers the plan that Ctrl+Alt+S saved.
+        savedCount = (list ? list.value().size() : 0) + bool(engine->routing().loadRoute("viewer"));
     }
     if (next == Page::library || next == Page::profiles) {
         auto list = next == Page::library ? engine->routing().drafts() : engine->routing().profiles();
