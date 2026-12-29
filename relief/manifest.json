@@ -1,6 +1,6 @@
 {
-  "revision": "e42aa40fb1d900f934c89fdc643fee5861fafd4b",
-  "plotter_sha256": "98153b23ad1bff85840d2a6cf461ba0853b35dbd45b827b6c445361fde0b250e",
+  "revision": "a1814665fc5a2f3d0ddc76966baa7580e1984c31",
+  "plotter_sha256": "3050325b4483d9138d5a99097a34472cb87426720a7acb8efd796b83535ce25d",
   "relief_arguments": [
     "--layer",
     "relief",
@@ -14,7 +14,7 @@
   "light_azimuth": 315,
   "probe_light_azimuth": 135,
   "capture_backend": "BBN Chartplotter native Vulkan framebuffer",
-  "retrieved_utc": "2026-12-29T14:53:56.571645+00:00",
+  "retrieved_utc": "2026-12-29T16:13:52.359257+00:00",
   "relief_views": [
     {
       "id": "new-york-harbor",
