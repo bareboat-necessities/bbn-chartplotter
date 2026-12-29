@@ -274,8 +274,10 @@ void Renderer::Impl::projectUi(Point logical, Point drawable) {
 }
 
 void Renderer::Impl::retireUnusedOverlayTextures(OverlayLayer& layer) {
+    if (layer.textures.empty()) return;
+    const auto images = layer.scene.images();
     for (auto it = layer.textures.begin(); it != layer.textures.end();) {
-        if (!it->second->overlaySource.expired() && layer.scene.containsImage(it->first)) {
+        if (!it->second->overlaySource.expired() && images.contains(it->first)) {
             ++it;
         } else {
             retiredTextures_.push_back(std::move(it->second));

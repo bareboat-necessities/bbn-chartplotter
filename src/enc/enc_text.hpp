@@ -24,15 +24,7 @@ struct EncLabel {
     EncLabelKind kind{EncLabelKind::feature};
 };
 
-struct TextRun {
-    int x{};
-    int y{};
-    int length{};
-    std::uint8_t alpha{};
-};
-
 std::optional<EncLabel> encLabel(std::string_view layer, const OGRFeature& feature);
 bool reliefGeographicClass(std::string_view layer);
-std::vector<TextRun> rasterizeEncLabel(std::string_view text, int width = 150);
 
 } // namespace chart
