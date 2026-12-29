@@ -13,6 +13,7 @@
 #include <numbers>
 #include <numeric>
 #include <tuple>
+#include <thread>
 
 namespace chart {
 
@@ -571,6 +572,14 @@ SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent ext
                 std::string(derivedOwner) + ", f.dataset_id" + std::string(features) + " WHERE f.id = ?1",
                 &part.statements);
 
+            // Keys are ordered by dataset. Keep one lazy reader for the current
+            // run, strictly inside this shard's visible read transaction.
+            // DatasetSnapshot borrows the source and member strings.
+            const StoredForms::EdgeScope edges(part.forms);
+            DatasetVersionRef active;
+            std::optional<DatasetSnapshot> snapshot;
+            std::optional<StoredDatasetMetadata> metadata;
+            std::optional<RecordLookup> lookup;
             while (keys.row()) {
                 if (stop.stop_requested()) {
                     result.cancelled = true;
@@ -584,7 +593,7 @@ SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent ext
                     }
                     return;
                 }
-                ++count;
+                if (++count % 256 == 0) std::this_thread::yield();
                 const auto rowId = keys.integer(0);
                 rows.bind(1, rowId);
                 if (!rows.row()) invalidModel();
@@ -596,16 +605,23 @@ SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent ext
                 }
                 IndexedFeature candidate{summary(rows), geometry, {}};
                 candidate.details = [&] {
-                    const auto& summary = candidate.summary;
-                    const DatasetSnapshot snapshot(db, part.statements, summary.source, summary.member, summary.fingerprint);
-                    if (!snapshot.available()) invalidModel();
-                    IndexedFeatureDetails details{snapshot.summary(), {}, {}};
+                    const auto dataset = rows.integer(16);
+                    if (!lookup || snapshot->id() != dataset) {
+                        lookup.reset();
+                        snapshot.reset();
+                        const auto& key = candidate.summary;
+                        active = {key.source, key.member, key.fingerprint};
+                        snapshot.emplace(db, part.statements, active.source, active.member, active.fingerprint);
+                        if (!snapshot->available() || snapshot->id() != dataset) invalidModel();
+                        metadata = snapshot->summary();
+                        lookup.emplace(db, *snapshot, part.forms);
+                    }
+                    IndexedFeatureDetails details{*metadata, {}, {}};
                     const auto ordinal = rows.integer(12);
-                    const RecordLookup lookup(db, snapshot, part.forms);
-                    details.record = lookup.record(ordinal);
+                    details.record = lookup->record(ordinal);
                     details.links.reserve(details.record.links.size());
                     for (const auto& link : details.record.links) {
-                        details.links.push_back(lookup.resolveLink(link));
+                        details.links.push_back(lookup->resolveLink(link));
                     }
                     return details;
                 };

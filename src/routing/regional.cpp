@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Mikhail Grushinskiy
 #include "internal.hpp"
+#include "clearance.hpp"
 #include "charts/spatial_metadata.hpp"
 #include "enc/chart_observations.hpp"
 #include "util/gdal_registration.hpp"
@@ -188,20 +189,15 @@ struct Grid {
 
     // Distance to dry or unknown cells, capped at eight pixels. Keep a
     // blocked border so all eight neighbours of an open cell are in range.
-    void distances() {
-        for (int i = 0; i < width * height; ++i) {
-            if ((!unknownSpans.empty() && unknownSpans[i]) || i < width || i >= width * (height - 1) ||
-                i % width == 0 || i % width == width - 1)
-                clearance[i] = 0;
-            else if (clearance[i])
-                clearance[i] = 1 + std::min<unsigned char>({7, clearance[i - 1], clearance[i - width - 1],
-                                                            clearance[i - width], clearance[i - width + 1]});
-        }
-        for (int i = width * height - width - 1; i >= width; --i)
-            if (clearance[i])
-                clearance[i] =
-                    std::min<int>(clearance[i], 1 + std::min({clearance[i + 1], clearance[i + width - 1],
-                                                              clearance[i + width], clearance[i + width + 1]}));
+    bool distances(std::stop_token stop) {
+        for (int y = 0; y < height; ++y)
+            clearance[y * width] = clearance[(y + 1) * width - 1] = 0;
+        std::fill_n(clearance.begin(), width, 0);
+        std::fill_n(clearance.end() - width, width, 0);
+        clearance = clearanceGrid(width, height, 8, [&](size_t i) {
+            return clearance[i] && (unknownSpans.empty() || !unknownSpans[i]);
+        }, stop);
+        return !clearance.empty();
     }
 
     std::vector<int> search(int start, int goal, const RoutingRequest &request, RoutingStatistics &stats,
@@ -234,7 +230,9 @@ struct Grid {
         };
         queue.emplace(estimate(start), start);
         ++stats.graphVertices;
-        while (!queue.empty() && !stop.stop_requested()) {
+        for (size_t n = 0; !queue.empty() && !stop.stop_requested(); ++n) {
+            if (n && n % 2048 == 0)
+                std::this_thread::yield();
             auto [score, u] = queue.top();
             queue.pop();
             if (score != cost[u] + estimate(u))
@@ -384,7 +382,9 @@ ChartTrack recommendedTrack(Queries &q, const RoutingRequest &request, std::stop
     std::map<Point, Edge> best;
     best[from] = {0, from};
     queue.emplace(0, from);
-    while (!queue.empty() && !stop.stop_requested()) {
+    for (size_t n = 0; !queue.empty() && !stop.stop_requested(); ++n) {
+        if (n && n % 2048 == 0)
+            std::this_thread::yield();
         auto [cost, p] = queue.top();
         queue.pop();
         if (p == to)
@@ -461,7 +461,8 @@ std::optional<RoutingResult> gridRoute(Queries &q, const RoutingRequest &request
     }
     std::vector<GeoPosition> previous;
     for (unsigned attempt = 0; attempt < 2 && !stop.stop_requested(); ++attempt) {
-        grid.distances();
+        if (!grid.distances(stop))
+            return {};
         auto path = grid.search(grid.index(a), grid.index(b), request, stats, stop);
         if (path.empty())
             break;

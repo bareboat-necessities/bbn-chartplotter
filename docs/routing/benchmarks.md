@@ -1,5 +1,126 @@
 # Routing measurements
 
+## Choosing a search for large detours
+
+[Song, Guo and Sui (2024)](https://doi.org/10.1038/s41598-024-80712-8)
+combine multi-scale nautical rasters and line-of-sight simplification.
+[Jeong et al. (2025)](https://doi.org/10.1016/j.ijnaoe.2025.100647)
+separate large-scale planning and local work on a coastal quadtree.
+BBN can use these ideas with its existing water masks. The
+[rough course](pathfinding.md#rough-course) uses an optimistic block
+distance followed by a fine search. Detailed chart validation still
+decides whether a proposal can be returned. The time-dependent graph in
+[Guo et al. (2026)](https://doi.org/10.1016/j.oceaneng.2026.125027) uses
+AIS, wind, waves and currents. Those inputs can be unavailable on an
+offline plotter. The comparison here covers static chart searches.
+
+### Search experiment
+
+Run the [standalone experiment](../../tests/routing_grid_benchmark.cpp)
+on one CPU with a C++20 compiler. It needs no chart downloads.
+
+```sh
+g++ -std=c++20 -O3 tests/routing_grid_benchmark.cpp -o grid-bench
+./grid-bench
+```
+
+The seven 1,024 × 768 masks contain open water, an island, a peninsula,
+two staggered barriers, a winding channel, an impassable wall and an
+archipelago. All use eight neighbours, the same start and goal and the same
+bank penalties. The harness includes block preparation in the search time
+and excludes mask generation. These are simplified flat-grid variants,
+independent of the chart engine. They test search choices in isolation.
+
+| Estimate | Time across seven maps (ms) | Fine cells expanded including repeats |
+| --- | ---: | ---: |
+| Dijkstra | 646.0 | 3,485,179 |
+| 0.98 × Euclidean distance | 468.5 | 1,630,272 |
+| Octile distance | 310.2 | 1,293,329 |
+| Octile with disconnected-block rejection | 252.0 | 947,439 |
+| Octile with block distance | 247.2 | 905,344 |
+| 1.2 × the combined estimate | 261.5 | 893,295 |
+
+Times sum the seven per-map medians on shared Debian 13 amd64, GCC 14.
+Each map and algorithm ran three times per invocation, with the median
+taken again across five invocations. All variants matched Dijkstra to
+0.01 cost units on the six connected maps and rejected the wall.
+Multi-scale A* cut the peninsula search from 337,578 to 168,821 expansions
+versus the Euclidean estimate. It rejected the wall before any fine
+expansion. Dijkstra was faster in the winding channel. The small overall
+timing difference between the two unweighted block variants is within
+run-to-run variation. The block distance helps on long detours and avoids
+the potential cost inflation of a weighted heuristic.
+
+### Calculation with synthetic charts
+
+The baseline was `e42aa40`. On Debian 13 amd64 the routing core used GCC
+14 with `-O2`, GDAL 3.10.3, GEOS 3.13.1 and four SQLite shards. Both
+executables used CPUs 0–3 on a shared host. Each measured
+`routing::calculate` from chart query through the final route result.
+A local driver called the internal entry point directly. Times exclude
+database creation, engine startup, event dispatch, GPX and rendering.
+Three pairs of processes alternated order. Each process discarded one
+warm-up and measured two more calls. The table gives the median of six
+warm calls per version. Small differences can be dominated by scheduling.
+
+| Fixture | Previous ms | New ms | Previous / new |
+| --- | ---: | ---: | ---: |
+| many-charts (8 × 110 small depth areas) | 171.6 | 81.9 | 2.10× |
+| depth-stack | 1,455.4 | 111.1 | 13.10× |
+| soundings | 193.3 | 39.5 | 4.89× |
+| small-island (32 vertices) | 96.1 | 107.5 | 0.89× |
+| detailed-island (4,000 vertices) | 688.8 | 602.8 | 1.14× |
+| peninsula | 1,864.4 | 669.1 | 2.79× |
+
+The small island took 11.4 ms longer in this sample. A separate single-CPU
+repeat with 24 warm calls per version measured 74.8 and 72.3 ms respectively.
+There is no clear speed gain for that case.
+
+All six results passed the engine validator. Five returned identical
+waypoint coordinates. The peninsula detour went from 17 waypoints and
+53.7581 NM to 14 and 52.7048 NM. Its minimum depth remained 9.1 m.
+The depth-stack case has a complete depth polygon plus 880 smaller ones.
+It benefits unusually strongly from avoiding redundant polygon unions.
+The sounding case has 400 observations in one multipoint and two via
+points. These synthetic charts do not predict performance on installed
+regional packs or Raspberry Pi hardware.
+
+In separate Linux runs, a second process woke every 10 ms and sampled
+the routing process. For both the peninsula and eight-chart cases the
+peak observed routing thread counts were 1, 1, 3 and 8 under affinity
+limits of 1, 2, 4 and 9 logical CPUs. Coordinates were identical across
+those limits. With four CPUs the 95th percentile wake-up lateness was
+0.58 ms on the peninsula exercise and 0.21 ms on the eight-chart case.
+Other runs had individual delays up to 92 ms. This measures scheduler
+behaviour on one shared machine and cannot guarantee frame latency.
+
+### Repeating the chart cases
+
+The test executable writes the same fixtures used above. To compare builds,
+create these directories once with the new fixture writer and point each
+build at them. The CLI also includes engine setup and report writing.
+Compare the calculation times in the JSON reports separately from wall time.
+
+```bash
+set -eu
+root=$(mktemp -d)
+for name in many-charts depth-stack soundings small-island detailed-island peninsula; do
+    build/navigation-query-tests --routing-fixture "$root/$name" "$name"
+    ends=(--route-from -.015,0 --route-to .015,0)
+    if [ "$name" = peninsula ]; then
+        ends=(--route-from -.15,.1 --route-to .15,.1)
+    elif [ "$name" = soundings ]; then
+        ends+=(--route-via -.011,0 --route-via .002,0)
+    fi
+    build/chartplotter --offline --cache-dir "$root/$name" "${ends[@]}" \
+        --vessel-length 10 --vessel-beam 3 --vessel-draft 2 --vessel-air-draft 14 \
+        --minimum-ukc .5 --minimum-overhead-clearance 1 --route-report "$root/$name.json"
+done
+echo "$root"
+```
+
+## Earlier portal measurements
+
 Debian 13 amd64, four shared CPU cores, GCC 14, unoptimized build, GDAL
 3.10.3. Results below are individual observations from the adaptive
 portal implementation, before adding the optional deeper-water comparison.

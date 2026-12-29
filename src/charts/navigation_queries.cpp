@@ -4,6 +4,8 @@
 
 #include "charts/navigation_queries.hpp"
 #include "charts/spatial_partition.hpp"
+#include "charts/pack_context.hpp"
+#include "scheduler/parallel.hpp"
 #include "enc/chart_observations.hpp"
 #include "util/xxhash64.hpp"
 
@@ -11,6 +13,7 @@
 #include <ogr_geometry.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -1353,16 +1356,9 @@ void assumeDefaults(NavigationMatch& match) {
     }
 }
 
-void applyMetadata(const Geos& geos, const FeatureStore& store, const std::vector<QueryPart>& parts,
-    const NavigationQuery& query, NavigationQueryResult& result, std::stop_token stop) {
-    std::vector<std::size_t> order(result.matches.size());
-    std::iota(order.begin(), order.end(), 0);
-    const auto versionOrder = [&](std::size_t index) {
-        const auto& version = result.matches[index].dataset.version;
-        return std::tie(version.source, version.member, version.fingerprint);
-    };
-    std::ranges::sort(order, {}, versionOrder);
-
+void resolveMetadata(const Geos& geos, const FeatureStore& store, const std::vector<QueryPart>& parts,
+    const NavigationQuery& query, std::span<NavigationMatch> matches, std::span<const std::size_t> order,
+    NavigationQueryResult& result, std::stop_token stop) {
     const auto setValue = [](ChartedValue& value, const SpatialMetadata* first,
                              std::span<const NavigationMetadataRegion> regions, bool complete,
                              bool associationsComplete, bool inland) {
@@ -1419,8 +1415,11 @@ void applyMetadata(const Geos& geos, const FeatureStore& store, const std::vecto
     // associations, including nodes fetched while reconstructing edges.
     std::optional<ResourceManager> localBudget;
     const StoredDatasetMetadata* last = nullptr;
+    std::size_t processed{};
     for (const auto index : order) {
-        auto& match = result.matches[index];
+        if (stop.stop_requested()) return;
+        if (++processed % 32 == 0) std::this_thread::yield();
+        auto& match = matches[index];
         if (query.metadata == NavigationMetadata::defaults && !hasType(match.feature, {"SOUNDG", "Sounding"})) {
             assumeDefaults(match);
             classify(query, match);
@@ -1470,7 +1469,12 @@ void applyMetadata(const Geos& geos, const FeatureStore& store, const std::vecto
                 if (!geometryComplete || !associationsComplete) issue(outcome, NavigationQueryIssue::incompleteAttributes);
             }
 
+            std::size_t observations{};
             for (auto& value : match.chartedValues) {
+                if (++observations % 128 == 0) {
+                    if (stop.stop_requested()) return;
+                    std::this_thread::yield();
+                }
                 if (soundingFeature && value.position) {
                     metadata.soundingCoordinate = true;
                     metadata.depth = value.value;
@@ -1502,6 +1506,54 @@ void applyMetadata(const Geos& geos, const FeatureStore& store, const std::vecto
             issue(result, NavigationQueryIssue::incompleteAttributes);
         }
     }
+}
+
+void applyMetadata(const Geos& geos, const FeatureStore& store, const std::vector<QueryPart>& parts,
+    const NavigationQuery& query, NavigationQueryResult& result, std::stop_token stop, unsigned workers) {
+    std::vector<std::size_t> order(result.matches.size());
+    std::iota(order.begin(), order.end(), 0);
+    const auto versionOrder = [&](std::size_t index) {
+        const auto& version = result.matches[index].dataset.version;
+        return std::tie(version.source, version.member, version.fingerprint);
+    };
+    std::ranges::sort(order, {}, versionOrder);
+
+    // Keep a resolver and its spatial index together for a whole dataset.
+    // A short page or a large number of corridor sections cannot amortize
+    // constructing private GEOS predicates. Shared resource admission must
+    // stay ordered, as must all callbacks during the SQLite candidate scan.
+    workers = std::min<std::size_t>(workers, order.size() / std::max<std::size_t>(32, parts.size()));
+    if (workers < 2 || query.resources || query.metadata == NavigationMetadata::every ||
+        query.kind != NavigationQueryKind::corridor || versionOrder(order.front()) == versionOrder(order.back())) {
+        resolveMetadata(geos, store, parts, query, result.matches, order, result, stop);
+        return;
+    }
+
+    std::vector<std::span<const std::size_t>> groups;
+    for (std::size_t i = 0; i < order.size();) {
+        auto end = i + 1;
+        while (end < order.size() && versionOrder(order[i]) == versionOrder(order[end])) ++end;
+        groups.emplace_back(order.data() + i, end - i);
+        i = end;
+    }
+    // Workers write disjoint matches. Merge diagnostics in the original
+    // version order, regardless of which shard finishes first.
+    std::vector<NavigationQueryResult> diagnostics(groups.size());
+    std::atomic<std::size_t> next{};
+    runWorkers(std::min<std::size_t>(workers, groups.size()), [&, mounts = currentPacks()] {
+        const PackScope scope(mounts);
+        const Geos local;
+        ResourceReservation working;
+        const auto sections = queryParts(local, query, working, stop);
+        while (!stop.stop_requested()) {
+            const auto i = next.fetch_add(1, std::memory_order_relaxed);
+            if (i >= groups.size()) break;
+            resolveMetadata(local, store, sections, query, result.matches, groups[i], diagnostics[i], stop);
+            std::this_thread::yield();
+        }
+    });
+    for (const auto& group : diagnostics)
+        for (const auto problem : group.issues) issue(result, problem);
 }
 
 auto nearestRank(const std::optional<double>& distance, const FeatureSearchResult& feature) {
@@ -1573,6 +1625,13 @@ struct CorridorSections::State {
             if (!clipped) return clipped;
             if (GEOSisEmpty_r(geos, clipped.get()) != 1) parts.push_back(std::move(clipped));
         }
+        // All pieces have already been projected, validated and clipped to
+        // this section. A piece covering the whole section is their union.
+        // Avoid overlaying hundreds of nested depth polygons in that case.
+        if (parts.size() > 1)
+            for (auto& part : parts)
+                if (GEOSCovers_r(geos, part.get(), section.part.predicate.get()) == 1)
+                    return std::move(part);
         std::vector<GEOSGeometry*> members;
         for (auto& part : parts) members.push_back(part.release());
         // The collection owns its members, also when it cannot be created.
@@ -1789,7 +1848,8 @@ bool visitOutlines(const FeatureStore& store, FeatureQueryExtent extent,
     return !stop.stop_requested();
 }
 
-NavigationQueryResult queryNavigation(const FeatureStore& store, const NavigationQuery& query, std::stop_token stop) {
+NavigationQueryResult queryNavigation(const FeatureStore& store, const NavigationQuery& query, std::stop_token stop,
+                                      unsigned workers) {
     validate(query);
     NavigationQueryResult result;
     if (stop.stop_requested()) {
@@ -1898,9 +1958,10 @@ NavigationQueryResult queryNavigation(const FeatureStore& store, const Navigatio
                 if (matched) break;
             }
             if (!matched) return true;
+            std::optional<IndexedFeatureDetails> inspected;
             if (query.kind == NavigationQueryKind::corridor && query.featureClass.empty() && !routeRelevant(summary)) {
-                const auto details = candidate.details();
-                if (!chartAttribute(details.record, {"RESTRN", "restriction", "restrn", "inlandRestrictionCode",
+                inspected = candidate.details();
+                if (!chartAttribute(inspected->record, {"RESTRN", "restriction", "restrn", "inlandRestrictionCode",
                                                      "WATLEV", "waterLevelEffect"})) return true;
             }
             if (!nearest && result.matches.size() == query.limit) {
@@ -1913,7 +1974,7 @@ NavigationQueryResult queryNavigation(const FeatureStore& store, const Navigatio
                 const auto& worst = result.matches.front();
                 if (nearestRank(distance, summary) >= nearestRank(worst.distanceMetres, worst.feature)) return true;
             }
-            auto details = candidate.details();
+            auto details = inspected ? std::move(*inspected) : candidate.details();
             const auto typedRecords = details.record.attributes.size() + details.record.sourceAttributes.size() +
                 details.dataset.metadata.sourceAttributes.size() + details.links.size();
             auto retained = reserve(candidate.geometry.size() * 2 + typedRecords * 256 + (4U << 10));
@@ -1945,7 +2006,7 @@ NavigationQueryResult queryNavigation(const FeatureStore& store, const Navigatio
     }
     if (query.metadata == NavigationMetadata::defaults || query.subset == NavigationSubset::full ||
         query.subset == NavigationSubset::areas || query.subset == NavigationSubset::nearbyDepth)
-        applyMetadata(geos, store, parts, query, result, stop);
+        applyMetadata(geos, store, parts, query, result, stop, workers);
     bool haveDepth = false, missingDepth = false;
     for (const auto& match : result.matches) {
         for (const auto& observation : match.chartedValues) {

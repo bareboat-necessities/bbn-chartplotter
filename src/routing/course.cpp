@@ -1,4 +1,5 @@
 #include "internal.hpp"
+#include "clearance.hpp"
 #include "raster.hpp"
 #include <algorithm>
 #include <array>
@@ -150,6 +151,60 @@ bool draw(Sketch &sketch, Queries &q, const RoutingRequest &request, std::stop_t
     return true;
 }
 
+// Any fine path is also a path between these blocks, even through a
+// one-cell diagonal gap. A block is open if it has any open cell.
+using Endpoints = std::vector<std::pair<size_t, double>>;
+struct BlockDistances {
+    static constexpr int side = 8;
+    static constexpr int unvisited = -1, closed = -2;
+    int stride{};
+    std::vector<int> distance;
+
+    int block(Cell c) const { return (c.y / side + 1) * stride + c.x / side + 1; }
+
+    bool build(const Sketch &sketch, const Endpoints &starts, const Endpoints &finishes, std::stop_token stop) {
+        const auto &grid = sketch.raster();
+        const auto at = [&](size_t i) { return block({int(i % grid.columns), int(i / grid.columns)}); };
+        stride = (grid.columns + side - 1) / side + 2;
+        distance.assign(size_t(stride) * ((grid.rows + side - 1) / side + 2), closed);
+        for (int y = 0; y < grid.rows; ++y) {
+            if (stop.stop_requested())
+                return false;
+            if (y && y % 128 == 0)
+                std::this_thread::yield();
+            auto *row = distance.data() + block({0, y});
+            for (int x = 0; x < grid.columns; ++x)
+                if (sketch.open(size_t(y) * grid.columns + x))
+                    row[x / side] = unvisited;
+        }
+        std::vector<int> queue;
+        const auto visit = [&](int i, int steps) {
+            if (distance[i] == unvisited) {
+                distance[i] = steps;
+                queue.push_back(i);
+            }
+        };
+        for (const auto &end : finishes)
+            visit(at(end.first), 0);
+        for (size_t i = 0; i < queue.size() && !stop.stop_requested(); ++i) {
+            if (i && i % 4096 == 0)
+                std::this_thread::yield();
+            const int current = queue[i];
+            for (int dy : {-stride, 0, stride})
+                for (int dx : {-1, 0, 1})
+                    visit(current + dy + dx, distance[current] + 1);
+        }
+        return std::ranges::any_of(starts, [&](const auto &start) { return distance[at(start.first)] >= 0; });
+    }
+
+    // Sample a fine path every 'side' steps. Consecutive samples lie in
+    // the same or neighbouring blocks. Crossing d blocks thus requires
+    // at least (d - 1) * side + 1 fine moves, even starting on an edge.
+    int minimumMoves(Cell c) const {
+        return distance.empty() ? 0 : std::max(0, (distance[block(c)] - 1) * side + 1);
+    }
+};
+
 } // namespace
 
 std::optional<std::vector<GeoPosition>> roughCourse(Queries &q, const RoutingRequest &request, double margin,
@@ -159,7 +214,7 @@ std::optional<std::vector<GeoPosition>> roughCourse(Queries &q, const RoutingReq
     if (sketch.empty() || !draw(sketch, q, request, stop))
         return {};
     const std::vector<GeoPosition> none;
-    const auto room = sketch.raster().clearance([&](size_t i) { return sketch.open(i); }, 4);
+    const auto &grid = sketch.raster();
     const auto metres = [&](Cell c, GeoPosition p) {
         const auto at = sketch.centre(c);
         return std::hypot((at.longitude - p.longitude) * 111'320 * std::cos(p.latitude * std::numbers::pi / 180),
@@ -168,7 +223,7 @@ std::optional<std::vector<GeoPosition>> roughCourse(Queries &q, const RoutingReq
     // A berth or a narrow entrance can be too small for the grid. Start and
     // end in the open cells around it, at a price that prefers near ones.
     const auto around = [&](GeoPosition p) {
-        std::vector<std::pair<size_t, double>> cells;
+        Endpoints cells;
         const auto middle = sketch.cell(p);
         for (int reach : {0, 3, 8, 20, 40}) {
             for (int y = -reach; y <= reach; ++y)
@@ -183,7 +238,13 @@ std::optional<std::vector<GeoPosition>> roughCourse(Queries &q, const RoutingReq
     const auto starts = around(a), finishes = around(b);
     if (starts.empty() || finishes.empty())
         return none;
+    BlockDistances blocks;
+    if (sketch.count() >= 131072 && !blocks.build(sketch, starts, finishes, stop))
+        return stop.stop_requested() ? std::nullopt : std::optional{none};
     std::map<size_t, double> finish(finishes.begin(), finishes.end());
+    const auto room = clearanceGrid(grid.columns, grid.rows, 4, [&](size_t i) { return sketch.open(i); }, stop);
+    if (room.empty())
+        return {};
 
     constexpr float unknown = std::numeric_limits<float>::infinity();
     constexpr std::array<Cell, 8> steps{{{1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}, {0, -1}, {1, -1}}};
@@ -192,37 +253,61 @@ std::optional<std::vector<GeoPosition>> roughCourse(Queries &q, const RoutingReq
     using Item = std::pair<float, std::uint32_t>;
     std::priority_queue<Item, std::vector<Item>, std::greater<>> queue;
     const auto cell = [&](size_t i) { return Cell{int(i % sketch.width()), int(i / sketch.width())}; };
-    // A little below the straight distance, so the grid cannot overstate it.
-    const auto ahead = [&](Cell c) { return .98 * metres(c, b); };
+    // Octile distance on a rectangular grid. Price the shared displacement
+    // as diagonal steps and the rest as straight steps. Use the narrowest
+    // longitude spacing on the grid so higher latitudes cannot make a step
+    // cheaper. All bank penalties are >= 1. The final off-grid connection
+    // costs three times straight distance, covering even a fractional step.
+    const double north = sketch.cellMetres();
+    std::vector<double> east(grid.rows), diagonal(grid.rows);
+    for (int y = 0; y < grid.rows; ++y) {
+        east[y] = sketch.east(y);
+        diagonal[y] = std::hypot(east[y], north);
+    }
+    const double narrow = std::min(east.front(), east.back());
+    const double corner = std::hypot(narrow, north);
+    const double goalX = (b.longitude - grid.west) / grid.dx - .5;
+    const double goalY = (b.latitude - grid.south) / grid.dy - .5;
+    const auto ahead = [&](Cell c) {
+        if (request.algorithm == RoutingAlgorithm::dijkstra)
+            return 0.;
+        const double x = std::abs(c.x - goalX), y = std::abs(c.y - goalY);
+        const double shared = std::min(x, y);
+        const double octile = shared * corner + (x - shared) * narrow + (y - shared) * north;
+        return std::max(octile, blocks.minimumMoves(c) * std::min(narrow, north));
+    };
     for (auto [i, price] : starts) {
         cost[i] = float(price);
-        queue.emplace(float(price + ahead(cell(i))), std::uint32_t(i));
+        queue.emplace(float(cost[i] + ahead(cell(i))), std::uint32_t(i));
     }
     double best = std::numeric_limits<double>::infinity();
     size_t last = sketch.count();
     for (size_t n = 0; !queue.empty() && queue.top().first < best; ++n) {
-        if (n % 4096 == 0 && stop.stop_requested())
-            return {};
+        if (n % 2048 == 0) {
+            if (stop.stop_requested())
+                return {};
+            if (n)
+                std::this_thread::yield();
+        }
         const auto [bound, i] = queue.top();
         queue.pop();
         const auto here = cell(i);
-        if (bound > cost[i] + ahead(here) + 1)
+        if (bound > float(cost[i] + ahead(here)))
             continue;
         if (const auto end = finish.find(i); end != finish.end() && cost[i] + end->second < best) {
             best = cost[i] + end->second;
             last = i;
         }
-        const double east = sketch.east(here.y);
         for (std::uint8_t s = 0; s < steps.size(); ++s) {
             const Cell next{here.x + steps[s].x, here.y + steps[s].y};
             if (!sketch.contains(next))
                 continue;
             const auto j = sketch.index(next);
-            if (!room[j])
+            if (!room[j] || cost[j] <= cost[i])
                 continue;
             // Keep to the middle of a channel, where the detailed search has room.
             constexpr std::array crowded{0., 2.5, 1.7, 1.3, 1.};
-            const double length = std::hypot(steps[s].x * east, steps[s].y * sketch.cellMetres());
+            const double length = !steps[s].x ? north : !steps[s].y ? east[here.y] : diagonal[here.y];
             const auto price = float(cost[i] + length * crowded[room[j]]);
             if (price < cost[j]) {
                 cost[j] = price;
@@ -251,6 +336,25 @@ std::optional<std::vector<GeoPosition>> roughCourse(Queries &q, const RoutingReq
         for (const auto &p : *simple->toLineString())
             course.push_back({p.getY(), p.getX()});
     std::ranges::reverse(course);
-    return course;
+    // Remove the long stair steps of an eight-way course in open water.
+    // Keep bends near a bank. This only guides the detailed window search.
+    std::vector<GeoPosition> direct;
+    for (size_t i = 0; i < course.size();) {
+        if (stop.stop_requested())
+            return {};
+        direct.push_back(course[i]);
+        size_t next = std::min(i + 32, course.size() - 1);
+        for (; next > i + 1; --next) {
+            OGRLineString chord;
+            chord.addPoint(course[i].longitude, course[i].latitude);
+            chord.addPoint(course[next].longitude, course[next].latitude);
+            bool clear = true;
+            grid.trace(chord, [&](size_t j) { clear &= room[j] == 4; });
+            if (clear)
+                break;
+        }
+        i = std::max(next, i + 1);
+    }
+    return direct;
 }
 } // namespace chart_api::chart::routing

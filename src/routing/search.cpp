@@ -1,4 +1,5 @@
 #include "internal.hpp"
+#include "clearance.hpp"
 #include "raster.hpp"
 #include "charts/spatial_partition.hpp"
 #include "charts/navigation_queries.hpp"
@@ -232,10 +233,12 @@ struct Graph {
     }
 
 
+    enum class Window { flexible, preferHigherSpan, fixedEndpoints };
+
     // The window follows the course from its first to its last position.
     bool build(const Observations &data, std::span<const GeoPosition> course, const RoutingProfile &p,
                const PassageConditions *levels, double reach, RoutingMode mode, double channelWeight,
-               std::stop_token stop, bool preferHigher = false) {
+               std::stop_token stop, Window kind = Window::flexible) {
         const auto start = course.front(), end = course.back();
         GeoPoint a{start.longitude, start.latitude}, b{end.longitude, end.latitude};
         auto leg = ::chart::geodesicInverse(a, b);
@@ -286,7 +289,10 @@ struct Graph {
         // Smaller scale features that a larger scale chart can replace.
         std::vector<std::pair<const Feature *, Shape>> overview;
         std::vector<const Feature *> bridges, lanes;
+        size_t processed = 0;
         for (auto &f : data.features) {
+            if (++processed % 32 == 0)
+                std::this_thread::yield();
             if (stop.stop_requested())
                 return false;
             // A contour bounds depth areas that are tested themselves. Over a
@@ -385,7 +391,7 @@ struct Graph {
         for (const auto *deck : bridges) {
             // Only the first proposal prefers the higher opening. The
             // regular search and exact GPX validation keep every legal span.
-            if (preferHigher && mode == RoutingMode::balanced && hasHigherSpan(*deck, bridges)) {
+            if (kind == Window::preferHigherSpan && mode == RoutingMode::balanced && hasHigherSpan(*deck, bridges)) {
                 auto local = localShape(*deck);
                 if (!local)
                     return false;
@@ -443,6 +449,23 @@ struct Graph {
             if (OGRPreparedGeometryIntersects(zone.get(), OGRGeometry::ToHandle(const_cast<OGRGeometry *>(hazard))) &&
                 hazards.addGeometry(hazard) != OGRERR_NONE)
                 return false;
+        // A large island can split a narrow window in two even before
+        // applying vessel clearance. Erosion and extra hazards can only
+        // remove water. Skip the expensive buffer and try a wider window
+        // if the mandatory endpoints are already in different components.
+        // Section portals and nearby-water searches can move their ends.
+        if (kind == Window::fixedEndpoints && hazards.getNumGeometries() == 1 &&
+            wkbFlatten(hazards.getGeometryRef(0)->getGeometryType()) == wkbPolygon) {
+            const Shape pieces(water->Difference(hazards.getGeometryRef(0)));
+            if (pieces && wkbFlatten(pieces->getGeometryType()) == wkbMultiPolygon) {
+                const OGRPoint first(nodes[0].x, nodes[0].y), last(nodes[1].x, nodes[1].y);
+                const auto *parts = pieces->toMultiPolygon();
+                if (std::ranges::none_of(*parts, [&](const auto *part) {
+                        return part->Intersects(&first) && part->Intersects(&last);
+                    }))
+                    return false;
+            }
+        }
         if (!hazards.IsEmpty()) {
             Shape forbidden(hazards.Buffer(margin, 8));
             if (!forbidden)
@@ -577,7 +600,7 @@ struct Graph {
                (!l.avoided.empty() && l.avoided[i] ? 1. : 0.);
     }
 
-    Lattice *lattice(int level) {
+    Lattice *lattice(int level, std::stop_token stop) {
         auto [entry, added] = lattices.try_emplace(level);
         auto &l = entry->second;
         if (added) {
@@ -590,7 +613,9 @@ struct Graph {
             std::vector<bool> open(l.grid.count());
             l.grid.fill(*water, [&](size_t i) { open[i] = true; });
             l.grid.trace(*water, [&](size_t i) { open[i] = false; });
-            l.room = l.grid.clearance([&](size_t i) { return bool(open[i]); }, 4);
+            l.room = clearanceGrid(l.grid.columns, l.grid.rows, 4, [&](size_t i) { return bool(open[i]); }, stop);
+            if (l.room.empty())
+                return nullptr;
             if (channels) {
                 l.outside.assign(l.grid.count(), true);
                 l.grid.fill(*channels, [&](size_t i) { l.outside[i] = false; });
@@ -600,7 +625,7 @@ struct Graph {
                 l.grid.fill(*regulated, [&](size_t i) { l.avoided[i] = true; });
             }
         }
-        return l.grid.count() ? &l : nullptr;
+        return l.room.empty() ? nullptr : &l;
     }
 
     // Cost of a straight leg in the water, sampled over the cells.
@@ -677,7 +702,7 @@ struct Graph {
                                                std::span<const GeoPosition> goals, int level, double turn,
                                                std::stop_token stop) {
         std::vector<std::pair<size_t, Path>> found(goals.size());
-        auto *l = lattice(level);
+        auto *l = lattice(level, stop);
         if (!l)
             return found;
         l->cost.assign(l->grid.count(), std::numeric_limits<float>::infinity());
@@ -708,8 +733,12 @@ struct Graph {
         }
         size_t missing = spent() ? 0 : wanted.size();
         for (size_t n = 0; missing && !queue.empty(); ++n) {
-            if (n % 4096 == 0 && stop.stop_requested())
-                return found;
+            if (n % 2048 == 0) {
+                if (stop.stop_requested())
+                    return found;
+                if (n)
+                    std::this_thread::yield();
+            }
             const auto [price, i] = queue.top();
             queue.pop();
             if (price > l->cost[i])
@@ -765,8 +794,8 @@ struct Graph {
 
     // Open water around the first position, the nearest first. Leave out
     // basins that are small beside the largest part of the window.
-    Path nearest() {
-        const auto *l = lattice(0);
+    Path nearest(std::stop_token stop) {
+        const auto *l = lattice(0, stop);
         if (!l)
             return {};
         std::vector<const OGRGeometry *> parts;
@@ -788,12 +817,17 @@ struct Graph {
                     if (l->room[i] > 1)
                         cells.emplace_back(l->centre(i).distance(origin), i);
                 });
-        std::ranges::sort(cells);
+        // Only the first six separated positions can be offered. Avoid
+        // sorting every water cell in a large bay to retrieve those six.
+        std::ranges::make_heap(cells, std::greater{});
         std::vector<XY> chosen;
-        for (const auto &[distance, i] : cells)
-            if (const auto at = l->centre(i);
-                chosen.size() < 6 && std::ranges::all_of(chosen, [&](XY other) { return other.distance(at) > 40; }))
+        while (!cells.empty() && chosen.size() < 6 && !stop.stop_requested()) {
+            std::ranges::pop_heap(cells, std::greater{});
+            const auto at = l->centre(cells.back().second);
+            cells.pop_back();
+            if (std::ranges::all_of(chosen, [&](XY other) { return other.distance(at) > 40; }))
                 chosen.push_back(at);
+        }
         Path found;
         for (const auto at : chosen)
             found.push_back(projection.inverse(at));
@@ -829,7 +863,9 @@ struct Graph {
         std::ranges::sort(finishes);
         cost[0] = 0;
         queue.emplace(0, 0);
-        while (!queue.empty() && !stop.stop_requested()) {
+        for (size_t n = 0; !queue.empty() && !stop.stop_requested(); ++n) {
+            if (n && n % 32 == 0)
+                std::this_thread::yield();
             auto u = queue.top().second;
             queue.pop();
             if (closed[u])
@@ -987,7 +1023,8 @@ std::vector<Prefix> crossSection(Queries &q, const StorageOptions &storage, cons
     graph.edgeBudget = request.edgeBudget;
     graph.triangulate = [&](Mesh &mesh) { (void)prepareGeometry(survey.value(), storage, stop, &mesh); };
     if (!graph.build(survey.value(), section, request.vessel, request.accountForTides ? &*request.conditions : nullptr,
-                     reach, request.mode, request.channelWeight, stop, provisional))
+                     reach, request.mode, request.channelWeight, stop,
+                     provisional ? Graph::Window::preferHigherSpan : Graph::Window::flexible))
         return {};
     graph.addPortals(portals, request.portalBudget);
     const auto extend = [](Prefix known, const Path &way) {
@@ -1102,7 +1139,7 @@ std::optional<GeoPosition> nearbyWater(Queries &q, const RoutingRequest &request
                                     request.accountForTides && request.conditions ? &*request.conditions : nullptr, reach,
                                     RoutingMode::shortestDistance, 0, stop))
             continue;
-        for (const auto at : graph.nearest()) {
+        for (const auto at : graph.nearest(stop)) {
             ++stats.validationPasses;
             if (validate(q, {at, at}, request.vessel, stop, &request, true).hasValidatedRoute())
                 return at;
@@ -1217,7 +1254,8 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
         graph.edgeBudget = request.edgeBudget;
         if (survey && survey.value().complete &&
             graph.build(survey.value(), points, profile, request.accountForTides ? &*request.conditions : nullptr,
-                        reach, request.mode, request.channelWeight, stop, true) && graph.preferredSpan) {
+                        reach, request.mode, request.channelWeight, stop, Graph::Window::preferHigherSpan) &&
+            graph.preferredSpan) {
             auto path = graph.search(points.front(), points.back(), request, stop);
             if (path.size() > 2) {
                 ++passes;
@@ -1421,7 +1459,7 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
             if (!survey ||
                 !graphs[i].build(survey.value(), std::span(points).subspan(i, 2), profile,
                                  request.accountForTides && request.conditions ? &*request.conditions : nullptr, reach,
-                                 request.mode, request.channelWeight, stop)) {
+                                 request.mode, request.channelWeight, stop, Graph::Window::fixedEndpoints)) {
                 ready = false;
                 break;
             }

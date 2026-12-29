@@ -8,6 +8,7 @@
 */
 
 #include "charts/navigation_queries.hpp"
+#include "routing/clearance.hpp"
 
 #include <ogr_geometry.h>
 #include "routing_capture/relief.hpp"
@@ -839,6 +840,86 @@ void testRoutingPacks(const std::filesystem::path& path) {
     engine->shutdown();
 }
 
+// Compare split strips against an independent eight-neighbour flood, including
+// obstacles just across a strip boundary, diagonal gaps and partial last rows.
+void testRoutingClearance() {
+    using chart_api::chart::routing::clearanceGrid;
+    constexpr int width = 1024, height = 535;
+    std::vector<std::uint8_t> open(width * height, 1);
+    for (int i = 0; i < width * height; i += 319)
+        open[i] = 0;
+    for (int y : {0, 127, 128, 257, height - 1})
+        open[y * width + 511] = 0;
+    const auto water = [&](size_t i) { return bool(open[i]); };
+    for (int limit : {4, 8}) {
+        std::vector<std::uint8_t> expected(open.size(), limit);
+        std::vector<int> queue;
+        for (int i = 0; i < width * height; ++i)
+            if (!open[i]) {
+                expected[i] = 0;
+                queue.push_back(i);
+            }
+        for (size_t k = 0; k < queue.size(); ++k) {
+            const int i = queue[k];
+            for (int dy : {-1, 0, 1})
+                for (int dx : {-1, 0, 1}) {
+                    const int j = i + dy * width + dx;
+                    if (i % width + dx >= 0 && i % width + dx < width && j >= 0 && j < width * height &&
+                        expected[j] > expected[i] + 1) {
+                        expected[j] = expected[i] + 1;
+                        queue.push_back(j);
+                    }
+                }
+        }
+        require(clearanceGrid(width, height, limit, water, {}) == expected, "Clearance changed at a strip boundary");
+    }
+    std::stop_source cancel;
+    cancel.request_stop();
+    require(clearanceGrid(width, height, 8, water, cancel.get_token()).empty(), "Cancelled clearance grid published");
+}
+
+void testParallelRouteMetadata(const std::filesystem::path& path) {
+    FeatureStore store(path, FeatureStore::Mode::readWrite, {.shards = 4});
+    const auto box = rectangle(-.02, -.02, .02, .02);
+    for (int n = 0; n < 4; ++n) {
+        auto cell = coarseCell();
+        cell.metadata.cell = "CELL" + std::to_string(n);
+        cell.features = {coverage("included", box)};
+        for (int i = 0; i < 32; ++i) {
+            const double x = (i - 16) * .0005;
+            auto depth = feature(std::to_string(i), "DepthArea", "DEPARE", rectangle(x, -.001, x + .0004, .001));
+            depth.sourceAttributes = {{"DRVAL1", 3. + n}, {"DRVAL2", 10.}};
+            if (n == 2 && i == 12)
+                depth.sourceAttributes.push_back({"QUASOU", std::vector<std::int64_t>{7}});
+            cell.features.push_back(std::move(depth));
+        }
+        store.replace("source", cell.metadata.cell, "edition-" + std::to_string(n), cell);
+    }
+    NavigationQuery query;
+    query.kind = NavigationQueryKind::corridor;
+    query.points = {{-.01, 0}, {.01, 0}};
+    query.radiusMetres = 10;
+    query.metadata = NavigationMetadata::values;
+    query.limit = 1000;
+    const auto serial = queryNavigation(store, query);
+    const auto parallel = queryNavigation(store, query, {}, 3);
+    require(serial.matches.size() == 132 && serial.matches.size() == parallel.matches.size() &&
+                serial.coverage == parallel.coverage && serial.issues == parallel.issues &&
+                serial.depth == NavigationDepthStatus::incomplete && serial.depth == parallel.depth,
+            "Parallel survey lost a chart or a doubtful depth");
+    for (size_t i = 0; i < serial.matches.size(); ++i) {
+        const auto &a = serial.matches[i], &b = parallel.matches[i];
+        require(a.dataset.version == b.dataset.version && a.feature.sourceId == b.feature.sourceId &&
+                    a.chartedValues.size() == b.chartedValues.size() && a.roles == b.roles,
+                "Parallel survey changed chart order or feature roles");
+        for (size_t j = 0; j < a.chartedValues.size(); ++j) {
+            const auto &x = a.chartedValues[j], &y = b.chartedValues[j];
+            require(x.value == y.value && x.upperValue == y.upperValue && x.uncertain == y.uncertain &&
+                        x.datum == y.datum && x.units == y.units, "Parallel survey changed a depth observation");
+        }
+    }
+}
+
 void testRoutingShards(const std::filesystem::path& directory) {
     namespace api=chart_api::chart;
     auto path=directory/"features.sqlite";
@@ -1360,6 +1441,52 @@ struct RouteBench {
     chart_api::chart::RoutingRequest request;
     int revision{};
 };
+
+// Generate the four-shard cases in docs/routing/benchmarks.md for the CLI.
+void writeRoutingBenchmark(const std::filesystem::path &path, std::string_view scenario) {
+    FeatureStore writer(path / "features.sqlite", FeatureStore::Mode::readWrite, {.shards = 4});
+    const auto box = rectangle(-.5, -.7, .5, .7);
+    const int charts = scenario == "many-charts" ? 8 : 1;
+    for (int n = 0; n < charts; ++n) {
+        auto cell = RouteBench::noaa("US5T000" + std::to_string(n), 12000);
+        cell.features = {coverage("covered", box), RouteBench::depth("depth", box, 9.1, 20),
+                         RouteBench::survey("quality", box, 3)};
+        if (scenario == "many-charts" || scenario == "depth-stack") {
+            const int count = 880 / charts;
+            for (int i = 0; i < count; ++i) {
+                const double x = -.014 + i * .028 / count;
+                cell.features.push_back(RouteBench::depth(std::to_string(i),
+                    rectangle(x, -.0001, x + .02 / count, .0001), 9.1, 20));
+            }
+        } else if (scenario == "soundings") {
+            OGRMultiPoint row;
+            for (int i = 0; i < 400; ++i) {
+                const OGRPoint p(-.014 + i * .002 / 400, 0, 8. + i % 4);
+                row.addGeometry(&p);
+            }
+            cell.features.push_back(feature("sound", "Sounding", "SOUNDG", row));
+        } else {
+            OGRLinearRing shore;
+            if (scenario == "peninsula") {
+                for (int i = 0; i <= 400; ++i)
+                    shore.addPoint(-.02 - (i % 2) * .0008, .6 - .9 * i / 400);
+                for (int i = 400; i >= 0; --i)
+                    shore.addPoint(.02 + (i % 2) * .0008, .6 - .9 * i / 400);
+            } else {
+                const int count = scenario == "detailed-island" ? 4000 : 32;
+                for (int i = 0; i < count; ++i) {
+                    const double angle = i * 2 * std::numbers::pi / count, r = .004 + .0001 * (i % 2);
+                    shore.addPoint(r * std::cos(angle), r * std::sin(angle));
+                }
+            }
+            shore.closeRings();
+            OGRPolygon island;
+            island.addRing(&shore);
+            cell.features.push_back(feature("island", "LandArea", "LNDARE", island));
+        }
+        writer.replace("noaa/" + cell.metadata.cell + ".zip", "", "test", cell);
+    }
+}
 
 // NOAA draws a bridge as its whole deck. The charted height applies where
 // the opening is, and only a fairway shows that on a long deck.
@@ -3193,6 +3320,11 @@ int main(int argc,char** argv) {
         const std::string_view scenario=argc==4?argv[3]:"island";
         const std::filesystem::path path=argv[2];
         if (!std::filesystem::create_directory(path)) return 2;
+        if (scenario == "many-charts" || scenario == "depth-stack" || scenario == "soundings" ||
+            scenario == "peninsula" || scenario == "small-island" || scenario == "detailed-island") {
+            writeRoutingBenchmark(path, scenario);
+            return 0;
+        }
         if (scenario == "hudson") {
             FeatureStore writer(path/"features.sqlite",FeatureStore::Mode::readWrite,{.shards=4});
             writer.replace("local","test.000","hudson",hudsonBend());
@@ -3251,6 +3383,8 @@ int main(int argc,char** argv) {
     if (!mkdtemp(directory.data())) return 1;
     int code = 0;
     try {
+        testRoutingClearance();
+        testParallelRouteMetadata(std::filesystem::path(directory) / "parallel.sqlite");
         testRoutingShards(std::filesystem::path(directory)/"shards");
         testRoutingPacks(std::filesystem::path(directory)/"cross");
         testRoutingStoreIntegrity(std::filesystem::path(directory)/"pack-integrity");

@@ -163,8 +163,9 @@ private:
 // false if a page of the scan could not be read.
 [[nodiscard]] bool visitOutlines(const FeatureStore& store, FeatureQueryExtent extent,
     const std::function<void(const NavigationMatch&)>& visitor, std::stop_token stop = {});
+// Only independent, unbudgeted routing metadata groups can run concurrently.
 [[nodiscard]] NavigationQueryResult queryNavigation(const FeatureStore& store,
-    const NavigationQuery& query, std::stop_token stop = {});
+    const NavigationQuery& query, std::stop_token stop = {}, unsigned workers = 1);
 // One background query worker uses the existing bounded scheduler. Saturation is reported in issues.
 [[nodiscard]] std::future<NavigationQueryResult> queryNavigationAsync(
     std::shared_ptr<const FeatureStore> store, NavigationQuery query, std::stop_token stop = {});
