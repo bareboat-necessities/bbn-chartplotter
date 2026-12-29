@@ -5,10 +5,11 @@
 
 namespace chart::app::setup {
 // Both setup and the pack manager consume the same public stage events.
+// One word per phase says enough. The bar beside it shows the rest.
 inline constexpr const char *stageNames[] = {
-    "Queued", "Preparing charts", "Checking storage", "Downloading", "Verifying", "Unpacking",
-    "Validating", "Installing", "Installed", "Paused", "Cancelled", "Failed", "Ready to install",
-    "Checking saved files", "Preparing chart symbols", "Saving to disk", "Retrying download"};
+    "Queued", "Queued", "Queued", "Downloading", "Verifying", "Installing",
+    "Installing", "Installing", "Installed", "Paused", "Cancelled", "Failed", "Downloaded",
+    "Verifying", "Installing", "Installing", "Retrying download"};
 static_assert(std::size(stageNames) == int(chart_api::chart::PackInstallStage::retrying) + 1);
 
 // Derive the display from the latest event per pack. Progress is a snapshot,
@@ -21,7 +22,6 @@ struct BatchProgress {
     unsigned installed{}, active{}, queued{};
     double completedWork{}, totalWork{};
     std::vector<Event> rows;
-    bool needsBase{}, needsRelief{};
 
     static bool installing(Stage stage) {
         return stage == Stage::saving || stage == Stage::preparingSymbols || stage == Stage::extracting ||
@@ -52,10 +52,6 @@ struct BatchProgress {
         rows.reserve(events.size());
         for (auto &[id, e] : events) {
             rows.push_back(e);
-            if (e.stage != Stage::installed && e.stage != Stage::failed && e.stage != Stage::cancelled) {
-                needsBase |= id == "world-shapes";
-                needsRelief |= id == "world-3d";
-            }
             installed += e.stage == Stage::installed;
             queued += e.stage == Stage::queued || e.stage == Stage::checkingStorage ||
                       e.stage == Stage::resolvingDependencies;
@@ -84,20 +80,7 @@ struct BatchProgress {
         return it == rows.end() ? nullptr : &*it;
     }
 
-    std::string_view description(const Event &e) const {
-        if (e.stage == Stage::queued || e.stage == Stage::waitingForInstall) {
-            if (e.stage == Stage::queued && e.bytesToDownload && active >= 4)
-                return "All downloads busy";
-            if (needsBase && e.packId != "world-shapes")
-                return "Waiting for basemap";
-            if (needsRelief && e.packId != "world-shapes" && e.packId != "world-3d")
-                return "Waiting for world 3D";
-            if (auto work = current(); work && installing(work->stage))
-                return "Waiting for installer";
-            return e.stage == Stage::queued ? "Starts automatically" : "Downloaded";
-        }
-        return stageNames[int(e.stage)];
-    }
+    std::string_view description(const Event &e) const { return stageNames[int(e.stage)]; }
 
     // Use the installer’s measured fraction. Saving and activation still have
     // to succeed before the indicator can reach 100%.

@@ -61,6 +61,40 @@ void shortening() {
     expect(clipText("é", 1).empty() && clipText({}, 3).empty(), "Clipping kept part of a character");
 }
 
+void fitting() {
+    const std::string name = "Britain south of 57.5 degrees north, Ireland, Channel and northern France";
+    const auto joined = [](const FittedText& text) {
+        std::string whole;
+        for (const auto& line : text.lines) whole += (whole.empty() ? "" : " ") + line;
+        return whole;
+    };
+    expect(textWidth({}, 16) == 0 && textWidth("Chart", 32) > 1.8 * textWidth("Chart", 16) &&
+           textWidth("Chart", 16, true) > textWidth("Chart", 16), "Text is not measured in its font");
+    expect(fitText("Europe", 200, 20, 16, 13).lines == std::vector<std::string>{"Europe"}, "A short label was wrapped");
+
+    // Room for it: wrap and keep the size.
+    const auto wrapped = fitText(name, 300, 80, 16, 13);
+    expect(wrapped.size == 16 && wrapped.lines.size() > 1 && joined(wrapped) == name, "A long label shrank or lost text");
+    // Less room: smaller letters, but never below the limit.
+    const auto smaller = fitText(name, 260, 50, 16, 13);
+    expect(smaller.size < 16 && smaller.size >= 13 && joined(smaller) == name, "A label was cut before it had to be");
+    const auto cut = fitText(name, 160, 40, 16, 13);
+    expect(cut.size >= 13 && cut.lines.back().ends_with("…"), "A label that is too long does not say so");
+    for (const auto* text : {&wrapped, &smaller, &cut}) {
+        const double width = text == &wrapped ? 300 : text == &smaller ? 260 : 160;
+        for (const auto& line : text->lines)
+            expect(textWidth(line, text->size) <= width + 1, "A line of a label is too wide");
+    }
+    expect(fitText(name, 160, 5, 16, 13).lines.size() == 1, "A flat label has no line");
+    // Languages without spaces wrap too, and a long word is not lost.
+    expect(fitText("日本および周辺海域の海図", 80, 200, 16, 13).lines.size() > 1, "Japanese text was not wrapped");
+    const auto word = fitText("Donaudampfschifffahrtsgesellschaft", 120, 60, 16, 13);
+    std::string letters;
+    for (const auto& line : word.lines) letters += line;
+    expect(letters == "Donaudampfschifffahrtsgesellschaft", "A long word lost its letters");
+    expect(fitText("One\nTwo", 200, 60, 16, 13).lines == std::vector<std::string>{"One", "Two"}, "Lost a line break");
+}
+
 void shapes() {
     const Bounds left{0, 0, 10, 10}, right{10, 0, 20, 10};
     expect(contains(left, {0, 0}) && !contains(left, {10, 5}) && contains(right, {10, 5}) && !contains(left, {5, 10}),
@@ -165,6 +199,7 @@ int main() {
     try {
         pagination();
         shortening();
+        fitting();
         shapes();
         painting();
         pointers();

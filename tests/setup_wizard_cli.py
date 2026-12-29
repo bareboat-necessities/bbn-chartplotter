@@ -94,49 +94,58 @@ def checkpoint(file, step, **fields):
     raise AssertionError(f"Expected step {step} with {fields}, got {saved}")
 
 
-def enter(tap, digits):
+# Touch targets on an 800x480 screen.
+START, BOAT, CHARTS = (553, 32), (619, 32), (685, 32)  # The steps in the header
+NEXT = OK = (610, 450)
+LENGTH, BEAM, GPS = (262, 279), (363, 356), (655, 280)  # On the picture of the boat, and beside it
+ELEVATION, ABOVE, BELOW = (575, 295), (472, 84), (610, 84)
+CLEAR, DONE = (471, 431), (612, 388)  # Keypad
+
+
+def enter(tap, digits, *before):
+    for place in before:
+        tap(*place)
     for key in digits:
-        row, col = divmod("123456789.0-".index(key), 3)
-        tap(140 + col * 260, 121 + row * 74)
-    tap(690, 445)  # OK
+        row, col = divmod("123456789.0".index(key), 3)
+        tap(188 + col * 141, 169 + row * 87)
+    tap(*DONE)
 
 
 def exercise(binary, work):
     file = work / "bbn-chartplotter/config.json"
-    with launch(binary, work, "Welcome to BBN Chartplotter") as tap:
-        tap(370, 445)  # Skip to charts
+    with launch(binary, work, "Welcome") as tap:
+        tap(*CHARTS)  # Any step can be opened from any other one
         checkpoint(file, 3)
         # Wait for the asynchronous storage check to enable navigation.
         deadline = time.monotonic() + 10
-        while "Setup status | Charts and storage" not in (work / "wizard.log").read_text():
+        while "Setup status | Charts" not in (work / "wizard.log").read_text():
             if time.monotonic() > deadline:
                 raise AssertionError("Storage check did not finish")
             time.sleep(.05)
-        tap(80, 445)  # Return to the page that offered the shortcut
+        tap(*START)
         checkpoint(file, 0)
-        tap(655, 442)  # Welcome -> boat
+        tap(*NEXT)
         checkpoint(file, 1)
-        tap(500, 210)
+        tap(*LENGTH)
         enter(tap, "12")
         checkpoint(file, 1, lengthMeters=12)
-        tap(500, 264)
+        tap(*BEAM)
         enter(tap, "3.8")
         checkpoint(file, 1, beamMeters=3.8)
-        tap(655, 442)
+        tap(*GPS)
         checkpoint(file, 2, antennaElevationMeters=None)
-        # Both the step label and the circle return to an editable page.
-        tap(210, 54)
+        # The antenna belongs to the boat. Both steps lead to an editable page.
+        tap(*BOAT)
         checkpoint(file, 1, lengthMeters=12, beamMeters=3.8)
-        tap(86, 26)
+        tap(*START)
         checkpoint(file, 0, lengthMeters=12)
-        tap(655, 442)
+        tap(*NEXT)
         checkpoint(file, 1)
-        tap(655, 442)
+        tap(*GPS)
         checkpoint(file, 2, beamMeters=3.8)
-        tap(205, 265)  # aft and starboard
-        tap(500, 316)
-        tap(400, 102)  # above
-        enter(tap, "3.25")
+        tap(210, 300)  # aft and starboard
+        tap(*ELEVATION)
+        enter(tap, "3.25", ABOVE)
         saved = checkpoint(file, 2, antennaElevationMeters=3.25)
         boat = saved["vessel"]
         assert boat["antennaForwardMeters"] < 0 < boat["antennaStarboardMeters"]
@@ -144,17 +153,16 @@ def exercise(binary, work):
 
     # The restarted wizard must open the GPS page and retain the unedited magnitude.
     with launch(binary, work, "GPS antenna") as tap:
-        tap(500, 316)
-        tap(400, 156)  # below
-        tap(690, 445)
+        tap(*ELEVATION)
+        enter(tap, "", BELOW)
         boat["antennaElevationMeters"] = -3.25
         checkpoint(file, 2, **boat)
-        tap(500, 316)
-        tap(400, 210)  # at waterline
+        tap(*ELEVATION)
+        enter(tap, "0", CLEAR)  # at the waterline
         boat["antennaElevationMeters"] = 0
         checkpoint(file, 2, **boat)
-        tap(500, 316)
-        tap(400, 264)  # unknown
+        tap(*ELEVATION)
+        enter(tap, "", CLEAR)  # unknown
         boat.pop("antennaElevationMeters")
         saved = checkpoint(file, 2, antennaElevationMeters=None, **boat)
 
@@ -162,11 +170,12 @@ def exercise(binary, work):
     saved["vessel"]["airDraftMeters"] = 17.5
     file.write_text(json.dumps(saved))
     with launch(binary, work, "GPS antenna") as tap:
-        tap(500, 316)
-        tap(400, 102)
+        tap(*ELEVATION)
         enter(tap, "10")
         checkpoint(file, 2, antennaElevationMeters=3.048, **saved["vessel"])
-        tap(655, 442)
+        tap(*OK)
+        checkpoint(file, 1, antennaElevationMeters=3.048, **saved["vessel"])
+        tap(*NEXT)
         saved = checkpoint(file, 3, antennaElevationMeters=3.048, **saved["vessel"])
         assert saved["setup"]["selected"] == ["world-shapes"]
 
@@ -174,9 +183,9 @@ def exercise(binary, work):
     # catalogue can be fetched. Exercise the keyboard as well as touch targets.
     saved["setup"].update(selected=["future-region", "world-shapes"], autoRelief=True)
     file.write_text(json.dumps(saved))
-    with launch(binary, work, "Charts and storage"):
+    with launch(binary, work, "Charts"):
         xdo("key", "Escape")
-        restored = checkpoint(file, 2, **saved["vessel"])
+        restored = checkpoint(file, 1, **saved["vessel"])
         assert restored["setup"]["selected"] == ["future-region", "world-shapes"]
         assert restored["setup"]["autoRelief"] is True
 

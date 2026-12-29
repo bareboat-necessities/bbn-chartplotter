@@ -249,39 +249,70 @@ void keypad() {
     }
 }
 
-void setupPacks() {
-    app::setup::PackControls ui;
-    for (Point size : {Point{360, 640}, Point{800, 480}, Point{360, 360}, Point{640, 360}}) {
-        ui.page = 0;
-        ui.begin(size);
-        ui.top = size.y < 480 ? 16 : ui.split() ? 76 : 54;
-        auto [side, body] = ui.panes(size.y < 510 ? 50 : 128);
-        expect(side.east < body.west || side.north < body.south, "Cart obscures products");
-        ui.packTitle(body, "Europe", "All charts", [] {});
-        int picked = -1;
-        auto draw = [&](Bounds tile, int i) {
-            expect(tile.north <= ui.bottom && tile.north - tile.south >= 44, "Pack outside usable area");
-            ui.controls.push_back({tile, [&, i] { picked = i; }});
-        };
-        ui.tiles(body, 8, 1, 58, 75, draw);
-        if (size.y >= 480)
-            expect(ui.pages == 2, "Expected four charts per page");
-        ui.footer("Back", [] {}, "Review cart", [] {});
-        for (auto &a : ui.controls) {
-            for (auto &b : ui.controls) {
-                if (&a == &b) continue;
-                expect(a.area.east <= b.area.west || b.area.east <= a.area.west ||
-                       a.area.north <= b.area.south || b.area.north <= a.area.south,
-                       "Overlapping pack and navigation controls");
+// Every setup page is built from these parts. They must stay apart, on the
+// screen and large enough for a finger, also in a language written from right to left.
+void setupPages() {
+    for (const Point size : {Point{360, 640}, Point{800, 480}, Point{360, 360}, Point{640, 360}, Point{1920, 1080}}) {
+        for (const bool rtl : {false, true}) {
+            app::setup::PackControls ui;
+            ui.rtl = rtl;
+            int picked = -1, step = -1, back = 0, onward = 0, beside = 0;
+            const auto draw = [&](int total) {
+                ui.start(size);
+                ui.header("Europe", [&] { ++back; }, false,
+                          {{"chart", true, [&] { step = 0; }}, {"chart", false, [&] { step = 1; }},
+                           {"chart", false, [&] { step = 2; }}, {"chart", false, [&] { step = 3; }}}, 1);
+                ui.reserve();
+                const auto [picture, body] = ui.panes(.5, 80);
+                expect(picture.east < body.west || body.east < picture.west || picture.north < body.south,
+                       "The map covers the charts");
+                expect(!ui.split() || (picture.east < body.west) != rtl,
+                       "The page is not mirrored");
+                ui.grid(body, total, 1, 60, 84, [&](Bounds tile, int i) {
+                    expect(tile.north <= ui.bottom + .01 && tile.south >= ui.top - .01, "Chart outside its list");
+                    ui.press(tile, [&, i] { picked = i; });
+                });
+                const auto rest = ui.footer("Download 1.2 GB", "file-download-google", [&] { ++onward; }, 76);
+                ui.press(rest, [&] { ++beside; });
+            };
+            draw(8);
+            const int pages = ui.pages;
+            expect(pages > 1 || size.y > 800, "Eight charts cannot fit a small screen");
+            for (const auto& a : ui.controls) {
+                expect(a.area.west >= 0 && a.area.east <= size.x && a.area.south >= 0 && a.area.north <= size.y,
+                       "A setup control left the screen");
+                expect(a.area.east - a.area.west >= 43.9 && a.area.north - a.area.south >= 43.9,
+                       "A setup control is too small to touch");
+                for (const auto& b : ui.controls)
+                    expect(&a == &b || a.area.east <= b.area.west || b.area.east <= a.area.west ||
+                           a.area.north <= b.area.south || b.area.north <= a.area.south,
+                           "Overlapping chart and navigation controls");
             }
+            const auto controls = ui.controls;
+            for (const auto& control : controls) ui.activate(control.area.center());
+            expect(back == 1 && onward == 1 && beside == 1 && step == 3 && picked >= 0, "A setup control does nothing");
+            // Every chart can be reached, once.
+            int seen = 0;
+            ui.page = 0;
+            for (int page = 0; page < pages; ++page) {
+                draw(8);
+                const auto shown = ui.controls;
+                for (const auto& control : shown) {
+                    const int before = picked, at = ui.page;
+                    picked = -1;
+                    ui.activate(control.area.center());
+                    if (picked >= 0) expect(picked == seen++, "Charts are out of order");
+                    else picked = before;
+                    ui.page = at;
+                }
+                ui.turn(1);
+            }
+            expect(seen == 8, "Cannot reach every chart");
+            // A shorter list drops the paging controls.
+            const auto many = ui.controls.size();
+            draw(1);
+            expect(ui.page == 0 && ui.pages == 1 && ui.controls.size() < many + 1, "A shorter list retained paging");
         }
-        ui.activate(ui.controls[1].area.center());
-        expect(picked == 0, "Chart not selectable");
-        ui.activate(ui.controls[ui.controls.size() - 2].area.center());
-        expect(ui.page == 1, "Cannot reach next chart page");
-        ui.begin(size);
-        ui.tiles(body, 1, 1, 58, 75, draw);
-        expect(ui.page == 0 && !ui.raisedPager, "A shorter cart retained paging controls");
     }
 }
 
@@ -319,7 +350,7 @@ int main(int, char**) {
         menu();
         cancelledTaps();
         keypad();
-        setupPacks();
+        setupPages();
         scale();
         std::cout << "Touch buttons, menu, keypad and window scale passed\n";
     } catch (const std::exception& error) {

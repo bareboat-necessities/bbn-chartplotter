@@ -1,79 +1,126 @@
 #pragma once
 #include "../../ui_widgets/setup_controls.hpp"
-#include <chart_api/chart/text_layout.hpp>
 #include <format>
 #include <optional>
 
 namespace chart::app::setup {
+using widgets::fitText;
+using widgets::textWidth;
+// The frame that every setup page shares: a way back, a title, the steps as
+// pictures, one message at most and one main action.
 struct PackControls : widgets::SetupControls {
-    bool split() const { return right - left >= 600; }
+    struct Step {
+        std::string icon;
+        bool done{};
+        widgets::Click click{};
+    };
+    Bounds foot{};
+    widgets::Click confirm; // What Enter does while nothing has the focus.
 
-    void panel(Bounds b, bool active = false) {
-        paint.box(b, {active ? accent : edge(), active ? blend(card, accent, 11) : card, 1}, 1, 10);
+    bool split() const { return !narrow(); }
+    // Lay out from left to right, then flip for Arabic and Persian.
+    Bounds mirror(Bounds b) const {
+        return rtl ? Bounds{left + right - b.east, b.south, left + right - b.west, b.north} : b;
     }
 
-    void mark(Point c, bool checked) {
-        paint.box({c.x - 10, c.y - 10, c.x + 10, c.y + 10},
-                  {checked ? accent : muted(), checked ? accent : bg, 1.5}, 2, 5);
+    void start(Point size) {
+        begin(size);
+        confirm = {};
+        top = 10;
+        bottom = h - 10;
+        const double height = shallow() ? 48 : 54;
+        foot = {left, h - height - 8, right, h - 8};
+    }
+
+    void header(const std::string &title, widgets::Click back, bool close, const std::vector<Step> &stages = {},
+                int current = 0) {
+        const double y = shallow() ? 27 : 32, side = 44;
+        double from = left, to = right;
+        if (back) {
+            const auto b = mirror({left, y - side / 2, left + side, y + side / 2});
+            paint.box(b, {edge(), card, 1}, 1, side / 2);
+            icon(b.center(), close ? "close-google" : rtl ? "arrow-right-google" : "arrow-left-google", 24, ink);
+            press(b, std::move(back));
+            from += side + 12;
+        }
+        top = y + side / 2 + 8;
+        const bool stacked = narrow() && !stages.empty();
+        if (!stages.empty()) {
+            const int n = int(stages.size());
+            const double pitch = stacked ? (to - from) / n : 66, radius = 18;
+            const double first = to - pitch * n;
+            for (int i = 0; i < n; ++i) {
+                const auto &stage = stages[i];
+                const auto b = mirror({first + pitch * i, y - side / 2, first + pitch * (i + 1), y + side / 2});
+                const auto c = b.center();
+                const bool here = i == current;
+                if (i + 1 < n) {
+                    const double x = first + pitch * (i + 1), gap = pitch / 2 - radius - 4;
+                    const auto link = mirror({x - gap, y - 1.5, x + gap, y + 1.5});
+                    paint.box(link, {0, stage.done ? accent : edge(), 0}, 1, 1.5);
+                }
+                paint.box({c.x - radius, c.y - radius, c.x + radius, c.y + radius},
+                          {here || stage.done ? accent : edge(), here ? accent : card, 1.5}, 2, radius);
+                icon(c, stage.icon, 23, here ? bg : stage.done ? accent : muted());
+                press(b, stage.click);
+            }
+            if (!stacked)
+                to = first - 8;
+        }
+        if (stacked) {
+            label(mirror({left, top - 4, right, top + 28}), title, 21, ink, true, true);
+            top += 34;
+        } else
+            label(mirror({from, y - 24, to, y + 24}), title, 22, ink, true, true);
+    }
+
+    // The only place for an error or a note.
+    void banner(const std::string &text, bool warn = true) {
+        if (text.empty())
+            return;
+        const unsigned tint = warn ? amber : sky;
+        const double height = fitText(text, right - left - 60, 40, 16, 14).lines.size() > 1 ? 52 : 38;
+        const Bounds b{left, top, right, top + height};
+        paint.box(b, {tint, blend(card, tint, 14), 1}, 1, 10);
+        icon(mirror({left, top, left + 46, b.north}).center(), warn ? "warning-google" : "info", 24, tint);
+        label(mirror({left + 46, top, right - 8, b.north}), text, 16, ink, false, true);
+        top = b.north + 8;
+    }
+
+    // Keep the content above the main action.
+    void reserve() { bottom = foot.south - 8; }
+
+    // The main action sits at the thumb. The space beside it is for a summary.
+    Bounds footer(const std::string &text, const std::string &symbol, widgets::Click click, double beside = 0) {
+        reserve();
+        Bounds b = foot;
+        b.west = split() ? std::max(left + beside, right - std::clamp((right - left) * .46, 260., 400.)) : left + beside;
+        const Bounds rest = mirror({left, foot.south, b.west - 8, foot.north});
+        confirm = click;
+        const bool onward = symbol == "arrow-right-google";
+        primary(mirror(b), text, onward && rtl ? "arrow-left-google" : symbol, std::move(click));
+        return rest;
+    }
+
+    void mark(Point c, bool checked, unsigned tint, const std::string &text = {}) {
+        const double r = 14;
+        paint.box({c.x - r, c.y - r, c.x + r, c.y + r}, {checked ? tint : muted(), checked ? tint : bg, 1.5}, 5, r);
         if (checked)
-            stroke({{c.x - 6, c.y}, {c.x - 2, c.y + 4}, {c.x + 6, c.y - 5}}, bg, 2.5);
+            stroke({{c.x - 6, c.y}, {c.x - 2, c.y + 5}, {c.x + 7, c.y - 5}}, bg, 2.6, 6);
+        else
+            label({c.x - r - 4, c.y - 10, c.x + r + 4, c.y + 10}, text, 14, ink, true);
     }
 
-    void cartIcon(Point c) {
-        auto [x, y] = c;
-        stroke({{x - 15, y - 13}, {x - 10, y - 13}, {x - 6, y + 5}, {x + 9, y + 5},
-                {x + 13, y - 7}, {x - 8, y - 7}}, accent, 2.3);
-        for (auto dx : {-4, 7})
-            paint.box({x + dx - 2, y + 9, x + dx + 2, y + 13}, {0, accent, 0}, 3, 2);
-    }
-
-    void packTitle(Bounds &body, const std::string &name, std::string action = {}, widgets::Click click = {}) {
-        double height = h < 480 ? 44 : 50;
-        Bounds b{body.west, body.south, body.east, body.south + height};
-        if (click) {
-            double width = std::min(146., (b.east - b.west) * .42);
-            Bounds key{b.east - width, b.south, b.east, b.north};
-            panel(key);
-            label(key, action, 16, accent, true);
-            controls.push_back({key, std::move(click)});
-            b.east = key.west - 6;
-        }
-        label(b, name, split() ? 23 : 20, ink, true, true);
-        body.south += height + 6;
-    }
-
-    // Keep paging controls out of the pack list and off the primary action on phones.
-    template<class Draw>
-    void tiles(Bounds b, int total, int cols, double minimum, double maximum, Draw draw) {
-        constexpr double gap = 6;
-        double height = b.north - b.south + gap;
-        int lines = std::max(1, int(height / (minimum + gap)));
-        if (!split() && total > lines * cols && height >= 52 + minimum + gap) {
-            raisedPager = true;
-            height -= 52;
-            lines = std::max(1, int(height / (minimum + gap)));
-        }
-        lines = std::min(lines, std::max(1, (total + cols - 1) / cols));
-        int count = lines * cols;
-        pages = std::max(1, (total + count - 1) / count);
-        page = std::clamp(page, 0, pages - 1);
-        double dx = (b.east - b.west + gap) / cols, dy = std::min(maximum + gap, height / lines);
-        for (int i = 0; i < count && page * count + i < total; ++i) {
-            double x = b.west + (rtl ? cols - 1 - i % cols : i % cols) * dx;
-            double y = b.south + i / cols * dy;
-            draw(Bounds{x, y, x + dx - gap, y + dy - gap}, page * count + i);
-        }
-    }
-
-    std::pair<Bounds, Bounds> panes(double portraitHeight) const {
+    // A picture and a list side by side, or one above the other on a phone.
+    std::pair<Bounds, Bounds> panes(double share, double portraitHeight) const {
         Bounds side{left, top, right, bottom}, body = side;
         if (split()) {
-            side.east = left + (right - left) * .35;
-            body.west = side.east + 16;
-        } else {
-            side.north = top + portraitHeight;
-            body.south = side.north + 8;
+            side.east = left + (right - left) * share;
+            body.west = side.east + 14;
+            return {mirror(side), mirror(body)};
         }
+        side.north = top + portraitHeight;
+        body.south = side.north + 8;
         return {side, body};
     }
 
