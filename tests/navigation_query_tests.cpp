@@ -1777,13 +1777,33 @@ void testRouting(const std::filesystem::path& path) {
         rule.sourceAttributes = {{"RESTRN", std::vector<std::int64_t>{16}}};
         bend.features.push_back(rule);
         writer.replace("local","test.000","conditional",bend);
-        auto review = engine->routing().calculate(trip).waitForResult().value();
+        // The same fixed bridge appears on two charts. The approach
+        // chart omits a height and the harbour chart supplies the span.
+        auto deck = coarseCell();
+        deck.metadata.cell = "US4TESTA";
+        deck.features = {feature("fixed","Bridge","BRIDGE",rectangle(-73.92,41.07,-73.86,41.071))};
+        deck.features.front().sourceAttributes = {{"CATBRG", std::int64_t{1}}};
+        writer.replace("noaa/US4TESTA.zip","","approach",deck);
+        auto sketch = [&] { return engine->routing().calculate(trip).waitForResult().value(); };
+        require(sketch()->unverifiedSketch.empty(), "Unknown bridge height allowed a sketch");
+        engine->processEvents();
+        deck.metadata.cell = "US5TESTB";
+        deck.metadata.compilationScale = 12000;
+        deck.features.front().sourceAttributes.push_back({"VERCLR",42.});
+        writer.replace("noaa/US5TESTB.zip","","harbour",deck);
+        auto review = sketch();
         require(review->status == conditional && review->candidates.empty() && review->issues.size() == 2 &&
                 review->statistics.validationPasses == 2 && review->unverifiedSketch.size() > 2 &&
                 review->unverifiedSketch.front() == trip.start && review->unverifiedSketch.back() == trip.destination &&
                 std::ranges::any_of(review->unverifiedSketch, [](auto p){ return p.latitude < 40.71; }),
                 "Conditional passage lost warnings, missed the bend or became a route");
         engine->processEvents();
+        deck.features.front().sourceAttributes = {{"CATBRG",std::int64_t{1}},{"VERCLR",5.}};
+        writer.replace("noaa/US5TESTB.zip","","low",deck);
+        require(sketch()->unverifiedSketch.empty(), "Low span allowed a sketch");
+        engine->processEvents();
+        writer.removeOlderMembers("noaa/US5TESTB.zip","retired");
+        writer.removeOlderMembers("noaa/US4TESTA.zip","retired");
         bend.features.back().sourceAttributes = {{"RESTRN", std::vector<std::int64_t>{7}}};
         writer.replace("local","test.000","prohibited",bend);
         auto closed = engine->routing().calculate(trip).waitForResult().value();

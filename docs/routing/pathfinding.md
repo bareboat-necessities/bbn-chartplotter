@@ -28,8 +28,10 @@ If endpoint checks fail solely on certain operational conditions or
 generalized NOAA overview features, a failed result may also contain an
 **unchecked sketch**. The orange sketch uses detailed chart geometry
 and may omit generalized land, depth areas and bridge symbols without
-heights from NOAA charts at 1:350,000 or smaller scale. It has no survey
-of the intervening legs. The UI labels it as unsuitable for navigation
+heights from NOAA charts at 1:350,000 or smaller scale. In the search
+grid a measured fixed span can clear an overlapping unknown bridge symbol
+from a less detailed chart. Known low spans remain obstacles. The sketch
+has no survey of the intervening legs. The UI labels it as unsuitable for navigation
 and keeps it outside the editor and guidance. The CLI reports
 `unverifiedSketchLonLat` separately, returns exit code 3 and writes no GPX.
 Detailed endpoint shoals, entry prohibitions and missing coverage still

@@ -23,6 +23,7 @@ struct Grid {
     std::vector<unsigned char> clearance;
     std::unique_ptr<GDALDataset, decltype(&GDALClose)> raster{nullptr, GDALClose};
     size_t tests{};
+    std::vector<unsigned char> unknownSpans{};
 
     static int CPL_STDCALL running(double, const char *, void *data) {
         return !static_cast<std::stop_token *>(data)->stop_requested();
@@ -86,6 +87,12 @@ struct Grid {
                               vessel.depthUncertaintyMeters;
         std::vector<std::unique_ptr<OGRGeometry>> shapes;
         std::vector<OGRGeometryH> water, hazards;
+        struct Span {
+            unsigned scale;
+            bool unknown;
+            OGRGeometryH geometry;
+        };
+        std::vector<Span> spans;
         size_t bytes{};
         constexpr std::string_view types[]{"DepthArea",
                                            "DredgedArea",
@@ -104,6 +111,7 @@ struct Grid {
                                            "Dam"};
         auto collect = [&](const auto &dataset, const auto &f) {
             const auto &metadata = dataset.metadata;
+            bool fixed = false, unknown = false;
             const bool depth = f.type == "DepthArea" || f.type == "DredgedArea";
             // Generalized NOAA shorelines can close an entire river.
             // The validator still sees every installed scale.
@@ -122,12 +130,15 @@ struct Grid {
             } else if (f.type == "Bridge" || f.type == "SpanFixed") {
                 auto air = ::chart::chartNumber(
                     ::chart::chartAttribute(f, {"VERCLR", "VERCCL", "verticalClearanceFixed.verticalClearanceValue"}));
-                // Overview bridge symbols often omit span heights.
-                if (!air && overview)
-                    return true;
-                if (air && ::chart::chartMetres(*air, metadata.elevationUnits).value_or(-1) >
-                               *vessel.airDraftMeters + vessel.minimumOverheadClearanceMeters +
-                                   vessel.heightUncertaintyMeters + vessel.motionAllowanceMeters)
+                auto category = ::chart::chartNumber(::chart::chartAttribute(f, {"CATBRG"}));
+                bool high = air && ::chart::chartMetres(*air, metadata.elevationUnits).value_or(-1) >
+                                       *vessel.airDraftMeters + vessel.minimumOverheadClearanceMeters +
+                                           vessel.heightUncertaintyMeters + vessel.motionAllowanceMeters;
+                // A numeric low clearance always goes into hazards.
+                fixed = (!air || high) && category == 1 && metadata.compilationScale &&
+                        dataset.version.source.starts_with("noaa/");
+                unknown = !air;
+                if ((!fixed && high) || (unknown && overview))
                     return true;
             }
             bytes += f.geometry.size() + 256;
@@ -138,7 +149,10 @@ struct Grid {
                 OGRERR_NONE)
                 return false;
             shapes.emplace_back(raw);
-            (depth ? water : hazards).push_back(OGRGeometry::ToHandle(raw));
+            if (fixed)
+                spans.push_back({metadata.compilationScale, unknown, OGRGeometry::ToHandle(raw)});
+            else
+                (depth ? water : hazards).push_back(OGRGeometry::ToHandle(raw));
             return true;
         };
         for (auto &store : stores)
@@ -146,17 +160,38 @@ struct Grid {
                 return false;
         if (water.empty() || stop.stop_requested())
             return false;
+        // An approach chart can draw the whole bridge without a height
+        // while a harbour chart splits it into measured spans. Only the
+        // overlapping detail can clear an unknown symbol in this mask.
+        // This pass cannot add water, erase hazards or authorize a transit.
+        if (!spans.empty()) {
+            std::ranges::sort(spans, [](const Span &a, const Span &b) {
+                return a.scale != b.scale ? a.scale > b.scale : a.unknown < b.unknown;
+            });
+            std::vector<OGRGeometryH> bridges;
+            std::vector<double> mask;
+            for (auto &span : spans) {
+                bridges.push_back(span.geometry);
+                mask.push_back(span.unknown ? 1. : 0.);
+            }
+            if (!paint(bridges, mask, stop, true) || raster->GetRasterBand(1)->Fill(0) != CE_None)
+                return false;
+            unknownSpans = std::move(clearance);
+        }
         std::vector<double> values(water.size(), 8.);
-        water.insert(water.end(), hazards.begin(), hazards.end());
-        values.resize(water.size(), 0.);
-        return paint(water, values, stop, false);
+        if (!paint(water, values, stop, false))
+            return false;
+        // Burn even narrow piers and low deck polygons between cell centres.
+        values.assign(hazards.size(), 0.);
+        return hazards.empty() || paint(hazards, values, stop, true);
     }
 
     // Distance to dry or unknown cells, capped at eight pixels. Keep a
     // blocked border so all eight neighbours of an open cell are in range.
     void distances() {
         for (int i = 0; i < width * height; ++i) {
-            if (i < width || i >= width * (height - 1) || i % width == 0 || i % width == width - 1)
+            if ((!unknownSpans.empty() && unknownSpans[i]) || i < width || i >= width * (height - 1) ||
+                i % width == 0 || i % width == width - 1)
                 clearance[i] = 0;
             else if (clearance[i])
                 clearance[i] = 1 + std::min<unsigned char>({7, clearance[i - 1], clearance[i - width - 1],
