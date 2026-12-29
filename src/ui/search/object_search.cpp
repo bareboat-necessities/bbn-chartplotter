@@ -702,10 +702,10 @@ struct ObjectSearch::Panel : setup::PackControls {
     }
     // The origin with the closest objects, but without those that are far behind the rest.
     [[nodiscard]] Target nearest() const {
-        constexpr double near = 50 * metresPerNm, least = metresPerNm / 2;
+        constexpr double near = 50 * metresPerNm, least = 2 * metresPerNm;
         std::vector<GeoPoint> places;
         const auto& list = found.objects;
-        for (std::size_t i = 0; i < std::min<std::size_t>(list.size(), 10); ++i) {
+        for (std::size_t i = 0; i < std::min<std::size_t>(list.size(), 12); ++i) {
             if (i >= 3 && list[i].distanceMeters > 2 * std::max(least, list[i - 1].distanceMeters)) break;
             places.push_back(geo(list[i].position));
         }
@@ -718,10 +718,13 @@ struct ObjectSearch::Panel : setup::PackControls {
         docked = reveal = true;
         view = Page::results;
     }
-    // Moves the chart only if the object is out of sight.
-    void select(std::size_t i) {
+    void highlight(std::size_t i) {
         chosen = i;
         reveal = dirty = true;
+    }
+    // Moves the chart only if the object is out of sight.
+    void select(std::size_t i) {
+        highlight(i);
         const auto position = geo(found.objects[i].position);
         if (!contains(room(), ChartCoordinates(frame.view, frame.size, frame.size).screenAtGeo(position)))
             target = aim({position}, frame.view.metersPerPixel);
@@ -1103,7 +1106,8 @@ bool ObjectSearch::tap(const SDL_Event& event, Point size, bool busy) {
     const auto input = widgets::pointerEvent(event, size);
     if (!input || !p.tap.released(*input, busy)) return false;
     const auto marker = p.markerAt(input->position);
-    if (marker) p.select(*marker);
+    // The chart holds still under the finger.
+    if (marker) p.highlight(*marker);
     return marker.has_value();
 }
 bool ObjectSearch::covers(Point position) const { return panel_->markerAt(position).has_value(); }

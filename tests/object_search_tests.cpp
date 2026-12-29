@@ -192,6 +192,10 @@ void nearby(Point size) {
     user.tap("Marina 2");
     require(user.pinned(2) && !user.pinned(0) && user.marked(0) && user.moves.size() == 1, "The list does not show an object on the chart");
     require(user.search.covers(user.onChart(1)) && user.tap(user.onChart(1)) && user.pinned(1), "A marker does not take a tap");
+    user.frame.free.south = user.onChart(2).y + 100;
+    require(user.tap(user.onChart(2)) && user.pinned(2) && user.moves.size() == 1, "The chart moved under the finger");
+    user.frame.free.south = 0;
+    require(user.tap(user.onChart(1)) && user.pinned(1), "Lost the way back");
     // The symbol below the chosen marker belongs to the chart, and so does the open water.
     require(!user.search.covers(user.onChart(1)) && !user.tap(user.onChart(1)), "The chosen marker hides the chart");
     require(!user.tap(Point{user.size.x - 20, 30}), "The search took a tap on the chart");

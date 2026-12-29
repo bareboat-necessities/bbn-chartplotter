@@ -226,6 +226,7 @@ private:
     StatusBar statusBar_;
     bool traceStatus_{};
     std::string lastStatus_;
+    bool searchMoved_{}; // The list or the card takes other room than before.
     std::optional<std::tuple<Point, double, bool, unsigned, ChartPalette>> attributionLayout_;
 };
 

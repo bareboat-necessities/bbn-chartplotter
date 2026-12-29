@@ -168,7 +168,9 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
     if (magnify(event)) return Action::magnified;
     if (event.type == SDL_WINDOWEVENT) measureInput(event, interaction);
 #ifdef CHART_API_CHART_QUERIES
-    if (!packs_.open() && search.handle(event, size)) {
+    // Escape ends the ruler before the search that it may start from.
+    const bool ruler = event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE && measure_.open() && !search.open();
+    if (!packs_.open() && !ruler && search.handle(event, size)) {
         interaction.cancelGesture();
         piano_.cancel();
         crosshair_.cancelGesture();
@@ -247,7 +249,8 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
     bool found = false; // The pointer is on one of the objects of a search.
 #ifdef CHART_API_CHART_QUERIES
     if (!mob_.placing()) {
-        if (search.tap(event, size, interaction.navigating())) {
+        // A route can lead to an object that was found.
+        if (!routeHeight && search.tap(event, size, interaction.navigating())) {
             interaction.cancelGesture();
             crosshair_.cancelGesture();
             return Action::redraw;
@@ -683,6 +686,7 @@ void ViewerUi::drawSearch([[maybe_unused]] const UiFrame& frame, [[maybe_unused]
     const auto buttons = touchButtons(size);
     if (buttons.valid() && buttons.north - buttons.south > buttons.east - buttons.west)
         free.east = std::min(free.east, buttons.west - 8);
+    const auto room = std::pair(searchHeight(), searchPanel());
     search.layout({.size = size, .view = presentationView(frame.view, layers_.display), .palette = frame.palette, .boat = boat,
                    .free = free, .bottom = chartBottom(size) + searchHeight(),
                    // Somebody in the water needs the room and the attention.
@@ -692,11 +696,14 @@ void ViewerUi::drawSearch([[maybe_unused]] const UiFrame& frame, [[maybe_unused]
                    .touch = touchActive(), .feet = layers_.display.soundingUnit == SoundingUnit::feet ||
                        layers_.display.soundingUnit == SoundingUnit::fathoms});
     search.draw(renderer_);
+    // Everything else in this frame still keeps clear of the old place.
+    searchMoved_ = room != std::pair(searchHeight(), searchPanel());
 #endif
 }
 
 bool ViewerUi::presented() {
     bool changed = crosshair_.presented(renderer_, inspector_);
+    changed |= std::exchange(searchMoved_, false);
     layerMenu_.presented(renderer_);
     piano_.presented(renderer_.unavailableUi());
     changed |= measure_.presented(renderer_.unavailableUi());
