@@ -380,8 +380,10 @@ zigzag encoding, split into low and high byte planes. Each surface class
 takes two bits. A checksummed Zstandard frame contains the grid and its
 source information. Elevations and the missing-data sentinel are exact.
 
-Workers query the spatial index at levels 12 through 18. Level 11 also
-supports local inland depths on land DEMs. Above level 12 workers
+Workers query the spatial index at levels 12 through 18. For the same
+vector pack revision, they use this lookup instead of also caching the
+entire active NOAA cell. The active chart still supplies surface masks.
+Level 11 also supports local inland depths on land DEMs. Above level 12 workers
 can subdivide the installed terrain triangles and sample the original chart
 geometry on the finer grid. This preserves nearby soundings that would merge
 on the roughly 300 m projected grid at level 12. The grid spacing halves from

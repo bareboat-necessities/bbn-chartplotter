@@ -9,6 +9,7 @@
 #include "terrain/packed_depth.hpp"
 #include "sqlite/sqlite.hpp"
 #include "scheduler/resource_manager.hpp"
+#include "scheduler/worker_pool.hpp"
 #include "charts/inventory_store.hpp"
 #include "charts/pack_roots.hpp"
 #include "terrain/terrain.hpp"
@@ -294,9 +295,35 @@ void testLiveDepths(const fs::path& root, bool inland) {
         const auto region = root.parent_path().filename().string();
         packs->roots.push_back(root.parent_path().parent_path()/(region+"-3d")/"another-revision");
         ++packs->generation;
-        const ChartSurface paired(charts);
+        // Visible heights still fit above the optional-work cutoff, but a
+        // second, whole-cell feature cache cannot be admitted there.
+        constexpr std::size_t mib = 1U << 20;
+        auto resources = std::make_shared<ResourceManager>(ResourceBudgets{
+            .cpuBytes = 96 * mib, .temporaryBytes = 32 * mib});
+        const ChartSurface paired(charts, resources);
         require(paired.depthIndex(base->id).empty(),
                 "World fallback replayed chart observations outside the paired relief footprint");
+        auto held = resources->tryReserve(ResourceKind::decodedChart, 54 * mib, Priority::visibleChart);
+        require(held.has_value(), "could not pin visible charts");
+        WorkerPool workers(1, resources);
+        workers.submit(Priority::visibleRelief, [&] {
+            auto height = resources->tryReserve(ResourceKind::relief, sizeof(HeightTile));
+            require(height.has_value(), "visible height tile did not fit");
+            auto parent = *base;
+            parent.id = {12, 2048, 2048};
+            parent.contributions.front().source = "NOAA Coastal Relief Models";
+            LandSupport support;
+            const auto detail = refinePackedTerrain(parent, base->id, &support);
+            LakeConstraints constraints{};
+            const auto masked = paired.apply(detail, {}, true, &constraints, root);
+            const auto refined = applyChartDepths(packed, masked, {}, &support, &constraints);
+            require(refined && refined->elevations[index(0, 0)] == -7 && refined->elevations[index(12, 0)] == -11,
+                    "resident charts blocked the pack's indexed sounding or contour");
+        }).get();
+        held.reset();
+        const auto other = root.parent_path() / "different-revision";
+        require(paired.apply(base, {}, true, nullptr, other)->elevations[index(0, 0)] == -7,
+                "another revision's index suppressed live ENC observations");
     }
     const auto replay=applyChartDepths(packed,base);
     auto edge = std::make_shared<HeightTile>(*base);
