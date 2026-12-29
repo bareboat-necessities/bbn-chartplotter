@@ -9,7 +9,9 @@
 #include "sqlite/sqlite.hpp"
 #include "scheduler/resource_manager.hpp"
 #include "charts/inventory_store.hpp"
+#include "charts/pack_roots.hpp"
 #include "terrain/terrain.hpp"
+#include "terrain/terrain_store.hpp"
 #include "cache/cache_file.hpp"
 
 #include <gdal_priv.h>
@@ -18,6 +20,7 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 
@@ -433,6 +436,42 @@ void testLiveDepths(const fs::path& root) {
                 require(deep->classification[index(6,6)] == TerrainSurface::land,
                         "A local datum exclusion was mistaken for unsurveyed water");
         }
+        {
+            // An installed world model stores bed heights even where the
+            // finer Copernicus model stores only the lake surface.
+            auto packs = std::make_shared<pack_roots_detail::Registry>();
+            PackScope scope(packs);
+            auto world = root/"world-3d"/"fixture";
+            auto dir = world/terrainStoreCacheDirectory;
+            fs::create_directories(dir);
+            {
+                TerrainStore model(dir/"pack.sqlite3");
+                std::ofstream runs(dir/"runs.txt");
+                auto grid = *lake;
+                grid.provenance = {"GEBCO","2026","MSL",1000,-1,TerrainDatumStatus::approximate};
+                grid.contributions.front() = {.source="GEBCO",.generation="world",.datum="MSL",
+                    .sampleCount=HeightTile::side*HeightTile::side};
+                grid.elevations.fill(105);
+                for (int z=0;z<=9;++z) {
+                    grid.id = {z,(1<<z)/2,(1<<z)/2};
+                    require(model.write("bbn-pack-v5",grid),"Missing test world terrain");
+                    runs << z << ' ' << grid.id.y << ' ' << grid.id.x << ' ' << grid.id.x << '\n';
+                }
+            }
+            packs->roots.push_back(world);
+            ++packs->generation;
+            const auto model = applyChartDepths(packed,detail);
+            const auto i = index(25,2);
+            require(model->classification[i] == TerrainSurface::water && model->displayElevation(i) == 105 &&
+                    model->shorePlane(i) == 176 && model->contributions.at(model->sampleSource(i)).source == "GEBCO" &&
+                    model->classification[index(6,6)] == TerrainSurface::land,
+                    "A surface DEM hid a compatible lake bed or the bed displaced a datum exclusion");
+            sqlite::execute(db.get(),"UPDATE cells SET plane=120 WHERE name='US4MI1EL'");
+            const auto rejected = applyChartDepths(packed,detail);
+            require(rejected->displayElevation(i) == detail->displayElevation(i) &&
+                    rejected->classification[i] == TerrainSurface::water,
+                    "A world depth outside the charted range displaced the regional surface");
+        }
         sqlite::execute(db.get(),"UPDATE cells SET datum='S57:13',plane=NULL WHERE name='US4MI1EL';"
                                  "UPDATE datums SET name='S57:13' WHERE name='S57:25'");
         const auto lowWater = applyChartDepths(packed,detail);
@@ -440,6 +479,22 @@ void testLiveDepths(const fs::path& root) {
                 lowWater->classification[index(6,6)] == TerrainSurface::land &&
                 lowWater->elevations == detail->elevations && lowWater->contributions == detail->contributions,
                 "An unresolved low-water reference changed the bed or lost the chart water outline");
+        auto adjacent = broad;
+        adjacent.features[6] = feature("LNDARE","mainland",box);
+        adjacent.features.push_back(feature("LAKARE","satellite",
+            "POLYGON ((0 0,.002 0,.002 -.003,0 -.003,0 0),(.001 -.0018,.001 -.0023,.0014 -.0023,.0014 -.0018,.001 -.0018))"));
+        adjacent.features.push_back(feature("RIVERS","axis","LINESTRING (.003 0,.003 -.004)"));
+        store.stage({"adjacent.000",{},std::string(64,'8')},adjacent);
+        sqlite::execute(db.get(),"UPDATE cells SET source='adjacent.000', fingerprint=replace(fingerprint,'9','8'),"
+                                 "datum='S57:25',plane=183.2 WHERE name='US4MI1EL';"
+                                 "UPDATE datums SET name='S57:25' WHERE name='S57:13'");
+        const auto outline = applyChartDepths(packed,detail);
+        require(outline->classification[index(3,12)] == TerrainSurface::water &&
+                outline->displayElevation(index(3,12)) == detail->displayElevation(index(3,12)) &&
+                outline->classification[index(7,12)] == TerrainSurface::land &&
+                outline->classification[index(17,12)] == TerrainSurface::land &&
+                outline->classification[index(6,6)] == TerrainSurface::land,
+                "A lake on mainland inherited the wrong level, lost an island or crossed an exclusion");
     }
     data.features.push_back(feature("M_SDAT", "local", box, {{"VERDAT", 3.}}));
     const std::array replaced{makeCell('b')};

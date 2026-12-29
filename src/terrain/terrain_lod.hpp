@@ -89,18 +89,18 @@ static_assert(terrainLodRetainScale + std::numbers::sqrt2 / terrainLodRangeScale
     const auto fine = HeightTile::sampleIndex(column, row);
     const auto [a, b] = terrainParentKnotEdge(child.id, column, row);
     const bool oddY = row % 2 != 0;
-    if (child.displayElevation(fine) == HeightTile::noData || parent.displayElevation(a) == HeightTile::noData ||
-        parent.displayElevation(b) == HeightTile::noData || child.classification[fine] != parent.classification[a] ||
+    if (child.reliefElevation(fine) == HeightTile::noData || parent.reliefElevation(a) == HeightTile::noData ||
+        parent.reliefElevation(b) == HeightTile::noData || child.classification[fine] != parent.classification[a] ||
         child.classification[fine] != parent.classification[b]) {
         return std::numeric_limits<double>::infinity();
     }
-    if (a == b && child.displayElevation(fine) == parent.displayElevation(a)) return 0.0;
+    if (a == b && child.reliefElevation(fine) == parent.reliefElevation(a)) return 0.0;
 
     const auto north = tileNorth - (row - row % 2) * step;
-    const auto first = projection.height(parent.displayElevation(a), north);
-    const auto detail = projection.height(child.displayElevation(fine), tileNorth - row * step);
+    const auto first = projection.height(parent.reliefElevation(a), north);
+    const auto detail = projection.height(child.reliefElevation(fine), tileNorth - row * step);
     if (a == b) return std::abs(detail - first);
-    const auto second = projection.height(parent.displayElevation(b), north - 2 * oddY * step);
+    const auto second = projection.height(parent.reliefElevation(b), north - 2 * oddY * step);
     return std::abs(detail - std::midpoint(first, second));
 }
 
@@ -141,11 +141,11 @@ terrainSurfaceApproximation(const HeightTile& fine, const HeightTile& coarse) {
     constexpr int last = HeightTile::intervals;
     const double step = std::ldexp(worldWidth / last, -fine.id.zoom);
     const auto measureSurface = [&](const HeightTile& tile, int x0, int y0, int count, double spacing) {
-        const auto elevation = [&](int x, int y) { return tile.displayElevation(HeightTile::sampleIndex(x, y)); };
+        const auto elevation = [&](int x, int y) { return tile.reliefElevation(HeightTile::sampleIndex(x, y)); };
         for (int y = y0 - 1; y <= y0 + count + 1; ++y) {
             for (int x = x0 - 1; x <= x0 + count + 1; ++x) {
                 const auto i = HeightTile::sampleIndex(x, y);
-                const double sample = tile.displayElevation(i);
+                const double sample = tile.reliefElevation(i);
                 // Preserve the class through both halos and stay on one
                 // exaggeration curve. Keep very shallow water at full detail.
                 if (tile.classification[i] != surface || sample == HeightTile::noData ||
@@ -169,9 +169,9 @@ terrainSurfaceApproximation(const HeightTile& fine, const HeightTile& coarse) {
     // Match normalAt in terrain.vert. Even exact subdivision can change
     // the limiter at a flat shoulder or at the one-metre threshold.
     const auto slopes = [](const HeightTile& tile, std::size_t i, std::size_t offset) {
-        const double z = tile.displayElevation(i);
-        const double a = z - tile.displayElevation(i - offset);
-        const double b = tile.displayElevation(i + offset) - z;
+        const double z = tile.reliefElevation(i);
+        const double a = z - tile.reliefElevation(i - offset);
+        const double b = tile.reliefElevation(i + offset) - z;
         const double mean = (a + b) * 0.5;
         const double bound = 2 * std::min(std::abs(a), std::abs(b));
         // A common residual can round differently on either side of a
@@ -185,9 +185,9 @@ terrainSurfaceApproximation(const HeightTile& fine, const HeightTile& coarse) {
     for (int y = 0; y <= last; ++y) {
         for (int x = 0; x <= last; ++x) {
             const auto [a, b] = terrainParentKnotEdge(fine.id, x, y);
-            const double z0 = coarse.displayElevation(a);
-            const double z1 = coarse.displayElevation(b);
-            const auto residual = fine.displayElevation(HeightTile::sampleIndex(x, y)) - std::midpoint(z0, z1);
+            const double z0 = coarse.reliefElevation(a);
+            const double z1 = coarse.reliefElevation(b);
+            const auto residual = fine.reliefElevation(HeightTile::sampleIndex(x, y)) - std::midpoint(z0, z1);
             result.maximumError = std::max(result.maximumError, std::abs(residual));
             result.maximumParentSpan = std::max(result.maximumParentSpan, std::abs(z0 - z1));
             const auto index = HeightTile::sampleIndex(x, y);

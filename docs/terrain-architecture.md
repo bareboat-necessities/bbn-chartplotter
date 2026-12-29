@@ -424,8 +424,10 @@ all grid knots can still be missed.
 A display tile with nonzero reference heights carries an optional second
 block of texture rows. Water color uses depth below the local reference,
 including where the existing bed already fits a charted range far from
-shore. Land color and camera projection use absolute elevation. The rows and shore
-distances exist only in memory.
+shore. Projection, shading, level of detail and mooring chains use height
+relative to the local water surface. The land palette uses absolute elevation.
+A zero plane preserves the tidal projection. The rows and shore distances
+exist only in memory.
 
 Without nearby observations, a range up to 10 m wide can supply a midpoint
 on a global grid or land DEM. Existing water depths within the range retain
@@ -463,6 +465,14 @@ retain the base elevation wherever there is no other usable observation. A 7 m
 sounding on Lake Michigan with a 176 m plane produces a 169 m bed elevation.
 This can replace a flat positive Copernicus lake surface. These heights are
 approximate visual relief only and cannot establish navigable clearance.
+
+Where a wide lake depth band covers a land DEM, the viewer looks for
+compatible chart observations up to 1,000 projected metres away. Without
+an observation it can use the installed global bathymetry if the model's
+depth falls within the charted band. The model keeps its own provenance.
+Explicit lake, river and canal areas can cut through an enclosing land
+polygon in the same cell. Their holes stay dry and these separate waters
+do not inherit the surrounding Great Lake's depth reference.
 
 The viewer treats the water outline and the bed height separately. Great
 Lakes depth polygons can identify water even when the chart gives too wide

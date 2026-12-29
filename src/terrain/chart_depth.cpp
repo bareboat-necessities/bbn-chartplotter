@@ -74,13 +74,16 @@ struct ChartShore {
     std::array<std::int8_t, HeightTile::side * HeightTile::side> distances{};
     std::array<float, HeightTile::side * HeightTile::side> planes{};
     std::array<bool, HeightTile::side * HeightTile::side> waterMask{};
+    std::array<bool, HeightTile::side * HeightTile::side> lakeLand{};
     std::array<bool, HeightTile::side * HeightTile::side> retainedWater{};
 
-    void record(std::size_t i, const harbor::ChartedWaterDepth& water, double plane = 0, bool inland = false) {
+    void record(std::size_t i, const harbor::ChartedWaterDepth& water, double plane = 0, bool inland = false,
+                bool fixedLake = false) {
         retainedWater[i] = false;
+        lakeLand[i] = fixedLake && water.land;
         // Only an explicit wet polygon supplies material. Chart coverage
         // alone also includes dry ground and gaps between depth areas.
-        waterMask[i] = inland && (water.unsurveyed || water.shallow.has_value());
+        waterMask[i] = inland && (water.inland || water.unsurveyed || water.shallow.has_value());
         planes[i] = static_cast<float>(plane);
         distances[i] = static_cast<std::int8_t>(water.land ? water.shoreDistance : -water.shoreDistance);
     }
@@ -90,14 +93,14 @@ struct ChartShore {
             // The bed can be unknown even when the water outline is known.
             // A mask changes neither elevation nor sample attribution.
             const int d = distances[i];
-            if ((!d && !retainedWater[i] && !waterMask[i]) || tile.elevations[i] == HeightTile::noData ||
+            if ((!d && !retainedWater[i] && !waterMask[i] && !lakeLand[i]) || tile.elevations[i] == HeightTile::noData ||
                 !acceptsChartDepth(tile, tile.sampleSource(i), true)) continue;
             if (waterMask[i] && (result ? *result : tile).classification[i] == TerrainSurface::land) {
                 if (!result) result = std::make_shared<HeightTile>(tile);
                 result->classification[i] = TerrainSurface::water;
             }
             const auto& classified = result ? *result : tile;
-            if (classified.classification[i] != (d > 0 ? TerrainSurface::land : TerrainSurface::water) ||
+            if (classified.classification[i] != (d > 0 || lakeLand[i] ? TerrainSurface::land : TerrainSurface::water) ||
                 ((!d || classified.shoreDistance(i) == std::abs(d)) && classified.shorePlane(i) == planes[i])) continue;
             if (!result) result = std::make_shared<HeightTile>(tile);
             if (d) {
@@ -401,7 +404,8 @@ struct PackedEstimate {
     std::string name, fingerprint, datum;
     double plane{};
     double height{};
-    enum class Evidence { range, observation, land } evidence{};
+    enum class Evidence { range, observation, land, lakeGrid } evidence{};
+    double maximumDepth{};
 };
 
 // Cross-check the IGLD85 note against the NOAA lake and station table
@@ -563,9 +567,29 @@ void readDepthWindow(sqlite3* db, FeatureStore& features, const HeightTile& tile
                 if ((more && keys.integer(0)==id) || !tile.interpolatedSources ||
                     std::ranges::none_of(data.polygons, [](const auto& p) { return p.kind == Polygon::Kind::land; })) continue;
             }
+            if ((greatLakes || unresolved) && std::ranges::any_of(data.polygons, [&](const auto& p) {
+                    return p.kind == Polygon::Kind::land && p.bounds.intersects(knots);
+                })) {
+                // Pack v5 retains these features in the vector store. They
+                // have no depth and therefore no row in the depth R-tree.
+                constexpr std::array<std::string_view,3> types{"LAKARE","RIVERS","CANALS"};
+                const auto sw = toGeographic({knots.west,knots.south});
+                const auto ne = toGeographic({knots.east,knots.north});
+                features.visitVersionSpatialRecords(version,{sw.longitude,sw.latitude,ne.longitude,ne.latitude},
+                    types,[&](std::size_t,const ChartFeature& f) {
+                        data.add(f,knots.center().x,stop,nullptr,Polygon::Kind::inland);
+                    },stop);
+            }
             std::ranges::sort(data.points,{},&Observation::x);
             harbor::sampleChartedWater(knots,step,data.polygons,data.points,
                 [&](std::size_t i, harbor::ChartedWaterDepth water) {
+                    if (water.inland) {
+                        // A nearby lake need not share the main lake's
+                        // reference. Do not raise it to that plane.
+                        estimates[i] = {};
+                        shore.record(i,water,tile.displayElevation(i),true);
+                        return;
+                    }
                     const auto old = tile.sampleSource(i);
                     const bool relativeBed = relative && source.datum == "S57:24" &&
                         old < tile.contributions.size() && landModel(tile.contributions[old].source);
@@ -585,7 +609,7 @@ void readDepthWindow(sqlite3* db, FeatureStore& features, const HeightTile& tile
                             return;
                         source.plane = tile.displayElevation(i);
                     }
-                    shore.record(i, water, source.plane, relative || greatLakes);
+                    shore.record(i, water, source.plane, relative || greatLakes, greatLakes);
                     if ((relative || greatLakes) && water.unsurveyed) {
                         estimates[i] = {};
                         return;
@@ -613,7 +637,8 @@ void readDepthWindow(sqlite3* db, FeatureStore& features, const HeightTile& tile
                     // band adds information. Keep the tighter limit where
                     // the underlying DEM can already represent a seabed.
                     const double maximumBand = relative ? 20 : 10;
-                    if (!depth && water.shallow && water.deep && *water.deep - *water.shallow <= maximumBand) {
+                    if (!depth && water.shallow && water.deep &&
+                        (greatLakes || *water.deep - *water.shallow <= maximumBand)) {
                         const auto fits = [&](double height) {
                             const auto d = source.plane - height;
                             return d >= *water.shallow && d <= *water.deep;
@@ -629,7 +654,19 @@ void readDepthWindow(sqlite3* db, FeatureStore& features, const HeightTile& tile
                             estimates[i] = {};
                             return;
                         }
-                        depth = (*water.shallow + *water.deep) * .5;
+                        if (*water.deep - *water.shallow <= maximumBand) {
+                            depth = (*water.shallow + *water.deep) * .5;
+                        } else if (old < tile.contributions.size() && landModel(tile.contributions[old].source) &&
+                                   tile.elevations[i] > 0) {
+                            // A land DEM reports the lake surface. Keep the
+                            // chart bounds to screen the underlying world
+                            // bathymetry after all finer cells have voted.
+                            source.evidence = Evidence::lakeGrid;
+                            source.height = *water.shallow;
+                            source.maximumDepth = *water.deep;
+                            estimates[i] = source;
+                            return;
+                        }
                     }
                     // A wide depth band or a dredged area with just a
                     // lower bound still represents water on a land DEM.
@@ -642,7 +679,11 @@ void readDepthWindow(sqlite3* db, FeatureStore& features, const HeightTile& tile
                     }
                     source.height=source.plane-*depth;
                     estimates[i]=source;
-                },stop,relative);
+                },stop,relative || (greatLakes && plane && hasLandModel &&
+                    std::ranges::any_of(data.polygons, [](const Polygon& p) {
+                        return p.kind == Polygon::Kind::depth && p.area.shallow && p.area.deep &&
+                               *p.area.deep - *p.area.shallow > 10;
+                    })));
         }
     }
 }
@@ -665,11 +706,33 @@ std::shared_ptr<const HeightTile> applyChartDepths(const std::filesystem::path& 
     if (!stop.stop_requested()) readInlandMask(database.parent_path(),features,*tile,estimates,shore,stop);
     if (stop.stop_requested()) return {};
     std::shared_ptr<HeightTile> output;
+    std::shared_ptr<const HeightTile> world;
+    bool triedWorld{};
     for (std::size_t i=0;i<estimates.size();++i) {
         const auto& sample=estimates[i];
         if (sample.fingerprint.empty() || tile->classification[i]==TerrainSurface::drying) continue;
         const auto old=tile->sampleSource(i);
         if (!acceptsChartDepth(*tile, old, sample.evidence != PackedEstimate::Evidence::range)) continue;
+        const TerrainSourceContribution* bed{};
+        double height = sample.height;
+        if (sample.evidence == PackedEstimate::Evidence::lakeGrid) {
+            if (!triedWorld) {
+                triedWorld = true;
+                try {
+                    if (auto base = installedWorldTerrain(tile->id)) world = refinePackedTerrain(*base,tile->id);
+                } catch (const std::exception&) {
+                    terrain_trace::instant("lake_grid_unavailable",tile->id);
+                }
+            }
+            if (!world || world->elevations[i] == HeightTile::noData) continue;
+            const auto index = world->sampleSource(i);
+            if (index >= world->contributions.size()) continue;
+            bed = &world->contributions[index];
+            if (!bed->source.starts_with("GEBCO")) continue;
+            height = world->displayElevation(i);
+            const auto depth = sample.plane - height;
+            if (depth < sample.height || depth > sample.maximumDepth) continue;
+        }
         if (!output) {
             output=std::make_shared<HeightTile>(*tile);
             if (output->sampleSources.empty())
@@ -677,18 +740,22 @@ std::shared_ptr<const HeightTile> applyChartDepths(const std::filesystem::path& 
         }
         auto& entries=output->contributions;
         auto entry=std::ranges::find_if(entries,[&](const auto& c) {
+            if (bed) return c.source == bed->source && c.generation == bed->generation && c.datum == bed->datum;
             return c.generation==sample.fingerprint && c.datum==sample.datum;
         });
         if (entry==entries.end()) {
             if (entries.size()>=HeightTile::maximumContributors) continue;
             const auto label = sample.datum == "S57:24" ? "Chart relative relief " : "Chart ";
-            entries.push_back({.source=label+sample.name,.generation=sample.fingerprint,.datum=sample.datum});
+            if (bed) {
+                entries.push_back(*bed);
+                entries.back().sampleCount = 0;
+            } else entries.push_back({.source=label+sample.name,.generation=sample.fingerprint,.datum=sample.datum});
             entry=std::prev(entries.end());
         }
         if (old<entries.size() && entries[old].sampleCount) --entries[old].sampleCount;
         output->sampleSources[i]=static_cast<std::uint8_t>(entry-entries.begin());
         ++entry->sampleCount;
-        output->setDisplayElevation(i, sample.height);
+        output->setDisplayElevation(i, height);
         if (sample.plane && output->shorePlanes.empty()) output->shorePlanes.resize(estimates.size());
         if (!output->shorePlanes.empty()) output->shorePlanes[i] = static_cast<float>(sample.plane);
         output->classification[i]=sample.evidence == PackedEstimate::Evidence::land ?

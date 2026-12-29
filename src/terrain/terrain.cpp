@@ -70,6 +70,7 @@ struct Bathymetry {
     std::vector<Geometry> land;
     std::vector<Geometry> barriers;
     std::vector<Geometry> unsurveyed;
+    std::vector<Geometry> inland;
     std::vector<DepthArea> depthAreas;
 };
 
@@ -258,7 +259,7 @@ private:
 };
 
 struct Masks {
-    static constexpr int land = 2, barrier = 3, unsurveyed = 4;
+    static constexpr int land = 2, barrier = 3, unsurveyed = 4, inland = 5;
     std::vector<std::int32_t> cover;
     std::vector<std::int32_t> water;
     std::span<const DepthArea> areas;
@@ -322,6 +323,16 @@ Masks rasterize(const Bathymetry& data, const Grid& grid, std::stop_token stop) 
         }
     }
 
+    // NOAA draws inland water polygons over the enclosing land area.
+    // Only cut this cell's land. Keep exclusions, drying areas and the
+    // original depth mask, including holes in the inland polygons.
+    if (!data.inland.empty()) {
+        rasterizer.clear(0.0);
+        rasterizer.burn(data.inland, 1.0);
+        const auto wet = rasterizer.read();
+        for (std::size_t i = 0; i < cover.size(); ++i)
+            if (cover[i] == Masks::land && wet[i]) cover[i] = Masks::inland;
+    }
     rasterizer.clear(0.0);
     std::vector<OGRGeometryH> shapes;
     std::vector<double> values;
@@ -672,6 +683,7 @@ void sampleChartedWater(chart::Bounds knots, double step, std::span<const WaterP
         case WaterPolygon::Kind::exclusion: data.exclusions.push_back(std::move(shape)); break;
         case WaterPolygon::Kind::land: data.land.push_back(std::move(shape)); break;
         case WaterPolygon::Kind::unsurveyed: data.unsurveyed.push_back(std::move(shape)); break;
+        case WaterPolygon::Kind::inland: data.inland.push_back(std::move(shape)); break;
         case WaterPolygon::Kind::barrier:
             // An inland lock wall can be encoded as a depth area ending
             // at zero with no lower bound. Use its boundary where the
@@ -725,6 +737,7 @@ void sampleChartedWater(chart::Bounds knots, double step, std::span<const WaterP
             ChartedWaterDepth depth;
             depth.land = masks.cover[i] == Masks::land;
             depth.unsurveyed = masks.cover[i] == Masks::unsurveyed;
+            depth.inland = masks.cover[i] == Masks::inland;
             if (depth.land || masks.cover[i] == 1) depth.shoreDistance = shore[y * side + x];
             if (masks.isWater(i)) {
                 const auto& area = masks.area(i);

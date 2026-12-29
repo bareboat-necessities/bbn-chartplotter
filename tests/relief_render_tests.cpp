@@ -3513,6 +3513,15 @@ void testReliefAids(SDL_Window* window) {
         expect(pixel(moored, x, y) == pixel(bare, x, y), "A lighthouse must not be moored");
     }
 
+    // The same depth on Lake Michigan has a positive absolute bed
+    // elevation. It must produce the same geometry and chain as at sea.
+    auto lake = uniformHeightTile(76, TerrainSurface::water);
+    lake->shorePlanes.assign(lake->elevations.size(), 176);
+    renderer.setTerrainTiles({lake});
+    const auto inland = settledTerrain(renderer, close);
+    expect(inland.rgba == moored.rgba, "An elevated lake changed the mooring chain or the bed projection");
+    renderer.setTerrainTiles({uniformHeightTile(-100, TerrainSurface::water)});
+
     // Buoys give way in the overview, but lighthouses remain landmarks.
     View far{{}, 10, 0, 80};
     auto farHidden = far;
@@ -3597,7 +3606,7 @@ void testHarborStepLighting(SDL_Window* window) {
     // The chart edge is a quarter cell south of the dry knot. A mask
     // painted on the original sloping triangle passes the top-down test
     // but sinks below the plane as soon as the camera tilts.
-    for (double level : {0., 18.25}) {
+    for (double level : {0., 18.25, 176.}) {
         for (double depth : {2., 8.}) {
             auto coast = uniformHeightTile(0, TerrainSurface::land);
             coast->id = id;
@@ -3621,7 +3630,8 @@ void testHarborStepLighting(SDL_Window* window) {
             const auto image = settledTerrain(renderer, tilted);
             const Point size{width, height};
             const ChartCoordinates camera(tilted, size, size);
-            const auto rim = camera.screenAtRelief({start.x, start.y - step * .25}, level);
+            // The chart, buoy anchors and local shoreline all share display zero.
+            const auto rim = camera.screenAtRelief({start.x, start.y - step * .25}, 0);
             const auto land = [&](int dy) {
                 const auto y = static_cast<int>(rim.y) + dy;
                 expect(y >= 0 && y < height, "Waterline outside frame");

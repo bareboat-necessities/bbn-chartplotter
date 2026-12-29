@@ -34,7 +34,7 @@ struct ChartedWaterSample {
 };
 
 struct WaterPolygon {
-    enum class Kind { coverage, exclusion, land, barrier, unsurveyed, depth };
+    enum class Kind { coverage, exclusion, land, barrier, unsurveyed, depth, inland };
     Kind kind;
     chart::Bounds bounds;
     ChartedWaterArea area;
@@ -46,6 +46,7 @@ struct ChartedWaterDepth {
     std::optional<double> observation, shallow, deep;
     bool land{}, unsurveyed{};
     std::uint8_t shoreDistance{};
+    bool inland{};
 };
 
 // The spatial query, mask padding and observation search share this radius.
