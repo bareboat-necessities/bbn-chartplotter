@@ -92,6 +92,7 @@ void applySettings(Options& options, api::EngineOptions& settings, bool explicit
     options.display.layers = settings.display.layers;
     options.showSoundings = settings.display.soundings;
     options.showGraticule = settings.display.graticule;
+    options.showGraticuleFrame = settings.display.graticuleFrame;
     options.showNightShadow = settings.display.nightShadow;
     options.rendering.samples = settings.display.samples;
     options.rendering.mailbox = settings.display.mailbox;

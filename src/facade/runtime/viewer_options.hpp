@@ -55,6 +55,7 @@ struct Options : chart_api::chart::BatchOptions {
     bool showSoundings{true};
     // Shown by default, except when --layer isolates part of the chart.
     std::optional<bool> showGraticule;
+    bool showGraticuleFrame{true};
     // Shown by default in the interactive viewer. A picture that depends on the
     // time of day needs an explicit choice.
     std::optional<bool> showNightShadow;

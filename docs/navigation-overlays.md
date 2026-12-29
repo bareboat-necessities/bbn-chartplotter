@@ -33,6 +33,13 @@ The grid starts enabled. To hide it:
 - Start with `--grid off`. An isolated `--layer` view also starts without it, unless you add `--grid on`.
 - Export a PDF without it using `chart-pdf --pdf-grid off`.
 
+To hide only the frame and keep the lines with their labels:
+
+- Clear **Coordinate frame** in the Layers panel (`Shift+L`).
+- Start with `--grid-frame off`.
+
+The chart then reaches the edge of the window. The frame belongs to the grid, so it stays hidden while the grid is off.
+
 The S-101 catalogue has scale bar symbols but no graticule, so the grid uses its own muted greys for day, dusk and night.
 
 ## Night shadow

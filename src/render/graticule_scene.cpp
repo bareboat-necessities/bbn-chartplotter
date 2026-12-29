@@ -222,8 +222,8 @@ bool GraticuleScene::project(View view, Point logical, Point drawable, std::span
     drawable_ = drawable;
     obstacles_.assign(obstacles.begin(), obstacles.end());
     const Bounds window{0, 0, logical.x, logical.y - (style_ ? style_->bottomInset : 0)};
-    const Bounds frame{window.west + graticuleBand, window.south + graticuleBand,
-                       window.east - graticuleBand, window.north - graticuleBand};
+    const double band = style_ && style_->framed ? graticuleBand : 0;
+    const Bounds frame{window.west + band, window.south + band, window.east - band, window.north - band};
     // A tiny window has no room for a chart between the scales.
     if (!style_ || drawable.x <= 0 || drawable.y <= 0 || frame.east - frame.west < 100 || frame.north - frame.south < 60) {
         if (empty) return false;
@@ -271,6 +271,9 @@ bool GraticuleScene::project(View view, Point logical, Point drawable, std::span
     for (const auto& label : labels) paint.text(label.text, {label.box.west, label.box.south}, paper, true);
     for (const auto& label : labels) paint.text(label.text, {label.box.west, label.box.south}, ink, false);
 
+    ++generation_;
+    if (!style_->framed) return true;
+
     // The band outside the frame: a neat line, alternating bars and ticks.
     paint.box(window.west, window.south, window.east, frame.south, paper);
     paint.box(window.west, frame.north, window.east, window.north, paper);
@@ -299,7 +302,6 @@ bool GraticuleScene::project(View view, Point logical, Point drawable, std::span
             mark(side, start, start + 1, division.rank == GraticuleRank::line ? 0 : outline, reach);
         }
     }
-    ++generation_;
     return true;
 }
 

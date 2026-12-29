@@ -1019,6 +1019,7 @@ chart_api::chart::sdl::SessionPlan displayPlan(Options input, std::shared_ptr<Wo
     out.exactView = options.view.has_value();
     out.fixedSnapshot = out.exactView && !options.snapshot.empty();
     out.graticule = options.showGraticule.value_or(!options.display.inspecting());
+    out.graticuleFrame = options.showGraticuleFrame;
     out.nightShadow = options.showNightShadow.value_or(!startup.batchMode && !options.isolatedLayer);
     out.magnification = startupMagnification(
         options, startup.batchMode ? Magnification{}

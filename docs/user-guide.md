@@ -625,7 +625,7 @@ All controls of the viewer work. Press **Space** to follow the boat. The route, 
 
 ## Snapshots and PDFs
 
-`--snapshot` saves a PNG of the fitted chart once loading finishes and exits. Use an explicit `--size` and `--view` to return to the same frame. Add `--grid off` for a picture without the [coordinate grid](navigation-overlays.md#coordinate-grid). A picture of the [simulated passage](#simulated-passage) always shows the same moment.
+`--snapshot` saves a PNG of the fitted chart once loading finishes and exits. Use an explicit `--size` and `--view` to return to the same frame. Add `--grid off` for a picture without the [coordinate grid](navigation-overlays.md#coordinate-grid), or `--grid-frame off` to leave out only its frame. A picture of the [simulated passage](#simulated-passage) always shows the same moment.
 
 ```sh
 chartplotter --cell US1GLBCF --portrayal native --size 1600x1000 --snapshot US1GLBCF.png

@@ -547,6 +547,7 @@ bool show(chart_api::chart::sdl::SessionPlan plan, navigation::NavigationState* 
 
     ViewerLayers layers{options.display, options.providers, options.reliefStyle};
     layers.graticule = options.graticule;
+    layers.graticuleFrame = options.graticuleFrame;
     layers.nightShadow = options.nightShadow;
     layers.magnification = magnification;
     ViewerUi ui(*interaction.engine().rendering().presentation(), inspector, options.touchCrosshair, layers,

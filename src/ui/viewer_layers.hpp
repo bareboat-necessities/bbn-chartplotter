@@ -95,6 +95,7 @@ struct ViewerLayers {
     bool showUnits{true};
     bool showZoom{true};
     bool graticule{true};
+    bool graticuleFrame{true}; // Shown with the graticule only.
     bool nightShadow{true};
     bool tides{}, currents{};
     bool geoPanel{}, landLine{}, depths{};

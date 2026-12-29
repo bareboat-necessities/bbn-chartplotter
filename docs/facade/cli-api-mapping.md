@@ -5,7 +5,7 @@ Configuration rows name EngineOptions members in the same order as the flags. Th
 | Flags | Destination |
 | --- | --- |
 | `--size` `--rotation` `--tilt` `--symbol-scale` `--pick-tolerance` | display.width and height, rotation, tilt, symbolScale, pickTolerance |
-| `--layer` `--relief-nautical` `--grid` `--night-shadow` `--soundings` `--sounding-units` | display.layers, nautical, graticule, nightShadow, soundings, soundingUnits |
+| `--layer` `--relief-nautical` `--grid` `--grid-frame` `--night-shadow` `--soundings` `--sounding-units` | display.layers, nautical, graticule, graticuleFrame, nightShadow, soundings, soundingUnits |
 | `--msaa` `--present` `--declutter` `--symbol-density` `--sounding-density` | display.samples, mailbox, declutter, symbolDensity, soundingDensity |
 | `--chart-provider` `--cell` `--chart-cell` `--area` `--view` `--raster-scaling` | charts.providers and automaticRegionalProviders, noaaCells, remoteCells, area, view, rasterScaling |
 | `--portrayal` `--palette` `--depth-shades` `--label-scale` `--date-range` | portrayal.mode, palette, depthShades, labelScale, dateRange |

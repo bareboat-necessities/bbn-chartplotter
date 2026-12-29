@@ -112,8 +112,8 @@ public:
                        float symbols,float soundings) override {
         setChartDisplay({mask,static_cast<SoundingUnit>(units),{static_cast<DeclutterMode>(density),symbols,soundings},nautical});
     }
-    void grid(std::optional<chart_api::chart::Palette> palette,double inset) override {
-        setGraticule(palette ? std::optional{GraticuleStyle{static_cast<ChartPalette>(*palette),inset}} : std::nullopt);
+    void grid(std::optional<chart_api::chart::Palette> palette,double inset,bool framed) override {
+        setGraticule(palette ? std::optional{GraticuleStyle{static_cast<ChartPalette>(*palette),inset,framed}} : std::nullopt);
     }
     void setAnnotationLayers(bool chartText, bool lightFigures);
     // Size of chart symbols, soundings and text, relative to the logical pixels

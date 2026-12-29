@@ -362,6 +362,8 @@ api::JobRequest parse(int argc, char** argv) {
             settings.display.soundings = selection(nativeValue(), argument);
         } else if (argument == "--grid") {
             settings.display.graticule = selection(next(), argument);
+        } else if (argument == "--grid-frame") {
+            settings.display.graticuleFrame = selection(next(), argument);
         } else if (argument == "--night-shadow") {
             settings.display.nightShadow = selection(next(), argument);
         } else if (argument == "--sounding-units") {

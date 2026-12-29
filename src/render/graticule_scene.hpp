@@ -20,11 +20,13 @@ struct GraticuleStyle {
     ChartPalette palette{ChartPalette::day};
     // Logical pixels below the frame, such as the status bar.
     double bottomInset{};
+    // Without the frame, lines and labels reach the edge of the window.
+    bool framed{true};
 
     bool operator==(const GraticuleStyle&) const = default;
 };
 
-// Width of the frame band on every side, in logical pixels.
+// Width of the scale frame on every side, in logical pixels.
 using chart_api::chart::graticuleBand;
 
 // The digits and signs of coordinate labels at one display density. Every

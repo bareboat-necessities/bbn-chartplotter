@@ -58,7 +58,7 @@ public:
     virtual std::span<const OverlayId> unavailableUi() const = 0;
     virtual OverlayBatchResult applyOverlayBatch(OverlayBatch) = 0;
     virtual void displayLayers(unsigned mask, bool nautical, Units, Density, float symbols, float soundings) = 0;
-    virtual void grid(std::optional<Palette>, double bottomInset) = 0;
+    virtual void grid(std::optional<Palette>, double bottomInset, bool framed) = 0;
     virtual void setNightShadow(std::optional<GeoPoint> sun) = 0;
 
 protected:
