@@ -1066,6 +1066,27 @@ void testOverviewReferral(const std::filesystem::path &path) {
                                     [](auto p) { return std::abs(p.latitude) < .0015; }) &&
                 !around->preferred().overviewReplacements.empty(),
             "The overview chart closed the water around a charted shoal");
+    // A neighbour says that it does not cover this water. That takes nothing
+    // from the chart that does.
+    auto neighbour = detail;
+    neighbour.metadata.cell = "US5TESTC";
+    neighbour.features = {coverage("elsewhere", box, 2)};
+    install(neighbour);
+    require(engine->routing().calculate(request).waitForResult().value()->hasValidatedRoute(),
+            "The gap of one chart cancelled the coverage of another");
+    // Shallow contours close the water in a proposal as well. Each one would
+    // cost an attempt otherwise.
+    auto reefs = detail;
+    for (int i = 0; i < 9; ++i) {
+        OGRLineString reef;
+        reef.addPoint(-.008 + .002 * i, i % 2 ? -.0004 : -.004);
+        reef.addPoint(-.008 + .002 * i, i % 2 ? .004 : .0004);
+        reefs.features.push_back(feature("reef" + std::to_string(i), "DepthContour", "DEPCNT", reef));
+        reefs.features.back().sourceAttributes = {{"VALDCO", 1.0}};
+    }
+    install(reefs);
+    require(engine->routing().calculate(request).waitForResult().value()->hasValidatedRoute(),
+            "Known shallow contours used up the attempts");
     // Outside the detailed survey the overview still decides.
     shoal.features.front() = coverage("included", rectangle(-.04, -.0005, .04, .0005));
     install(shoal);

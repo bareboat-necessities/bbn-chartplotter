@@ -225,7 +225,7 @@ struct Graph {
         // with a shoal or a shore in it, and the overview then closes all of
         // it. Propose tracks from the detailed charts wherever they have
         // coverage. Validation of the proposal applies its own rule.
-        std::map<std::string, Cell> detailed;
+        std::map<std::tuple<std::string, std::string, std::string, std::string>, Cell> detailed;
         std::set<std::string> referring;
         for (auto &f : data.features)
             if (refersToDetail(f) && overviewChart(f.chart) && !generations.superseded(f.chart))
@@ -238,26 +238,41 @@ struct Graph {
             auto local = localShape(f);
             if (!local)
                 return false;
-            auto &cell = detailed[f.chart.datum];
+            auto &cell = detailed[{f.chart.datum, f.id.source, f.id.member, f.id.fingerprint}];
             if (!local->IsEmpty() &&
                 (excludedCoverage(f) ? cell.gaps : cell.coverage).addGeometry(local.get()) != OGRERR_NONE)
                 return false;
         }
+        // A chart's gaps say nothing about its neighbours.
+        std::map<std::string, OGRGeometryCollection> covered;
+        for (auto &[key, cell] : detailed) {
+            if (cell.coverage.IsEmpty())
+                continue;
+            Shape mask(cell.coverage.UnaryUnion());
+            if (mask && !cell.gaps.IsEmpty()) {
+                Shape gaps(cell.gaps.UnaryUnion());
+                mask.reset(gaps ? mask->Difference(gaps.get()) : nullptr);
+            }
+            if (!mask || covered[std::get<0>(key)].addGeometry(mask.get()) != OGRERR_NONE)
+                return false;
+        }
         std::map<std::string, Shape> replacements;
-        for (auto &[datum, cell] : detailed) {
-            Shape mask(cell.coverage.UnaryUnion()), gaps(cell.gaps.UnaryUnion());
-            if (mask && gaps && !gaps->IsEmpty())
-                mask.reset(mask->Difference(gaps.get()));
-            if (mask && !mask->IsEmpty())
+        for (auto &[datum, masks] : covered) {
+            Shape mask(masks.UnaryUnion());
+            if (!mask)
+                return false;
+            if (!mask->IsEmpty())
                 replacements[datum] = std::move(mask);
         }
         for (auto &f : data.features) {
             if (stop.stop_requested())
                 return false;
             // A contour bounds depth areas that are tested themselves. Over a
-            // whole window its survey quality is often unresolved.
-            bool blocked = f.id.type != "DEPCNT" && f.id.type != "DepthContour" &&
-                           exclusion(f, p, levels).has_value();
+            // whole window its survey quality is often unresolved. One that is
+            // known to be too shallow still saves a failed proposal.
+            const auto problem = exclusion(f, p, levels);
+            const bool contour = f.id.type == "DEPCNT" || f.id.type == "DepthContour";
+            bool blocked = problem && (!contour || problem->status == RouteStatus::insufficientDepth);
             // This changes only proposal generation. A valid direct
             // passage is retained if the preference has no detour.
             const bool lock = f.id.type == "LOKBSN" || f.objectClass == "LOKBSN" ||
