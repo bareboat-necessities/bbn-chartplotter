@@ -9,9 +9,12 @@
 #include "hydro/forecast_samples.hpp"
 #include "hydro/worker.hpp"
 #include "hydro/supplement.hpp"
+#include "cache/cache_lock.hpp"
 #include <atomic>
+#include <exception>
 #include <iostream>
 #include <stdexcept>
+#include <thread>
 
 int main(int argc, char** argv) {
     using namespace chart::hydro;
@@ -569,6 +572,37 @@ int main(int argc, char** argv) {
     auto packed = prepare(dir,request);
     check(packed.stations.size()==1 && packed.stations.front().at(now)->value==1.5);
     check(!std::filesystem::exists(dir / "hydro"));
+    {
+        // Updates replace the pack and delete the old revision during queries.
+        std::atomic<bool> updated{};
+        std::exception_ptr failure;
+        std::jthread updates([&,mounts=chart::currentPacks()] {
+            const chart::PackScope scope(mounts);
+            try {
+                auto installed=root;
+                for (int i=0; i<150; ++i) {
+                    const auto revision=std::to_string(20261222+i);
+                    const auto next=installed.parent_path()/revision;
+                    std::filesystem::copy(installed,next,std::filesystem::copy_options::recursive);
+                    const auto name=(packs/"registry.sqlite").u8string();
+                    auto db=sqlite::open(reinterpret_cast<const char*>(name.c_str()),SQLITE_OPEN_READWRITE);
+                    sqlite::execute(db.get(),("UPDATE active SET revision='"+revision+"'").c_str());
+                    db.reset();
+                    chart::setPackRoot(packs);
+                    const chart::CacheLock retired(std::filesystem::path(installed)+=".lease",{});
+                    std::filesystem::remove_all(installed);
+                    installed=next;
+                }
+            } catch (...) { failure=std::current_exception(); }
+            updated=true;
+        });
+        while (!updated) {
+            check(prepare(dir,request).stations.size()==1);
+            check(StationIndex(dir).nearby(request).size()==1);
+        }
+        updates.join();
+        if (failure) std::rethrow_exception(failure);
+    }
     ingest(dir,Product::tide,stations);
     data.samples = {{now-5min,2},{now+5min,4}};
     save(dir,data);
