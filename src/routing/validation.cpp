@@ -922,17 +922,24 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
                     route.minimumWaterDepthMeters = *depth;
             }
     }
+    // An endpoint may carry operational warnings as well as a coverage
+    // gap. Keep both so a warning cannot make an unsurveyed cap eligible
+    // for a regional sketch. Preserve the original diagnostic order.
+    if (result.issues.empty() || (endpoint && request && regionalRequest(*request))) {
+        if (!data.complete)
+            result.issues.push_back({insufficientEvidence, "Incomplete chart query or metadata", {}});
+        else if (!::chart::coversCorridor(corridor, areas, false, stop))
+            result.issues.push_back({incompleteCoverage, "Missing continuous chart coverage", {}});
+        else {
+            result.gaps.clear();
+            if (!::chart::coversCorridor(corridor, areas, true, stop))
+                result.issues.push_back({insufficientEvidence, "No continuous qualifying depth coverage", {}});
+        }
+    }
     if (!result.issues.empty()) {
         result.status = result.issues.front().status;
         return result;
     }
-    if (!data.complete)
-        return fail(insufficientEvidence, "Incomplete chart query or metadata");
-    if (!::chart::coversCorridor(corridor, areas, false, stop))
-        return fail(incompleteCoverage, "Missing continuous chart coverage");
-    result.gaps.clear();
-    if (!::chart::coversCorridor(corridor, areas, true, stop))
-        return fail(insufficientEvidence, "No continuous qualifying depth coverage");
     route.minimumUnderKeelClearanceMeters =
         *route.minimumWaterDepthMeters - *p.draftMeters - p.squatAllowanceMeters - p.motionAllowanceMeters;
     for (auto &leg : route.legs) {

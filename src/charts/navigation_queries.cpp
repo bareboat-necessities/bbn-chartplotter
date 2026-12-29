@@ -1069,7 +1069,10 @@ MetadataAssociations metadataAssociations(const Geos& geos, const FeatureStore& 
     FeatureQueryExtent extent, ResourceReservation& scratch, NavigationQueryResult& result, std::stop_token stop) {
     // Cells can have hundreds of boundary segments for one depth area.
     // Keep the separate limit on direct metadata and other associations.
-    constexpr std::size_t edgeLimit = 1024;
+    // A single Hudson River RESARE has over 1,200 distinct edges. Keep
+    // the workspace reservation and node checks for every edge, including
+    // those beyond the usual limit, so endpoint surveys can finish.
+    const std::size_t edgeLimit = match.feature.sourceType == "RESARE" ? 2048 : 1024;
     std::size_t edges{}, others{};
     MetadataAssociations associated;
     associated.reference = std::midpoint(extent.west, extent.west <= extent.east ? extent.east : extent.east + 360);

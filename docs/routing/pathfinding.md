@@ -6,8 +6,10 @@ The default is 2,048. Set 2 to exercise the mesh on small fixtures.
 The reference Dijkstra search uses zero heuristic. Euclidean distance
 is a lower bound on the nonnegative edge costs within a single projection.
 
-For single-result balanced and shortest-distance trips without via points,
-the planner tries a regional grid between 18 and 100 NM. On static trips
+For single-result balanced and shortest-distance trips between 18 and
+100 NM, the planner tries a regional grid when there are no via points
+or geographic forecast provider. Requests with an `environment` provider
+use a separate itinerary search with multiple proposals. On static trips
 it checks the mandatory endpoints before spending time on a long direct
 track. If the endpoints pass and the direct track fails, one indexed
 scan per store reads depth areas, land, spans and selected hazards into a
@@ -31,8 +33,9 @@ and may omit generalized land, depth areas and bridge symbols without
 heights from NOAA charts at 1:350,000 or smaller scale. In the search
 grid a measured fixed span can clear an overlapping unknown bridge symbol
 from a less detailed chart. Known low spans remain obstacles. The sketch
-has no survey of the intervening legs. The UI labels it as unsuitable for navigation
-and keeps it outside the editor and guidance. The CLI reports
+has no survey of the intervening legs. The UI labels it as unsuitable
+for navigation. It keeps the editable draft visible in red and the sketch
+outside the editor and guidance. The CLI reports
 `unverifiedSketchLonLat` separately, returns exit code 3 and writes no GPX.
 Detailed endpoint shoals, entry prohibitions and missing coverage still
 stop the search.

@@ -1798,6 +1798,16 @@ void testRouting(const std::filesystem::path& path) {
                 std::ranges::any_of(review->unverifiedSketch, [](auto p){ return p.latitude < 40.71; }),
                 "Conditional passage lost warnings, missed the bend or became a route");
         engine->processEvents();
+        auto missing = bend;
+        missing.features.erase(missing.features.begin()); // Depth geometry without M_COVR.
+        writer.replace("local","test.000","missing",missing);
+        auto uncovered = sketch();
+        require(uncovered->candidates.empty() && uncovered->unverifiedSketch.empty() &&
+                uncovered->statistics.regions == 0 && std::ranges::any_of(uncovered->issues, [](auto &issue) {
+                    return issue.status == incompleteCoverage || issue.status == insufficientEvidence;
+                }), "A conditional restriction hid missing endpoint coverage");
+        engine->processEvents();
+        writer.replace("local","test.000","restored",bend);
         deck.features.front().sourceAttributes = {{"CATBRG",std::int64_t{1}},{"VERCLR",5.}};
         writer.replace("noaa/US5TESTB.zip","","low",deck);
         require(sketch()->unverifiedSketch.empty(), "Low span allowed a sketch");

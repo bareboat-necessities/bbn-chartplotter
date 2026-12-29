@@ -178,6 +178,7 @@ void RoutePlanner::draw(chart_api::chart::Engine &engine, std::string message, b
         // Keep a failed search out of the editor, acceptance and guidance.
         // The warning stays on the map even if the issues page is closed.
         if (result && !result->unverifiedSketch.empty() && !repair) {
+            addLine(editor.points(), {0xff2233ccU, 0, 4.});
             addLine(result->unverifiedSketch, {unchecked, 0, 2.});
             add(OverlayAnnotation{{20, 100}, tr("Unchecked sketch · Not for navigation"), true},
                 {0xff1414ebU, 0xffffffffU, 1, 16});
