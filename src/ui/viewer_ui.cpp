@@ -94,6 +94,9 @@ void ViewerUi::uncoverChart(Interaction& interaction) {
     escape.type = SDL_KEYDOWN;
     escape.key.keysym.sym = SDLK_ESCAPE;
     packs_.hide();
+#ifdef CHART_API_CHART_QUERIES
+    search.clear();
+#endif
     if (layerMenu_.open()) layerMenu_.handle(escape);
     touch_.handle(escape);
     statusBar_.handle(escape);
@@ -164,6 +167,18 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
 #endif
     if (magnify(event)) return Action::magnified;
     if (event.type == SDL_WINDOWEVENT) measureInput(event, interaction);
+#ifdef CHART_API_CHART_QUERIES
+    // Escape ends the ruler before the search that it may start from.
+    const bool ruler = event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE && measure_.open() && !search.open();
+    if (!packs_.open() && !ruler && search.handle(event, size)) {
+        interaction.cancelGesture();
+        piano_.cancel();
+        crosshair_.cancelGesture();
+        measure_.cancel();
+        if (search.takePackRequest()) packs_.showViewport();
+        return Action::redraw;
+    }
+#endif
     if (packs_.handle(event, size)) {
         if (event.type < SDL_USEREVENT) {
             interaction.cancelGesture();
@@ -231,11 +246,24 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
     }
 
     if (!joinMap && measureInput(event, interaction)) return Action::redraw;
+    bool found = false; // The pointer is on one of the objects of a search.
+#ifdef CHART_API_CHART_QUERIES
+    if (!mob_.placing()) {
+        // A route can lead to an object that was found.
+        if (!routeHeight && search.tap(event, size, interaction.navigating())) {
+            interaction.cancelGesture();
+            crosshair_.cancelGesture();
+            return Action::redraw;
+        }
+        const auto pointer = widgets::pointerEvent(event, size);
+        found = pointer && search.covers(pointer->position);
+    }
+#endif
 #ifdef CHART_API_HAS_FEATURE_DATABASE
     if (!joinMap && geoInput(event, size)) return Action::redraw;
 #endif
     // A tap that sets the mark can land on a station.
-    if (!joinMap && !mob_.placing() && hydroInput(event, size)) return Action::redraw;
+    if (!joinMap && !mob_.placing() && !found && hydroInput(event, size)) return Action::redraw;
     if (!joinMap && vesselInput(event, size)) return Action::redraw;
     // A pinch or drag that started on the map remains a map gesture,
     // even if its next finger lands on a piano key.
@@ -312,9 +340,11 @@ void ViewerUi::updateAttribution(bool visible, const UiFrame& frame, bool commun
         return;
     }
     const double inset = layers_.graticule ? graticuleBand - 2 : 0; // Clear of the scale frame.
-    const Point position{8 + inset, std::max(12., logical.y - inset - statusHeight() - (crosshair_.visible() ? 109 : 14) -
-                                       piano_.height() - mob_.height() - measure_.height())};
-    const auto maxWidth = logical.x - 16 - 2 * inset;
+    const auto found = searchPanel();
+    const double left = found.valid() ? found.east + 8 : 8 + inset;
+    const Point position{left, std::max(12., logical.y - inset - statusHeight() - (crosshair_.visible() ? 109 : 14) -
+                                       piano_.height() - mob_.height() - searchHeight() - measure_.height())};
+    const auto maxWidth = logical.x - left - 8 - inset;
     const auto layout = std::tuple{position, maxWidth, community, depth, frame.palette};
     if (attributionLayout_ == layout) return;
     const auto ink = community && frame.palette == chart::ChartPalette::day
@@ -397,7 +427,7 @@ void ViewerUi::drawMeasure(const UiFrame& frame) {
 
 void ViewerUi::layoutMob(const UiFrame& frame, bool keypad) {
     mob_.layout({.size = frame.logical, .view = frame.view, .palette = frame.palette,
-                 .bottom = chartBottom(frame.logical) + mob_.height(), .buttonScale = buttonScale_,
+                 .bottom = chartBottom(frame.logical) + mob_.height() + searchHeight(), .buttonScale = buttonScale_,
                  .allow = !frame.batchMode && !keypad && !chartCovered()});
 }
 
@@ -410,7 +440,7 @@ void ViewerUi::drawMob(const UiFrame& frame) {
     // Lower left, across from the zoom buttons. An open panel there moves it, but never hides it.
     const auto usual = at(10, bottom);
     std::vector<Bounds> places{usual}, panels;
-    for (const auto& panel : {geographyPanel(size), stationPanel(size)}) {
+    for (const auto& panel : {geographyPanel(size), stationPanel(size), searchPanel()}) {
         if (!panel.valid()) continue;
         panels.push_back(panel);
         places.push_back(at(panel.east + 8, bottom));
@@ -443,7 +473,7 @@ Bounds ViewerUi::freeChart(Point size) const {
 }
 
 double ViewerUi::chartBottom(Point size) const {
-    return size.y - statusHeight() - (crosshair_.visible() ? 96 : 0) - piano_.height() - mob_.height();
+    return size.y - statusHeight() - (crosshair_.visible() ? 96 : 0) - piano_.height() - mob_.height() - searchHeight();
 }
 
 Bounds ViewerUi::touchButtons(Point size) const {
@@ -487,6 +517,7 @@ std::vector<TouchControls::Tile> ViewerUi::touchMenu(const UiFrame& frame) const
 
     panel(SDLK_l, KMOD_LSHIFT, "Layers", "chart-layers", panels);
 #ifdef CHART_API_CHART_QUERIES
+    panel(SDLK_f, KMOD_LCTRL, "Search", "search", panels);
     panel(SDLK_q, KMOD_LCTRL | KMOD_LALT, "Routes", "route", panels);
 #endif
     panel(SDLK_m, 0, "Measure distance", "measure-google", panels);
@@ -642,11 +673,37 @@ void ViewerUi::draw(UiFrame frame, const chart_api::chart::StackSummary& plan) {
         hintArea_.reset();
         renderer_.applyUiBatch(hint_.clear());
     }
+    drawSearch(frame, boat);
     packs_.draw(renderer_, frame.logical, frame.palette, frame.view, boat);
+}
+
+void ViewerUi::drawSearch([[maybe_unused]] const UiFrame& frame, [[maybe_unused]] std::optional<GeoPoint> boat) {
+#ifdef CHART_API_CHART_QUERIES
+    const auto size = frame.logical;
+    auto free = freeChart(size);
+    free.north += searchHeight();
+    // The buttons come back when the page of the search makes room for them.
+    const auto buttons = touchButtons(size);
+    if (buttons.valid() && buttons.north - buttons.south > buttons.east - buttons.west)
+        free.east = std::min(free.east, buttons.west - 8);
+    const auto room = std::pair(searchHeight(), searchPanel());
+    search.layout({.size = size, .view = presentationView(frame.view, layers_.display), .palette = frame.palette, .boat = boat,
+                   .free = free, .bottom = chartBottom(size) + searchHeight(),
+                   // Somebody in the water needs the room and the attention.
+                   .allow = !frame.batchMode && !mob_.active() && !layerMenu_.open() && !packs_.open() && !touch_.menuOpen() &&
+                       !crosshair_.detailsOpen() && !statusBar_.expanded(),
+                   .list = !routeHeight && !measure_.open() && !geographyPanel(size).valid() && !stationPanel(size).valid(),
+                   .touch = touchActive(), .feet = layers_.display.soundingUnit == SoundingUnit::feet ||
+                       layers_.display.soundingUnit == SoundingUnit::fathoms});
+    search.draw(renderer_);
+    // Everything else in this frame still keeps clear of the old place.
+    searchMoved_ = room != std::pair(searchHeight(), searchPanel());
+#endif
 }
 
 bool ViewerUi::presented() {
     bool changed = crosshair_.presented(renderer_, inspector_);
+    changed |= std::exchange(searchMoved_, false);
     layerMenu_.presented(renderer_);
     piano_.presented(renderer_.unavailableUi());
     changed |= measure_.presented(renderer_.unavailableUi());

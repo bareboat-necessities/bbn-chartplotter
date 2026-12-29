@@ -276,6 +276,7 @@ Viewer controls
   Rotate with Q/E and tilt with W/S, right drag or three-finger drag.
   R resets orientation. Home restores the starting view. F11 toggles fullscreen.
   Click or tap to inspect. Tab cycles picks, A loads more, Delete clears.
+  Ctrl+F finds marinas, anchorages and other objects nearby, or a name.
   C toggles the center cursor. Enter inspects at the cursor.
   G shows or hides the latitude and longitude grid and its scale frame.
   Ctrl+Space, Pause or the MOB button marks where a person went overboard and

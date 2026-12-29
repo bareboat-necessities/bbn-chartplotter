@@ -418,6 +418,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Víz feletti magasság"sv, // hu
     },
     {
+        "All"sv, // en
+        "Todo"sv, // es
+        "Tout"sv, // fr
+        "Все"sv, // ru
+        "Alle"sv, // de
+        "Tudo"sv, // pt
+        "Tutto"sv, // it
+        "Alles"sv, // nl
+        "Alle"sv, // nb
+        "Alla"sv, // sv
+        "Kaikki"sv, // fi
+        "すべて"sv, // ja
+        "전체"sv, // ko
+        "Wszystkie"sv, // pl
+        "Усі"sv, // uk
+        "Tümü"sv, // tr
+        "الكل"sv, // ar
+        "Όλα"sv, // el
+        "全部"sv, // zh
+        "همه"sv, // fa
+        "Све"sv, // sr
+        "Vše"sv, // cs
+        "Toate"sv, // ro
+        "Mind"sv, // hu
+    },
+    {
         "All charts in this folder"sv, // en
         "Importar todos los paquetes de esta carpeta"sv, // es
         "Toutes les cartes du dossier"sv, // fr
@@ -496,6 +522,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Élő letöltések engedélyezése"sv, // hu
     },
     {
+        "Anchorage"sv, // en
+        "Fondeadero"sv, // es
+        "Mouillage"sv, // fr
+        "Якорная стоянка"sv, // ru
+        "Ankerplatz"sv, // de
+        "Fundeadouro"sv, // pt
+        "Ancoraggio"sv, // it
+        "Ankerplaats"sv, // nl
+        "Ankerplass"sv, // nb
+        "Ankarplats"sv, // sv
+        "Ankkuripaikka"sv, // fi
+        "錨地"sv, // ja
+        "정박지"sv, // ko
+        "Kotwicowisko"sv, // pl
+        "Якірна стоянка"sv, // uk
+        "Demir yeri"sv, // tr
+        "منطقة رسو"sv, // ar
+        "Αγκυροβόλιο"sv, // el
+        "锚地"sv, // zh
+        "لنگرگاه"sv, // fa
+        "Сидриште"sv, // sr
+        "Kotviště"sv, // cs
+        "Ancoraj"sv, // ro
+        "Horgonyzóhely"sv, // hu
+    },
+    {
+        "Anchorages"sv, // en
+        "Fondeaderos"sv, // es
+        "Mouillages"sv, // fr
+        "Якорные стоянки"sv, // ru
+        "Ankerplätze"sv, // de
+        "Fundeadouros"sv, // pt
+        "Ancoraggi"sv, // it
+        "Ankerplaatsen"sv, // nl
+        "Ankerplasser"sv, // nb
+        "Ankarplatser"sv, // sv
+        "Ankkuripaikat"sv, // fi
+        "錨地"sv, // ja
+        "정박지"sv, // ko
+        "Kotwicowiska"sv, // pl
+        "Якірні стоянки"sv, // uk
+        "Demir yerleri"sv, // tr
+        "مناطق الرسو"sv, // ar
+        "Αγκυροβόλια"sv, // el
+        "锚地"sv, // zh
+        "لنگرگاه‌ها"sv, // fa
+        "Сидришта"sv, // sr
+        "Kotviště"sv, // cs
+        "Ancoraje"sv, // ro
+        "Horgonyzóhelyek"sv, // hu
+    },
+    {
         "Antenna elevation"sv, // en
         "Elevación de la antena"sv, // es
         "Hauteur de l’antenne"sv, // fr
@@ -520,6 +598,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Výška antény"sv, // cs
         "Înălțimea antenei"sv, // ro
         "Antenna magassága"sv, // hu
+    },
+    {
+        "Any distance"sv, // en
+        "Cualquier distancia"sv, // es
+        "Toute distance"sv, // fr
+        "Любое расстояние"sv, // ru
+        "Jede Entfernung"sv, // de
+        "Qualquer distância"sv, // pt
+        "Qualsiasi distanza"sv, // it
+        "Elke afstand"sv, // nl
+        "Alle avstander"sv, // nb
+        "Alla avstånd"sv, // sv
+        "Mikä tahansa etäisyys"sv, // fi
+        "距離制限なし"sv, // ja
+        "모든 거리"sv, // ko
+        "Dowolna odległość"sv, // pl
+        "Будь-яка відстань"sv, // uk
+        "Her mesafe"sv, // tr
+        "أي مسافة"sv, // ar
+        "Κάθε απόσταση"sv, // el
+        "不限距离"sv, // zh
+        "هر فاصله"sv, // fa
+        "Било која удаљеност"sv, // sr
+        "Libovolná vzdálenost"sv, // cs
+        "Orice distanță"sv, // ro
+        "Bármely távolság"sv, // hu
     },
     {
         "Apply"sv, // en
@@ -964,6 +1068,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Alaptérkép vizei"sv, // hu
     },
     {
+        "Beacon"sv, // en
+        "Baliza"sv, // es
+        "Balise"sv, // fr
+        "Знак"sv, // ru
+        "Bake"sv, // de
+        "Baliza"sv, // pt
+        "Meda"sv, // it
+        "Baken"sv, // nl
+        "Stake"sv, // nb
+        "Båk"sv, // sv
+        "Merkki"sv, // fi
+        "立標"sv, // ja
+        "입표"sv, // ko
+        "Stawa"sv, // pl
+        "Знак"sv, // uk
+        "Bikın"sv, // tr
+        "شاخص"sv, // ar
+        "Ακίδα"sv, // el
+        "立标"sv, // zh
+        "بیکن"sv, // fa
+        "Ознака"sv, // sr
+        "Znak"sv, // cs
+        "Baliză"sv, // ro
+        "Jelzőkaró"sv, // hu
+    },
+    {
         "Beam"sv, // en
         "Manga"sv, // es
         "Largeur"sv, // fr
@@ -1014,6 +1144,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Pod čarou ponoru"sv, // cs
         "Sub linia de plutire"sv, // ro
         "Vízvonal alatt"sv, // hu
+    },
+    {
+        "Berth"sv, // en
+        "Atraque"sv, // es
+        "Poste à quai"sv, // fr
+        "Причал"sv, // ru
+        "Liegeplatz"sv, // de
+        "Atracadouro"sv, // pt
+        "Posto barca"sv, // it
+        "Ligplaats"sv, // nl
+        "Kaiplass"sv, // nb
+        "Kajplats"sv, // sv
+        "Laituripaikka"sv, // fi
+        "バース"sv, // ja
+        "선석"sv, // ko
+        "Stanowisko"sv, // pl
+        "Причал"sv, // uk
+        "Rıhtım yeri"sv, // tr
+        "رصيف"sv, // ar
+        "Θέση πρόσδεσης"sv, // el
+        "泊位"sv, // zh
+        "پهلوگاه"sv, // fa
+        "Вез уз обалу"sv, // sr
+        "Kotevní místo"sv, // cs
+        "Dană"sv, // ro
+        "Rakodóhely"sv, // hu
     },
     {
         "Blocked"sv, // en
@@ -1094,6 +1250,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Merülés"sv, // hu
     },
     {
+        "Boat lift"sv, // en
+        "Travelift"sv, // es
+        "Élévateur à bateaux"sv, // fr
+        "Подъёмник для судов"sv, // ru
+        "Bootskran"sv, // de
+        "Pórtico para barcos"sv, // pt
+        "Gru per barche"sv, // it
+        "Botenlift"sv, // nl
+        "Båtløft"sv, // nb
+        "Båtlyft"sv, // sv
+        "Venenosturi"sv, // fi
+        "ボートリフト"sv, // ja
+        "보트 리프트"sv, // ko
+        "Podnośnik łodzi"sv, // pl
+        "Підіймач для човнів"sv, // uk
+        "Tekne vinci"sv, // tr
+        "رافعة قوارب"sv, // ar
+        "Ανύψωση σκαφών"sv, // el
+        "吊船机"sv, // zh
+        "بالابر قایق"sv, // fa
+        "Дизалица за бродове"sv, // sr
+        "Jeřáb pro lodě"sv, // cs
+        "Lift pentru bărci"sv, // ro
+        "Hajóemelő"sv, // hu
+    },
+    {
+        "Bottled gas"sv, // en
+        "Gas embotellado"sv, // es
+        "Gaz en bouteille"sv, // fr
+        "Газ в баллонах"sv, // ru
+        "Flaschengas"sv, // de
+        "Gás em garrafa"sv, // pt
+        "Gas in bombole"sv, // it
+        "Flessengas"sv, // nl
+        "Flaskegass"sv, // nb
+        "Gasol"sv, // sv
+        "Pullokaasu"sv, // fi
+        "ガスボンベ"sv, // ja
+        "가스통"sv, // ko
+        "Gaz w butlach"sv, // pl
+        "Газ у балонах"sv, // uk
+        "Tüp gaz"sv, // tr
+        "غاز معبأ"sv, // ar
+        "Φιάλες υγραερίου"sv, // el
+        "瓶装燃气"sv, // zh
+        "گاز کپسولی"sv, // fa
+        "Гас у боцама"sv, // sr
+        "Plyn v lahvích"sv, // cs
+        "Gaz la butelie"sv, // ro
+        "Palackos gáz"sv, // hu
+    },
+    {
         "Bow"sv, // en
         "Proa"sv, // es
         "Étrave"sv, // fr
@@ -1146,6 +1354,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Brazília raszter"sv, // hu
     },
     {
+        "Bridge"sv, // en
+        "Puente"sv, // es
+        "Pont"sv, // fr
+        "Мост"sv, // ru
+        "Brücke"sv, // de
+        "Ponte"sv, // pt
+        "Ponte"sv, // it
+        "Brug"sv, // nl
+        "Bru"sv, // nb
+        "Bro"sv, // sv
+        "Silta"sv, // fi
+        "橋"sv, // ja
+        "교량"sv, // ko
+        "Most"sv, // pl
+        "Міст"sv, // uk
+        "Köprü"sv, // tr
+        "جسر"sv, // ar
+        "Γέφυρα"sv, // el
+        "桥"sv, // zh
+        "پل"sv, // fa
+        "Мост"sv, // sr
+        "Most"sv, // cs
+        "Pod"sv, // ro
+        "Híd"sv, // hu
+    },
+    {
+        "Bridges"sv, // en
+        "Puentes"sv, // es
+        "Ponts"sv, // fr
+        "Мосты"sv, // ru
+        "Brücken"sv, // de
+        "Pontes"sv, // pt
+        "Ponti"sv, // it
+        "Bruggen"sv, // nl
+        "Bruer"sv, // nb
+        "Broar"sv, // sv
+        "Sillat"sv, // fi
+        "橋"sv, // ja
+        "교량"sv, // ko
+        "Mosty"sv, // pl
+        "Мости"sv, // uk
+        "Köprüler"sv, // tr
+        "جسور"sv, // ar
+        "Γέφυρες"sv, // el
+        "桥梁"sv, // zh
+        "پل‌ها"sv, // fa
+        "Мостови"sv, // sr
+        "Mosty"sv, // cs
+        "Poduri"sv, // ro
+        "Hidak"sv, // hu
+    },
+    {
         "Browse catalogue"sv, // en
         "Ver catálogo"sv, // es
         "Parcourir le catalogue"sv, // fr
@@ -1172,6 +1432,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Katalógus böngészése"sv, // hu
     },
     {
+        "Building"sv, // en
+        "Edificio"sv, // es
+        "Bâtiment"sv, // fr
+        "Здание"sv, // ru
+        "Gebäude"sv, // de
+        "Edifício"sv, // pt
+        "Edificio"sv, // it
+        "Gebouw"sv, // nl
+        "Bygning"sv, // nb
+        "Byggnad"sv, // sv
+        "Rakennus"sv, // fi
+        "建物"sv, // ja
+        "건물"sv, // ko
+        "Budynek"sv, // pl
+        "Будівля"sv, // uk
+        "Bina"sv, // tr
+        "مبنى"sv, // ar
+        "Κτίριο"sv, // el
+        "建筑物"sv, // zh
+        "ساختمان"sv, // fa
+        "Зграда"sv, // sr
+        "Budova"sv, // cs
+        "Clădire"sv, // ro
+        "Épület"sv, // hu
+    },
+    {
         "Bundled coastline"sv, // en
         "Costa incluida"sv, // es
         "Côte intégrée"sv, // fr
@@ -1196,6 +1482,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Vestavěné pobřeží"sv, // cs
         "Coastă inclusă"sv, // ro
         "Beépített partvonal"sv, // hu
+    },
+    {
+        "Buoy"sv, // en
+        "Boya"sv, // es
+        "Bouée"sv, // fr
+        "Буй"sv, // ru
+        "Tonne"sv, // de
+        "Boia"sv, // pt
+        "Boa"sv, // it
+        "Boei"sv, // nl
+        "Bøye"sv, // nb
+        "Boj"sv, // sv
+        "Poiju"sv, // fi
+        "浮標"sv, // ja
+        "부표"sv, // ko
+        "Boja"sv, // pl
+        "Буй"sv, // uk
+        "Şamandıra"sv, // tr
+        "عوامة"sv, // ar
+        "Σημαντήρας"sv, // el
+        "浮标"sv, // zh
+        "بویه"sv, // fa
+        "Бова"sv, // sr
+        "Bóje"sv, // cs
+        "Geamandură"sv, // ro
+        "Bója"sv, // hu
+    },
+    {
+        "Buoys"sv, // en
+        "Boyas"sv, // es
+        "Bouées"sv, // fr
+        "Буи"sv, // ru
+        "Tonnen"sv, // de
+        "Boias"sv, // pt
+        "Boe"sv, // it
+        "Boeien"sv, // nl
+        "Bøyer"sv, // nb
+        "Bojar"sv, // sv
+        "Poijut"sv, // fi
+        "浮標"sv, // ja
+        "부표"sv, // ko
+        "Boje"sv, // pl
+        "Буї"sv, // uk
+        "Şamandıralar"sv, // tr
+        "عوامات"sv, // ar
+        "Σημαντήρες"sv, // el
+        "浮标"sv, // zh
+        "بویه‌ها"sv, // fa
+        "Бове"sv, // sr
+        "Bóje"sv, // cs
+        "Geamanduri"sv, // ro
+        "Bóják"sv, // hu
     },
     {
         "Buoys and lighthouses"sv, // en
@@ -1300,6 +1638,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Ukládání"sv, // cs
         "Memorare"sv, // ro
         "Gyorsítótárazás"sv, // hu
+    },
+    {
+        "Campsite"sv, // en
+        "Camping"sv, // es
+        "Camping"sv, // fr
+        "Кемпинг"sv, // ru
+        "Campingplatz"sv, // de
+        "Parque de campismo"sv, // pt
+        "Campeggio"sv, // it
+        "Camping"sv, // nl
+        "Campingplass"sv, // nb
+        "Campingplats"sv, // sv
+        "Leirintäalue"sv, // fi
+        "キャンプ場"sv, // ja
+        "야영장"sv, // ko
+        "Pole namiotowe"sv, // pl
+        "Кемпінг"sv, // uk
+        "Kamp alanı"sv, // tr
+        "موقع تخييم"sv, // ar
+        "Κάμπινγκ"sv, // el
+        "露营地"sv, // zh
+        "اردوگاه"sv, // fa
+        "Камп"sv, // sr
+        "Kemp"sv, // cs
+        "Camping"sv, // ro
+        "Kemping"sv, // hu
     },
     {
         "Cancel"sv, // en
@@ -1612,6 +1976,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Potvrďte tlačítkem Použít"sv, // cs
         "Confirmați cu Aplică"sv, // ro
         "Az Alkalmaz gombbal erősítse meg"sv, // hu
+    },
+    {
+        "Channel"sv, // en
+        "Canal"sv, // es
+        "Chenal"sv, // fr
+        "Фарватер"sv, // ru
+        "Fahrwasser"sv, // de
+        "Canal"sv, // pt
+        "Canale"sv, // it
+        "Vaargeul"sv, // nl
+        "Led"sv, // nb
+        "Farled"sv, // sv
+        "Väylä"sv, // fi
+        "水路"sv, // ja
+        "수로"sv, // ko
+        "Tor wodny"sv, // pl
+        "Фарватер"sv, // uk
+        "Kanal"sv, // tr
+        "قناة"sv, // ar
+        "Δίαυλος"sv, // el
+        "航道"sv, // zh
+        "آبراه"sv, // fa
+        "Пловни пут"sv, // sr
+        "Plavební dráha"sv, // cs
+        "Canal"sv, // ro
+        "Hajóút"sv, // hu
     },
     {
         "Chart areas"sv, // en
@@ -2264,6 +2654,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Ellenőrizze a kapcsolatot és a térképmappát, majd próbálja újra."sv, // hu
     },
     {
+        "Check the spelling or type fewer letters."sv, // en
+        "Revise la ortografía o escriba menos letras."sv, // es
+        "Vérifiez l’orthographe ou saisissez moins de lettres."sv, // fr
+        "Проверьте написание или введите меньше букв."sv, // ru
+        "Schreibweise prüfen oder weniger Buchstaben eingeben."sv, // de
+        "Verifique a ortografia ou digite menos letras."sv, // pt
+        "Controlla l’ortografia o digita meno lettere."sv, // it
+        "Controleer de spelling of typ minder letters."sv, // nl
+        "Sjekk stavemåten eller skriv færre bokstaver."sv, // nb
+        "Kontrollera stavningen eller skriv färre bokstäver."sv, // sv
+        "Tarkista kirjoitusasu tai kirjoita vähemmän kirjaimia."sv, // fi
+        "つづりを確認するか、文字数を減らしてください。"sv, // ja
+        "철자를 확인하거나 더 적게 입력하세요."sv, // ko
+        "Sprawdź pisownię lub wpisz mniej liter."sv, // pl
+        "Перевірте написання або введіть менше літер."sv, // uk
+        "Yazımı kontrol edin veya daha az harf yazın."sv, // tr
+        "تحقق من التهجئة أو اكتب حروفًا أقل."sv, // ar
+        "Ελέγξτε την ορθογραφία ή γράψτε λιγότερα γράμματα."sv, // el
+        "请检查拼写或减少输入的字符。"sv, // zh
+        "املا را بررسی کنید یا حروف کمتری بنویسید."sv, // fa
+        "Проверите правопис или унесите мање слова."sv, // sr
+        "Zkontrolujte pravopis nebo zadejte méně písmen."sv, // cs
+        "Verificați ortografia sau scrieți mai puține litere."sv, // ro
+        "Ellenőrizze a helyesírást, vagy írjon be kevesebb betűt."sv, // hu
+    },
+    {
         "Check the value"sv, // en
         "Revisa el valor"sv, // es
         "Vérifiez la valeur"sv, // fr
@@ -2522,6 +2938,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Zavřít"sv, // cs
         "Închide"sv, // ro
         "Bezár"sv, // hu
+    },
+    {
+        "Coast guard"sv, // en
+        "Guardacostas"sv, // es
+        "Garde-côtes"sv, // fr
+        "Береговая охрана"sv, // ru
+        "Küstenwache"sv, // de
+        "Guarda costeira"sv, // pt
+        "Guardia costiera"sv, // it
+        "Kustwacht"sv, // nl
+        "Kystvakt"sv, // nb
+        "Kustbevakning"sv, // sv
+        "Rannikkovartiosto"sv, // fi
+        "海上保安"sv, // ja
+        "해양경찰"sv, // ko
+        "Straż przybrzeżna"sv, // pl
+        "Берегова охорона"sv, // uk
+        "Sahil güvenlik"sv, // tr
+        "خفر السواحل"sv, // ar
+        "Λιμενικό"sv, // el
+        "海岸警卫队"sv, // zh
+        "گارد ساحلی"sv, // fa
+        "Обалска стража"sv, // sr
+        "Pobřežní stráž"sv, // cs
+        "Paza de coastă"sv, // ro
+        "Parti őrség"sv, // hu
     },
     {
         "Coastlines"sv, // en
@@ -3434,6 +3876,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Távolság"sv, // hu
     },
     {
+        "Doctor"sv, // en
+        "Médico"sv, // es
+        "Médecin"sv, // fr
+        "Врач"sv, // ru
+        "Arzt"sv, // de
+        "Médico"sv, // pt
+        "Medico"sv, // it
+        "Arts"sv, // nl
+        "Lege"sv, // nb
+        "Läkare"sv, // sv
+        "Lääkäri"sv, // fi
+        "医師"sv, // ja
+        "의사"sv, // ko
+        "Lekarz"sv, // pl
+        "Лікар"sv, // uk
+        "Doktor"sv, // tr
+        "طبيب"sv, // ar
+        "Γιατρός"sv, // el
+        "医生"sv, // zh
+        "پزشک"sv, // fa
+        "Лекар"sv, // sr
+        "Lékař"sv, // cs
+        "Medic"sv, // ro
+        "Orvos"sv, // hu
+    },
+    {
         "Download"sv, // en
         "Descarga"sv, // es
         "Téléchargement"sv, // fr
@@ -3588,6 +4056,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Koncept se změnil"sv, // cs
         "Ciorna a fost modificată"sv, // ro
         "A piszkozat megváltozott"sv, // hu
+    },
+    {
+        "Drinking water"sv, // en
+        "Agua potable"sv, // es
+        "Eau potable"sv, // fr
+        "Питьевая вода"sv, // ru
+        "Trinkwasser"sv, // de
+        "Água potável"sv, // pt
+        "Acqua potabile"sv, // it
+        "Drinkwater"sv, // nl
+        "Drikkevann"sv, // nb
+        "Dricksvatten"sv, // sv
+        "Juomavesi"sv, // fi
+        "飲料水"sv, // ja
+        "식수"sv, // ko
+        "Woda pitna"sv, // pl
+        "Питна вода"sv, // uk
+        "İçme suyu"sv, // tr
+        "مياه شرب"sv, // ar
+        "Πόσιμο νερό"sv, // el
+        "饮用水"sv, // zh
+        "آب آشامیدنی"sv, // fa
+        "Вода за пиће"sv, // sr
+        "Pitná voda"sv, // cs
+        "Apă potabilă"sv, // ro
+        "Ivóvíz"sv, // hu
     },
     {
         "Duplicate"sv, // en
@@ -3796,6 +4290,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Platné"sv, // cs
         "Efectiv"sv, // ro
         "Érvényes"sv, // hu
+    },
+    {
+        "Electricity"sv, // en
+        "Electricidad"sv, // es
+        "Électricité"sv, // fr
+        "Электричество"sv, // ru
+        "Strom"sv, // de
+        "Eletricidade"sv, // pt
+        "Elettricità"sv, // it
+        "Elektriciteit"sv, // nl
+        "Strøm"sv, // nb
+        "El"sv, // sv
+        "Sähkö"sv, // fi
+        "電気"sv, // ja
+        "전기"sv, // ko
+        "Prąd"sv, // pl
+        "Електрика"sv, // uk
+        "Elektrik"sv, // tr
+        "كهرباء"sv, // ar
+        "Ρεύμα"sv, // el
+        "电力"sv, // zh
+        "برق"sv, // fa
+        "Струја"sv, // sr
+        "Elektřina"sv, // cs
+        "Electricitate"sv, // ro
+        "Áram"sv, // hu
     },
     {
         "Elevation"sv, // en
@@ -4448,6 +4968,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Előre"sv, // hu
     },
     {
+        "Foul ground"sv, // en
+        "Fondo sucio"sv, // es
+        "Fond malsain"sv, // fr
+        "Нечистый грунт"sv, // ru
+        "Unreiner Grund"sv, // de
+        "Fundo sujo"sv, // pt
+        "Fondale sporco"sv, // it
+        "Onzuivere grond"sv, // nl
+        "Uren bunn"sv, // nb
+        "Oren botten"sv, // sv
+        "Epäpuhdas pohja"sv, // fi
+        "険悪地"sv, // ja
+        "험악지"sv, // ko
+        "Grunt zanieczyszczony"sv, // pl
+        "Нечистий ґрунт"sv, // uk
+        "Kirli dip"sv, // tr
+        "قاع ملوث بعوائق"sv, // ar
+        "Επικίνδυνος βυθός"sv, // el
+        "污底"sv, // zh
+        "بستر ناپاک"sv, // fa
+        "Нечисто дно"sv, // sr
+        "Nečisté dno"sv, // cs
+        "Fund impur"sv, // ro
+        "Tisztátalan fenék"sv, // hu
+    },
+    {
+        "Fuel"sv, // en
+        "Combustible"sv, // es
+        "Carburant"sv, // fr
+        "Топливо"sv, // ru
+        "Kraftstoff"sv, // de
+        "Combustível"sv, // pt
+        "Carburante"sv, // it
+        "Brandstof"sv, // nl
+        "Drivstoff"sv, // nb
+        "Bränsle"sv, // sv
+        "Polttoaine"sv, // fi
+        "燃料"sv, // ja
+        "연료"sv, // ko
+        "Paliwo"sv, // pl
+        "Паливо"sv, // uk
+        "Yakıt"sv, // tr
+        "وقود"sv, // ar
+        "Καύσιμα"sv, // el
+        "燃油"sv, // zh
+        "سوخت"sv, // fa
+        "Гориво"sv, // sr
+        "Palivo"sv, // cs
+        "Combustibil"sv, // ro
+        "Üzemanyag"sv, // hu
+    },
+    {
         "Full"sv, // en
         "Completo"sv, // es
         "Complet"sv, // fr
@@ -4578,6 +5150,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "GPS-állapot"sv, // hu
     },
     {
+        "Gate"sv, // en
+        "Compuerta"sv, // es
+        "Porte"sv, // fr
+        "Ворота"sv, // ru
+        "Tor"sv, // de
+        "Comporta"sv, // pt
+        "Paratoia"sv, // it
+        "Sluisdeur"sv, // nl
+        "Port"sv, // nb
+        "Port"sv, // sv
+        "Portti"sv, // fi
+        "水門"sv, // ja
+        "수문"sv, // ko
+        "Wrota"sv, // pl
+        "Ворота"sv, // uk
+        "Kapak"sv, // tr
+        "بوابة"sv, // ar
+        "Θυρόφραγμα"sv, // el
+        "水闸"sv, // zh
+        "دریچه"sv, // fa
+        "Капија"sv, // sr
+        "Vrata"sv, // cs
+        "Poartă"sv, // ro
+        "Kapu"sv, // hu
+    },
+    {
         "Geographic information"sv, // en
         "Información geográfica"sv, // es
         "Informations géographiques"sv, // fr
@@ -4656,6 +5254,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Német belvizek (ELWIS)"sv, // hu
     },
     {
+        "Groceries"sv, // en
+        "Víveres"sv, // es
+        "Alimentation"sv, // fr
+        "Продукты"sv, // ru
+        "Lebensmittel"sv, // de
+        "Mercearia"sv, // pt
+        "Alimentari"sv, // it
+        "Levensmiddelen"sv, // nl
+        "Dagligvarer"sv, // nb
+        "Livsmedel"sv, // sv
+        "Ruokakauppa"sv, // fi
+        "食料品"sv, // ja
+        "식료품"sv, // ko
+        "Artykuły spożywcze"sv, // pl
+        "Продукти"sv, // uk
+        "Market"sv, // tr
+        "بقالة"sv, // ar
+        "Τρόφιμα"sv, // el
+        "食品杂货"sv, // zh
+        "خواربار"sv, // fa
+        "Намирнице"sv, // sr
+        "Potraviny"sv, // cs
+        "Alimente"sv, // ro
+        "Élelmiszer"sv, // hu
+    },
+    {
         "Guidance"sv, // en
         "Guía"sv, // es
         "Guidage"sv, // fr
@@ -4680,6 +5304,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Navigace"sv, // cs
         "Ghidare"sv, // ro
         "Vezetés"sv, // hu
+    },
+    {
+        "Harbor"sv, // en
+        "Puerto"sv, // es
+        "Port"sv, // fr
+        "Гавань"sv, // ru
+        "Hafen"sv, // de
+        "Porto"sv, // pt
+        "Porto"sv, // it
+        "Haven"sv, // nl
+        "Havn"sv, // nb
+        "Hamn"sv, // sv
+        "Satama"sv, // fi
+        "港"sv, // ja
+        "항구"sv, // ko
+        "Port"sv, // pl
+        "Гавань"sv, // uk
+        "Liman"sv, // tr
+        "ميناء"sv, // ar
+        "Λιμάνι"sv, // el
+        "港口"sv, // zh
+        "بندر"sv, // fa
+        "Лука"sv, // sr
+        "Přístav"sv, // cs
+        "Port"sv, // ro
+        "Kikötő"sv, // hu
+    },
+    {
+        "Hazards"sv, // en
+        "Peligros"sv, // es
+        "Dangers"sv, // fr
+        "Опасности"sv, // ru
+        "Gefahren"sv, // de
+        "Perigos"sv, // pt
+        "Pericoli"sv, // it
+        "Gevaren"sv, // nl
+        "Farer"sv, // nb
+        "Faror"sv, // sv
+        "Vaarat"sv, // fi
+        "危険物"sv, // ja
+        "위험물"sv, // ko
+        "Zagrożenia"sv, // pl
+        "Небезпеки"sv, // uk
+        "Tehlikeler"sv, // tr
+        "مخاطر"sv, // ar
+        "Κίνδυνοι"sv, // el
+        "危险物"sv, // zh
+        "خطرها"sv, // fa
+        "Опасности"sv, // sr
+        "Nebezpečí"sv, // cs
+        "Pericole"sv, // ro
+        "Veszélyek"sv, // hu
     },
     {
         "Heading line"sv, // en
@@ -4732,6 +5408,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Výška ±"sv, // cs
         "Înălțime ±"sv, // ro
         "Magasság ±"sv, // hu
+    },
+    {
+        "Here"sv, // en
+        "Aquí"sv, // es
+        "Ici"sv, // fr
+        "Здесь"sv, // ru
+        "Hier"sv, // de
+        "Aqui"sv, // pt
+        "Qui"sv, // it
+        "Hier"sv, // nl
+        "Her"sv, // nb
+        "Här"sv, // sv
+        "Tässä"sv, // fi
+        "ここ"sv, // ja
+        "여기"sv, // ko
+        "Tutaj"sv, // pl
+        "Тут"sv, // uk
+        "Burada"sv, // tr
+        "هنا"sv, // ar
+        "Εδώ"sv, // el
+        "此处"sv, // zh
+        "اینجا"sv, // fa
+        "Овде"sv, // sr
+        "Zde"sv, // cs
+        "Aici"sv, // ro
+        "Itt"sv, // hu
     },
     {
         "Hidden"sv, // en
@@ -4940,6 +5642,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Domovská složka"sv, // cs
         "Dosar personal"sv, // ro
         "Saját mappa"sv, // hu
+    },
+    {
+        "Hospital"sv, // en
+        "Hospital"sv, // es
+        "Hôpital"sv, // fr
+        "Больница"sv, // ru
+        "Krankenhaus"sv, // de
+        "Hospital"sv, // pt
+        "Ospedale"sv, // it
+        "Ziekenhuis"sv, // nl
+        "Sykehus"sv, // nb
+        "Sjukhus"sv, // sv
+        "Sairaala"sv, // fi
+        "病院"sv, // ja
+        "병원"sv, // ko
+        "Szpital"sv, // pl
+        "Лікарня"sv, // uk
+        "Hastane"sv, // tr
+        "مستشفى"sv, // ar
+        "Νοσοκομείο"sv, // el
+        "医院"sv, // zh
+        "بیمارستان"sv, // fa
+        "Болница"sv, // sr
+        "Nemocnice"sv, // cs
+        "Spital"sv, // ro
+        "Kórház"sv, // hu
     },
     {
         "I accept the NOAA ENC terms"sv, // en
@@ -5540,6 +6268,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Telepítés folytatása"sv, // hu
     },
     {
+        "Land"sv, // en
+        "Tierra"sv, // es
+        "Terre"sv, // fr
+        "Суша"sv, // ru
+        "Land"sv, // de
+        "Terra"sv, // pt
+        "Terra"sv, // it
+        "Land"sv, // nl
+        "Land"sv, // nb
+        "Land"sv, // sv
+        "Maa"sv, // fi
+        "陸地"sv, // ja
+        "육지"sv, // ko
+        "Ląd"sv, // pl
+        "Суходіл"sv, // uk
+        "Kara"sv, // tr
+        "يابسة"sv, // ar
+        "Ξηρά"sv, // el
+        "陆地"sv, // zh
+        "خشکی"sv, // fa
+        "Копно"sv, // sr
+        "Pevnina"sv, // cs
+        "Uscat"sv, // ro
+        "Szárazföld"sv, // hu
+    },
+    {
         "Land exaggeration"sv, // en
         "Exageración terrestre"sv, // es
         "Exagération terrestre"sv, // fr
@@ -5616,6 +6370,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Pevnina, překážka nebo zakázaný průjezd"sv, // cs
         "Uscat, obstacol sau trecere interzisă"sv, // ro
         "Szárazföld, akadály vagy tiltott áthaladás"sv, // hu
+    },
+    {
+        "Landmark"sv, // en
+        "Punto de referencia"sv, // es
+        "Amer"sv, // fr
+        "Ориентир"sv, // ru
+        "Landmarke"sv, // de
+        "Ponto conspícuo"sv, // pt
+        "Punto cospicuo"sv, // it
+        "Herkenningspunt"sv, // nl
+        "Landemerke"sv, // nb
+        "Landmärke"sv, // sv
+        "Maamerkki"sv, // fi
+        "陸標"sv, // ja
+        "육표"sv, // ko
+        "Znak lądowy"sv, // pl
+        "Орієнтир"sv, // uk
+        "Kerteriz noktası"sv, // tr
+        "معلم"sv, // ar
+        "Σημείο αναφοράς"sv, // el
+        "地标"sv, // zh
+        "نشانه زمینی"sv, // fa
+        "Оријентир"sv, // sr
+        "Orientační bod"sv, // cs
+        "Reper"sv, // ro
+        "Tájékozódási pont"sv, // hu
     },
     {
         "Language"sv, // en
@@ -5748,6 +6528,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Szélesség"sv, // hu
     },
     {
+        "Laundry"sv, // en
+        "Lavandería"sv, // es
+        "Laverie"sv, // fr
+        "Прачечная"sv, // ru
+        "Waschsalon"sv, // de
+        "Lavandaria"sv, // pt
+        "Lavanderia"sv, // it
+        "Wasserette"sv, // nl
+        "Vaskeri"sv, // nb
+        "Tvättstuga"sv, // sv
+        "Pesula"sv, // fi
+        "洗濯"sv, // ja
+        "세탁"sv, // ko
+        "Pralnia"sv, // pl
+        "Пральня"sv, // uk
+        "Çamaşırhane"sv, // tr
+        "مغسلة"sv, // ar
+        "Πλυντήριο"sv, // el
+        "洗衣"sv, // zh
+        "رختشویی"sv, // fa
+        "Вешерница"sv, // sr
+        "Prádelna"sv, // cs
+        "Spălătorie"sv, // ro
+        "Mosoda"sv, // hu
+    },
+    {
         "Layers"sv, // en
         "Capas"sv, // es
         "Calques"sv, // fr
@@ -5852,6 +6658,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Hossz"sv, // hu
     },
     {
+        "Light"sv, // en
+        "Luz"sv, // es
+        "Feu"sv, // fr
+        "Огонь"sv, // ru
+        "Feuer"sv, // de
+        "Farol"sv, // pt
+        "Luce"sv, // it
+        "Licht"sv, // nl
+        "Lykt"sv, // nb
+        "Fyr"sv, // sv
+        "Valo"sv, // fi
+        "灯火"sv, // ja
+        "등화"sv, // ko
+        "Światło"sv, // pl
+        "Вогонь"sv, // uk
+        "Fener"sv, // tr
+        "ضوء"sv, // ar
+        "Φανός"sv, // el
+        "灯标"sv, // zh
+        "چراغ"sv, // fa
+        "Светло"sv, // sr
+        "Světlo"sv, // cs
+        "Lumină"sv, // ro
+        "Fény"sv, // hu
+    },
+    {
         "Light azimuth"sv, // en
         "Acimut de luz"sv, // es
         "Azimut lumineux"sv, // fr
@@ -5902,6 +6734,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Výška světla"sv, // cs
         "Elevație lumină"sv, // ro
         "Fény magassága"sv, // hu
+    },
+    {
+        "Lights"sv, // en
+        "Faros y luces"sv, // es
+        "Feux"sv, // fr
+        "Огни"sv, // ru
+        "Leuchtfeuer"sv, // de
+        "Faróis"sv, // pt
+        "Fari e fanali"sv, // it
+        "Lichten"sv, // nl
+        "Lykter"sv, // nb
+        "Fyrar"sv, // sv
+        "Valot"sv, // fi
+        "灯台・灯火"sv, // ja
+        "등대"sv, // ko
+        "Światła"sv, // pl
+        "Вогні"sv, // uk
+        "Fenerler"sv, // tr
+        "أضواء"sv, // ar
+        "Φάροι"sv, // el
+        "灯标"sv, // zh
+        "چراغ‌ها"sv, // fa
+        "Светла"sv, // sr
+        "Světla"sv, // cs
+        "Faruri"sv, // ro
+        "Fények"sv, // hu
     },
     {
         "Loading"sv, // en
@@ -6032,6 +6890,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Místní soubory ENC"sv, // cs
         "Fișiere ENC locale"sv, // ro
         "Helyi ENC fájlok"sv, // hu
+    },
+    {
+        "Lock"sv, // en
+        "Esclusa"sv, // es
+        "Écluse"sv, // fr
+        "Шлюз"sv, // ru
+        "Schleuse"sv, // de
+        "Eclusa"sv, // pt
+        "Chiusa"sv, // it
+        "Sluis"sv, // nl
+        "Sluse"sv, // nb
+        "Sluss"sv, // sv
+        "Sulku"sv, // fi
+        "閘門"sv, // ja
+        "갑문"sv, // ko
+        "Śluza"sv, // pl
+        "Шлюз"sv, // uk
+        "Savak"sv, // tr
+        "هويس"sv, // ar
+        "Δεξαμενή ανύψωσης"sv, // el
+        "船闸"sv, // zh
+        "آب‌بند"sv, // fa
+        "Преводница"sv, // sr
+        "Plavební komora"sv, // cs
+        "Ecluză"sv, // ro
+        "Zsilip"sv, // hu
+    },
+    {
+        "Locks"sv, // en
+        "Esclusas"sv, // es
+        "Écluses"sv, // fr
+        "Шлюзы"sv, // ru
+        "Schleusen"sv, // de
+        "Eclusas"sv, // pt
+        "Chiuse"sv, // it
+        "Sluizen"sv, // nl
+        "Sluser"sv, // nb
+        "Slussar"sv, // sv
+        "Sulut"sv, // fi
+        "閘門"sv, // ja
+        "갑문"sv, // ko
+        "Śluzy"sv, // pl
+        "Шлюзи"sv, // uk
+        "Savaklar"sv, // tr
+        "أهوسة"sv, // ar
+        "Δεξαμενές ανύψωσης"sv, // el
+        "船闸"sv, // zh
+        "آب‌بندها"sv, // fa
+        "Преводнице"sv, // sr
+        "Plavební komory"sv, // cs
+        "Ecluze"sv, // ro
+        "Zsilipek"sv, // hu
     },
     {
         "Longitude"sv, // en
@@ -6268,6 +7178,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Ember a vízben"sv, // hu
     },
     {
+        "Marina"sv, // en
+        "Puerto deportivo"sv, // es
+        "Marina"sv, // fr
+        "Марина"sv, // ru
+        "Marina"sv, // de
+        "Marina"sv, // pt
+        "Porto turistico"sv, // it
+        "Jachthaven"sv, // nl
+        "Marina"sv, // nb
+        "Marina"sv, // sv
+        "Marina"sv, // fi
+        "マリーナ"sv, // ja
+        "마리나"sv, // ko
+        "Marina"sv, // pl
+        "Марина"sv, // uk
+        "Marina"sv, // tr
+        "مرسى يخوت"sv, // ar
+        "Μαρίνα"sv, // el
+        "游艇码头"sv, // zh
+        "مارینا"sv, // fa
+        "Марина"sv, // sr
+        "Přístav pro jachty"sv, // cs
+        "Marină"sv, // ro
+        "Jachtkikötő"sv, // hu
+    },
+    {
+        "Marinas"sv, // en
+        "Puertos deportivos"sv, // es
+        "Marinas"sv, // fr
+        "Марины"sv, // ru
+        "Marinas"sv, // de
+        "Marinas"sv, // pt
+        "Porti turistici"sv, // it
+        "Jachthavens"sv, // nl
+        "Marinaer"sv, // nb
+        "Marinor"sv, // sv
+        "Marinat"sv, // fi
+        "マリーナ"sv, // ja
+        "마리나"sv, // ko
+        "Mariny"sv, // pl
+        "Марини"sv, // uk
+        "Marinalar"sv, // tr
+        "مراسي اليخوت"sv, // ar
+        "Μαρίνες"sv, // el
+        "游艇码头"sv, // zh
+        "مارینا"sv, // fa
+        "Марине"sv, // sr
+        "Přístavy pro jachty"sv, // cs
+        "Marine"sv, // ro
+        "Kikötők"sv, // hu
+    },
+    {
         "Marks"sv, // en
         "Marcas"sv, // es
         "Marques"sv, // fr
@@ -6474,6 +7436,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Režim"sv, // cs
         "Mod"sv, // ro
         "Mód"sv, // hu
+    },
+    {
+        "Mooring"sv, // en
+        "Amarre"sv, // es
+        "Corps-mort"sv, // fr
+        "Швартовное место"sv, // ru
+        "Festmacher"sv, // de
+        "Amarração"sv, // pt
+        "Ormeggio"sv, // it
+        "Meerplaats"sv, // nl
+        "Fortøyning"sv, // nb
+        "Förtöjning"sv, // sv
+        "Kiinnityspaikka"sv, // fi
+        "係留"sv, // ja
+        "계류"sv, // ko
+        "Cumowisko"sv, // pl
+        "Швартове місце"sv, // uk
+        "Bağlama yeri"sv, // tr
+        "مربط"sv, // ar
+        "Αγκύρωμα"sv, // el
+        "系泊处"sv, // zh
+        "جای مهار"sv, // fa
+        "Вез"sv, // sr
+        "Vyvázání"sv, // cs
+        "Acostare"sv, // ro
+        "Kikötőhely"sv, // hu
+    },
+    {
+        "Moorings"sv, // en
+        "Amarres"sv, // es
+        "Corps-morts"sv, // fr
+        "Швартовка"sv, // ru
+        "Festmacher"sv, // de
+        "Amarrações"sv, // pt
+        "Ormeggi"sv, // it
+        "Meerplaatsen"sv, // nl
+        "Fortøyninger"sv, // nb
+        "Förtöjningar"sv, // sv
+        "Kiinnityspaikat"sv, // fi
+        "係留"sv, // ja
+        "계류"sv, // ko
+        "Cumowiska"sv, // pl
+        "Швартування"sv, // uk
+        "Bağlama yerleri"sv, // tr
+        "أماكن الربط"sv, // ar
+        "Αγκυρώματα"sv, // el
+        "系泊"sv, // zh
+        "جاهای مهار"sv, // fa
+        "Везови"sv, // sr
+        "Vyvázání"sv, // cs
+        "Acostări"sv, // ro
+        "Kikötőbóják"sv, // hu
     },
     {
         "More"sv, // en
@@ -6710,6 +7724,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Név"sv, // hu
     },
     {
+        "Name of a place, light or buoy"sv, // en
+        "Nombre de un lugar, faro o boya"sv, // es
+        "Nom d’un lieu, d’un feu ou d’une bouée"sv, // fr
+        "Название места, огня или буя"sv, // ru
+        "Name eines Ortes, Feuers oder einer Tonne"sv, // de
+        "Nome de um lugar, farol ou boia"sv, // pt
+        "Nome di un luogo, un faro o una boa"sv, // it
+        "Naam van een plaats, licht of boei"sv, // nl
+        "Navn på sted, lykt eller bøye"sv, // nb
+        "Namn på plats, fyr eller boj"sv, // sv
+        "Paikan, valon tai poijun nimi"sv, // fi
+        "地名、灯台、浮標の名前"sv, // ja
+        "장소, 등대 또는 부표 이름"sv, // ko
+        "Nazwa miejsca, światła lub boi"sv, // pl
+        "Назва місця, вогню або буя"sv, // uk
+        "Yer, fener veya şamandıra adı"sv, // tr
+        "اسم مكان أو ضوء أو عوامة"sv, // ar
+        "Όνομα τόπου, φάρου ή σημαντήρα"sv, // el
+        "地点、灯标或浮标名称"sv, // zh
+        "نام مکان، چراغ یا بویه"sv, // fa
+        "Назив места, светла или бове"sv, // sr
+        "Název místa, světla nebo bóje"sv, // cs
+        "Numele unui loc, far sau geamanduri"sv, // ro
+        "Hely, fény vagy bója neve"sv, // hu
+    },
+    {
         "Nautical charts"sv, // en
         "Cartas náuticas"sv, // es
         "Cartes marines"sv, // fr
@@ -6734,6 +7774,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Námořní mapy"sv, // cs
         "Hărți nautice"sv, // ro
         "Tengeri térképek"sv, // hu
+    },
+    {
+        "Near the boat"sv, // en
+        "Cerca del barco"sv, // es
+        "Près du bateau"sv, // fr
+        "Возле судна"sv, // ru
+        "Beim Boot"sv, // de
+        "Perto do barco"sv, // pt
+        "Vicino alla barca"sv, // it
+        "Bij de boot"sv, // nl
+        "Nær båten"sv, // nb
+        "Nära båten"sv, // sv
+        "Lähellä venettä"sv, // fi
+        "船の近く"sv, // ja
+        "배 근처"sv, // ko
+        "Blisko łodzi"sv, // pl
+        "Біля човна"sv, // uk
+        "Tekneye yakın"sv, // tr
+        "قرب القارب"sv, // ar
+        "Κοντά στο σκάφος"sv, // el
+        "船只附近"sv, // zh
+        "نزدیک قایق"sv, // fa
+        "Близу брода"sv, // sr
+        "U lodi"sv, // cs
+        "Lângă barcă"sv, // ro
+        "A hajó közelében"sv, // hu
+    },
+    {
+        "Near the chart center"sv, // en
+        "Cerca del centro de la carta"sv, // es
+        "Près du centre de la carte"sv, // fr
+        "Возле центра карты"sv, // ru
+        "Bei der Kartenmitte"sv, // de
+        "Perto do centro da carta"sv, // pt
+        "Vicino al centro della carta"sv, // it
+        "Bij het midden van de kaart"sv, // nl
+        "Nær kartets midte"sv, // nb
+        "Nära kortets mitt"sv, // sv
+        "Lähellä kartan keskustaa"sv, // fi
+        "海図の中央付近"sv, // ja
+        "해도 중심 근처"sv, // ko
+        "Blisko środka mapy"sv, // pl
+        "Біля центру карти"sv, // uk
+        "Harita merkezine yakın"sv, // tr
+        "قرب وسط الخريطة"sv, // ar
+        "Κοντά στο κέντρο του χάρτη"sv, // el
+        "海图中心附近"sv, // zh
+        "نزدیک مرکز نقشه"sv, // fa
+        "Близу средине карте"sv, // sr
+        "U středu mapy"sv, // cs
+        "Lângă centrul hărții"sv, // ro
+        "A térkép közepének közelében"sv, // hu
     },
     {
         "Nearest land"sv, // en
@@ -7308,6 +8400,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Kevés hely. Töröljön térképeket vagy váltson meghajtót."sv, // hu
     },
     {
+        "Nothing found"sv, // en
+        "No se encontró nada"sv, // es
+        "Aucun résultat"sv, // fr
+        "Ничего не найдено"sv, // ru
+        "Nichts gefunden"sv, // de
+        "Nada encontrado"sv, // pt
+        "Nessun risultato"sv, // it
+        "Niets gevonden"sv, // nl
+        "Ingen treff"sv, // nb
+        "Inget hittades"sv, // sv
+        "Ei tuloksia"sv, // fi
+        "見つかりません"sv, // ja
+        "찾은 결과 없음"sv, // ko
+        "Nic nie znaleziono"sv, // pl
+        "Нічого не знайдено"sv, // uk
+        "Sonuç bulunamadı"sv, // tr
+        "لا توجد نتائج"sv, // ar
+        "Δεν βρέθηκε τίποτα"sv, // el
+        "未找到结果"sv, // zh
+        "چیزی پیدا نشد"sv, // fa
+        "Ништа није пронађено"sv, // sr
+        "Nic nenalezeno"sv, // cs
+        "Niciun rezultat"sv, // ro
+        "Nincs találat"sv, // hu
+    },
+    {
         "Notice"sv, // en
         "Aviso"sv, // es
         "Avis"sv, // fr
@@ -7332,6 +8450,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Oznámení"sv, // cs
         "Aviz"sv, // ro
         "Értesítés"sv, // hu
+    },
+    {
+        "Obstruction"sv, // en
+        "Obstrucción"sv, // es
+        "Obstruction"sv, // fr
+        "Препятствие"sv, // ru
+        "Hindernis"sv, // de
+        "Obstrução"sv, // pt
+        "Ostruzione"sv, // it
+        "Obstructie"sv, // nl
+        "Hindring"sv, // nb
+        "Hinder"sv, // sv
+        "Este"sv, // fi
+        "障害物"sv, // ja
+        "장애물"sv, // ko
+        "Przeszkoda"sv, // pl
+        "Перешкода"sv, // uk
+        "Engel"sv, // tr
+        "عائق"sv, // ar
+        "Εμπόδιο"sv, // el
+        "障碍物"sv, // zh
+        "مانع"sv, // fa
+        "Препрека"sv, // sr
+        "Překážka"sv, // cs
+        "Obstacol"sv, // ro
+        "Akadály"sv, // hu
     },
     {
         "Off"sv, // en
@@ -8010,6 +9154,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Peru raszter"sv, // hu
     },
     {
+        "Pharmacy"sv, // en
+        "Farmacia"sv, // es
+        "Pharmacie"sv, // fr
+        "Аптека"sv, // ru
+        "Apotheke"sv, // de
+        "Farmácia"sv, // pt
+        "Farmacia"sv, // it
+        "Apotheek"sv, // nl
+        "Apotek"sv, // nb
+        "Apotek"sv, // sv
+        "Apteekki"sv, // fi
+        "薬局"sv, // ja
+        "약국"sv, // ko
+        "Apteka"sv, // pl
+        "Аптека"sv, // uk
+        "Eczane"sv, // tr
+        "صيدلية"sv, // ar
+        "Φαρμακείο"sv, // el
+        "药店"sv, // zh
+        "داروخانه"sv, // fa
+        "Апотека"sv, // sr
+        "Lékárna"sv, // cs
+        "Farmacie"sv, // ro
+        "Gyógyszertár"sv, // hu
+    },
+    {
         "Pick another chart or Reset"sv, // en
         "Elija otra carta o reinicie"sv, // es
         "Choisir une autre carte ou réinitialiser"sv, // fr
@@ -8034,6 +9204,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Vyberte jinou mapu nebo obnovte výběr"sv, // cs
         "Alegeți altă hartă sau resetați"sv, // ro
         "Válasszon másik térképet vagy állítsa vissza"sv, // hu
+    },
+    {
+        "Pier"sv, // en
+        "Muelle"sv, // es
+        "Jetée"sv, // fr
+        "Пирс"sv, // ru
+        "Pier"sv, // de
+        "Cais"sv, // pt
+        "Molo"sv, // it
+        "Pier"sv, // nl
+        "Brygge"sv, // nb
+        "Pir"sv, // sv
+        "Laituri"sv, // fi
+        "桟橋"sv, // ja
+        "부두"sv, // ko
+        "Pirs"sv, // pl
+        "Пірс"sv, // uk
+        "İskele"sv, // tr
+        "رصيف بحري"sv, // ar
+        "Προβλήτα"sv, // el
+        "码头"sv, // zh
+        "اسکله"sv, // fa
+        "Пристан"sv, // sr
+        "Molo"sv, // cs
+        "Dig"sv, // ro
+        "Móló"sv, // hu
     },
     {
         "Pin"sv, // en
@@ -8320,6 +9516,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Vydáno"sv, // cs
         "Publicare"sv, // ro
         "Kiadás"sv, // hu
+    },
+    {
+        "Pump-out"sv, // en
+        "Bombeo de aguas negras"sv, // es
+        "Pompage des eaux noires"sv, // fr
+        "Откачка стоков"sv, // ru
+        "Fäkalienabsaugung"sv, // de
+        "Bombagem de esgoto"sv, // pt
+        "Svuotamento acque nere"sv, // it
+        "Vuilwaterstation"sv, // nl
+        "Septiktømming"sv, // nb
+        "Latrintömning"sv, // sv
+        "Septityhjennys"sv, // fi
+        "汚水吸引"sv, // ja
+        "오수 배출"sv, // ko
+        "Odbiór ścieków"sv, // pl
+        "Відкачування стоків"sv, // uk
+        "Atık su boşaltma"sv, // tr
+        "شفط الصرف"sv, // ar
+        "Άντληση λυμάτων"sv, // el
+        "污水抽排"sv, // zh
+        "تخلیه فاضلاب"sv, // fa
+        "Испумпавање отпадних вода"sv, // sr
+        "Odčerpání odpadu"sv, // cs
+        "Vidanjare"sv, // ro
+        "Szennyvízszívás"sv, // hu
     },
     {
         "Queued"sv, // en
@@ -8686,6 +9908,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Újratervezés előtt frissítse a feltételeket"sv, // hu
     },
     {
+        "Region"sv, // en
+        "Región"sv, // es
+        "Région"sv, // fr
+        "Район"sv, // ru
+        "Gebiet"sv, // de
+        "Região"sv, // pt
+        "Regione"sv, // it
+        "Gebied"sv, // nl
+        "Område"sv, // nb
+        "Område"sv, // sv
+        "Alue"sv, // fi
+        "地域"sv, // ja
+        "지역"sv, // ko
+        "Region"sv, // pl
+        "Регіон"sv, // uk
+        "Bölge"sv, // tr
+        "منطقة"sv, // ar
+        "Περιοχή"sv, // el
+        "区域"sv, // zh
+        "منطقه"sv, // fa
+        "Подручје"sv, // sr
+        "Oblast"sv, // cs
+        "Regiune"sv, // ro
+        "Terület"sv, // hu
+    },
+    {
         "Regulated area. Read the rule before you enter"sv, // en
         "Zona regulada. Lea la norma antes de entrar"sv, // es
         "Zone réglementée. Lire la règle avant d'entrer"sv, // fr
@@ -8920,6 +10168,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Telepítés javítása"sv, // hu
     },
     {
+        "Repairs"sv, // en
+        "Reparaciones"sv, // es
+        "Réparations"sv, // fr
+        "Ремонт"sv, // ru
+        "Reparaturen"sv, // de
+        "Reparações"sv, // pt
+        "Riparazioni"sv, // it
+        "Reparaties"sv, // nl
+        "Reparasjoner"sv, // nb
+        "Reparationer"sv, // sv
+        "Korjaukset"sv, // fi
+        "修理"sv, // ja
+        "수리"sv, // ko
+        "Naprawy"sv, // pl
+        "Ремонт"sv, // uk
+        "Onarım"sv, // tr
+        "إصلاحات"sv, // ar
+        "Επισκευές"sv, // el
+        "维修"sv, // zh
+        "تعمیرات"sv, // fa
+        "Поправке"sv, // sr
+        "Opravy"sv, // cs
+        "Reparații"sv, // ro
+        "Javítás"sv, // hu
+    },
+    {
         "Replaced"sv, // en
         "Sustituida"sv, // es
         "Remplacée"sv, // fr
@@ -9024,6 +10298,84 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Újratervezés"sv, // hu
     },
     {
+        "Rescue"sv, // en
+        "Rescate"sv, // es
+        "Sauvetage"sv, // fr
+        "Спасение"sv, // ru
+        "Rettung"sv, // de
+        "Salvamento"sv, // pt
+        "Soccorso"sv, // it
+        "Redding"sv, // nl
+        "Redning"sv, // nb
+        "Räddning"sv, // sv
+        "Pelastus"sv, // fi
+        "救助"sv, // ja
+        "구조"sv, // ko
+        "Ratownictwo"sv, // pl
+        "Порятунок"sv, // uk
+        "Kurtarma"sv, // tr
+        "إنقاذ"sv, // ar
+        "Διάσωση"sv, // el
+        "救援"sv, // zh
+        "نجات"sv, // fa
+        "Спасавање"sv, // sr
+        "Záchrana"sv, // cs
+        "Salvare"sv, // ro
+        "Mentés"sv, // hu
+    },
+    {
+        "Rescue equipment"sv, // en
+        "Equipo de rescate"sv, // es
+        "Matériel de sauvetage"sv, // fr
+        "Спасательные средства"sv, // ru
+        "Rettungsgerät"sv, // de
+        "Equipamento de salvamento"sv, // pt
+        "Attrezzatura di soccorso"sv, // it
+        "Reddingsmiddelen"sv, // nl
+        "Redningsutstyr"sv, // nb
+        "Räddningsutrustning"sv, // sv
+        "Pelastusvälineet"sv, // fi
+        "救助用具"sv, // ja
+        "구조 장비"sv, // ko
+        "Sprzęt ratunkowy"sv, // pl
+        "Рятувальне обладнання"sv, // uk
+        "Kurtarma ekipmanı"sv, // tr
+        "معدات إنقاذ"sv, // ar
+        "Εξοπλισμός διάσωσης"sv, // el
+        "救援设备"sv, // zh
+        "تجهیزات نجات"sv, // fa
+        "Спасилачка опрема"sv, // sr
+        "Záchranné vybavení"sv, // cs
+        "Echipament de salvare"sv, // ro
+        "Mentőeszköz"sv, // hu
+    },
+    {
+        "Rescue station"sv, // en
+        "Estación de salvamento"sv, // es
+        "Station de sauvetage"sv, // fr
+        "Спасательная станция"sv, // ru
+        "Rettungsstation"sv, // de
+        "Estação de salvamento"sv, // pt
+        "Stazione di soccorso"sv, // it
+        "Reddingsstation"sv, // nl
+        "Redningsstasjon"sv, // nb
+        "Räddningsstation"sv, // sv
+        "Pelastusasema"sv, // fi
+        "救難所"sv, // ja
+        "구조대"sv, // ko
+        "Stacja ratownicza"sv, // pl
+        "Рятувальна станція"sv, // uk
+        "Kurtarma istasyonu"sv, // tr
+        "محطة إنقاذ"sv, // ar
+        "Σταθμός διάσωσης"sv, // el
+        "救援站"sv, // zh
+        "ایستگاه نجات"sv, // fa
+        "Спасилачка станица"sv, // sr
+        "Záchranná stanice"sv, // cs
+        "Stație de salvare"sv, // ro
+        "Mentőállomás"sv, // hu
+    },
+    {
         "Reset"sv, // en
         "Reiniciar"sv, // es
         "Réinit."sv, // fr
@@ -9074,6 +10426,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Omezené činnosti v této oblasti"sv, // cs
         "Activități restricționate în această zonă"sv, // ro
         "Korlátozott tevékenységek ezen a területen"sv, // hu
+    },
+    {
+        "Restricted area"sv, // en
+        "Zona restringida"sv, // es
+        "Zone réglementée"sv, // fr
+        "Запретный район"sv, // ru
+        "Sperrgebiet"sv, // de
+        "Área restrita"sv, // pt
+        "Area regolamentata"sv, // it
+        "Gebied met beperkingen"sv, // nl
+        "Restriksjonsområde"sv, // nb
+        "Skyddsområde"sv, // sv
+        "Rajoitusalue"sv, // fi
+        "制限区域"sv, // ja
+        "제한구역"sv, // ko
+        "Strefa ograniczona"sv, // pl
+        "Район обмежень"sv, // uk
+        "Kısıtlı bölge"sv, // tr
+        "منطقة محظورة"sv, // ar
+        "Περιοχή περιορισμών"sv, // el
+        "限制区"sv, // zh
+        "منطقه محدود"sv, // fa
+        "Забрањено подручје"sv, // sr
+        "Omezená oblast"sv, // cs
+        "Zonă restricționată"sv, // ro
+        "Korlátozott terület"sv, // hu
     },
     {
         "Resume"sv, // en
@@ -9178,6 +10556,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Obrátit"sv, // cs
         "Inversează"sv, // ro
         "Fordítás"sv, // hu
+    },
+    {
+        "Rock"sv, // en
+        "Roca"sv, // es
+        "Roche"sv, // fr
+        "Скала"sv, // ru
+        "Fels"sv, // de
+        "Rocha"sv, // pt
+        "Roccia"sv, // it
+        "Rots"sv, // nl
+        "Skjær"sv, // nb
+        "Sten"sv, // sv
+        "Kivi"sv, // fi
+        "岩"sv, // ja
+        "바위"sv, // ko
+        "Skała"sv, // pl
+        "Скеля"sv, // uk
+        "Kaya"sv, // tr
+        "صخرة"sv, // ar
+        "Βράχος"sv, // el
+        "礁石"sv, // zh
+        "صخره"sv, // fa
+        "Стена"sv, // sr
+        "Skála"sv, // cs
+        "Stâncă"sv, // ro
+        "Szikla"sv, // hu
     },
     {
         "Rotation"sv, // en
@@ -9596,6 +11000,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Keresés"sv, // hu
     },
     {
+        "Search all charts"sv, // en
+        "Buscar en todas las cartas"sv, // es
+        "Rechercher dans toutes les cartes"sv, // fr
+        "Поиск по всем картам"sv, // ru
+        "Alle Karten durchsuchen"sv, // de
+        "Pesquisar em todas as cartas"sv, // pt
+        "Cerca in tutte le carte"sv, // it
+        "Alle kaarten doorzoeken"sv, // nl
+        "Søk i alle kart"sv, // nb
+        "Sök i alla kort"sv, // sv
+        "Hae kaikista kartoista"sv, // fi
+        "すべての海図を検索"sv, // ja
+        "모든 해도 검색"sv, // ko
+        "Szukaj na wszystkich mapach"sv, // pl
+        "Пошук на всіх картах"sv, // uk
+        "Tüm haritalarda ara"sv, // tr
+        "البحث في كل الخرائط"sv, // ar
+        "Αναζήτηση σε όλους τους χάρτες"sv, // el
+        "搜索所有海图"sv, // zh
+        "جستجو در همه نقشه‌ها"sv, // fa
+        "Претражи све карте"sv, // sr
+        "Hledat ve všech mapách"sv, // cs
+        "Caută în toate hărțile"sv, // ro
+        "Keresés minden térképen"sv, // hu
+    },
+    {
+        "Search failed"sv, // en
+        "La búsqueda falló"sv, // es
+        "Échec de la recherche"sv, // fr
+        "Ошибка поиска"sv, // ru
+        "Suche fehlgeschlagen"sv, // de
+        "A pesquisa falhou"sv, // pt
+        "Ricerca non riuscita"sv, // it
+        "Zoeken mislukt"sv, // nl
+        "Søket mislyktes"sv, // nb
+        "Sökningen misslyckades"sv, // sv
+        "Haku epäonnistui"sv, // fi
+        "検索に失敗しました"sv, // ja
+        "검색 실패"sv, // ko
+        "Wyszukiwanie nie powiodło się"sv, // pl
+        "Помилка пошуку"sv, // uk
+        "Arama başarısız"sv, // tr
+        "فشل البحث"sv, // ar
+        "Η αναζήτηση απέτυχε"sv, // el
+        "搜索失败"sv, // zh
+        "جستجو ناموفق بود"sv, // fa
+        "Претрага није успела"sv, // sr
+        "Hledání selhalo"sv, // cs
+        "Căutarea a eșuat"sv, // ro
+        "A keresés sikertelen"sv, // hu
+    },
+    {
         "Search limit"sv, // en
         "Límite de búsqueda"sv, // es
         "Limite de recherche"sv, // fr
@@ -9620,6 +11076,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Limit hledání"sv, // cs
         "Limită căutare"sv, // ro
         "Keresési korlát"sv, // hu
+    },
+    {
+        "Searching…"sv, // en
+        "Buscando…"sv, // es
+        "Recherche…"sv, // fr
+        "Поиск…"sv, // ru
+        "Suche läuft…"sv, // de
+        "Pesquisando…"sv, // pt
+        "Ricerca in corso…"sv, // it
+        "Zoeken…"sv, // nl
+        "Søker…"sv, // nb
+        "Söker…"sv, // sv
+        "Haetaan…"sv, // fi
+        "検索中…"sv, // ja
+        "검색 중…"sv, // ko
+        "Wyszukiwanie…"sv, // pl
+        "Пошук…"sv, // uk
+        "Aranıyor…"sv, // tr
+        "جارٍ البحث…"sv, // ar
+        "Αναζήτηση…"sv, // el
+        "正在搜索…"sv, // zh
+        "در حال جستجو…"sv, // fa
+        "Претраживање…"sv, // sr
+        "Hledání…"sv, // cs
+        "Se caută…"sv, // ro
+        "Keresés…"sv, // hu
     },
     {
         "Select vessel"sv, // en
@@ -9672,6 +11154,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Vybrané mapy"sv, // cs
         "Hărți selectate"sv, // ro
         "Kiválasztott térképek"sv, // hu
+    },
+    {
+        "Services"sv, // en
+        "Servicios"sv, // es
+        "Services"sv, // fr
+        "Услуги"sv, // ru
+        "Service"sv, // de
+        "Serviços"sv, // pt
+        "Servizi"sv, // it
+        "Voorzieningen"sv, // nl
+        "Tjenester"sv, // nb
+        "Service"sv, // sv
+        "Palvelut"sv, // fi
+        "サービス"sv, // ja
+        "서비스"sv, // ko
+        "Usługi"sv, // pl
+        "Послуги"sv, // uk
+        "Hizmetler"sv, // tr
+        "خدمات"sv, // ar
+        "Υπηρεσίες"sv, // el
+        "服务"sv, // zh
+        "خدمات"sv, // fa
+        "Услуге"sv, // sr
+        "Služby"sv, // cs
+        "Servicii"sv, // ro
+        "Szolgáltatások"sv, // hu
     },
     {
         "Settings"sv, // en
@@ -9804,6 +11312,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Árnyék erőssége"sv, // hu
     },
     {
+        "Shoal"sv, // en
+        "Bajo"sv, // es
+        "Haut-fond"sv, // fr
+        "Отмель"sv, // ru
+        "Untiefe"sv, // de
+        "Baixio"sv, // pt
+        "Secca"sv, // it
+        "Ondiepte"sv, // nl
+        "Grunne"sv, // nb
+        "Grund"sv, // sv
+        "Matalikko"sv, // fi
+        "浅瀬"sv, // ja
+        "여울"sv, // ko
+        "Płycizna"sv, // pl
+        "Мілина"sv, // uk
+        "Sığlık"sv, // tr
+        "مياه ضحلة"sv, // ar
+        "Ύφαλος"sv, // el
+        "浅滩"sv, // zh
+        "کم‌عمق"sv, // fa
+        "Плићак"sv, // sr
+        "Mělčina"sv, // cs
+        "Banc"sv, // ro
+        "Zátony"sv, // hu
+    },
+    {
         "Show"sv, // en
         "Mostrar"sv, // es
         "Afficher"sv, // fr
@@ -9908,6 +11442,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Hiba helye"sv, // hu
     },
     {
+        "Showers"sv, // en
+        "Duchas"sv, // es
+        "Douches"sv, // fr
+        "Душ"sv, // ru
+        "Duschen"sv, // de
+        "Chuveiros"sv, // pt
+        "Docce"sv, // it
+        "Douches"sv, // nl
+        "Dusjer"sv, // nb
+        "Duschar"sv, // sv
+        "Suihkut"sv, // fi
+        "シャワー"sv, // ja
+        "샤워실"sv, // ko
+        "Prysznice"sv, // pl
+        "Душ"sv, // uk
+        "Duşlar"sv, // tr
+        "حمامات استحمام"sv, // ar
+        "Ντους"sv, // el
+        "淋浴"sv, // zh
+        "دوش"sv, // fa
+        "Тушеви"sv, // sr
+        "Sprchy"sv, // cs
+        "Dușuri"sv, // ro
+        "Zuhany"sv, // hu
+    },
+    {
         "Shown"sv, // en
         "Visible"sv, // es
         "Visible"sv, // fr
@@ -9958,6 +11518,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Zjednodušené značky. Online spusťte:"sv, // cs
         "Simboluri simplificate. Online, rulați:"sv, // ro
         "Egyszerűsített jelek. Online futtassa:"sv, // hu
+    },
+    {
+        "Slipway"sv, // en
+        "Rampa"sv, // es
+        "Cale"sv, // fr
+        "Слип"sv, // ru
+        "Slipanlage"sv, // de
+        "Rampa"sv, // pt
+        "Scalo"sv, // it
+        "Trailerhelling"sv, // nl
+        "Slipp"sv, // nb
+        "Slipramp"sv, // sv
+        "Laskuluiska"sv, // fi
+        "スリップウェイ"sv, // ja
+        "선가대"sv, // ko
+        "Slip"sv, // pl
+        "Сліп"sv, // uk
+        "Çekek yeri"sv, // tr
+        "منزلق قوارب"sv, // ar
+        "Γλίστρα"sv, // el
+        "下水坡道"sv, // zh
+        "سرسره قایق"sv, // fa
+        "Навоз"sv, // sr
+        "Skluz"sv, // cs
+        "Cală de lansare"sv, // ro
+        "Sólya"sv, // hu
+    },
+    {
+        "Slipways"sv, // en
+        "Rampas"sv, // es
+        "Cales"sv, // fr
+        "Слипы"sv, // ru
+        "Slipanlagen"sv, // de
+        "Rampas"sv, // pt
+        "Scali"sv, // it
+        "Trailerhellingen"sv, // nl
+        "Slipper"sv, // nb
+        "Slipramper"sv, // sv
+        "Laskuluiskat"sv, // fi
+        "スリップウェイ"sv, // ja
+        "선가대"sv, // ko
+        "Slipy"sv, // pl
+        "Сліпи"sv, // uk
+        "Çekek yerleri"sv, // tr
+        "منزلقات القوارب"sv, // ar
+        "Γλίστρες"sv, // el
+        "下水坡道"sv, // zh
+        "سرسره‌های قایق"sv, // fa
+        "Навози"sv, // sr
+        "Skluzy"sv, // cs
+        "Cale de lansare"sv, // ro
+        "Sólyák"sv, // hu
     },
     {
         "Some charts could not be loaded"sv, // en
@@ -10818,6 +12430,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "A térkép itt veszélyeket hagy ki. Használjon részletesebb térképet"sv, // hu
     },
     {
+        "The charts on this device do not show any."sv, // en
+        "Las cartas de este dispositivo no muestran ninguno."sv, // es
+        "Les cartes de cet appareil n’en montrent aucun."sv, // fr
+        "На картах этого устройства их нет."sv, // ru
+        "Die Karten auf diesem Gerät zeigen keine."sv, // de
+        "As cartas deste dispositivo não mostram nenhum."sv, // pt
+        "Le carte su questo dispositivo non ne mostrano."sv, // it
+        "De kaarten op dit apparaat tonen er geen."sv, // nl
+        "Kartene på denne enheten viser ingen."sv, // nb
+        "Korten på den här enheten visar inga."sv, // sv
+        "Tämän laitteen kartoissa ei ole yhtään."sv, // fi
+        "この端末の海図にはありません。"sv, // ja
+        "이 기기의 해도에는 없습니다."sv, // ko
+        "Mapy na tym urządzeniu nie pokazują żadnych."sv, // pl
+        "На картах цього пристрою їх немає."sv, // uk
+        "Bu cihazdaki haritalarda yok."sv, // tr
+        "لا تُظهر الخرائط على هذا الجهاز أيًا منها."sv, // ar
+        "Οι χάρτες αυτής της συσκευής δεν δείχνουν κανένα."sv, // el
+        "此设备上的海图没有显示。"sv, // zh
+        "نقشه‌های این دستگاه موردی نشان نمی‌دهند."sv, // fa
+        "Карте на овом уређају не приказују ниједан."sv, // sr
+        "Mapy v tomto zařízení žádné neukazují."sv, // cs
+        "Hărțile de pe acest dispozitiv nu arată niciunul."sv, // ro
+        "Az eszközön lévő térképek egyet sem mutatnak."sv, // hu
+    },
+    {
         "Tide stations"sv, // en
         "Estaciones de marea"sv, // es
         "Stations de marée"sv, // fr
@@ -10896,6 +12534,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Dőlés"sv, // hu
     },
     {
+        "Toilets"sv, // en
+        "Aseos"sv, // es
+        "Toilettes"sv, // fr
+        "Туалеты"sv, // ru
+        "Toiletten"sv, // de
+        "Casas de banho"sv, // pt
+        "Servizi igienici"sv, // it
+        "Toiletten"sv, // nl
+        "Toaletter"sv, // nb
+        "Toaletter"sv, // sv
+        "WC"sv, // fi
+        "トイレ"sv, // ja
+        "화장실"sv, // ko
+        "Toalety"sv, // pl
+        "Туалети"sv, // uk
+        "Tuvaletler"sv, // tr
+        "مراحيض"sv, // ar
+        "Τουαλέτες"sv, // el
+        "厕所"sv, // zh
+        "سرویس بهداشتی"sv, // fa
+        "Тоалети"sv, // sr
+        "Toalety"sv, // cs
+        "Toalete"sv, // ro
+        "Mosdó"sv, // hu
+    },
+    {
         "Total"sv, // en
         "Total"sv, // es
         "Total"sv, // fr
@@ -10922,6 +12586,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Összesen"sv, // hu
     },
     {
+        "Town"sv, // en
+        "Población"sv, // es
+        "Ville"sv, // fr
+        "Населённый пункт"sv, // ru
+        "Ort"sv, // de
+        "Povoação"sv, // pt
+        "Centro abitato"sv, // it
+        "Plaats"sv, // nl
+        "Tettsted"sv, // nb
+        "Ort"sv, // sv
+        "Taajama"sv, // fi
+        "市街地"sv, // ja
+        "시가지"sv, // ko
+        "Miejscowość"sv, // pl
+        "Населений пункт"sv, // uk
+        "Yerleşim"sv, // tr
+        "بلدة"sv, // ar
+        "Οικισμός"sv, // el
+        "城镇"sv, // zh
+        "شهر"sv, // fa
+        "Насеље"sv, // sr
+        "Město"sv, // cs
+        "Localitate"sv, // ro
+        "Település"sv, // hu
+    },
+    {
         "Tracking"sv, // en
         "En ruta"sv, // es
         "En route"sv, // fr
@@ -10946,6 +12636,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Na trase"sv, // cs
         "Pe rută"sv, // ro
         "Útvonalon"sv, // hu
+    },
+    {
+        "Try a larger distance."sv, // en
+        "Pruebe con una distancia mayor."sv, // es
+        "Essayez une distance plus grande."sv, // fr
+        "Попробуйте увеличить расстояние."sv, // ru
+        "Größere Entfernung versuchen."sv, // de
+        "Tente uma distância maior."sv, // pt
+        "Prova con una distanza maggiore."sv, // it
+        "Probeer een grotere afstand."sv, // nl
+        "Prøv en større avstand."sv, // nb
+        "Prova ett större avstånd."sv, // sv
+        "Kokeile suurempaa etäisyyttä."sv, // fi
+        "距離を広げてみてください。"sv, // ja
+        "더 먼 거리로 검색해 보세요."sv, // ko
+        "Spróbuj większej odległości."sv, // pl
+        "Спробуйте більшу відстань."sv, // uk
+        "Daha büyük bir mesafe deneyin."sv, // tr
+        "جرّب مسافة أكبر."sv, // ar
+        "Δοκιμάστε μεγαλύτερη απόσταση."sv, // el
+        "请尝试更大的距离。"sv, // zh
+        "فاصله بیشتری را امتحان کنید."sv, // fa
+        "Покушајте са већом удаљеношћу."sv, // sr
+        "Zkuste větší vzdálenost."sv, // cs
+        "Încercați o distanță mai mare."sv, // ro
+        "Próbáljon nagyobb távolságot."sv, // hu
     },
     {
         "Turn"sv, // en
@@ -11050,6 +12766,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Typ"sv, // cs
         "Tip"sv, // ro
         "Típus"sv, // hu
+    },
+    {
+        "Type at least two letters."sv, // en
+        "Escriba al menos dos letras."sv, // es
+        "Saisissez au moins deux lettres."sv, // fr
+        "Введите не менее двух букв."sv, // ru
+        "Mindestens zwei Buchstaben eingeben."sv, // de
+        "Digite pelo menos duas letras."sv, // pt
+        "Digita almeno due lettere."sv, // it
+        "Typ minstens twee letters."sv, // nl
+        "Skriv minst to bokstaver."sv, // nb
+        "Skriv minst två bokstäver."sv, // sv
+        "Kirjoita vähintään kaksi kirjainta."sv, // fi
+        "2文字以上入力してください。"sv, // ja
+        "두 글자 이상 입력하세요."sv, // ko
+        "Wpisz co najmniej dwie litery."sv, // pl
+        "Введіть щонайменше дві літери."sv, // uk
+        "En az iki harf yazın."sv, // tr
+        "اكتب حرفين على الأقل."sv, // ar
+        "Πληκτρολογήστε τουλάχιστον δύο γράμματα."sv, // el
+        "请至少输入两个字符。"sv, // zh
+        "دست‌کم دو حرف بنویسید."sv, // fa
+        "Унесите најмање два слова."sv, // sr
+        "Zadejte alespoň dvě písmena."sv, // cs
+        "Scrieți cel puțin două litere."sv, // ro
+        "Írjon be legalább két betűt."sv, // hu
     },
     {
         "UNITS UNKNOWN"sv, // en
@@ -11676,6 +13418,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Megjelenítő"sv, // hu
     },
     {
+        "Visitor berths"sv, // en
+        "Amarres para visitantes"sv, // es
+        "Places visiteurs"sv, // fr
+        "Гостевые места"sv, // ru
+        "Gastliegeplätze"sv, // de
+        "Lugares para visitantes"sv, // pt
+        "Posti in transito"sv, // it
+        "Passantenplaatsen"sv, // nl
+        "Gjesteplasser"sv, // nb
+        "Gästplatser"sv, // sv
+        "Vieraspaikat"sv, // fi
+        "ビジター桟橋"sv, // ja
+        "방문자 선석"sv, // ko
+        "Miejsca dla gości"sv, // pl
+        "Гостьові місця"sv, // uk
+        "Misafir yerleri"sv, // tr
+        "أرصفة للزوار"sv, // ar
+        "Θέσεις επισκεπτών"sv, // el
+        "访客泊位"sv, // zh
+        "جای مهمان"sv, // fa
+        "Везови за госте"sv, // sr
+        "Místa pro hosty"sv, // cs
+        "Locuri pentru vizitatori"sv, // ro
+        "Vendéghelyek"sv, // hu
+    },
+    {
         "Waiting for data"sv, // en
         "Esperando datos"sv, // es
         "Attente des données"sv, // fr
@@ -11700,6 +13468,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Čeká na data"sv, // cs
         "Așteaptă date"sv, // ro
         "Adatokra vár"sv, // hu
+    },
+    {
+        "Water"sv, // en
+        "Agua"sv, // es
+        "Plan d’eau"sv, // fr
+        "Акватория"sv, // ru
+        "Gewässer"sv, // de
+        "Água"sv, // pt
+        "Acqua"sv, // it
+        "Water"sv, // nl
+        "Vann"sv, // nb
+        "Vatten"sv, // sv
+        "Vesialue"sv, // fi
+        "水域"sv, // ja
+        "수역"sv, // ko
+        "Akwen"sv, // pl
+        "Акваторія"sv, // uk
+        "Su"sv, // tr
+        "مياه"sv, // ar
+        "Ύδατα"sv, // el
+        "水域"sv, // zh
+        "آب"sv, // fa
+        "Вода"sv, // sr
+        "Voda"sv, // cs
+        "Apă"sv, // ro
+        "Víz"sv, // hu
     },
     {
         "Welcome aboard"sv, // en
@@ -11882,6 +13676,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Hrubý reliéf světa"sv, // cs
         "Relief mondial preliminar"sv, // ro
         "Vázlatos világdomborzat"sv, // hu
+    },
+    {
+        "Wreck"sv, // en
+        "Naufragio"sv, // es
+        "Épave"sv, // fr
+        "Затонувшее судно"sv, // ru
+        "Wrack"sv, // de
+        "Naufrágio"sv, // pt
+        "Relitto"sv, // it
+        "Wrak"sv, // nl
+        "Vrak"sv, // nb
+        "Vrak"sv, // sv
+        "Hylky"sv, // fi
+        "沈船"sv, // ja
+        "침선"sv, // ko
+        "Wrak"sv, // pl
+        "Затонуле судно"sv, // uk
+        "Batık"sv, // tr
+        "حطام سفينة"sv, // ar
+        "Ναυάγιο"sv, // el
+        "沉船"sv, // zh
+        "لاشه کشتی"sv, // fa
+        "Олупина"sv, // sr
+        "Vrak"sv, // cs
+        "Epavă"sv, // ro
+        "Roncs"sv, // hu
+    },
+    {
+        "Yacht club"sv, // en
+        "Club náutico"sv, // es
+        "Club nautique"sv, // fr
+        "Яхт-клуб"sv, // ru
+        "Yachtclub"sv, // de
+        "Clube náutico"sv, // pt
+        "Circolo nautico"sv, // it
+        "Jachtclub"sv, // nl
+        "Seilforening"sv, // nb
+        "Segelsällskap"sv, // sv
+        "Pursiseura"sv, // fi
+        "ヨットクラブ"sv, // ja
+        "요트 클럽"sv, // ko
+        "Klub żeglarski"sv, // pl
+        "Яхт-клуб"sv, // uk
+        "Yat kulübü"sv, // tr
+        "نادي يخوت"sv, // ar
+        "Ναυτικός όμιλος"sv, // el
+        "游艇俱乐部"sv, // zh
+        "باشگاه قایقرانی"sv, // fa
+        "Јахт клуб"sv, // sr
+        "Jachtklub"sv, // cs
+        "Club nautic"sv, // ro
+        "Vitorlásklub"sv, // hu
     },
     {
         "fathoms"sv, // en

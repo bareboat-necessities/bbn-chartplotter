@@ -745,7 +745,7 @@ struct Wizard : PackControls {
 
     static const std::vector<Choice> &boatTypes() {
         static const std::vector<Choice> types = {
-            {"Sailing yacht", "ship-sailboat"},       {"Motor yacht", "ship-yacht"},      {"Catamaran", "bbn-catamaran"},
+            {"Sailing yacht", "ship-sailboat"},       {"Motor yacht", "ship-yacht"},      {"Catamaran", "catamaran"},
             {"Motorboat", "ship-highspeed"},          {"Fishing vessel", "ship-fishing"}, {"Commercial vessel", "ship-container"},
             {"Inland vessel", "ship-bulkcarrier"},    {"Other", "ship"}};
         return types;
@@ -1502,7 +1502,7 @@ struct Wizard : PackControls {
                     checkpoint();
                 }
             };
-            auto folder = [&](const std::string &label, fs::path p, const char *symbol = "bbn-folder", bool all = false) {
+            auto folder = [&](const std::string &label, fs::path p, const char *symbol = "folder", bool all = false) {
                 row(label, [this, p, importing, all] { browse(p, importing, all); }, false, {}, symbol, amber);
             };
             if (locations) {
@@ -1538,7 +1538,7 @@ struct Wizard : PackControls {
                 for (auto &p : folders)
                     folder(utf8(p.filename()), p);
                 if (hidden)
-                    folder(tr("Show hidden folders"), dir, "bbn-folder", true);
+                    folder(tr("Show hidden folders"), dir, "folder", true);
             }
             list({left, top, right, bottom}, split() ? 2 : 1);
         });
@@ -1598,7 +1598,7 @@ struct Wizard : PackControls {
         if (disconnected) {
             row(tr("Reconnect and check storage"), [this] { inspect(); }, true, {}, "refresh-google", accent);
             if (!flags.directory)
-                row(tr("Choose another folder"), [this] { browse({}, false); }, false, {}, "bbn-folder", amber);
+                row(tr("Choose another folder"), [this] { browse({}, false); }, false, {}, "folder", amber);
             list({left, top, right, bottom}, across);
             footer(tr("Retry"), "refresh-google", [this] { inspect(); });
             return;
@@ -2662,30 +2662,7 @@ struct Wizard : PackControls {
             move(p);
         }
     }
-    void theme(ChartPalette palette) {
-        static_cast<widgets::SetupColors &>(*this) = {};
-        if (palette == ChartPalette::night) {
-            // One dim red hue at night. Icons and words tell the cards apart.
-            bg = color(32, 14, 21);
-            card = color(60, 29, 34);
-            accent = color(244, 126, 99);
-            ink = color(237, 167, 146);
-            sky = amber = coral = violet = color(222, 140, 116);
-            sea = color(48, 21, 27);
-            land = color(116, 62, 54);
-        } else if (palette == ChartPalette::dusk) {
-            bg = color(14, 21, 35);
-            card = color(28, 41, 58);
-            ink = color(239, 212, 183);
-            accent = color(136, 186, 185);
-            sky = color(122, 164, 200);
-            amber = color(214, 166, 104);
-            coral = color(208, 126, 106);
-            violet = color(158, 146, 200);
-            sea = color(30, 56, 80);
-            land = color(150, 134, 100);
-        }
-    }
+    void theme(ChartPalette palette) { static_cast<widgets::SetupColors &>(*this) = panelTheme(palette); }
     Uint32 lastFrame{};
     bool tick() {
         if (pollJobs())

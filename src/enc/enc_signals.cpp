@@ -170,7 +170,14 @@ std::string rhythmCode(int code, const std::vector<std::string_view>& groups) {
     return result;
 }
 
-std::string lightColors(const OGRFeature& feature) {
+// What the label of a light needs, whatever model holds it.
+struct LightSignal {
+    int character{};
+    std::vector<int> colors, categories, statuses;
+    std::string group, period, height, range;
+};
+
+std::string lightColors(const std::vector<int>& colors) {
     // INT 1 P11 covers the common light colors. Spell out any other color
     // explicitly present in the S-57 list instead of assigning it an INT code.
     constexpr std::array<std::string_view, 14> codes{
@@ -178,7 +185,7 @@ std::string lightColors(const OGRFeature& feature) {
     };
     std::string result;
     bool word{};
-    fieldCodes(feature, "COLOUR", [&](int code) {
+    for (const int code : colors) {
         const auto part = abbreviation(codes, code);
         if (!part.empty()) {
             if (!result.empty() && (word || part.size() > 2)) {
@@ -187,7 +194,7 @@ std::string lightColors(const OGRFeature& feature) {
             result += part;
             word = part.size() > 2;
         }
-    });
+    }
     return result;
 }
 
@@ -221,36 +228,89 @@ std::string fogSignalCode(int category, std::string_view groupText, std::string_
     return result;
 }
 
-} // namespace
-
-std::string encLightCode(const OGRFeature& feature) {
+std::string lightCode(const LightSignal& signal) {
     constexpr std::array<std::string_view, 8> categories{"", "Dir", "", "", "", "Aero", "", "Fog Det Lt"};
     constexpr std::array<std::string_view, 18> statuses{
         "", "", "occas", "", "", "", "", "temp", "priv", "", "", "exting", "", "", "", "", "", "U"
     };
-    const std::string groupText(fieldText(feature, "SIGGRP"));
-    const auto groups = splitGroups(groupText);
-    std::string light = rhythmCode(scalarCode(feature, "LITCHR"), groups);
-    const auto colors = lightColors(feature);
+    std::string light = rhythmCode(signal.character, splitGroups(signal.group));
+    const auto colors = lightColors(signal.colors);
     if (!light.ends_with(')') || colors.size() > 2) {
         appendWord(light, colors);
     } else {
         light += colors;
     }
-    appendWord(light, quantity(fieldText(feature, "SIGPER"), 's'));
-    appendWord(light, quantity(fieldText(feature, "HEIGHT"), 'm', 0.0));
-    appendWord(light, quantity(fieldText(feature, "VALNMR"), 'M'));
+    appendWord(light, quantity(signal.period, 's'));
+    appendWord(light, quantity(signal.height, 'm', 0.0));
+    appendWord(light, quantity(signal.range, 'M'));
 
     std::string result;
-    fieldCodes(feature, "CATLIT", [&](int code) { appendWord(result, abbreviation(categories, code)); });
+    for (const int code : signal.categories) appendWord(result, abbreviation(categories, code));
     appendWord(result, light);
-    fieldCodes(feature, "STATUS", [&](int code) {
+    for (const int code : signal.statuses) {
         const auto state = abbreviation(statuses, code);
         if (!state.empty()) {
             appendWord(result, "(" + std::string(state) + ")");
         }
-    });
+    }
     return result;
+}
+
+} // namespace
+
+std::string encLightCode(const OGRFeature& feature) {
+    const auto codes = [&](const char* field) {
+        std::vector<int> values;
+        fieldCodes(feature, field, [&](int code) { values.push_back(code); });
+        return values;
+    };
+    // GDAL may reuse conversion storage between calls to GetFieldAsString.
+    const auto text = [&](const char* field) { return std::string(fieldText(feature, field)); };
+    return lightCode({scalarCode(feature, "LITCHR"), codes("COLOUR"), codes("CATLIT"), codes("STATUS"),
+                      text("SIGGRP"), text("SIGPER"), text("HEIGHT"), text("VALNMR")});
+}
+
+std::string encLightCode(std::span<const FeatureAttribute> attributes) {
+    LightSignal signal;
+    const auto codes = [](const AttributeValue& value, std::vector<int>& list) {
+        textCodes(attributeText(value), [&](int code) {
+            if (std::ranges::find(list, code) == list.end()) list.push_back(code);
+        });
+    };
+    bool severalRanges{};
+    for (const auto& attribute : attributes) {
+        std::string_view name = attribute.code;
+        // The first characteristic of a light with sectors stands for all of them.
+        if (name.starts_with("sectorCharacteristics")) {
+            if (name.starts_with("sectorCharacteristics[") && !name.starts_with("sectorCharacteristics[1]")) continue;
+            name.remove_prefix(name.rfind('.') + 1);
+        } else if (name.starts_with("rhythmOfLight.")) {
+            name.remove_prefix(name.find('.') + 1);
+        }
+        const auto text = attributeText(attribute.value());
+        if (name == "lightCharacteristic" && !signal.character) {
+            signal.character = firstCode([&](auto visit) { textCodes(text, visit); });
+        } else if (name == "colour") {
+            codes(attribute.value(), signal.colors);
+        } else if (name == "categoryOfLight") {
+            codes(attribute.value(), signal.categories);
+        } else if (name == "status") {
+            codes(attribute.value(), signal.statuses);
+        } else if (name == "signalGroup" || name.starts_with("signalGroup[")) {
+            signal.group += text.starts_with('(') ? text : '(' + text + ')';
+        } else if (name == "signalPeriod") {
+            signal.period = text;
+        } else if (name == "height") {
+            signal.height = text;
+        } else if (name == "valueOfNominalRange") {
+            severalRanges |= !signal.range.empty() && signal.range != text;
+            signal.range = text;
+        }
+    }
+    if (severalRanges) signal.range.clear();
+    // The labels on the chart leave a single flash out too.
+    if (signal.group == "(1)") signal.group.clear();
+    return lightCode(signal);
 }
 
 std::string encFogSignalCode(const OGRFeature& feature) {

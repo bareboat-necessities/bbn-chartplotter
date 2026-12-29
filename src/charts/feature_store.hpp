@@ -69,6 +69,47 @@ struct NearbyFeature {
     double distanceNm;
 };
 
+// A normalized or source class to look for. With values, a record counts only
+// if this attribute lists one of them.
+struct FeatureKind {
+    std::string type;
+    std::string attribute{};
+    std::vector<std::string> values{};
+};
+
+struct ObjectSearch {
+    // Words in any order, each of which may be the start of a longer one.
+    // Without words, named and unnamed objects match alike.
+    std::string name;
+    std::vector<FeatureKind> kinds; // Empty for every class.
+    double longitude{}, latitude{}; // WGS 84 degrees. The nearest objects come first.
+    std::optional<double> radiusMetres;
+    std::size_t limit{50};
+};
+
+struct ObjectMatch {
+    // A lower rank is a better match of the name. It goes before the distance.
+    FeatureSearchResult feature;
+    std::string otherName; // The name that matched, unless it is the main one.
+    std::vector<FeatureAttribute> attributes;
+    double distanceMetres{};             // To the nearest part, 0 inside an area.
+    std::optional<double> bearing;       // True, towards that part. Empty at the object.
+    double longitude{}, latitude{};      // On the object, close to its middle.
+    unsigned compilationScale{};
+    // The attributes keep the units of the chart. Empty if they are unknown.
+    std::optional<double> clearanceMetres, depthMetres, heightMetres;
+};
+
+// The same object on several charts, or in several parts, counts once. `more`
+// tells whether the limit left anything out.
+struct ObjectMatches {
+    std::vector<ObjectMatch> list;
+    bool more{};
+};
+[[nodiscard]] ObjectMatches uniqueObjects(ObjectMatches found, std::size_t limit);
+// The nearest objects of several stores, as far as each of them has answered.
+[[nodiscard]] ObjectMatches mergeObjects(std::span<const std::optional<ObjectMatches>> parts);
+
 struct StoredDatasetMetadata {
     DatasetVersionRef version;
     DatasetMetadata metadata;
@@ -307,6 +348,10 @@ public:
     // projection. The radius is nautical miles and input is WGS 84 degrees.
     [[nodiscard]] std::vector<NearbyFeature> nearby(double lon, double lat, double radiusNm,
                                                     std::string_view type = {}, std::size_t limit = 50) const;
+
+    // Finds objects by name and class for a person, best match and nearest
+    // first. Throws once `stop` is requested.
+    [[nodiscard]] ObjectMatches objects(const ObjectSearch& query, std::stop_token stop = {}) const;
 
     // Comparable only on this store. Includes externally published inventory
     // changes and writes made on this connection.

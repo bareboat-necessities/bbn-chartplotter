@@ -17,17 +17,17 @@
 
 namespace chart {
 
-using namespace feature_store_detail;
-
 namespace {
 
 constexpr double radians = std::numbers::pi / 180;
 constexpr double earthRadiusMetres = 6371008.8;
 constexpr double metresPerNm = 1852;
 
+} // namespace
+
 // A slightly larger radius for the spherical index envelope covers the
 // ellipsoid used by the azimuthal distance query. The final check uses metres.
-FeatureQueryExtent searchExtent(double lon, double lat, double metres) {
+FeatureQueryExtent feature_store_detail::searchExtent(double lon, double lat, double metres) {
     const auto radius = std::min(metres * 1.01 / earthRadiusMetres, std::numbers::pi);
     const auto south = std::max(-90.0, lat - radius / radians);
     const auto north = std::min(90.0, lat + radius / radians);
@@ -35,6 +35,18 @@ FeatureQueryExtent searchExtent(double lon, double lat, double metres) {
     const auto longitude = std::asin(std::clamp(std::sin(radius) / std::cos(lat * radians), 0.0, 1.0)) / radians;
     return {std::remainder(lon - longitude, 360), south, std::remainder(lon + longitude, 360), north};
 }
+
+std::unique_ptr<OGRGeometry> feature_store_detail::readGeometry(std::span<const std::uint8_t> geometry) {
+    if (geometry.empty()) return {};
+    OGRGeometry* raw{};
+    const auto error = OGRGeometryFactory::createFromWkb(geometry.data(), nullptr, &raw, geometry.size(), wkbVariantIso);
+    if (error != OGRERR_NONE) return {};
+    return std::unique_ptr<OGRGeometry>(raw);
+}
+
+using namespace feature_store_detail;
+
+namespace {
 
 // Only the portion of the projected geometry inside the search disk can
 // affect a hit. Replace a run by its chord when all projected vertices
@@ -128,14 +140,6 @@ public:
         }
     }
 };
-
-std::unique_ptr<OGRGeometry> readGeometry(std::span<const std::uint8_t> geometry) {
-    if (geometry.empty()) return {};
-    OGRGeometry* raw{};
-    const auto error = OGRGeometryFactory::createFromWkb(geometry.data(), nullptr, &raw, geometry.size(), wkbVariantIso);
-    if (error != OGRERR_NONE) return {};
-    return std::unique_ptr<OGRGeometry>(raw);
-}
 
 std::unique_ptr<OGRGeometry> extentGeometry(FeatureQueryExtent extent) {
     if (extent.west == extent.east && extent.south == extent.north) {

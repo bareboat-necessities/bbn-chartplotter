@@ -15,6 +15,9 @@
 #include "man_overboard.hpp"
 #include "measure_tool.hpp"
 #include "pack_manager.hpp"
+#ifdef CHART_API_CHART_QUERIES
+#include "search/object_search.hpp"
+#endif
 #include "selection_inspector.hpp"
 #include "status_bar.hpp"
 #include "touch_crosshair.hpp"
@@ -46,6 +49,7 @@ public:
 #ifdef CHART_API_CHART_QUERIES
     RoutePlanner* planner{};
     void openRoutes(chart_api::chart::Engine&);
+    ObjectSearch search;
 #endif
     double routeHeight{};
     [[nodiscard]] ChartPiano& piano() { return piano_; }
@@ -58,7 +62,7 @@ public:
     void releaseManOverboard() { mobFramed_ = false; }
     [[nodiscard]] bool wantsStatus() const { return statusBar_.enabled() || traceStatus_; }
     [[nodiscard]] double statusHeight() const { return statusBar_.height(); }
-    [[nodiscard]] bool menuOpen() const { return layerMenu_.open() || packs_.open(); }
+    [[nodiscard]] bool menuOpen() const { return layerMenu_.open() || packs_.open() || searching(); }
     void setAutoRelief(bool enabled) { packs_.setAutoRelief(enabled); }
     void setAgreement(bool accepted, std::function<void()> remember) { packs_.setAgreement(accepted, std::move(remember)); }
     bool pollPacks() { return packs_.tick(); }
@@ -126,6 +130,29 @@ private:
     // A menu or a full page of details is over the chart. The keypad covers it too, but
     // opens and closes only as a frame is drawn.
     [[nodiscard]] bool chartCovered() const;
+    [[nodiscard]] bool searching() const {
+#ifdef CHART_API_CHART_QUERIES
+        return search.open();
+#else
+        return false;
+#endif
+    }
+    // What the found objects take of the chart, at the bottom or at the side.
+    [[nodiscard]] double searchHeight() const {
+#ifdef CHART_API_CHART_QUERIES
+        return search.height();
+#else
+        return 0;
+#endif
+    }
+    [[nodiscard]] Bounds searchPanel() const {
+#ifdef CHART_API_CHART_QUERIES
+        return search.panel();
+#else
+        return {};
+#endif
+    }
+    void drawSearch(const UiFrame& frame, std::optional<GeoPoint> boat);
     [[nodiscard]] bool canSuggestPacks() const {
         return routeHeight==0 && suggestPacks && !dismissed_ && !chartCovered() && !touch_.keypadOpen();
     }
@@ -199,6 +226,7 @@ private:
     StatusBar statusBar_;
     bool traceStatus_{};
     std::string lastStatus_;
+    bool searchMoved_{}; // The list or the card takes other room than before.
     std::optional<std::tuple<Point, double, bool, unsigned, ChartPalette>> attributionLayout_;
 };
 

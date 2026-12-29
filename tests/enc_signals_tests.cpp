@@ -140,11 +140,37 @@ void pointFogSignals() {
                                          {"signalGroup[2]", "1"}, {"signalPeriod", "30"}}, true));
 }
 
+// The label comes out the same from the normalized attributes of a light.
+void normalizedLights() {
+    using List = std::vector<std::string>;
+    using Attributes = std::vector<chart::FeatureAttribute>;
+    const auto code = [](const Attributes& attributes) { return chart::encLightCode(attributes); };
+    requireEqual("", code({}));
+    // Like the labels on the chart, without the group of a single flash.
+    requireEqual("Fl G 2.5s 8m 5M", code({{"rhythmOfLight.lightCharacteristic", std::int64_t(2)}, {"colour", List{"4"}},
+                                          {"rhythmOfLight.signalGroup", List{"(1)"}}, {"rhythmOfLight.signalPeriod", 2.5},
+                                          {"height", 8.}, {"valueOfNominalRange", 5.}}));
+    for (const auto& [group, text] : {std::pair{"(2)", "Fl(2)"}, {"3", "Fl(3)"}, {"()", "Fl"}})
+        requireEqual(text, code({{"rhythmOfLight.lightCharacteristic", std::int64_t(2)}, {"rhythmOfLight.signalGroup", std::string(group)}}));
+    requireEqual("Q(6)+LFl(1)", code({{"rhythmOfLight.lightCharacteristic", std::int64_t(25)}, {"rhythmOfLight.signalGroup", std::string("(6)(1)")}}));
+    requireEqual("Aero F R (priv)", code({{"rhythmOfLight.lightCharacteristic", std::int64_t(1)}, {"colour", List{"3"}},
+                                          {"categoryOfLight", List{"5"}}, {"status", List{"8"}}}));
+    // The first characteristic stands for the sectors. Their ranges differ, so none is right for all.
+    requireEqual("Iso WR 6s 12m", code({{"sectorCharacteristics[1].rhythmOfLight.lightCharacteristic", std::int64_t(7)},
+                                        {"sectorCharacteristics[1].rhythmOfLight.signalPeriod", 6.},
+                                        {"sectorCharacteristics[1].lightSector[1].colour", List{"1"}},
+                                        {"sectorCharacteristics[1].lightSector[1].valueOfNominalRange", 9.},
+                                        {"sectorCharacteristics[1].lightSector[2].colour", List{"3"}},
+                                        {"sectorCharacteristics[1].lightSector[2].valueOfNominalRange", 6.},
+                                        {"sectorCharacteristics[2].lightSector[1].colour", List{"4"}}, {"height", 12.}}));
+}
+
 } // namespace
 
 int main() {
     try {
         lights();
+        normalizedLights();
         fogSignals();
         pointFogSignals();
     } catch (const std::exception& error) {

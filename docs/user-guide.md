@@ -1,6 +1,6 @@
 # BBN Chartplotter user guide
 
-[Installation, controls and chart gallery](../README.md) · [Chart sources](#choose-a-chart) · [Offline use](#prepare-for-offline-use) · [Display](#chart-portrayal) · [Routes](#plan-a-route) · [Search](#search-chart-objects) · [Basemap](#basemap) · [Relief](#relief) · [Resource limits](#resource-limits) · [Export](#snapshots-and-pdfs)
+[Installation, controls and chart gallery](../README.md) · [Chart sources](#choose-a-chart) · [Offline use](#prepare-for-offline-use) · [Display](#chart-portrayal) · [Routes](#plan-a-route) · [Find places](#find-places-on-the-chart) · [Search](#search-chart-objects) · [Basemap](#basemap) · [Relief](#relief) · [Resource limits](#resource-limits) · [Export](#snapshots-and-pdfs)
 
 ## First launch and network access
 
@@ -406,6 +406,28 @@ The first check asks for your boat. Choose its type and enter the **Length**. Be
 **Start guidance** requires a current assessment and a usable position feed. Under **Boat → Clearance**, set **XTE ±** to the cross-track error you accept. The boat must stay within this distance of the leg. The route check covers the extra width. On the command line use `--cross-track-limit`. Editing a draft leaves the active route unchanged. A lost fix removes live estimates. The planned arrival remains labeled.
 
 See [editor screenshots](routing/route-editor/implementation.md), [keyboard shortcuts](routing.md#additional-viewer-shortcuts) and [routing limitations](routing/limitations.md). A validated candidate is a planning aid and cannot guarantee safe passage.
+
+## Find places on the chart
+
+Open **☰ → Search** or press **Ctrl+F**. The search covers every prepared chart and installed pack, also the ones out of sight, and needs no connection.
+
+1. **By type.** Tap **Marinas**, **Anchorages**, **Fuel**, **Bridges** or another picture. The chart moves to the nearest ones, marks all that were found and lists them beside the chart, or below it on a phone.
+2. **By name.** Tap the field and type the beginning of one or more words, for example `cast isl` for Castle Island. Accents and capitals do not matter. The list follows while you type. Tap an entry to go there.
+
+![Marinas around Boston marked on a NOAA chart, with their distances and bearings in a list](object-search/chart.png)
+
+- Tap a row to point it out on the chart, or a mark on the chart to find its row. Tap the row again for a closer look, or tap the marked place itself to [inspect](#overlapping-charts-and-objects) the charted object.
+- **2 NM**, **10 NM** and **50 NM** limit the distance. It counts from the boat, if it is in view, or else from the center of the chart. The first page and the button beside the distances change that. Bearings are true. Distances are straight lines that ignore land and depth, so they are not a route.
+- **‹** folds the list to a card, which steps through the objects and keeps the distance from the boat up to date. The list also makes room for the ruler, a route or another panel by itself. In the route editor a tap on a mark adds a point there.
+- **✕** or **Esc** removes the marks.
+
+The nearest 120 objects are listed. Details come from the chart, such as the lowest charted clearance of a bridge, the light of a lighthouse or the services of a harbor. Clearances and depths are rounded down. An object that several charts show is listed once.
+
+**What is missing here may still exist.** Charts differ in what they record. The NOAA charts of the San Juan Islands, for example, contain no marina. [OpenSeaMap packs](openseamap.md) add marinas, fuel and moorings that the community has mapped.
+
+![The first page, a list of bridges and a search by name on a phone](object-search/phone.png)
+
+![Anchorages near the boat at night](object-search/night.png)
 
 ## Search chart objects
 
