@@ -43,6 +43,14 @@ double TouchControls::buttonSide(Point size, double scale) {
     return std::min(buttonSize * scale, std::max(buttonSize, std::min(size.x, size.y) / 5));
 }
 
+Bounds TouchControls::tile(SDL_Keycode key, Uint16 modifiers) const {
+    if (menuOpen())
+        for (const auto& control : controls_)
+            if (control.kind == Control::Kind::key && control.key == key && control.modifiers == modifiers)
+                return control.area;
+    return {};
+}
+
 void TouchControls::setMenu(bool open) {
     if (menu_ == open) return;
     menu_ = open;
@@ -116,31 +124,43 @@ void TouchControls::arrangeMenu() {
     const auto growth = std::clamp(frame_.buttonScale, 1., 1.5);
     const bool wide = frame_.size.x >= 480;
     const auto width = std::min(frame_.size.x - margin, (wide ? 600. : 420.) * growth);
-    const std::size_t columns = wide ? 8 : 4;
     const auto named = [](const Tile& tile) { return tile.named || tile.symbol.empty(); };
-    struct Place { std::size_t row, column, span; double offset; };
+    struct Place { std::size_t row, column, span, group; };
     std::vector<Place> places;
-    std::size_t row = 0, column = 0;
-    double offset = 0;
-    for (std::size_t i = 0; i < frame_.tiles.size(); ++i) {
-        const auto& tile = frame_.tiles[i];
-        const auto span = named(tile) ? columns / 4 : 1;
-        const bool group = i && tile.group != frame_.tiles[i - 1].group;
-        if (group || column + span > columns) {
-            ++row;
-            column = 0;
-            if (group) offset += groupGap;
+    std::size_t columns = wide ? 8 : 4;
+    const auto arrange = [&] {
+        places.clear();
+        std::size_t row = 0, column = 0, group = 0;
+        for (std::size_t i = 0; i < frame_.tiles.size(); ++i) {
+            const auto& tile = frame_.tiles[i];
+            const auto span = named(tile) ? columns / 4 : 1;
+            const bool next = i && tile.group != frame_.tiles[i - 1].group;
+            if (next || column + span > columns) {
+                ++row;
+                column = 0;
+                group += next;
+            }
+            places.push_back({row, column, span, group});
+            column += span;
+            // The last named tile of a group fills its row.
+            const bool last = i + 1 == frame_.tiles.size() || frame_.tiles[i + 1].group != tile.group;
+            if (last && named(tile) && !tile.symbol.empty()) places.back().span = columns - places.back().column;
         }
-        places.push_back({row, column, span, offset});
-        column += span;
-        // The last named tile of a group fills its row.
-        const bool last = i + 1 == frame_.tiles.size() || frame_.tiles[i + 1].group != tile.group;
-        if (last && named(tile) && !tile.symbol.empty()) places.back().span = columns - places.back().column;
+    };
+    const auto room = frame_.sheetBottom - margin - headerHeight - margin;
+    const auto rowHeight = [&](double between) {
+        return (room - between * double(places.back().group)) / double(places.back().row + 1);
+    };
+    arrange();
+    // A short window has more room for columns than for rows, and none to spare between groups.
+    if (!wide && rowHeight(groupGap) < 44) {
+        columns = 8;
+        arrange();
     }
-    const auto rows = row + 1;
-    const auto available = frame_.sheetBottom - margin - headerHeight - margin - offset;
-    const auto tileHeight = std::clamp(60 * frame_.buttonScale, 46., 90.);
-    const auto stride = std::clamp(available / double(rows), 24., tileHeight);
+    const auto between = rowHeight(groupGap) < 40 ? 0 : groupGap;
+    const auto rows = places.back().row + 1;
+    const auto offset = between * double(places.back().group);
+    const auto stride = std::min(rowHeight(between), std::clamp(60 * frame_.buttonScale, 46., 90.));
     // Beside the button that opened it, which leaves the chart in view on a wide screen.
     const auto west = wide ? frame_.size.x - margin / 2 - width : std::floor((frame_.size.x - width) / 2);
     const auto top = frame_.sheetBottom - margin / 2 - stride * double(rows) - offset - margin / 2 - headerHeight;
@@ -152,7 +172,7 @@ void TouchControls::arrangeMenu() {
         const auto& tile = frame_.tiles[i];
         const auto& place = places[i];
         const auto x = west + margin / 2 + unit * double(place.column);
-        const auto y = top + headerHeight + stride * double(place.row) + place.offset;
+        const auto y = top + headerHeight + stride * double(place.row) + between * double(place.group);
         controls_.push_back({.kind = Control::Kind::key,
             .area = {x, y, x + unit * double(place.span) - gap, y + stride - gap},
             .label = tile.title, .value = tile.value, .key = tile.key, .modifiers = tile.modifiers,

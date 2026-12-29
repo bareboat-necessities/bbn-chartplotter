@@ -434,7 +434,7 @@ void testViewerUiPresentation() {
     expect(!ui.piano().height() && ui.statusHeight(), "Ctrl+B did not hide just the piano");
 
     // On an 800 x 480 chart the same point falls on the coverage prompt,
-    // a menu tile and the digit 2. Only the topmost control should receive it.
+    // a menu tile and the digit 8. Only the topmost control should receive it.
     const Point overlap{350, frame.logical.y - ui.statusHeight() - 96};
     const auto tap = [&](Point at) {
         for (const auto type : {SDL_FINGERDOWN, SDL_FINGERUP})
@@ -474,7 +474,7 @@ void testViewerUiPresentation() {
     checkPromptHidden();
     expect(ui.touchControls().keypadOpen(), "Keypad did not open over the coverage prompt");
     const auto digit = tap(overlap);
-    expect(digit && digit->type == SDL_TEXTINPUT && digit->text.text[0] == '2' && !ui.menuOpen(),
+    expect(digit && digit->type == SDL_TEXTINPUT && digit->text.text[0] == '8' && !ui.menuOpen(),
            "Coverage prompt intercepted a keypad digit");
     frame.status.editor.clear();
     present();
@@ -882,21 +882,6 @@ void testLayersOnPhoneInLandscape() {
            "Fingers changed other layers than they touched");
 }
 
-// Geographic information adds one tile before Settings. The fixture has
-// neither a vessel position nor an original raster sheet.
-#ifdef CHART_API_HAS_FEATURE_DATABASE
-constexpr int baseSettingsTile = 17;
-#else
-constexpr int baseSettingsTile = 16;
-#endif
-// Routes follows the ruler. Settings, Full screen, Man overboard and Exit end the grid.
-#ifdef CHART_API_CHART_QUERIES
-constexpr int routeTile = 3, magnificationTile = 4, settingsTile = baseSettingsTile + 1;
-#else
-constexpr int magnificationTile = 3, settingsTile = baseSettingsTile;
-#endif
-constexpr int menuTiles = settingsTile + 4;
-
 void testViewerUiByTouch() {
     using namespace chart;
     using namespace chart::app;
@@ -956,23 +941,19 @@ void testViewerUiByTouch() {
     };
     present();
     const Point menu{326, 720 - ui.statusHeight() - 32};
-    // The phone grid compresses its rows to keep the 48 px header and
-    // both margins on screen as additional tools become available.
-    const auto tile = [&](int index, int count) {
-        const auto bottom = frame.logical.y - ui.statusHeight();
-        const auto available = bottom - 48. - 16.;
-        const auto columns = (count + 1) / 2 * 60 > available ? 3 : 2;
-        const auto rows = (count + columns - 1) / columns;
-        const auto stride = std::min(60., available / rows);
-        const auto top = bottom - 8 - stride * rows;
-        return Point{(index % columns + .5) * frame.logical.x / columns, top + stride * (index / columns + .5)};
+    const auto tile = [&](SDL_Keycode symbol, Uint16 modifiers = 0) {
+        const auto area = ui.touchControls().tile(symbol, modifiers);
+        expect(area.valid() && area.west >= 0 && area.south >= 0 && area.east <= frame.logical.x &&
+               area.north <= frame.logical.y - ui.statusHeight() && area.east - area.west >= 44 &&
+               area.north - area.south >= 44, "A menu tile is missing, off screen or too small for a finger");
+        return area.center();
     };
     tap(menu);
-    tap(tile(settingsTile, menuTiles));
+    tap(tile(SDLK_F6));
     expect(settingsRequested && !ui.touchControls().menuOpen(), "Settings did not request setup by finger");
 #ifdef CHART_API_CHART_QUERIES
     tap(menu);
-    tap(tile(routeTile, menuTiles));
+    tap(tile(SDLK_q, KMOD_LCTRL | KMOD_LALT));
     expect(planner.open(), "Routes could not be opened by finger");
     tap({194, 94});
     tap({194, 94});
@@ -983,28 +964,28 @@ void testViewerUiByTouch() {
     tap({32, frame.logical.y - ui.statusHeight() - planner.height() + 24});
     expect(!planner.open(), "Could not close the route editor");
     tap(menu);
-    tap(tile(0,menuTiles));
+    tap(tile(SDLK_l, KMOD_LSHIFT));
     expect(ui.menuOpen(),"Layers unavailable after route planning");
     ui.handle(key(SDLK_ESCAPE),frame.logical,interaction);
     present();
 #endif
     tap(menu);
-    tap(tile(0, menuTiles));
+    tap(tile(SDLK_l, KMOD_LSHIFT));
     expect(ui.menuOpen(), "Layers could not be opened by finger");
     ui.handle(key(SDLK_ESCAPE), frame.logical, interaction);
     present();
     tap(menu);
-    tap(tile(1, menuTiles));
+    tap(tile(SDLK_k, KMOD_LCTRL));
     expect(ui.menuOpen(), "Chart packs could not be opened by finger");
     ui.handle(key(SDLK_ESCAPE), frame.logical, interaction);
     present();
     tap(menu);
-    tap(tile(2, menuTiles));
+    tap(tile(SDLK_m));
     expect(ui.measure().open(), "Measuring could not be started by finger");
     ui.handle(key(SDLK_ESCAPE), frame.logical, interaction);
     present();
     tap(menu);
-    tap(tile(magnificationTile, menuTiles));
+    tap(tile(SDLK_m, KMOD_LCTRL));
     expect(layers.magnification == Magnification{1.5}, "The menu tile does not change the magnification");
 
     ui.handle(key(SDLK_ESCAPE), frame.logical, interaction);
@@ -1236,9 +1217,10 @@ void testViewerUiByMouse() {
         expect(click(x, bottom - 56) == (shown ? SDLK_MINUS : SDLK_UNKNOWN), "Wrong zoom out button for a mouse");
         // The first tile of the menu opens Layers.
         click(x, bottom);
-        constexpr int columns = 4;
-        const auto top = frame.logical.y - ui.statusHeight() - 8 - 60. * ((menuTiles + columns - 1) / columns);
-        expect(click(200, top + 30) == (shown ? SDLK_l : SDLK_UNKNOWN), "Wrong menu button for a mouse");
+        const auto tile = ui.touchControls().tile(SDLK_l, KMOD_LSHIFT);
+        expect(tile.valid() == shown, "Wrong menu button for a mouse");
+        const auto at = shown ? tile.center() : Point{x - 100, bottom - 300};
+        expect(click(at.x, at.y) == (shown ? SDLK_l : SDLK_UNKNOWN), "Wrong menu tile for a mouse");
         // Numbers come from the keyboard, so nothing may type into the editor.
         frame.status.editor = "Safety contour (m) 5_";
         present();

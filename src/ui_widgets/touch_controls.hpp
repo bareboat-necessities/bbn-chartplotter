@@ -86,6 +86,8 @@ public:
     [[nodiscard]] bool capturing() const { return press_.has_value(); }
     // Boxes of the round buttons, for neighbouring controls. Empty while hidden.
     [[nodiscard]] Bounds buttons() const { return buttons_; }
+    // Box of the menu tile for this key. Empty while the menu is closed.
+    [[nodiscard]] Bounds tile(SDL_Keycode key, Uint16 modifiers = 0) const;
     std::optional<OverlayBatch> draw();
     void presented(std::span<const OverlayId> unavailable);
     OverlayBatch reject();

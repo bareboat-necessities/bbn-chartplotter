@@ -251,6 +251,36 @@ void symbols() {
     }
 }
 
+// The whole menu of the viewer in a window as small as the controls allow.
+void shortMenu() {
+    for (const auto size : {Point{200, 200}, Point{320, 200}, Point{479, 200}, Point{480, 200}, Point{800, 200},
+                            Point{320, 240}, Point{360, 360}, Point{568, 320}, Point{320, 480}, Point{360, 640}}) {
+        const auto name = std::to_string(int(size.x)) + " x " + std::to_string(int(size.y));
+        Screen screen(size);
+        screen.frame.top = 0;
+        screen.frame.bottom = screen.frame.sheetBottom = size.y - 36;
+        screen.frame.tiles.clear();
+        const std::array groups{4, 8, 9, 3};
+        for (int group = 0, key = SDLK_a; group < int(groups.size()); ++group)
+            for (int i = 0; i < groups[group]; ++i, ++key)
+                screen.frame.tiles.push_back({.key = key, .title = "Tile " + std::to_string(key), .symbol = "route",
+                                              .group = group, .named = group == 0 || group == 3});
+        screen.paint();
+        screen.tap(screen.menu());
+        expect(screen.controls.menuOpen(), "The menu did not open at " + name);
+        std::vector<Bounds> boxes;
+        for (const auto& tile : screen.frame.tiles) {
+            const auto box = screen.controls.tile(tile.key);
+            expect(box.valid() && box.west >= 0 && box.south >= 48 && box.east <= size.x && box.north <= size.y - 36,
+                   "A tile is out of reach at " + name);
+            expect(size.y < 360 || (box.north - box.south >= 40 && box.east - box.west >= 36),
+                   "A tile is too small at " + name);
+            for (const auto& other : boxes) expect(!other.intersects(box), "Tiles overlap at " + name);
+            boxes.push_back(box);
+        }
+    }
+}
+
 void editorKeys() {
     using Action = widgets::PadKey::Action;
     widgets::TextField field;
@@ -438,6 +468,7 @@ int main(int, char**) {
         magnifiedMenu();
         menu();
         symbols();
+        shortMenu();
         editorKeys();
         cancelledTaps();
         keypad();
