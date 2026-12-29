@@ -1286,6 +1286,9 @@ struct Wizard : PackControls {
                 message = "World basemap required";
                 return;
             }
+            // The catalogue still describes the time before the installation.
+            catalogue = report;
+            remote = false;
             verified = true;
             go(single ? settingsPage : readyPage);
         });

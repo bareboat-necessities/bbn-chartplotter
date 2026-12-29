@@ -25,7 +25,7 @@ std::vector<std::pair<std::string, Point>> textBoxes;
 std::vector<DynamicOverlay> shapes;
 std::vector<OverlayAnnotation> textLines;
 std::atomic_int downloads{}, installs{}, onlineRequests{}, offlineRequests{};
-std::atomic_bool checked{};
+std::atomic_bool checked{}, activated{};
 
 void expect(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
@@ -51,7 +51,7 @@ api::Result<api::PackReport> process(const api::PackRequest& args, std::stop_tok
         japan.region="japan";
         japan.name="Japan and surrounding waters";
         japan.type="vector";
-        japan.installedRevision="1";
+        japan.installedRevision=activated ? "2" : "1";
         japan.revision="2";
         japan.terrain="osea-japan-3d";
         japan.coverage={{{{135,30},{142,30},{142,40},{135,40},{135,30}}}};
@@ -62,8 +62,10 @@ api::Result<api::PackReport> process(const api::PackRequest& args, std::stop_tok
         other.installedRevision=other.revision="1";
         auto& depth = result.packs.emplace_back();
         depth.id = "osea-japan-3d";
+        depth.name = "Japan and surrounding waters 3D";
         depth.type = "terrain";
         depth.revision = "2";
+        if (activated) depth.installedRevision = "2";
     } else if (args.action == install) {
         for (auto id : {"world-shapes", "osea-japan", "osea-japan-3d"})
             expect(std::ranges::find(args.ids, id) != args.ids.end(), "Lost cart item or automatic terrain");
@@ -75,6 +77,7 @@ api::Result<api::PackReport> process(const api::PackRequest& args, std::stop_tok
             while (!stop.stop_requested()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
             return api::Error{api::ErrorCode::cancelled,"Cancelled"};
         }
+        activated = true;
     } else if (args.action == installMedia && args.media.at(0).u8string()==u8"東京.bbnpak") {
         args.onProgress({.packId="osea-japan", .stage=api::PackInstallStage::validating,
                          .bytesExtracted=100, .bytesToExtract=100, .overallFraction=.76, .remaining={}, .message={}});
@@ -335,6 +338,13 @@ void exercise() {
     s.tap("Retry");
     s.await("All set");
     expect(downloads == 2, "Retry lost selection or terrain");
+    // The last page knows what has just been installed.
+    for (const auto& name : {japan, "3D · " + japan}) {
+        s.tap(name);
+        expect(buttons.contains("Remove") && buttons.contains("Verify installation"), "New chart cannot be removed");
+        expect(!buttons.contains("Add") && !buttons.contains("Download"), "Installed chart is offered again");
+        s.tap("arrow-left-google");
+    }
     s.tap("Close");
     expect(!panel.open(), "Close kept the panel");
 
