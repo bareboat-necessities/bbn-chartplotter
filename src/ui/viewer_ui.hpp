@@ -24,6 +24,7 @@
 #include "touch_mode.hpp"
 #include "viewer_interaction.hpp"
 #include "viewer_layers.hpp"
+#include "weather/panel.hpp"
 #include "../ui_widgets/overlay_painter.hpp"
 #include "../ui_widgets/touch_controls.hpp"
 
@@ -45,6 +46,7 @@ public:
              chart_api::chart::Storage* storage = nullptr);
 
     // The viewer supplies the active chart stack and consumes the resulting quilt.
+    WeatherPanel weather;
     bool suggestPacks{};
 #ifdef CHART_API_CHART_QUERIES
     RoutePlanner* planner{};

@@ -6,6 +6,7 @@
 #include "render/renderer_impl.hpp"
 #include "facade/include/chart_api/chart/layers.hpp"
 #include "render/window_scale.hpp"
+#include "weather/overlay_ids.hpp"
 
 namespace chart {
 namespace {
@@ -591,7 +592,10 @@ bool Renderer::Impl::draw(View view) {
     geometryActivity_.overlayRebuiltMeshes = overlays_.scene.rebuiltMeshes() + ui_.scene.rebuiltMeshes();
     geometryActivity_.overlayRebuiltVertices = overlays_.scene.rebuiltVertices() + ui_.scene.rebuiltVertices();
     visibilityReport_.uiGeneration = ui_.generation;
-    visibilityReport_.visibleOverlays = overlays_.scene.draws().size();
+    // Forecast objects use a reserved id range independent of user overlays.
+    visibilityReport_.visibleOverlays = std::ranges::count_if(overlays_.scene.draws(), [](const auto& draw) {
+        return !chart_api::chart::forecast::weatherId(draw.id);
+    });
     visibilityReport_.uiElements = ui_.scene.draws().size();
     visibilityReport_.resourceLimitedUi = ui_.limited.size();
     visibilityReport_.rejectedUiUpdates = ui_.scene.rejectedUpdates();

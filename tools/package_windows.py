@@ -141,13 +141,16 @@ def package(prefix, gdal, root):
     # hold only what this run selects. CMake installs no DLLs into bin.
     for dll in bin_dir.glob("*.dll"):
         dll.unlink()
-    for managed in ("share/proj", "etc/fonts", "share/fontconfig"):
+    for managed in ("share/proj", "share/eccodes", "etc/fonts", "share/fontconfig"):
         shutil.rmtree(root / managed, ignore_errors=True)
     for font in (root / "share" / "fonts").glob("DejaVu*.ttf"):
         font.unlink()
 
     # Data read at runtime. chart::platform::initializeRuntime() points PROJ
     # and fontconfig at these directories relative to bin.
+    definitions = library / "share" / "eccodes" / "definitions"
+    if definitions.exists():
+        stage.copy_tree(definitions, root / "share" / "eccodes" / "definitions")
     stage.copy_tree(library / "share" / "proj", root / "share" / "proj")
     stage.copy_tree(library / "etc" / "fonts", root / "etc" / "fonts")
     stage.copy_tree(library / "share" / "fontconfig", root / "share" / "fontconfig")

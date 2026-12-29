@@ -9,6 +9,9 @@ constexpr std::array providerNames{"NOAA ENC",         "Local charts", "USACE In
                                    "ELWIS Inland ENC", "EuRIS",        "Brazil raster",
                                    "Peru raster",      "OpenSeaMap",   "CM93"};
 bool supported(Layer l) {
+#ifndef CHART_API_CHART_CAMERA_ONLY
+    if (l == Layer::weather) return true;
+#endif
     return l <= Layer::currents || l == Layer::userOverlays || l == Layer::ownship || l == Layer::rangeRings;
 }
 } // namespace
@@ -21,6 +24,17 @@ LayerStatus Layers::status(Layer l) const {
         return {requested, false, VisibilityReason::unsupported};
     if (!requested)
         return {false, false, VisibilityReason::disabled};
+#ifndef CHART_API_CHART_CAMERA_ONLY
+    if (l == Layer::weather) {
+        const auto weather = scene.weather.state();
+        if (!weather.inventory)
+            return {true, false, weather.loading ? VisibilityReason::loading :
+                weather.diagnostic.empty() ? VisibilityReason::noData : VisibilityReason::failed};
+        if (weather.resourceLimited)
+            return {true, false, VisibilityReason::resourceLimited};
+        return {true, true, VisibilityReason::visible};
+    }
+#endif
     if (((l <= Layer::soundings || (l >= Layer::rasterCharts && l <= Layer::lights)) &&
          !state.requested[unsigned(Layer::nauticalCharts)]) ||
         (l >= Layer::basemapWater && l <= Layer::basemapCoastline && !state.requested[unsigned(Layer::basemap)]))
@@ -46,6 +60,16 @@ Result<void> Layers::change(Layer l, bool visible) {
     scene.sync();
     if (scene.requested[unsigned(l)] == visible)
         return {};
+#ifndef CHART_API_CHART_CAMERA_ONLY
+    if (l == Layer::weather) {
+        if (!visible) scene.weather.pause();
+        scene.requested[unsigned(l)] = visible;
+        scene.publishState();
+        scene.invalidate();
+        scene.bus->publish(LayerChanged{l, visible});
+        return {};
+    }
+#endif
     auto r = scene.options.replace([&](EngineOptions& o) {
         if (l <= Layer::terrain) {
             if (visible)

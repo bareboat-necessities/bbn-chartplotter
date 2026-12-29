@@ -672,3 +672,7 @@ chartplotter --offline --view=-74.1,40.5,-73.9,40.8 \
 | [Individual PDF plots and manifest](https://github.com/bareboat-necessities/bbn-chartplotter/releases/download/chart-pdfs/chart-1-pdfs.zip) | Individual ECDIS plots, the composite and both additions booklets, plus source metadata and plot settings. |
 
 [Return to the chart gallery](../README.md#charts-and-examples)
+
+## Local weather forecasts
+
+Choose **Weather** in the touch menu or press **F4**. Choose **Open** to browse files or enter a local path. Use **Fit** to move to the forecast region. Tap the field or model run to cycle through the available choices. Use the time bar to scrub and the triangle to collapse the controls. **Layers → Weather** hides the forecast and pauses playback. See [weather fields, units, playback and examples](weather.md).

@@ -39,6 +39,8 @@ ViewerUi::Action ViewerUi::applyLayers(Interaction& interaction) {
     if (changes.empty()) return Action::redraw;
     const auto previous = layers_;
     layers_.apply(changes, interaction.view());
+    if (layers_.weather != previous.weather)
+        (void)interaction.engine().layers().toggle(chart_api::chart::Layer::weather);
     measure_.setOpen(layers_.measure);
     if (layers_ == previous) return Action::redraw;
 
@@ -152,6 +154,8 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
 #endif
         return Action::redraw;
     }
+    if (!menuOpen() && !touch_.menuOpen() && !measure_.open() && !mob_.active() &&
+        !touch_.keypadOpen() && weather.handle(event, size)) return Action::redraw;
 #ifdef CHART_API_CHART_QUERIES
     const auto routePointer=widgets::pointerEvent(event,size);
     const bool touchingButtons=routePointer && routePointer->phase==widgets::PointerEvent::Phase::down &&
@@ -520,6 +524,7 @@ std::vector<TouchControls::Tile> ViewerUi::touchMenu(const UiFrame& frame) const
     panel(SDLK_f, KMOD_LCTRL, "Search", "search", panels);
     panel(SDLK_q, KMOD_LCTRL | KMOD_LALT, "Routes", "route", panels);
 #endif
+    panel(SDLK_F4, 0, "Weather", "current", panels);
     panel(SDLK_m, 0, "Measure distance", "measure-google", panels);
     panel(SDLK_k, KMOD_LCTRL, "Chart packs", "chart-management-proposal", panels);
 
@@ -600,6 +605,7 @@ void ViewerUi::drawTouch(const UiFrame& frame, std::string editor) {
 
 void ViewerUi::draw(UiFrame frame, const chart_api::chart::StackSummary& plan) {
     auto editor = frame.status.editor;
+    const bool editingSafety = !editor.empty();
     if (auto batch = statusBar_.draw(frame.logical, frame.palette, frame.batchMode ? StatusContent{} : std::move(frame.status))) {
         if (!renderer_.applyUiBatch(std::move(*batch)).rejected.empty()) {
             renderer_.applyUiBatch(statusBar_.reject());
@@ -675,6 +681,13 @@ void ViewerUi::draw(UiFrame frame, const chart_api::chart::StackSummary& plan) {
     }
     drawSearch(frame, boat);
     packs_.draw(renderer_, frame.logical, frame.palette, frame.view, boat);
+    if (weather.engine && layers_.weather != weather.engine->layers().status(chart_api::chart::Layer::weather).requested) {
+        layers_.weather = !layers_.weather;
+        layerMenu_.setEntries(layers_.entries(options_));
+    }
+    weather.draw(renderer_, frame, freeChart(frame.logical), boat,
+                 !frame.batchMode && !editingSafety && !menuOpen() && !touch_.menuOpen() && !mob_.active() &&
+                 !measure_.open() && !routeHeight && !statusBar_.expanded() && !crosshair_.detailsOpen());
 }
 
 void ViewerUi::drawSearch([[maybe_unused]] const UiFrame& frame, [[maybe_unused]] std::optional<GeoPoint> boat) {

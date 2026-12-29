@@ -13,6 +13,49 @@ using namespace chart_api::chart;
         if (!(x))                                                                                                      \
             throw std::runtime_error(#x);                                                                              \
     } while (false)
+// Exercise independent visibility on both chart types through the public API.
+// The window has a custom viewport, the offscreen raster is near the date line.
+void forecastOverlay(Engine& engine, Pixel marker, std::optional<OverlayId> ship) {
+    auto& w = engine.weather();
+    auto& r = engine.rendering();
+    auto& layers = engine.layers();
+    CHECK(w.open(std::filesystem::path(__FILE__).parent_path() / "weather/gfs.grib2"));
+    CHECK(w.wait());
+    CHECK(w.state().field == WeatherField::wind);
+    auto render = [&] {
+        CHECK(r.update());
+        auto image = r.capture();
+        CHECK(image && !w.state().resourceLimited);
+        return std::move(image).value().rgba;
+    };
+    for (bool users : {false, true}) {
+        CHECK(users ? layers.show(Layer::userOverlays) : layers.hide(Layer::userOverlays));
+        CHECK(layers.hide(Layer::weather));
+        auto hidden = render();
+        CHECK(!layers.status(Layer::weather).effective);
+        CHECK(layers.show(Layer::weather));
+        CHECK(w.setOpacity(.4));
+        auto visible = render();
+        CHECK(visible != hidden && layers.status(Layer::weather).effective);
+        auto hits = engine.overlays().pick(marker).value();
+        if (users && ship)
+            CHECK(hits.size() == 1 && hits.front().id == *ship);
+        else
+            CHECK(hits.empty());
+        CHECK(w.setOpacity(1));
+        CHECK(render() != visible);
+        CHECK(w.setOpacity(0));
+        CHECK(render() != visible);
+    }
+    CHECK(w.setOpacity(.4));
+    engine.actions().orient(35, 40, marker);
+    auto turned = render();
+    w.close();
+    CHECK(render() != turned);
+    engine.actions().orient(-35, -40, marker);
+    CHECK(r.update() && r.renderFrame());
+}
+
 struct Hooks {
     unsigned prepare{}, draw{}, release{};
     bool valid = true;
@@ -119,6 +162,7 @@ int main(int argc, char** argv) {
     CHECK(r.update() && r.capture());
     auto hits = overlays.pick(marker).value();
     CHECK(!hits.empty() && hits.front().id == symbol);
+    forecastOverlay(*engine, marker, symbol);
     CHECK(overlays.setVisible(ships, false));
     CHECK(r.update() && r.capture());
     CHECK(overlays.pick(marker).value().empty());
@@ -210,4 +254,5 @@ int main(int argc, char** argv) {
     auto visible = sheets.chartStack();
     CHECK(!visible.empty() && visible.front().active);
     CHECK(sheets.status(Layer::rasterCharts).effective);
+    forecastOverlay(*raster, {160, 100}, {});
 }

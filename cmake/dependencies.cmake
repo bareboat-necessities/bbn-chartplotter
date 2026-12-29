@@ -19,6 +19,19 @@ endfunction()
 # Without it, S-101 charts need a system GDAL of 3.14 or later.
 set(CHART_API_GDAL_ROOT "" CACHE PATH "GDAL built by tools/build_gdal.sh, to link and to ship in the package")
 
+# The OSEA product checker and chart cache tools build chart-data alone.
+# Resolve custom prefixes here, or use the compiler's system search paths
+# when ChartEngine itself is built.
+find_path(ECCODES_INCLUDE_DIR eccodes.h)
+find_library(ECCODES_LIBRARY NAMES eccodes)
+if(ECCODES_INCLUDE_DIR AND ECCODES_LIBRARY)
+    add_library(deps::eccodes UNKNOWN IMPORTED)
+    set_target_properties(deps::eccodes PROPERTIES IMPORTED_LOCATION "${ECCODES_LIBRARY}"
+        INTERFACE_INCLUDE_DIRECTORIES "${ECCODES_INCLUDE_DIR}")
+else()
+    chart_api_dependency_group(eccodes eccodes)
+endif()
+
 if(MSVC)
     if(CHART_API_GDAL_ROOT)
         find_package(GDAL 3.14 CONFIG REQUIRED PATHS "${CHART_API_GDAL_ROOT}" NO_DEFAULT_PATH)

@@ -9,3 +9,7 @@ The dispatcher keeps independent LayerChanged notifications per layer, and indep
 Hiding the raster layer suppresses activation of incoming as well as resident sheets. The center stack can still list their coverage. The worldwide shoreline has an independent visibility control and may remain visible when all nautical charts are hidden.
 
 ProviderInfo includes the source ID, producer, product and terms where published. An unavailable adapter such as EuRIS reports supported=false. The selected settings can include automatic regional providers. ChartEntry uses projected coverage bounds and includes edition, update and issue date when available. Empty text means that metadata was unavailable. expectedUpdate is the requested ENC update, which can differ from an installed revision. Raster sheets can report printed depth units. hasContourOrSoundingGeometry describes resident vector geometry only. It remains unset for raster or missing geometry. It cannot establish depth at a point. Use Queries with provenance and completeness checks for that.
+
+## Weather
+
+`Layer::weather` controls the forecast independently of `Layer::userOverlays` and the chart providers. It starts requested, with no data until a supported file loads. Status reports forecast availability even in a data-only engine. Use `engine.weather().state().bounds` for selected coverage and `sample` for point availability. Hiding weather pauses the forecast clock. Closing the file releases cached frames. Geographic weather objects are non-pickable and projected at sea level.

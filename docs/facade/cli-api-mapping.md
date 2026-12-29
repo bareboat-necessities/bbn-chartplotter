@@ -67,3 +67,12 @@ The standalone viewer handles [GPX snapshot previews](../user-guide.md#preview-a
 | USB, updates and maintenance | installMedia with media, verify, remove, update, prune, allInstalled, preview, acceptNoaaAgreement |
 
 The separate chart-pdf tool uses the same exporter as exportPdf. PdfRequest selects the source, panel, local archive, layout, output, scale, grid, magnetic point and supplementary tables. EngineOptions supplies the cache, catalogue, offline, refresh, palette and safety settings. The independent chart-query utility remains a terminal inspection tool. The engine supports in-process queries through Queries.
+
+## Local forecast options
+
+| Viewer | Engine |
+| --- | --- |
+| `--grib`, `--grib-info` | Weather::open and Weather::inspect |
+| `--grib-field`, `--grib-opacity`, `--grib-arrows`, `--grib-isobars` | setField, setOpacity, setWindArrows, setIsobars |
+| `--grib-time`, `--grib-play`, `--grib-speed`, `--grib-loop` | seek, first, last, play, setPlaybackSpeed, setLoop |
+| `--grib-fit` | Copy WeatherState::bounds. If east exceeds 180°, subtract 360° from east before Actions::fitBounds (190° becomes −170°) |

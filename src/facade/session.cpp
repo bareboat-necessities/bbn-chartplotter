@@ -231,6 +231,15 @@ struct Canvas final : host::MapSession {
         }
     }
 
+    void publishPalette() {
+        renderer.setBasemapPalette(status.palette);
+        auto& settings = engine.options();
+        using namespace chart_api::chart;
+        auto portrayal = settings.get(&EngineOptions::portrayal);
+        portrayal.palette = static_cast<Palette>(status.palette);
+        (void)settings.set(&EngineOptions::portrayal, std::move(portrayal));
+    }
+
     void cyclePalette() override {
         const auto next = nextPalette(status.pendingPalette.value_or(status.palette));
         if (next == status.palette) {
@@ -240,7 +249,7 @@ struct Canvas final : host::MapSession {
         if (charts.empty() && !startup.expectInitialCharts && !followViewport) {
             status.pendingPalette.reset();
             status.palette = next;
-            renderer.setBasemapPalette(status.palette);
+            publishPalette();
             dirty = true;
             return;
         }
@@ -473,7 +482,7 @@ struct Canvas final : host::MapSession {
                 update->error = "insufficient GPU memory for the symbol atlas";
             if (update->error.empty()) {
                 status.palette = update->palette;
-                renderer.setBasemapPalette(status.palette);
+                publishPalette();
                 std::cout << paletteLabel(status.palette) << " palette" << std::endl;
             } else {
                 std::cerr << paletteLabel(update->palette) << " palette unavailable: " << update->error << '\n';
@@ -1006,6 +1015,7 @@ chart_api::chart::sdl::SessionPlan displayPlan(Options input, std::shared_ptr<Wo
     config.storage.featureDatabase = options.sources.featureDatabase;
     config.network.offline = options.packsOffline();
     config.network.packsOnly = options.packsOnly;
+    config.portrayal.palette = static_cast<chart_api::chart::Palette>(options.sources.portrayal.palette);
 
     out.home = initialBounds(startup.requestedView);
     out.savedHome = startup.savedHome;

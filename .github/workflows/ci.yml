@@ -71,7 +71,7 @@ jobs:
           apt-get -o Acquire::Retries=3 update
           apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
             build-essential ca-certificates cmake file fonts-dejavu-core fonts-noto-cjk git glslang-tools ninja-build pkg-config \
-            libarchive-dev liblzma-dev libcairo2-dev libcurl4-openssl-dev libgeos-dev libgeotiff-dev libhdf5-dev \
+            libeccodes-dev libarchive-dev liblzma-dev libcairo2-dev libcurl4-openssl-dev libgeos-dev libgeotiff-dev libhdf5-dev \
             libjson-c-dev liblua5.4-dev libopenjp2-7-dev libproj-dev libtiff-dev libnetcdf-dev libpng-dev libpango1.0-dev libfribidi-dev librsvg2-dev \
             libsdl2-dev libsqlite3-dev libssl-dev libvulkan-dev libxml2-dev nlohmann-json3-dev libzstd-dev \
             mesa-vulkan-drivers spirv-tools vulkan-validationlayers xauth xdotool xvfb zlib1g-dev
@@ -176,6 +176,7 @@ jobs:
           dpkg-deb --info "$package"
           apt-get -o Acquire::Retries=3 install -y --no-install-recommends "$PWD/$package"
           test -x /usr/bin/chartplotter
+          for sample in tests/weather/*.grib[12]; do /usr/bin/chartplotter --grib "$sample" --grib-info; done
           test -x /usr/bin/chart-pdf
           test -x /usr/bin/chart-query
           test -r /usr/share/bbn-chartplotter/gebco-2026-medium.nc
@@ -404,12 +405,16 @@ jobs:
             dpkg-deb --info "$package"
             dpkg-deb -x "$package" "$root"
           done
+          fixtures="$PWD/tests/weather"
           cd "$root"
           cmake -S usr/share/chart_api/examples -B external -G Ninja \
             -DCMAKE_PREFIX_PATH="$root/usr" -DCHART_API_GDAL_ROOT=/opt/chart_api-gdal -DCMAKE_BUILD_TYPE=Release
           cmake --build external --parallel 4
           external/chart-events/chart-events
           external/navigation-feed/navigation-feed
+          external/weather-sample/weather-sample "$fixtures/gfs.grib2" 37.5 -125 | grep -F 'wind '
+          external/weather-sample/weather-sample "$fixtures/waves.grib2" 38 -125 | grep -F 'waves '
+          external/weather-sample/weather-sample "$fixtures/steps.grib1" 50 5 | grep -F 'temperature '
           export XDG_RUNTIME_DIR="$root/runtime" SDL_VIDEODRIVER=x11 CHART_API_DEMO_FRAMES=3
           mkdir -m 700 "$XDG_RUNTIME_DIR"
           export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"

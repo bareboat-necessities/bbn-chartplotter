@@ -16,6 +16,7 @@
 #include "scheduler/worker_pool.hpp"
 #include "util/png_snapshot.hpp"
 #include "viewer_surface.hpp"
+#include "weather/overlay_ids.hpp"
 #include <SDL_vulkan.h>
 #include <chart_api/chart/adapters/vulkan.hpp>
 
@@ -409,6 +410,9 @@ struct WindowSurface final : detail::Surface {
         auto report = renderer.visibilityReport();
         s.stats.activity = renderer.geometryActivity();
         s.stats.limitedOverlays = report.resourceLimitedOverlays;
+        bool forecastLimited = std::ranges::any_of(renderer.unavailableOverlays(), forecast::weatherId);
+        if (s.weatherGpuLimited.exchange(forecastLimited) != forecastLimited)
+            s.bus->publish(WeatherChanged{WeatherChanged::availability});
         s.animating = report.terrainTransitionPending || renderer.terrainHierarchyMayAdvance() ||
                       (renderer.chartGeometryUploadPending() && renderer.chartGeometryUploadMayRetry()) ||
                       (report.resourceLimitedRasterPages && renderer.chartRasterUploadMayRetry()) ||

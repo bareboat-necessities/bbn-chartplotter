@@ -106,6 +106,10 @@ struct Scene {
     bool single{}, loading{}, failed{}, limited{};
     std::array<bool, static_cast<size_t>(Layer::count)> requested{}, available{};
     std::unique_ptr<Surface> surface;
+#ifndef CHART_API_CHART_CAMERA_ONLY
+    std::atomic_bool weatherGpuLimited{};
+    Weather weather{*this};
+#endif
     Scene(Events&, Options&);
     Point middle() const { return {rect.x + rect.width / 2, rect.y + rect.height / 2}; }
     Point local(Point p) const { return {p.x - rect.x, p.y - rect.y}; }

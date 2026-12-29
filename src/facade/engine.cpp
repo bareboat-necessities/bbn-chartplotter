@@ -261,6 +261,7 @@ Queries& Engine::queries() noexcept {
 }
 #endif
 #ifndef CHART_API_CHART_CAMERA_ONLY
+Weather& Engine::weather() noexcept { return impl->scene.weather; }
 Environment& Engine::environment() noexcept {return impl->environment;}
 Storage& Engine::storage() noexcept {
     return impl->storage;

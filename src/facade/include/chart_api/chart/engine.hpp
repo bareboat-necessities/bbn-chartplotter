@@ -11,6 +11,7 @@
 #ifndef CHART_API_CHART_CAMERA_ONLY
 #include "storage.hpp"
 #include "environment.hpp"
+#include "weather.hpp"
 #endif
 
 namespace chart_api::chart {
@@ -39,6 +40,7 @@ public:
     Routing& routing() noexcept;
 #endif
 #ifndef CHART_API_CHART_CAMERA_ONLY
+    Weather& weather() noexcept;
     Environment& environment() noexcept;
     Storage& storage() noexcept;
 #endif
