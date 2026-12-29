@@ -751,7 +751,9 @@ struct ObjectSearch::Panel : setup::PackControls {
     }
     void showList() {
         if (listFits()) {
-            expanded = reveal = dirty = true;
+            expanded = true;
+            // The list must not cover the chosen object.
+            select(*chosen);
             return;
         }
         docked = false;
