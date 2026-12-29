@@ -62,7 +62,8 @@ ChartFeature feature(std::string type, std::string id, const char* wkt, std::vec
     return feature;
 }
 
-void testLiveDepths(const fs::path& root) {
+void testLiveDepths(const fs::path& root, bool inland) {
+    fs::create_directories(root);
     const auto database = root / "features.sqlite";
     const auto inventoryPath = root / "depth-inventory.sqlite";
     InventoryStore inventory(inventoryPath);
@@ -404,7 +405,10 @@ void testLiveDepths(const fs::path& root) {
                 "A single-lake cell lost its reviewed low-water reference");
         sqlite::execute(db.get(),"UPDATE cells SET name='US4MI1EL' WHERE name='US4MN1DF'");
         const auto river = applyChartDepths(packed,detail);
-        require(river->elevations == detail->elevations && river->contributions == detail->contributions &&
+        require(river->reliefElevation(index(0,0)) == -7 &&
+                river->contributions.back().source.starts_with("Chart relative relief ") &&
+                river->displayElevation(index(6,6)) == detail->displayElevation(index(6,6)) &&
+                applyChartDepths(packed,river)->elevations == river->elevations &&
                 river->classification[index(0,0)] == TerrainSurface::water &&
                 river->classification[index(4,1)] == TerrainSurface::land &&
                 river->classification[index(6,6)] == TerrainSurface::water &&
@@ -478,7 +482,8 @@ void testLiveDepths(const fs::path& root) {
         sqlite::execute(db.get(),"UPDATE cells SET datum='S57:13',plane=NULL WHERE name='US4MI1EL';"
                                  "UPDATE datums SET name='S57:13' WHERE name='S57:25'");
         const auto lowWater = applyChartDepths(packed,detail);
-        require(lowWater->classification[index(25,2)] == TerrainSurface::water &&
+        if (!inland) require(lowWater == detail, "A coastal low-water datum acquired inland relief");
+        else require(lowWater->classification[index(25,2)] == TerrainSurface::water &&
                 lowWater->classification[index(6,6)] == TerrainSurface::land &&
                 lowWater->elevations == detail->elevations && lowWater->contributions == detail->contributions,
                 "An unresolved low-water reference changed the bed or lost the chart water outline");
@@ -705,7 +710,8 @@ void testSmallSpatialQuery(const fs::path& database) {
 int main() {
     try {
         Workspace root;
-        testLiveDepths(root.path);
+        testLiveDepths(root.path/"noaa-lakes-rivers"/"revision",true);
+        testLiveDepths(root.path/"noaa-east"/"revision",false);
         testInlandGeography(root.path/"osea-fixture"/"revision");
         testOccludedSoundings(root.path / "occluded.tif");
         testBankInterpolation();

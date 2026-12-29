@@ -478,8 +478,13 @@ The viewer treats the water outline and the bed height separately. Great
 Lakes depth polygons can identify water even when the chart gives too wide
 a depth range to estimate a height. On elevated land samples, explicit
 depth and unsurveyed water polygons also work with unresolved IGLD85,
-local and low-water references. The viewer preserves the existing elevation
-and source there. Chart coverage alone supplies no water classification.
+local and low-water references. On an elevated land DEM, supported
+observations can supply relative relief along a sloping river or lake
+without a single published level. Datum 13 can also occur on tidal charts,
+so this treatment is limited to the NOAA Lakes and Rivers pack for that
+datum. Where only the outline is known the
+viewer preserves elevation and source. Chart coverage alone supplies no
+water classification.
 Land, dry walls, datum exclusions, missing samples and drying ground stay
 protected.
 

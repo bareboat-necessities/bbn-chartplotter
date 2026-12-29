@@ -410,6 +410,7 @@ struct PackedEstimate {
     double height{};
     enum class Evidence { range, observation, land, lakeGrid } evidence{};
     double maximumDepth{};
+    bool relative{};
 };
 
 // Cross-check the IGLD85 note against the NOAA lake and station table
@@ -482,7 +483,7 @@ void readInlandMask(const std::filesystem::path& root, FeatureStore& features, c
 // Replay only records intersecting this tile and its interpolation margin.
 // The query sorts integer keys, leaving large WKB blobs out of the sorter.
 void readDepthWindow(sqlite3* db, FeatureStore& features, const HeightTile& tile, std::span<PackedEstimate> estimates,
-                     ChartShore& shore, std::stop_token stop) {
+                     ChartShore& shore, bool inlandRegion, std::stop_token stop) {
     const auto nw = terrainTileSample(tile.id,-1,-1);
     const auto se = terrainTileSample(tile.id,HeightTile::intervals+1,HeightTile::intervals+1);
     const Bounds knots{nw.x,se.y,se.x,nw.y};
@@ -521,9 +522,9 @@ void readDepthWindow(sqlite3* db, FeatureStore& features, const HeightTile& tile
         // surface of inland water. Never subtract it from bathymetry.
         const bool localDatum = !plane && cell.textView(3) == "S57:24";
         const bool relative = localDatum && hasLandModel;
-        // Unresolved IGLD85 reaches and low-water charts (e.g. Lake
-        // Champlain) have usable geometry but no fixed vertical offset.
-        const bool unresolved = !plane && (greatLakes || localDatum || cell.textView(3) == "S57:13");
+        // Low water (13) is also a possible coastal datum. Limit its
+        // relative interpretation to the inland pack (e.g. Champlain).
+        const bool unresolved = !plane && (greatLakes || localDatum || (inlandRegion && cell.textView(3) == "S57:13"));
         if (!relative && ((!plane && !unresolved) || tile.id.zoom < 12)) {
             cell.reset();
             do { more = keys.row(); } while (more && keys.integer(0)==id && !stop.stop_requested());
@@ -547,7 +548,7 @@ void readDepthWindow(sqlite3* db, FeatureStore& features, const HeightTile& tile
                 auto ordinal = record.integer(1);
                 record.reset();
                 if (ordinal < 0) throw std::runtime_error("Invalid chart depth ordinal");
-                if (unresolved && !relative && (kind == DepthKind::sounding || kind == DepthKind::contour)) {
+                if (unresolved && !hasLandModel && (kind == DepthKind::sounding || kind == DepthKind::contour)) {
                     more = keys.row();
                     continue;
                 }
@@ -595,12 +596,23 @@ void readDepthWindow(sqlite3* db, FeatureStore& features, const HeightTile& tile
                         return;
                     }
                     const auto old = tile.sampleSource(i);
-                    const bool relativeBed = relative && source.datum == "S57:24" &&
-                        old < tile.contributions.size() && landModel(tile.contributions[old].source);
-                    if (unresolved && !relativeBed) {
+                    const bool onLandModel = unresolved && old < tile.contributions.size() &&
+                                             landModel(tile.contributions[old].source);
+                    if (unresolved && !(relative && source.datum == "S57:24" && onLandModel)) {
                         if (tile.elevations[i] <= 0 || (tile.classification[i] != TerrainSurface::land &&
-                            !(tile.classification[i] == TerrainSurface::water && old < tile.contributions.size() &&
-                              landModel(tile.contributions[old].source)))) return;
+                            !(tile.classification[i] == TerrainSurface::water && onLandModel))) return;
+                        // A river's reference can slope along the reach.
+                        // Render supported depths below the local DEM water
+                        // surface without assigning an absolute chart level.
+                        if (onLandModel && water.observation && (source.datum == "S57:25" || source.datum == "S57:13")) {
+                            source.relative = true;
+                            source.plane = tile.displayElevation(i);
+                            source.height = source.plane - *water.observation;
+                            source.evidence = PackedEstimate::Evidence::observation;
+                            estimates[i] = source;
+                            shore.record(i, water, source.plane, true);
+                            return;
+                        }
                         // Keep any existing charted bed. Do not project a
                         // single lake level along a river or across a lock.
                         if (water.land || water.unsurveyed ||
@@ -613,6 +625,7 @@ void readDepthWindow(sqlite3* db, FeatureStore& features, const HeightTile& tile
                     if (relative) {
                         if (tile.elevations[i] == HeightTile::noData || tile.classification[i] == TerrainSurface::drying)
                             return;
+                        source.relative = true;
                         source.plane = tile.displayElevation(i);
                     }
                     shore.record(i, water, source.plane, relative || greatLakes);
@@ -685,7 +698,7 @@ void readDepthWindow(sqlite3* db, FeatureStore& features, const HeightTile& tile
                     }
                     source.height=source.plane-*depth;
                     estimates[i]=source;
-                },stop,relative ? harbor::WaterSearch::local :
+                },stop,unresolved && hasLandModel ? harbor::WaterSearch::local :
                        greatLakes && plane && hasLandModel ? harbor::WaterSearch::lake : harbor::WaterSearch::coastal);
         }
     }
@@ -705,7 +718,8 @@ std::shared_ptr<const HeightTile> applyChartDepths(const std::filesystem::path& 
     sqlite::Statement schema(db.get(),"PRAGMA user_version");
     if (!schema.row() || schema.integer(0)!=5) throw std::runtime_error("Unsupported chart depth index");
     FeatureStore features(database.parent_path()/"features.sqlite", FeatureStore::Mode::readOnly);
-    readDepthWindow(db.get(),features,*tile,estimates,shore,stop);
+    const bool inlandRegion = database.parent_path().parent_path().filename() == "noaa-lakes-rivers";
+    readDepthWindow(db.get(),features,*tile,estimates,shore,inlandRegion,stop);
     if (!stop.stop_requested()) {
         try {
             readInlandMask(database.parent_path(),features,*tile,estimates,shore,stop);
@@ -757,7 +771,7 @@ std::shared_ptr<const HeightTile> applyChartDepths(const std::filesystem::path& 
         });
         if (entry==entries.end()) {
             if (entries.size()>=HeightTile::maximumContributors) continue;
-            const auto label = sample.datum == "S57:24" ? "Chart relative relief " : "Chart ";
+            const auto label = sample.relative ? "Chart relative relief " : "Chart ";
             if (bed) {
                 entries.push_back(*bed);
                 entries.back().sampleCount = 0;
