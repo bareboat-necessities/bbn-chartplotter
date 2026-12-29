@@ -18,7 +18,7 @@ struct Surface : api::Presentation {
     api::OverlayBatchResult applyOverlayBatch(OverlayBatch) override { return {}; }
     std::span<const OverlayId> unavailableUi() const override { return {}; }
     void displayLayers(unsigned, bool, api::Units, api::Density, float, float) override {}
-    void grid(std::optional<api::Palette>, double) override {}
+    void grid(std::optional<api::Palette>, double, bool) override {}
     void setNightShadow(std::optional<GeoPoint>) override {}
     Point find(std::string name) const {
         for (auto &item : batch.upsert)
