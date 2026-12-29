@@ -26,7 +26,8 @@ VIEWS = {
     "Mahoning": (-87.8535828, 43.3405331),  # wreck mooring buoy 8
     "Mack": (-84.72, 45.816),
     "Belmont": (-87.6376, 41.9433),
-    "StMarysRiver": (-84.33, 46.507),
+    "StMarysRiver": (-84.33, 46.507),  # bank at the edge of the North Basin
+    "StMarysChannel": (-84.33, 46.5042),  # inside charted 3.6–5.4 m water
     "NY": (-74.040, 40.692),
     "Shilshole": (-122.407, 47.682),
 }
@@ -37,7 +38,7 @@ def cases():
     for name in VIEWS:
         if name in TIDAL:
             widths = (1.5, 24)
-        elif name in ("Mendota", "MilleLacs", "Seneca", "Torch", "StMarysRiver"):
+        elif name in ("Mendota", "MilleLacs", "Seneca", "Torch", "StMarysRiver", "StMarysChannel"):
             widths = (2, 25)
         else:
             widths = (0.45, 4, 36, 140)
@@ -72,6 +73,10 @@ def check(name, km, image):
         # both the waterfront and open water in the surrounding frame.
         if not .15 < water((60, 40, 740, 440)) < .90:
             return "expected both Chicago waterfront and lake"
+    elif name == "StMarysRiver" and km == 2:
+        # Three ENC scales mark the centre as land right beside the water.
+        if not .1 < water((360, 200, 440, 280)) < .9:
+            return "expected the North Basin shoreline"
     elif km <= 4 or name in ("Michigan", "Superior", "Huron", "Ontario", "Erie"):
         if water((384, 224, 416, 256)) < .55:
             return "expected water at the view centre"
