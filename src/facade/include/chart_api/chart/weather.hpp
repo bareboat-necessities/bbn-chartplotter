@@ -39,7 +39,7 @@ struct WeatherMessage {
     int edition{};
     WeatherRun run;
     UtcTime valid{};
-    std::string parameter, name, unit, levelType, level, interval, grid, projection;
+    std::string parameterId, parameter, name, unit, levelType, level, interval, grid, projection;
     int width{}, height{};
     double dx{}, dy{};
     GeoBounds bounds{};
@@ -77,8 +77,10 @@ struct WeatherChanged {
 // Owner-thread controls. Opening and frame changes are asynchronous. A snapshot
 // always describes the last committed frame, even during replacement.
 class Weather {
-  public:
+public:
     ~Weather();
+    // Blocking metadata scan. Does not replace an active session.
+    static Result<std::shared_ptr<const WeatherInventory>> inspect(const std::filesystem::path&);
     Result<void> open(const std::filesystem::path&);
     void cancel();
     void close();
@@ -103,7 +105,7 @@ class Weather {
     std::vector<WeatherValue> sample(GeoPosition) const;
     Result<std::vector<WeatherValue>> sample(GeoPosition, UtcTime) const;
 
-  private:
+private:
     friend struct detail::Scene;
     friend class Rendering;
     friend class Layers;

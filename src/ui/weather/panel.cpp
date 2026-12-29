@@ -115,7 +115,8 @@ bool WeatherPanel::handle(const SDL_Event& e, Point size) {
     if (!pointer)
         return false;
     auto p = pointer->position;
-    cursor = p;
+    if (!owner && !widgets::contains(panel, p))
+        cursor = p;
     auto hit = [&](Button& b) {
         auto fraction = std::clamp((p.x - b.box.west) / (b.box.east - b.box.west), 0., 1.);
         b.action(fraction);
@@ -144,7 +145,10 @@ bool WeatherPanel::handle(const SDL_Event& e, Point size) {
                 return true;
             }
     }
-    return false;
+    // A passive mouse move refreshes the cursor sample. Never capture a drag
+    // that started on the chart.
+    return expanded && context == 1 && pointer->phase == widgets::PointerEvent::Phase::move && !pointer->finger &&
+           !pointer->held && !buttons.empty();
 }
 void WeatherPanel::draw(api::Presentation& renderer, const UiFrame& frame, Bounds area,
                         std::optional<GeoPoint> boat, bool allow) {
@@ -154,6 +158,7 @@ void WeatherPanel::draw(api::Presentation& renderer, const UiFrame& frame, Bound
     auto& weather = engine->weather();
     auto s = weather.state();
     bool visible = s.inventory && engine->layers().status(api::Layer::weather).requested;
+    panel = {};
     if (!allow || (!visible && !expanded) || area.east - area.west < 200) {
         if (!block.empty())
             renderer.applyUiBatch(block.clear());
@@ -165,10 +170,15 @@ void WeatherPanel::draw(api::Presentation& renderer, const UiFrame& frame, Bound
     constexpr unsigned bg = 0xf32a2013, button = 0xff493d25, on = 0xff675323;
     double width = std::min(494., area.east - area.west), left = (area.east + area.west - width) / 2;
     double bottom = area.north - 4;
-    int rows = !expanded ? 1 : browse ? 8 : !visible ? 2 : 9;
+    // Leave the lower left man-overboard control fully exposed in portrait.
+    if (left < 70 && !frame.batchMode)
+        bottom -= 56;
+    const bool multiple = s.times.size() > 1;
+    int rows = !expanded ? (multiple ? 2 : 1) : browse ? 8 : !visible ? 2 : 9;
     double row = std::min(39., (bottom - 6) / rows);
     double top = bottom - row * rows;
-    paint.box({left, top, left + width, bottom}, {0, bg, 0}, 170, 10);
+    panel = {left, top, left + width, bottom};
+    paint.box(panel, {0, bg, 0}, 170, 10);
     auto cell = [&](int r, int i, int n) {
         return Bounds{left + 3 + i * width / n, top + r * row + 2, left + (i + 1) * width / n - 3,
                       top + (r + 1) * row - 2};
@@ -199,8 +209,26 @@ void WeatherPanel::draw(api::Presentation& renderer, const UiFrame& frame, Bound
         stamp += "  " + tr("Expired");
     if (s.loading)
         stamp += " …";
+    auto transport = [&](int r) {
+        key(r, 0, 5, "|◀", [this] { engine->weather().first(); });
+        key(r, 1, 5, "◀", [this] { engine->weather().previous(); });
+        key(
+            r, 2, 5, s.playing ? tr("Pause") : tr("Play"),
+            [this] {
+                auto& w = engine->weather();
+                if (w.state().playing)
+                    w.pause();
+                else
+                    w.play();
+            },
+            s.playing);
+        key(r, 3, 5, "▶", [this] { engine->weather().next(); });
+        key(r, 4, 5, "▶|", [this] { engine->weather().last(); });
+    };
     if (!expanded) {
         key(0, 0, 1, stamp + "  ▲", [this] { expanded = true; });
+        if (multiple)
+            transport(1);
     } else if (browse) {
         key(0, 0, 3, tr("Back"), [this] {
             browse = false;
@@ -257,7 +285,7 @@ void WeatherPanel::draw(api::Presentation& renderer, const UiFrame& frame, Bound
                 [this, f = s.fields[(next + 1) % s.fields.size()]] { (void)engine->weather().setField(f); }, true);
             auto& runs = s.inventory->runs;
             auto run = std::find(runs.begin(), runs.end(), s.run) - runs.begin();
-            key(1, 1, 2, std::format("{} {:%m-%d %H:%M}Z", s.run.center, s.run.reference),
+            key(1, 1, 2, std::format("{:%Y-%m-%d %H:%M}Z", s.run.reference),
                 [this, r = runs[(run + 1) % runs.size()]] { (void)engine->weather().setRun(r); });
             auto has = [&](auto f) { return std::ranges::find(s.fields, f) != s.fields.end(); };
             bool vector = has(api::WeatherField::wind) || s.field == api::WeatherField::currents;
@@ -320,43 +348,37 @@ void WeatherPanel::draw(api::Presentation& renderer, const UiFrame& frame, Bound
                 if (!times.empty())
                     (void)w.seek(times[std::lround(f * (times.size() - 1))]);
             });
-            key(6, 0, 5, "|◀", [this] { engine->weather().first(); });
-            key(6, 1, 5, "◀", [this] { engine->weather().previous(); });
-            key(
-                6, 2, 5, s.playing ? "Ⅱ" : "▶",
-                [this] {
+            if (multiple) {
+                transport(6);
+                key(7, 0, 3, std::format("{:g}×", s.speed), [this] {
                     auto& w = engine->weather();
-                    if (w.state().playing)
-                        w.pause();
-                    else
-                        w.play();
-                },
-                s.playing);
-            key(6, 3, 5, "▶|", [this] { engine->weather().next(); });
-            key(6, 4, 5, "▶▶", [this] { engine->weather().last(); });
-            key(7, 0, 3, std::format("{:g}×", s.speed), [this] {
-                auto& w = engine->weather();
-                auto rate = w.state().speed;
-                (void)w.setPlaybackSpeed(rate == 4 ? .5 : rate * 2);
-            });
-            key(
-                7, 1, 3, tr("Loop"),
-                [this] {
-                    auto& w = engine->weather();
-                    w.setLoop(!w.state().loop);
-                },
-                s.loop);
-            label(cell(7, 2, 3),
-                  std::format("{:+} min",
-                              std::chrono::duration_cast<std::chrono::minutes>(s.valid - s.run.reference).count()),
+                    auto rate = w.state().speed;
+                    (void)w.setPlaybackSpeed(rate == 4 ? .5 : rate * 2);
+                });
+                key(
+                    7, 1, 3, tr("Loop"),
+                    [this] {
+                        auto& w = engine->weather();
+                        w.setLoop(!w.state().loop);
+                    },
+                    s.loop);
+            } else {
+                label(cell(6, 0, 1), tr("Single forecast time"), ink);
+            }
+            label(cell(7, multiple ? 2 : 0, multiple ? 3 : 1),
+                  std::format("{:+g} h",
+                              std::chrono::duration<double, std::ratio<3600>>(s.valid - s.run.reference).count()),
                   ink);
             label(cell(8, 0, 1),
-                  utf8(s.inventory->path.filename()) + " · " + std::to_string(s.inventory->messages.size()) + " " +
-                      tr("fields"),
+                  s.run.center + " · " + utf8(s.inventory->path.filename()) + " · " +
+                      std::to_string(s.inventory->messages.size()) + " " + tr("fields"),
                   ink);
         }
     }
-    if (!renderer.applyUiBatch(block.replace(std::move(paint))).rejected.empty())
+    buttons.push_back({panel, [](double) {}});
+    if (!renderer.applyUiBatch(block.replace(std::move(paint))).rejected.empty()) {
         buttons.clear();
+        panel = {};
+    }
 }
 } // namespace chart::app

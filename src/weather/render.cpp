@@ -109,28 +109,42 @@ Art prepare(const Frame& frame, Field field, bool isobars, bool shadeField, doub
         shade(art, *frame.at(field), light, cancel);
     if (isobars && frame.contains(Field::pressure))
         contours(art, *frame.at(Field::pressure), cancel);
+    for (auto& item : art)
+        if (std::holds_alternative<OverlayPaths>(item.geometry))
+            item.style.stroke = light < .7 ? 0xffabc3ce : 0xff35220d;
     return art;
 }
-void symbols(Art& art, const Frame& frame, const WeatherState& state, View view, Point size, double light) {
+void symbols(Art& art, const Art& base, const Frame& frame, const WeatherState& state, View view, Point size,
+             double light) {
     ::chart::ChartCoordinates camera(view, size, size);
     unsigned ink = light < .7 ? 0xffabc3ce : 0xff35220d;
     std::vector<Point> occupied;
     Art labels;
-    for (auto& item : art) {
+    for (const auto& item : base) {
         auto paths = std::get_if<OverlayPaths>(&item.geometry);
         if (!paths)
             continue;
-        item.style.stroke = ink;
+
+        if (labels.size() >= 48)
+            continue;
         for (auto& segment : paths->paths) {
             auto p = segment.front();
             auto s = camera.screenAtGeo(p);
-            if (s.x < 28 || s.x > size.x - 28 || s.y < 28 || s.y > size.y - 70)
+            if (s.x < 66 || s.x > size.x - 66 || s.y < 56 || s.y > size.y - 70)
                 continue;
             if (std::ranges::any_of(
                     occupied, [&](Point q) { return std::abs(q.x - s.x) < 155 && std::abs(q.y - s.y) < 85; }))
                 continue;
             occupied.push_back(s);
-            auto label = overlay(OverlayText{p, item.applicationId, {0, -10}}, 3);
+            auto backing = overlay(
+                OverlayScreenPath{
+                    {{s.x - 22, s.y - 20}, {s.x + 22, s.y - 20}, {s.x + 22, s.y - 1}, {s.x - 22, s.y - 1}},
+                    true,
+                    4},
+                3);
+            backing.style = {0, light < .7 ? 0xd8231611U : 0xccf6ffffU, 0};
+            labels.push_back(std::move(backing));
+            auto label = overlay(OverlayText{p, item.applicationId, {0, -10}}, 4);
             label.style.stroke = ink;
             label.style.sizePixels = 15;
             labels.push_back(std::move(label));
@@ -142,13 +156,16 @@ void symbols(Art& art, const Frame& frame, const WeatherState& state, View view,
     auto vector = state.field == Field::currents ? Field::currents : Field::wind;
     if (!state.windArrows || !frame.contains(vector))
         return;
-    double spacing = std::max(58., std::sqrt(size.x * size.y / 400));
-    for (double y = spacing / 2; y < size.y; y += spacing)
-        for (double x = spacing / 2; x < size.x; x += spacing) {
+    double spacing = std::max(76., std::sqrt(size.x * size.y / 400));
+    for (double y = spacing / 2; y < size.y - 30; y += spacing)
+        for (double x = spacing / 2; x < size.x - 32; x += spacing) {
             if (std::ranges::any_of(occupied,
                                     [&](Point q) { return std::abs(q.x - x) < 34 && std::abs(q.y - y) < 28; }))
                 continue;
             auto p = camera.geoAtScreen({x, y});
+            auto projected = camera.screenAtGeo(p);
+            if (std::hypot(projected.x - x, projected.y - y) > 1)
+                continue;
             auto v = frame.at(vector)->sample({p.latitude, p.longitude});
             if (!v || !v->directionTrue)
                 continue;

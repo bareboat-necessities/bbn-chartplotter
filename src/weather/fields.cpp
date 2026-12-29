@@ -23,6 +23,8 @@ const WeatherScale& weatherScale(Field field) {
     return scales[unsigned(field) <= unsigned(Field::currents) ? unsigned(field) : 0];
 }
 std::uint32_t weatherColor(Field field, double value, double brightness) {
+    if (!std::isfinite(value) || !std::isfinite(brightness))
+        return 0;
     constexpr unsigned colors[]{0x2155a6, 0x198be7, 0x15cbce, 0x31c873, 0xc1dc36,
                                 0xffce30, 0xff812b, 0xe73849, 0x9f349f};
     auto scale = weatherScale(field);

@@ -35,7 +35,11 @@ struct Events::Bus {
     static constexpr unsigned capacity = 128;
     static constexpr unsigned chartCapacity = 256;
     static constexpr size_t storage =
-        4 * capacity + std::variant_size_v<Event> + chartCapacity + unsigned(Layer::count) + 3;
+        4 * capacity + std::variant_size_v<Event> + chartCapacity + unsigned(Layer::count) + 3
+#ifndef CHART_API_CHART_CAMERA_ONLY
+        + WeatherChanged::display
+#endif
+        ;
     using Slots = std::vector<std::weak_ptr<Slot>>;
     std::shared_ptr<const Slots> slots = std::make_shared<Slots>();
     std::vector<Event> queue, dispatch;
@@ -94,6 +98,9 @@ struct Events::Bus {
                     if (id && *chartId(current) != *id)
                         continue;
 #ifndef CHART_API_CHART_CAMERA_ONLY
+                    if (auto weather = std::get_if<WeatherChanged>(&event);
+                        weather && std::get<WeatherChanged>(current).kind != weather->kind)
+                        continue;
                     if (auto dl = std::get_if<DownloadStarted>(&event);
                         dl && std::get<DownloadStarted>(current).id != dl->id)
                         continue;

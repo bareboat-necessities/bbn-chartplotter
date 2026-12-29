@@ -7,7 +7,7 @@ The project includes an embeddable C++20 chart engine and three applications. Fr
 ```sh
 sudo apt update
 sudo apt install build-essential ca-certificates cmake fonts-dejavu-core fonts-noto-cjk git \
-  glslang-tools ninja-build pkg-config libarchive-dev liblzma-dev libcairo2-dev \
+  glslang-tools ninja-build pkg-config libeccodes-dev libarchive-dev liblzma-dev libcairo2-dev \
   libcurl4-openssl-dev libgdal-dev libgeos-dev libhdf5-dev liblua5.4-dev libnetcdf-dev \
   libpng-dev libpango1.0-dev libfribidi-dev libproj-dev librsvg2-dev libsdl2-dev \
   libsqlite3-dev libssl-dev libvulkan-dev libxml2-dev nlohmann-json3-dev libzstd-dev \
@@ -183,3 +183,9 @@ For host applications use [Overlays](facade/overlays.md). The [custom overlay ex
 For screen picking, use logical window pixels relative to the upper left and the last presented geometry. See [rendering](facade/rendering.md) and [queries](facade/queries.md).
 
 [User guide](user-guide.md) · [README](../README.md)
+
+## Weather dependency
+
+The full engine uses ECMWF ecCodes (Apache 2.0) for GRIB metadata, bitmaps, tables and packing, including JPEG2000 and PNG where enabled by the distribution. The Debian development package brings the runtime library and its definitions. CPack resolves the runtime through shared-library dependencies. Windows uses conda-forge ecCodes and stages its DLL dependencies, definitions where present, and package notices. See [ECMWF's license](https://github.com/ecmwf/eccodes/blob/develop/LICENSE). The camera-only build needs none of these.
+
+The GDAL GRIB driver presents one dataset geometry, has a per-dataset decoded-band cache (GRIB_CACHEMAX defaults to 100 MB), and does not consistently expose vector orientation and ensemble metadata per field. The engine uses one dedicated decoder and leaves the chart GDAL build and process-wide GDAL settings alone. System GDAL is useful for independent control values. See [weather fixtures](../tests/weather/README.md) and run `ctest --test-dir build -R weather --output-on-failure`.

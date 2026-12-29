@@ -89,6 +89,25 @@ def run_suite(args, work):
     cli("headless ignores wizard", "--setup", "--config", work / "profile.json", "--list-chart-providers")
     assert not (work / "profile.json").exists()
     cache = ["--cache-dir", work / "cache"]
+    weather = Path(__file__).resolve().parent / "weather"
+    forecast = weather / "steps.grib1"
+    cli("forecast inventory", "--grib", forecast, "--grib-info", expect="GRIB1")
+    for flag, value in (("--grib-opacity", "1.1"), ("--grib-speed", "nan"), ("--grib-field", "cloud"),
+                        ("--grib-time", "2025-02-29T00:00:00Z"), ("--grib-arrows", "maybe")):
+        cli("reject invalid " + flag, "--grib", forecast, "--grib-info", flag, value, status=1)
+    cli("unavailable parameter", "--grib", forecast, "--grib-info", "--grib-field", "wind", status=1)
+    cli("weather playback", "--offline", *cache, "--size", "320x200", "--frames", "2", "--grib", forecast,
+        "--grib-field", "temperature", "--grib-time", "first", "--grib-fit", "--grib-loop", "--grib-play",
+        "--grib-speed", "2", headless=False)
+    outputs = []
+    for opacity in ("0", "0.4", "1"):
+        image = work / ("wind-" + opacity + ".png")
+        cli("weather snapshot " + opacity, "--offline", *cache, "--size", "320x200", "--grib",
+            weather / "gfs.grib2", "--view=-145,25,-112,48", "--grib-arrows", "on", "--grib-isobars", "on",
+            "--grib-opacity", opacity, "--snapshot", image, headless=False)
+        png(image)
+        outputs.append(image.read_bytes())
+    assert len(set(outputs)) == 3, "Weather opacity did not affect snapshots"
     empty = ["--cache-dir", work / "empty-cache"]
     packs = ["--packs-dir", work / "packs", "--offline"]
     cli("empty pack registry", *packs, "--pack-status", "--json", expect='"packs":[]')
@@ -559,6 +578,8 @@ def run_suite(args, work):
         help_options.add("-h")
     # main handles --packs-dir and routes the separate pack argument vocabulary to the manager.
     src = args.main.parents[2]
+    weather_parser = (src / "app" / "cli" / "weather.cpp").read_text()
+    parser_options.update(re.findall(r'"(--grib(?:-[a-z]+)?)"', weather_parser))
     manager = (src / "packs" / "manager.cpp").read_text()
     parser_options.update(re.findall(r'\barg\s*==\s*"(--[a-z0-9-]+)"', manager))
     parser_options.update({"--packs-dir", "--setup", "--skip-setup", "--config", "--online"})

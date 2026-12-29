@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.25)
+project(weather-sample LANGUAGES CXX)
+if(NOT TARGET CHART_API::ChartEngine)
+    find_package(chart_api CONFIG REQUIRED)
+endif()
+add_executable(weather-sample main.cpp)
+target_link_libraries(weather-sample PRIVATE CHART_API::ChartEngine)

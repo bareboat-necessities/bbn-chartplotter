@@ -23,6 +23,7 @@ class WeatherPanel {
     int page{}, context{};
     bool expanded{}, browse{}, typing{};
     Point cursor{};
+    Bounds panel{};
     void list(std::filesystem::path);
     void open(const std::filesystem::path&);
     void edit(bool);

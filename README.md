@@ -284,6 +284,7 @@ help, technical diagnostics and some detailed notices remain in English.
 | [Chart indicators](docs/navigation-overlays.md) | `Ctrl+U` toggles sounding units and `Ctrl+O` toggles scale warnings. |
 | [Vessel display](docs/navigation-api.md) | With an external position feed, press `Space` to follow and `N` to change orientation. |
 | [Geographic details](docs/geographical-queries.md) | `Ctrl+G` opens the panel, `Ctrl+D` expands depth and `Ctrl+L` shows the shoreline line. |
+| [Local GRIB forecasts](docs/weather.md) | Press `F4` or choose **Weather** to open a file, inspect wind and waves, and play forecast times. |
 | [Tides and currents](docs/tides-and-currents.md) | `Ctrl+T` and `Ctrl+C` toggle station markers. Tap a station to see its graph. [Providers](docs/hydrographic-providers.md) |
 | Manage the window | `F11` toggles fullscreen. `Esc` closes the panel, the measuring tool or the viewer. It never closes the viewer while a man overboard mark is active. |
 

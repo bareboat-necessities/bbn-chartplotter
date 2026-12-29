@@ -1,5 +1,6 @@
 #include "weather.hpp"
 #include <charconv>
+#include <algorithm>
 #include <format>
 #include <iostream>
 #include <cmath>
@@ -127,16 +128,15 @@ void WeatherOptions::apply(api::Engine& engine) const {
         w.play();
 }
 void WeatherOptions::report() const {
-    auto result = api::Engine::create();
+    auto result = api::Weather::inspect(file);
     if (!result)
         throw std::runtime_error(result.error().message);
-    auto& engine = *result.value();
-    require(engine.start());
-    apply(engine);
-    auto state = engine.weather().state();
-    std::cout << state.inventory->messages.size() << " fields, " << state.inventory->runs.size()
-              << " supported runs\n";
-    for (auto& m : state.inventory->messages) {
+    const auto& inventory = *result.value();
+    if (field && std::ranges::none_of(inventory.messages,
+                                      [&](const auto& m) { return m.field == field && m.diagnostic.empty(); }))
+        throw std::invalid_argument("Unavailable weather field");
+    std::cout << inventory.messages.size() << " fields, " << inventory.runs.size() << " supported runs\n";
+    for (auto& m : inventory.messages) {
         auto b = m.bounds;
         std::cout << std::format("GRIB{} {} process={} member={} run={:%FT%R}Z valid={:%FT%R}Z {} {} [{}] {} {} "
                                  "{} {} {}x{} bounds={},{},{},{} {}\n",

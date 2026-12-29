@@ -680,6 +680,10 @@ void ViewerUi::draw(UiFrame frame, const chart_api::chart::StackSummary& plan) {
     }
     drawSearch(frame, boat);
     packs_.draw(renderer_, frame.logical, frame.palette, frame.view, boat);
+    if (weather.engine && layers_.weather != weather.engine->layers().status(chart_api::chart::Layer::weather).requested) {
+        layers_.weather = !layers_.weather;
+        layerMenu_.setEntries(layers_.entries(options_));
+    }
     weather.draw(renderer_, frame, freeChart(frame.logical), boat,
                  !frame.batchMode && !menuOpen() && !touch_.menuOpen() && !mob_.active() &&
                  !measure_.open() && !routeHeight && !statusBar_.expanded() && !crosshair_.detailsOpen());

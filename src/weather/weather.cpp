@@ -1,4 +1,5 @@
 #include "internal.hpp"
+#include "overlay_ids.hpp"
 #include "facade/scene.hpp"
 #include <thread>
 #include <list>
@@ -13,7 +14,6 @@ using namespace forecast;
 namespace {
 using Clock = std::chrono::steady_clock;
 constexpr size_t MiB = 1024 * 1024;
-constexpr OverlayId firstId = 1ULL << 60;
 Error invalid(const char* text) {
     return {ErrorCode::invalidArgument, text};
 }
@@ -214,6 +214,8 @@ struct Weather::Impl {
                                 std::ranges::none_of(cache, [&](auto& f) { return matches(f->key, next); });
                 lock.unlock();
                 event(opening ? WeatherChanged::loaded : changed ? WeatherChanged::field : WeatherChanged::time);
+                if (opening)
+                    event(WeatherChanged::availability);
                 if (prefetch && !cancelled()) {
                     try {
                         auto future = load(next, cancelled);
@@ -269,7 +271,7 @@ struct Weather::Impl {
         cv.notify_all();
     }
     double light() const {
-        auto palette = scene.settings.portrayal.palette;
+        auto palette = scene.options.get(&EngineOptions::portrayal).palette;
         return palette == Palette::day ? 1 : palette == Palette::dusk ? .68 : .4;
     }
 };
@@ -285,6 +287,14 @@ void Weather::shutdown() {
     }
     if (impl->worker.joinable())
         impl->worker.join();
+}
+Result<std::shared_ptr<const WeatherInventory>> Weather::inspect(const std::filesystem::path& path) {
+    try {
+        auto source = inventory(path, [] { return false; });
+        return std::shared_ptr<const WeatherInventory>(source->info);
+    } catch (const std::exception& e) {
+        return Error{ErrorCode::corruptData, e.what()};
+    }
 }
 Result<void> Weather::open(const std::filesystem::path& path) {
     if (path.empty())
@@ -323,6 +333,7 @@ void Weather::close() {
         impl->reset();
     }
     impl->event(WeatherChanged::closed);
+    impl->event(WeatherChanged::availability);
 }
 Result<void> Weather::wait() const {
     std::unique_lock lock(impl->mutex);
@@ -504,6 +515,7 @@ void Weather::update() {
     auto& s = impl->scene;
     std::shared_ptr<Prepared> current;
     WeatherState options;
+    bool replaceBase{};
     auto view = s.camera.view();
     auto size = s.camera.viewport();
     {
@@ -517,6 +529,7 @@ void Weather::update() {
         if (show == impl->shown &&
             (!show || (impl->drawn == impl->revision && view == impl->view && size == impl->size)))
             return;
+        replaceBase = !impl->shown || impl->drawn != impl->revision;
         impl->shown = show;
         impl->drawn = impl->revision;
         impl->view = view;
@@ -527,10 +540,15 @@ void Weather::update() {
         }
     }
     OverlayBatch batch;
+    size_t index = 0;
     if (current) {
-        batch.upsert = current->art;
-        symbols(batch.upsert, current->frame, options, view, size, current->key.light);
-        size_t index = 0;
+        // The overlay scene reprojects resident geography on camera changes.
+        // Only labels and screen-spaced direction symbols need resampling.
+        if (replaceBase)
+            batch.upsert = current->art;
+        else
+            index = current->art.size();
+        symbols(batch.upsert, current->art, current->frame, options, view, size, current->key.light);
         for (auto& item : batch.upsert) {
             item.id = firstId + index++;
             item.style.opacity = std::holds_alternative<OverlayRaster>(item.geometry)
@@ -538,9 +556,9 @@ void Weather::update() {
                                      : std::min(1., options.opacity * 2.5);
         }
     }
-    for (auto i = batch.upsert.size(); i < impl->count; i++)
+    for (auto i = index; i < impl->count; i++)
         batch.remove.push_back(firstId + i);
-    impl->count = batch.upsert.size();
+    impl->count = index;
     s.surface->apply(s, std::move(batch));
     s.invalidate();
 }

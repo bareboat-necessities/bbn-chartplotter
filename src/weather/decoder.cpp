@@ -211,6 +211,7 @@ void geometry(Keys k, WeatherMessage& m, Grid& g) {
 WeatherMessage describe(Keys k, Record& r) {
     WeatherMessage m;
     m.edition = int(k.number("edition"));
+    m.parameterId = k.text("paramId");
     m.parameter = k.text("shortName");
     m.name = k.text("name");
     m.unit = k.text("units");
@@ -218,7 +219,7 @@ WeatherMessage describe(Keys k, Record& r) {
     m.level = k.text("level");
     m.grid = k.text("md5GridSection");
     m.projection = k.text("gridType");
-    m.bitmap = k.number("bitmapPresent", 0);
+    m.bitmap = k.number("bitmapPresent", 0) == 1;
     m.run.center = k.text("centre") + "/" + k.text("subCentre");
     m.run.process = k.text("generatingProcessIdentifier") + "/" + k.text("typeOfGeneratingProcess");
     m.run.member = k.text("perturbationNumber");
