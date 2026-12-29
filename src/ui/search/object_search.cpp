@@ -5,6 +5,7 @@
 #include "object_search.hpp"
 #include "categories.hpp"
 #include "../measure_tool.hpp"
+#include "../route/gesture.hpp"
 #include "../setup/pack_controls.hpp"
 #include "../../ui_widgets/key_pad.hpp"
 #include "../../ui_widgets/pointer.hpp"
@@ -35,8 +36,9 @@ using widgets::contains;
 using widgets::fitText;
 using widgets::textWidth;
 
-constexpr std::size_t listed = 60;
+constexpr std::size_t listed = 120;
 constexpr double metresPerNm = 1852;
+constexpr std::chrono::milliseconds patience{300}; // Before a search shows that it takes a while.
 constexpr std::array<int, 4> reaches{0, 2, 10, 50}; // Nautical miles, without a limit at first.
 
 // Keeps only the latest question. An older one stops where it is.
@@ -131,6 +133,8 @@ struct ObjectSearch::Panel : setup::PackControls {
     Frame frame;
     bool visible{}, dirty{true}, packs{};
     Page view{Page::home};
+    bool docked{};       // The answer is on the chart.
+    bool expanded{true}; // With its list, not only the card of the chosen object.
 
     // The question.
     const search::Category* category{};
@@ -145,16 +149,24 @@ struct ObjectSearch::Panel : setup::PackControls {
     api::FoundObjects found;
     std::vector<search::Look> looks;
     bool answered{}; // To the question as it stands.
+    bool toChart{};  // Where the answer goes.
     std::optional<api::Error> failure;
     Clock::time_point asked{};
     int firstRow{-1};
 
-    // The object on the chart.
+    // The objects on the chart, and the one that stands out.
+    struct Marker {
+        std::size_t object{};
+        Point at;
+        bool small{};
+    };
+    std::vector<Marker> markers;
     std::optional<std::size_t> chosen;
+    bool reveal{}; // Turn the list to it.
     std::optional<Target> target;
-    widgets::OverlayBlock cardBlock{(1ULL << 47) + 5000};
-    std::vector<widgets::Control> cardControls;
-    Bounds card_{};
+    route::Tap tap;
+    widgets::OverlayBlock markerBlock{(1ULL << 47) + 5000};
+    Bounds area{}; // Of the page, the list or the card, which takes every touch there.
 
     std::optional<Press> pressed;
     Worker worker; // Last, so that it ends first.
@@ -171,6 +183,7 @@ struct ObjectSearch::Panel : setup::PackControls {
         const auto at = toGeographic(frame.view.center);
         center = GeoPoint{std::remainder(at.longitude, 360.), std::clamp(at.latitude, -90., 90.)};
         boat = frame.boat;
+        docked = false;
         // Far from the boat people plan ahead. The part of the chart in front of them counts.
         fromBoat = false;
         if (boat && frame.size.x > 0) {
@@ -192,19 +205,31 @@ struct ObjectSearch::Panel : setup::PackControls {
     }
     void forget() {
         worker.cancel();
+        toChart = false;
         found = {};
         looks.clear();
         failure.reset();
         answered = false;
     }
-    void close() {
+    void leavePage() {
         if (std::exchange(visible, false)) SDL_StopTextInput();
+        typing = keys = false;
+        focus = -1;
         pressed.reset();
-        worker.cancel();
         dirty = true;
+    }
+    void close() {
+        leavePage();
+        worker.cancel();
+    }
+    void clear() {
+        close();
+        docked = false;
+        home();
     }
     void back() {
         if (keys) keys = false;
+        else if (view == Page::results && chosen) dock();
         else if (view == Page::results) home();
         else close();
     }
@@ -213,6 +238,7 @@ struct ObjectSearch::Panel : setup::PackControls {
         category = &wanted;
         view = Page::results;
         ask();
+        toChart = true;
     }
     void write() {
         view = Page::results;
@@ -265,11 +291,22 @@ struct ObjectSearch::Panel : setup::PackControls {
             looks.clear();
             for (const auto& object : found.objects) looks.push_back(search::look(object));
             page = 0;
+            chosen.reset();
             // The rows under the finger have changed.
             pressed.reset();
             dirty = true;
-        } else if (visible && worker.waiting()) dirty = true; // The sign of life moves.
-        return dirty && (visible || chosen);
+            const bool wanted = std::exchange(toChart, false) || docked;
+            if (wanted && !found.objects.empty()) {
+                dock();
+                chosen = 0;
+                target = nearest();
+            } else if (docked && !showsList()) {
+                // Only the page has room to say what is wrong.
+                docked = false;
+                show(Page::results);
+            }
+        } else if ((visible || docked) && worker.waiting()) dirty = true; // The sign of life moves.
+        return dirty && (visible || docked);
     }
 
     // --- Texts ---
@@ -291,11 +328,12 @@ struct ObjectSearch::Panel : setup::PackControls {
     [[nodiscard]] std::string subtitle(std::size_t i) const {
         const auto& object = found.objects[i];
         std::string text;
-        const auto add = [&](const std::string& part) {
-            if (!part.empty()) text += (text.empty() ? "" : "  ·  ") + part;
+        const auto add = [&, name = title(i)](const std::string& part) {
+            if (!part.empty() && part != name) text += (text.empty() ? "" : "  ·  ") + part;
         };
         add(object.otherName);
-        if (!object.feature.name.empty()) add(looks[i].type);
+        // The title of the list already tells the usual type.
+        if (!object.feature.name.empty() && !(docked && category && looks[i].icon == category->icon)) add(looks[i].type);
         add(search::facts(object, frame.feet));
         return text;
     }
@@ -412,7 +450,7 @@ struct ObjectSearch::Panel : setup::PackControls {
         grid({left, top, right, bottom}, int(list.size()), columns, shallow() ? 76 : 84, 150, [&](Bounds b, int i) {
             const auto& entry = list[std::size_t(i)];
             const auto tint = hue(entry.tint);
-            panel(b);
+            panel(b, category == &entry);
             const double height = tall(b), side = std::clamp(height * .46, 34., 68.);
             const double text = 24, gap = std::min(10., (height - side - text) / 3), y = b.center().y - (side + gap + text) / 2;
             badge({b.center().x, y + side / 2}, side, std::string(entry.icon), tint);
@@ -429,7 +467,7 @@ struct ObjectSearch::Panel : setup::PackControls {
         icon(backButton.center(), rtl ? "arrow-right-google" : "arrow-left-google", 24, ink);
         press(backButton, [this] {
             keys = false;
-            home();
+            back();
         });
         const double from = left + side + 10;
         if (writing) inputBox(mirror({from, y - 24, right, y + 24}), typing);
@@ -441,13 +479,13 @@ struct ObjectSearch::Panel : setup::PackControls {
         top = y + 24 + 10;
     }
 
-    void drawReach() {
-        const double height = 44, side = boat ? 52 : 0;
+    // How far away an object may be. The first button turns the way of counting
+    // around, which the home page explains.
+    void drawReach(double height = 44) {
+        const double side = boat ? 46 : 0;
         const Bounds line{left, top, right, top + height};
         if (boat) {
-            // One button turns the way of counting around. The home page explains it.
-            const auto b = mirror({left, top, left + side, top + height});
-            iconButton(b, fromBoat ? "ship" : "center-iec", accent, [this] {
+            iconButton(mirror({left, top, left + side, top + height}), fromBoat ? "ship" : "center-iec", accent, [this] {
                 fromBoat = !fromBoat;
                 again();
             }, true);
@@ -455,7 +493,8 @@ struct ObjectSearch::Panel : setup::PackControls {
         segments(mirror({left + (side ? side + 8 : 0), line.south, right, line.north}), reaches.size(), [&](Bounds b, std::size_t i) {
             const bool on = reach == i;
             paint.box(b, {on ? accent : edge(), on ? blend(card, accent, 18) : card, on ? 2. : 1.}, 1, height / 2);
-            label(b, i ? ui::isolate(std::format("{} NM", reaches[i])) : tr("Any distance"), 15, on ? accent : ink, on);
+            const auto text = i ? ui::isolate(std::format("{} NM", reaches[i])) : tr(wide(b) < 110 ? "All" : "Any distance");
+            label(b, text, 15, on ? accent : ink, on);
             if (!on) press(b, [this, i] {
                 reach = i;
                 again();
@@ -511,6 +550,47 @@ struct ObjectSearch::Panel : setup::PackControls {
         if (click) button({x - 150, y, x + 150, y + 48}, action, std::move(click), accent);
     }
 
+    // Says why there is no list. Returns whether there is one.
+    bool problem() {
+        const auto charts = [this] {
+            packs = true;
+            clear();
+        };
+        if (failure) {
+            if (failure->code == api::ErrorCode::unavailable) {
+                nothing("chart", tr("No detailed nautical charts installed."), {}, tr("Find available chart packs"), charts);
+            } else {
+                nothing("warning-google", tr("Search failed"), failure->message, tr("Retry"), [this] { again(); });
+            }
+            return false;
+        }
+        const auto since = Clock::now() - asked;
+        if (!answered && found.objects.empty()) {
+            if (since < patience) return false;
+            const Point c{(left + right) / 2, (top + bottom) / 2 - 20};
+            const double turn = std::fmod(std::chrono::duration<double>(since).count() * 260, 360.);
+            if (bottom - top > 150) ring(c, 30, {}, accent, turn);
+            label({left, c.y + 40, right, c.y + 72}, tr("Searching…"), 18, muted());
+            return false;
+        }
+        if (found.objects.empty()) {
+            if (reach) {
+                nothing("search", tr("Nothing found"), tr("Try a larger distance."), tr("Any distance"), [this] {
+                    reach = 0;
+                    again();
+                });
+            } else if (!field.text.empty()) {
+                nothing("search", tr("Nothing found"), tr("Check the spelling or type fewer letters."));
+            } else {
+                nothing("search", tr("Nothing found"), tr("The charts on this device do not show any."),
+                        tr("Find available chart packs"), charts);
+            }
+            return false;
+        }
+        if (found.incomplete && !keys) banner(tr("Some charts could not be loaded"));
+        return true;
+    }
+
     void drawResults() {
         const bool cramped = keys && h < 560;
         drawHeader();
@@ -522,45 +602,7 @@ struct ObjectSearch::Panel : setup::PackControls {
             if (!cramped) nothing("chart-search", tr("Search all charts"), tr("Type at least two letters."));
             return;
         }
-        if (failure) {
-            if (failure->code == api::ErrorCode::unavailable) {
-                nothing("chart", tr("No detailed nautical charts installed."), {}, tr("Find available chart packs"), [this] {
-                    packs = true;
-                    close();
-                });
-            } else {
-                nothing("warning-google", tr("Search failed"), failure->message, tr("Retry"), [this] { again(); });
-            }
-            return;
-        }
-        const auto since = Clock::now() - asked;
-        const bool slow = !answered && since > std::chrono::milliseconds(300);
-        if (slow && found.objects.empty()) {
-            const Point c{(left + right) / 2, (top + bottom) / 2 - 20};
-            const double turn = std::fmod(std::chrono::duration<double>(since).count() * 260, 360.);
-            if (bottom - top > 150) ring(c, 30, {}, accent, turn);
-            label({left, c.y + 40, right, c.y + 72}, tr("Searching…"), 18, muted());
-            return;
-        }
-        if (found.objects.empty()) {
-            if (!answered) return;
-            if (reach) {
-                nothing("search", tr("Nothing found"), tr("Try a larger distance."), tr("Any distance"), [this] {
-                    reach = 0;
-                    again();
-                });
-            } else if (!field.text.empty()) {
-                nothing("search", tr("Nothing found"), tr("Check the spelling or type fewer letters."));
-            } else {
-                nothing("search", tr("Nothing found"), tr("The charts on this device do not show any."),
-                        tr("Find available chart packs"), [this] {
-                            packs = true;
-                            close();
-                        });
-            }
-            return;
-        }
-        if (found.incomplete && !keys) banner(tr("Some charts could not be loaded"));
+        if (!problem()) return;
         firstRow = int(controls.size());
         const Bounds body{left, top, right, bottom};
         const int columns = wide(body) >= 860 ? 2 : 1;
@@ -571,23 +613,34 @@ struct ObjectSearch::Panel : setup::PackControls {
 
     void row(Bounds b, std::size_t i) {
         const auto& object = found.objects[i];
-        panel(b);
-        const double side = std::clamp(tall(b) - 16, 36., 48.), column = narrow() ? 92 : 104;
-        badge(mirrorIn(b, {b.west + 8, b.south, b.west + 8 + side, b.north}).center(), side, std::string(looks[i].icon),
+        panel(b, chosen == i, coral);
+        // A slim list needs the room for the names. Its title has the icon already.
+        const bool plain = docked && w < 330 && category && looks[i].icon == category->icon;
+        const double side = plain ? -6 : std::clamp(tall(b) - 16, 36., 48.), column = narrow() ? 92 : 104;
+        if (!plain) badge(mirrorIn(b, {b.west + 8, b.south, b.west + 8 + side, b.north}).center(), side, std::string(looks[i].icon),
               hue(looks[i].tint));
         auto text = mirrorIn(b, {b.west + side + 14, b.south, b.east - column, b.north});
         const auto name = title(i), more = subtitle(i);
         words(text, name, more, 17);
         distance(paint, mirrorIn(b, {b.east - column, b.south, b.east - 4, b.north}), object, false);
-        press(b, [this, i] { mark(i); });
+        press(b, [this, i] {
+            const bool again = docked && chosen == i;
+            if (docked && !again) select(i);
+            else goTo(i);
+        });
     }
-    // One line each. A long name may take both if there is nothing else to say.
+    // One line each. A long name takes two, and makes room for the rest where it can.
     void words(Bounds b, const std::string& name, const std::string& more, double size) {
         if (more.empty()) {
             label(b, name, size, ink, true, true);
             return;
         }
         const double y = b.center().y;
+        if (tall(b) >= 54 && textWidth(name, size, true) > wide(b) - 8) {
+            label({b.west, y - 27, b.east, y + 11}, name, size - 2, ink, true, true);
+            label({b.west, y + 9, b.east, y + 27}, more, 13, muted(), false, true);
+            return;
+        }
         const auto line = [&](Bounds area, std::string text, double letters, unsigned tint, bool bold) {
             const double room = wide(area) - 8;
             if (textWidth(text, letters, bold) > room) {
@@ -602,64 +655,162 @@ struct ObjectSearch::Panel : setup::PackControls {
         line({b.west, y + 1, b.east, y + 23}, more, 14, muted(), false);
     }
 
-    // --- The object on the chart ---
+    // --- The answer on the chart ---
 
-    void mark(std::size_t i) {
+    // Wide windows have the list at the side. Others show it on the lower half.
+    [[nodiscard]] bool beside() const { return frame.size.x >= 700; }
+    [[nodiscard]] bool listFits() const { return frame.list && frame.bottom >= (beside() ? 260 : 440); }
+    [[nodiscard]] bool showsList() const { return docked && expanded && listFits(); }
+    [[nodiscard]] Bounds listArea() const {
+        const double end = frame.bottom - 6;
+        if (beside()) return {12, 12, 12 + std::clamp(frame.size.x * .32, 316., 410.), end};
+        return {6, end - std::clamp(end * .5, 220., 400.), frame.size.x - 6, end};
+    }
+    [[nodiscard]] double cardHeight() const { return frame.size.x < 560 ? 116 : 68; }
+
+    // What the list or the card leaves of the chart.
+    [[nodiscard]] Bounds room() const {
+        auto b = frame.free;
+        const auto list = listArea();
+        if (showsList() && beside()) b.west = std::max(b.west, list.east + 8);
+        else b.north = std::min(b.north, showsList() ? list.south - 8 : frame.bottom - cardHeight() - 12);
+        // The pin stands above its place.
+        const Bounds inner{b.west + 28, b.south + 66, b.east - 28, b.north - 28};
+        if (wide(inner) >= 40 && tall(inner) >= 30) return inner;
+        const auto c = b.valid() ? b.center() : Point{frame.size.x / 2, frame.size.y / 2};
+        return {c.x - 40, c.y - 30, c.x + 40, c.y + 30};
+    }
+    // Shows all the places in that room, no closer than the finest resolution.
+    [[nodiscard]] Target aim(const std::vector<GeoPoint>& places, double finest) const {
+        auto flat = frame.view;
+        flat.tilt = 0;
+        flat.center = toProjected(places.front());
+        const ChartCoordinates at(flat, frame.size, frame.size);
+        Bounds box{1e300, 1e300, -1e300, -1e300};
+        for (const auto& place : places) {
+            const auto p = at.screenAtGeo(place);
+            box = {std::min(box.west, p.x), std::min(box.south, p.y), std::max(box.east, p.x), std::max(box.north, p.y)};
+        }
+        const auto free = room();
+        const double span = std::max(wide(box) / wide(free), tall(box) / tall(free));
+        const double wanted = std::max(finest, flat.metersPerPixel * span), change = wanted / flat.metersPerPixel;
+        const auto c = at.projectedAtScreen({box.center().x - (free.center().x - frame.size.x / 2) * change,
+                                             box.center().y - (free.center().y - frame.size.y / 2) * change});
+        auto position = toGeographic(c);
+        position.longitude = std::remainder(position.longitude, 360.);
+        return {position, wanted};
+    }
+    // The origin with the closest objects, but without those that are far behind the rest.
+    [[nodiscard]] Target nearest() const {
+        constexpr double near = 50 * metresPerNm, least = metresPerNm / 2;
+        std::vector<GeoPoint> places;
+        const auto& list = found.objects;
+        for (std::size_t i = 0; i < std::min<std::size_t>(list.size(), 10); ++i) {
+            if (i >= 3 && list[i].distanceMeters > 2 * std::max(least, list[i - 1].distanceMeters)) break;
+            places.push_back(geo(list[i].position));
+        }
+        if (list.front().distanceMeters < near) places.push_back(origin());
+        return aim(places, frame.view.metersPerPixel * 10000 / displayedScale(frame.view));
+    }
+
+    void dock() {
+        leavePage();
+        docked = reveal = true;
+        view = Page::results;
+    }
+    // Moves the chart only if the object is out of sight.
+    void select(std::size_t i) {
         chosen = i;
-        close();
+        reveal = dirty = true;
+        const auto position = geo(found.objects[i].position);
+        if (!contains(room(), ChartCoordinates(frame.view, frame.size, frame.size).screenAtGeo(position)))
+            target = aim({position}, frame.view.metersPerPixel);
+    }
+    // Shows the object up close.
+    void goTo(std::size_t i) {
+        dock();
+        chosen = i;
         const auto& object = found.objects[i];
         const auto position = geo(object.position);
         auto next = frame.view;
         next.center = toProjected(position);
         const double now = displayedScale(next), charted = std::clamp(object.scale ? double(object.scale) : 20000., 4000., 80000.);
         // Stay at a scale that already shows the object well.
-        if (now > charted * 1.6 || now < charted / 8) next.metersPerPixel *= charted / now;
-        if (!isPoint(object) && frame.size.x > 0) {
-            const auto& b = *object.feature.bounds;
-            const auto low = toProjected({b.west, b.south}), high = toProjected({b.east, b.north});
-            const double fit = std::max(std::abs(high.x - low.x) / (frame.size.x * .7), (high.y - low.y) / (frame.size.y * .5));
-            // Seas and countries are larger than any window needs to show.
-            if (fit < 2000) next.metersPerPixel = std::max(next.metersPerPixel, fit);
-        }
-        target = Target{position, next.metersPerPixel};
+        double finest = next.metersPerPixel;
+        if (now > charted * 1.6 || now < charted / 8) finest *= charted / now;
+        target = aim({position}, finest);
+        if (isPoint(object)) return;
+        const auto& b = *object.feature.bounds;
+        const auto whole = aim({position, {b.west, b.south}, {b.west, b.north}, {b.east, b.south}, {b.east, b.north}}, finest);
+        // Seas and countries are larger than any window needs to show.
+        if (whole.metersPerPixel < 2000) target = whole;
     }
     void step(int by) {
-        const auto count = int(found.objects.size());
         const int next = int(*chosen) + by;
-        if (next >= 0 && next < count) mark(std::size_t(next));
+        if (next >= 0 && next < int(found.objects.size())) select(std::size_t(next));
     }
-    void list() {
-        chosen.reset();
+    void showList() {
+        if (listFits()) {
+            expanded = reveal = dirty = true;
+            return;
+        }
+        docked = false;
+        show(Page::results);
+    }
+    void show(Page wanted) {
         if (!visible) SDL_StartTextInput();
         visible = dirty = true;
-        view = Page::results;
-        typing = keys = false;
+        view = wanted;
         focus = -1;
     }
 
-    [[nodiscard]] double cardHeight() const { return frame.size.x < 560 ? 116 : 68; }
+    void drawList() {
+        const auto b = area = listArea();
+        w = wide(b);
+        h = tall(b);
+        paint.box(b, {edge(), widgets::withAlpha(bg, 246), 1}, 0, 14);
+        left = b.west + 8;
+        right = b.east - 8;
+        top = b.south + 8;
+        bottom = b.north - 8;
 
-    void drawCard(chart_api::chart::ScreenCanvas& canvas) {
-        cardControls.clear();
-        card_ = {};
-        if (!chosen || visible || !frame.allow || *chosen >= found.objects.size()) {
-            if (!cardBlock.empty()) canvas.applyUiBatch(cardBlock.clear());
-            return;
-        }
+        constexpr double side = 44;
+        const double y = top;
+        iconButton(mirror({left, y, left + side, y + side}), rtl ? "arrow-right-google" : "arrow-left-google", ink, [this] {
+            home();
+            docked = false;
+            show(Page::home);
+        });
+        const double tools = right - 2 * side - 6;
+        const auto name = category ? tr(category->title) : field.text;
+        label(mirror({left + side + 4, y, tools - 4, y + side}), name, 18, ink, true, true);
+        const auto fold = mirror({tools, y, tools + side, y + side});
+        iconButton(fold, "", ink, [this] {
+            expanded = false;
+            dirty = true;
+        });
+        // Points to where the list goes.
+        const auto c = fold.center();
+        if (beside()) stroke({{c.x + 4, c.y - 8}, {c.x - 4, c.y}, {c.x + 4, c.y + 8}}, ink, 2.6);
+        else stroke({{c.x - 8, c.y - 4}, {c.x, c.y + 4}, {c.x + 8, c.y - 4}}, ink, 2.6);
+        iconButton(mirror({right - side, y, right, y + side}), "close-google", ink, [this] { clear(); });
+        top += side + 8;
+        if (tall(b) >= 300) drawReach(38);
+        if (!problem()) return;
+
+        const Bounds body{left, top, right, bottom};
+        constexpr double least = 56;
+        if (std::exchange(reveal, false) && chosen) page = int(*chosen) / std::max(1, int((tall(body) + 8) / (least + 8)));
+        grid(body, int(found.objects.size()), 1, least, 68, [&](Bounds part, int i) { row(part, std::size_t(i)); });
+    }
+
+    void drawCard() {
         const auto& object = found.objects[*chosen];
-        // The card is laid out with the same tools as the page.
-        const auto kept = std::exchange(controls, {});
-        auto pagePaint = std::exchange(paint, cardBlock.painter());
         const auto size = frame.size;
-        w = size.x;
-        h = size.y;
-        const auto spot = ChartCoordinates(frame.view, size, size).screenAtGeo(geo(object.position));
-        if (spot.x > -40 && spot.x < size.x + 40 && spot.y > -40 && spot.y < frame.bottom + 40) pin(spot);
-
         const double width = std::min(size.x - 12, 720.), height = cardHeight();
         const Bounds b{(size.x - width) / 2, frame.bottom - height - 6, (size.x + width) / 2, frame.bottom - 6};
-        card_ = b;
-        paint.box(b, {edge(), widgets::withAlpha(bg, 246), 1}, 20, 14);
+        area = b;
+        paint.box(b, {edge(), widgets::withAlpha(bg, 246), 1}, 0, 14);
         const bool low = height > 100;
         const double line = low ? 60 : height, side = 40, column = 98;
         const double tools = low ? 0 : 4 * 52 + 4;
@@ -669,7 +820,7 @@ struct ObjectSearch::Panel : setup::PackControls {
               std::string(looks[*chosen].icon), hue(looks[*chosen].tint));
         words(place({b.west + side + 14, facts.south, facts.east - column, facts.north}), title(*chosen), subtitle(*chosen), 17);
         distance(paint, place({facts.east - column, facts.south, facts.east - 4, facts.north}), object, true);
-        press(place(facts), [this] { mark(*chosen); }); // Back to it after a look around.
+        press(place(facts), [this] { goTo(*chosen); });
 
         const double count = 4, y = low ? b.south + line : b.south + (height - 48) / 2;
         const double from = low ? b.west + 8 : b.east - tools, pitch = low ? (width - 10) / count : 52;
@@ -677,11 +828,11 @@ struct ObjectSearch::Panel : setup::PackControls {
             const char* icon;
             Click click;
         } actions[]{
-            {"menu-iec", [this] { list(); }},
+            {"menu-iec", [this] { showList(); }},
             {rtl ? "chevron-right-google" : "chevron-left-google", *chosen > 0 ? Click([this] { step(-1); }) : Click{}},
             {rtl ? "chevron-left-google" : "chevron-right-google",
              *chosen + 1 < found.objects.size() ? Click([this] { step(1); }) : Click{}},
-            {"close-google", [this] { chosen.reset(); }},
+            {"close-google", [this] { clear(); }},
         };
         for (int i = 0; i < 4; ++i) {
             const auto cell = place({from + i * pitch, y, from + (i + 1) * pitch - 6, y + 48});
@@ -689,16 +840,55 @@ struct ObjectSearch::Panel : setup::PackControls {
             icon(cell.center(), actions[i].icon, 24, actions[i].click ? ink : edge());
             press(cell, actions[i].click);
         }
-        if (pressed && pressed->area.valid() && contains(pressed->area, pressed->at))
-            paint.box(pressed->area, {accent, widgets::withAlpha(ink, 46), 2}, 9, 10);
-        cardControls = std::exchange(controls, kept);
-        auto batch = cardBlock.replace(std::exchange(paint, std::move(pagePaint)));
-        // Above the chart and its lights, below every menu.
-        for (auto& item : batch.upsert) item.policy.zOrder += item.policy.zOrder >= 20 ? 100 : 121;
+    }
+
+    // Every object that was found. Where they crowd, the closer ones keep their
+    // picture and the others shrink to dots.
+    void drawMarkers(chart_api::chart::ScreenCanvas& canvas) {
+        markers.clear();
+        if (!docked || visible || !frame.allow) {
+            if (!markerBlock.empty()) canvas.applyUiBatch(markerBlock.clear());
+            return;
+        }
+        auto kept = std::exchange(paint, markerBlock.painter());
+        const auto size = frame.size;
+        const ChartCoordinates chart(frame.view, size, size);
+        const auto list = showsList() ? listArea() : Bounds{};
+        const auto put = [&](std::size_t i) {
+            const auto p = chart.screenAtGeo(geo(found.objects[i].position));
+            if (!(p.x > -20 && p.x < size.x + 20 && p.y > -20 && p.y < size.y + 20) || (list.valid() && contains(list, p))) return;
+            bool small = false;
+            for (const auto& other : markers) {
+                const double apart = std::hypot(p.x - other.at.x, p.y - other.at.y);
+                if (apart < (other.small ? 11 : 18)) return;
+                small |= !other.small && apart < 34;
+            }
+            markers.push_back({i, p, small});
+            const auto tint = hue(looks[i].tint);
+            if (chosen == i) pin(p);
+            else if (small) paint.box({p.x - 6, p.y - 6, p.x + 6, p.y + 6}, {bg, tint, 1.5}, 0, 6);
+            else {
+                paint.box({p.x - 16, p.y - 16, p.x + 16, p.y + 16}, {tint, widgets::withAlpha(bg, 240), 2}, 1, 16);
+                icon(p, std::string(looks[i].icon), 21, tint);
+            }
+        };
+        if (chosen) put(*chosen);
+        for (std::size_t i = 0; i < found.objects.size(); ++i)
+            if (chosen != i) put(i);
+        // Where the distances count from, unless that is the boat.
+        if (!fromBoat && center) {
+            const auto p = chart.screenAtGeo(*center);
+            if (p.x > 0 && p.x < size.x && p.y > 0 && p.y < size.y) {
+                paint.box({p.x - 11, p.y - 11, p.x + 11, p.y + 11}, {0, widgets::withAlpha(bg, 200), 0}, -2, 11);
+                paint.add(OverlayAnnotation{p, "center-iec", false, 0, OverlayAnnotation::Style::openBridge}, {accent, 0, 1, 20}, -1);
+            }
+        }
+        auto batch = markerBlock.replace(std::exchange(paint, std::move(kept)));
+        // Above the chart and its lights, below every button and panel.
+        for (auto& item : batch.upsert) item.policy.zOrder += 60;
         if (!canvas.applyUiBatch(std::move(batch)).rejected.empty()) {
-            canvas.applyUiBatch(cardBlock.clear());
-            chosen.reset();
-            card_ = {};
+            canvas.applyUiBatch(markerBlock.clear());
+            markers.clear();
         }
     }
     // The tip is on the object. The ring keeps the symbol of the chart in sight.
@@ -706,31 +896,36 @@ struct ObjectSearch::Panel : setup::PackControls {
         const auto ringAt = [&](double radius, unsigned tint, double width, int z) {
             paint.add(OverlayScreenPath{widgets::circle(at, radius, 40), true}, {tint, 0, width}, z);
         };
-        ringAt(22, bg, 7, -40);
-        ringAt(22, coral, 3.5, -39);
-        icon({at.x, at.y - 42}, "location-generic", 44, bg);
-        icon({at.x, at.y - 43}, "location-generic", 38, coral);
+        ringAt(22, bg, 7, 7);
+        ringAt(22, coral, 3.5, 8);
+        const auto place = [&](Point p, double side, unsigned tint, int z) {
+            paint.add(OverlayAnnotation{p, "location-generic", false, 0, OverlayAnnotation::Style::openBridge}, {tint, 0, 1, side}, z);
+        };
+        place({at.x, at.y - 42}, 44, bg, 9);
+        place({at.x, at.y - 43}, 38, coral, 10);
+    }
+    [[nodiscard]] std::optional<std::size_t> markerAt(Point p) const {
+        std::optional<std::size_t> found;
+        double closest = 26;
+        for (const auto& marker : markers) {
+            const double apart = std::hypot(p.x - marker.at.x, p.y - marker.at.y) + (marker.small ? 4 : 0);
+            if (apart < closest) std::tie(closest, found) = std::tuple{apart, marker.object};
+        }
+        // A tap on the chosen one is for the symbol of the chart below.
+        return found == chosen ? std::nullopt : found;
     }
 
     // --- Input ---
 
-    [[nodiscard]] Bounds hit(const std::vector<widgets::Control>& list, Point p) const {
-        const auto found = std::ranges::find_if(list, [&](const auto& control) { return contains(control.area, p); });
-        return found == list.end() ? Bounds{} : found->area;
+    [[nodiscard]] Bounds hit(Point p) const {
+        const auto found = std::ranges::find_if(controls, [&](const auto& control) { return contains(control.area, p); });
+        return found == controls.end() ? Bounds{} : found->area;
     }
-    void activateCard(Point p) {
-        for (const auto& control : cardControls) {
-            if (!contains(control.area, p)) continue;
-            const auto call = control.click;
-            call();
-            return;
-        }
-    }
-    // Returns whether the event belongs to this press.
-    bool pointer(const widgets::PointerEvent& event, bool page) {
+    // Returns whether the event belongs to the page, the list or the card.
+    bool pointer(const widgets::PointerEvent& event) {
         using Step = widgets::PointerOwner::Step;
         using Phase = widgets::PointerEvent::Phase;
-        const auto& list = page ? controls : cardControls;
+        dirty = true;
         if (pressed) {
             const auto next = pressed->owner.follow(event);
             if (next == Step::other) return true;
@@ -739,19 +934,17 @@ struct ObjectSearch::Panel : setup::PackControls {
             const auto press = *std::exchange(pressed, std::nullopt);
             if (next == Step::up) {
                 const double dx = event.position.x - press.start.x, dy = event.position.y - press.start.y;
-                if (page && pages > 1 && std::abs(dy) > 40 && std::abs(dy) > std::abs(dx)) turn(dy < 0 ? 1 : -1);
-                else if (press.area.valid() && contains(press.area, event.position) && press.area == hit(list, event.position)) {
-                    if (page) activate(event.position);
-                    else activateCard(event.position);
-                }
+                if (pages > 1 && std::abs(dy) > 40 && std::abs(dy) > std::abs(dx)) turn(dy < 0 ? 1 : -1);
+                else if (press.area.valid() && contains(press.area, event.position) && press.area == hit(event.position))
+                    activate(event.position);
                 return true;
             }
         }
-        const bool here = page || (card_.valid() && contains(card_, event.position));
+        const bool here = visible || (area.valid() && contains(area, event.position));
         if (event.phase != Phase::down) return here;
         if (!here) return false;
         pressed = Press{widgets::PointerOwner(event), event.position, event.position,
-                        event.primary() ? hit(list, event.position) : Bounds{}};
+                        event.primary() ? hit(event.position) : Bounds{}};
         focus = -1;
         return true;
     }
@@ -780,7 +973,7 @@ struct ObjectSearch::Panel : setup::PackControls {
         case SDLK_KP_ENTER:
             if (focus >= 0 && focus < count) activate(controls[std::size_t(focus)].area.center());
             else if (keys) keys = false;
-            else if (view == Page::results && answered && !found.objects.empty()) mark(std::size_t(page * std::max(1, perPage())));
+            else if (view == Page::results && answered && !found.objects.empty()) goTo(std::size_t(page * std::max(1, perPage())));
             break;
         default: break;
         }
@@ -788,6 +981,11 @@ struct ObjectSearch::Panel : setup::PackControls {
     [[nodiscard]] int perPage() const {
         const int total = int(found.objects.size());
         return pages > 1 ? (total + pages - 1) / pages : total;
+    }
+
+    void wheel(const SDL_MouseWheelEvent& event) {
+        dirty = true;
+        if (event.y) turn((event.y > 0) != (event.direction == SDL_MOUSEWHEEL_FLIPPED) ? -1 : 1);
     }
 
     bool handle(const SDL_Event& event) {
@@ -807,11 +1005,16 @@ struct ObjectSearch::Panel : setup::PackControls {
         }
         const auto input = widgets::pointerEvent(event, frame.size);
         if (!visible) {
-            if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE && card_.valid()) {
-                chosen.reset();
+            if (!area.valid() && !pressed) return false;
+            if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE) {
+                clear();
                 return true;
             }
-            return input && (card_.valid() || pressed) && pointer(*input, false);
+            if (event.type == SDL_MOUSEWHEEL && input && contains(area, input->position)) {
+                wheel(event.wheel);
+                return true;
+            }
+            return input && pointer(*input);
         }
         dirty = true;
         switch (event.type) {
@@ -827,11 +1030,11 @@ struct ObjectSearch::Panel : setup::PackControls {
             return true;
         case SDL_KEYUP: return true;
         case SDL_MOUSEWHEEL:
-            if (event.wheel.y) turn((event.wheel.y > 0) != (event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED) ? -1 : 1);
+            wheel(event.wheel);
             return true;
         default: break;
         }
-        if (input) (void)pointer(*input, true);
+        if (input) (void)pointer(*input);
         // A finger also comes as a mouse. Neither may reach the chart.
         return widgets::isPointerEvent(event);
     }
@@ -840,24 +1043,39 @@ struct ObjectSearch::Panel : setup::PackControls {
         static_cast<widgets::SetupColors&>(*this) = setup::panelTheme(palette);
         rtl = ui::language() == "ar" || ui::language() == "fa";
     }
-    void drawPage(chart_api::chart::ScreenCanvas& canvas) {
-        if (!visible) {
+    void draw(chart_api::chart::ScreenCanvas& canvas) {
+        drawMarkers(canvas);
+        const bool list = showsList(), card = docked && !list && chosen && *chosen < found.objects.size();
+        if (!visible && !(frame.allow && (list || card))) {
             if (!block.empty()) canvas.applyUiBatch(block.clear());
+            controls.clear();
+            area = {};
+            // Draw it again as soon as it may show.
+            dirty = docked;
             return;
         }
-        if (!std::exchange(dirty, false)) return;
+        // The distance on the card follows the boat.
+        if (!std::exchange(dirty, false) && !(card && !visible)) return;
         start(frame.size);
-        if (view == Page::home) drawHome();
-        else drawResults();
+        if (visible) {
+            area = {0, 0, w, h};
+            // Most answers are there at once, so the page need not change for them.
+            if (view == Page::home || (toChart && Clock::now() - asked < patience)) drawHome();
+            else drawResults();
+        } else {
+            paint = block.painter();
+            if (list) drawList();
+            else drawCard();
+        }
         if (focus >= 0 && focus < int(controls.size())) paint.box(controls[std::size_t(focus)].area, {ink, 0, 3}, 9, 10);
         if (pressed && pressed->area.valid() && contains(pressed->area, pressed->at))
             paint.box(pressed->area, {accent, widgets::withAlpha(ink, 46), 2}, 9, 10);
         auto batch = block.replace(std::move(paint));
-        for (auto& item : batch.upsert) item.policy.zOrder += 250;
+        for (auto& item : batch.upsert) item.policy.zOrder += visible ? 250 : 120;
         // Never leave the user behind a page that is only half there.
         if (!canvas.applyUiBatch(std::move(batch)).rejected.empty()) {
             canvas.applyUiBatch(block.clear());
-            close();
+            clear();
         }
     }
 };
@@ -868,14 +1086,27 @@ void ObjectSearch::connect(Find find) { panel_->worker.connect(std::move(find));
 bool ObjectSearch::open() const { return panel_->visible; }
 double ObjectSearch::height() const {
     const auto& p = *panel_;
-    return p.chosen && !p.visible && p.frame.allow ? p.cardHeight() + 8 : 0;
+    if (!p.docked || p.visible || !p.frame.allow) return 0;
+    if (!p.showsList()) return p.chosen ? p.cardHeight() + 8 : 0;
+    const auto list = p.listArea();
+    return p.beside() ? 0 : list.north - list.south + 8;
 }
+Bounds ObjectSearch::panel() const {
+    const auto& p = *panel_;
+    return p.showsList() && !p.visible && p.frame.allow && p.beside() ? p.listArea() : Bounds{};
+}
+bool ObjectSearch::tap(const SDL_Event& event, Point size, bool busy) {
+    auto& p = *panel_;
+    if (p.markers.empty()) return false;
+    const auto input = widgets::pointerEvent(event, size);
+    if (!input || !p.tap.released(*input, busy)) return false;
+    const auto marker = p.markerAt(input->position);
+    if (marker) p.select(*marker);
+    return marker.has_value();
+}
+bool ObjectSearch::covers(Point position) const { return panel_->markerAt(position).has_value(); }
 void ObjectSearch::show() { panel_->show(); }
-void ObjectSearch::hide() { panel_->close(); }
-void ObjectSearch::clear() {
-    panel_->close();
-    panel_->chosen.reset();
-}
+void ObjectSearch::clear() { panel_->clear(); }
 bool ObjectSearch::waiting() const { return panel_->worker.waiting(); }
 bool ObjectSearch::tick() { return panel_->tick(); }
 bool ObjectSearch::handle(const SDL_Event& event, Point size) {
@@ -884,13 +1115,13 @@ bool ObjectSearch::handle(const SDL_Event& event, Point size) {
 }
 void ObjectSearch::layout(const Frame& frame) {
     auto& p = *panel_;
-    if (frame.size != p.frame.size || frame.palette != p.frame.palette || frame.feet != p.frame.feet) p.dirty = true;
+    if (frame.size != p.frame.size || frame.palette != p.frame.palette || frame.feet != p.frame.feet ||
+        frame.bottom != p.frame.bottom || frame.list != p.frame.list) p.dirty = true;
     p.frame = frame;
     p.theme(frame.palette);
 }
 void ObjectSearch::draw(chart_api::chart::ScreenCanvas& canvas) {
-    panel_->drawPage(canvas);
-    panel_->drawCard(canvas);
+    panel_->draw(canvas);
 }
 std::optional<ObjectSearch::Target> ObjectSearch::takeTarget() { return std::exchange(panel_->target, std::nullopt); }
 bool ObjectSearch::takePackRequest() { return std::exchange(panel_->packs, false); }

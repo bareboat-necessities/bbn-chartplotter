@@ -418,6 +418,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Víz feletti magasság"sv, // hu
     },
     {
+        "All"sv, // en
+        "Todo"sv, // es
+        "Tout"sv, // fr
+        "Все"sv, // ru
+        "Alle"sv, // de
+        "Tudo"sv, // pt
+        "Tutto"sv, // it
+        "Alles"sv, // nl
+        "Alle"sv, // nb
+        "Alla"sv, // sv
+        "Kaikki"sv, // fi
+        "すべて"sv, // ja
+        "전체"sv, // ko
+        "Wszystkie"sv, // pl
+        "Усі"sv, // uk
+        "Tümü"sv, // tr
+        "الكل"sv, // ar
+        "Όλα"sv, // el
+        "全部"sv, // zh
+        "همه"sv, // fa
+        "Све"sv, // sr
+        "Vše"sv, // cs
+        "Toate"sv, // ro
+        "Mind"sv, // hu
+    },
+    {
         "All charts in this folder"sv, // en
         "Importar todos los paquetes de esta carpeta"sv, // es
         "Toutes les cartes du dossier"sv, // fr
@@ -1120,6 +1146,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Vízvonal alatt"sv, // hu
     },
     {
+        "Berth"sv, // en
+        "Atraque"sv, // es
+        "Poste à quai"sv, // fr
+        "Причал"sv, // ru
+        "Liegeplatz"sv, // de
+        "Atracadouro"sv, // pt
+        "Posto barca"sv, // it
+        "Ligplaats"sv, // nl
+        "Kaiplass"sv, // nb
+        "Kajplats"sv, // sv
+        "Laituripaikka"sv, // fi
+        "バース"sv, // ja
+        "선석"sv, // ko
+        "Stanowisko"sv, // pl
+        "Причал"sv, // uk
+        "Rıhtım yeri"sv, // tr
+        "رصيف"sv, // ar
+        "Θέση πρόσδεσης"sv, // el
+        "泊位"sv, // zh
+        "پهلوگاه"sv, // fa
+        "Вез уз обалу"sv, // sr
+        "Kotevní místo"sv, // cs
+        "Dană"sv, // ro
+        "Rakodóhely"sv, // hu
+    },
+    {
         "Blocked"sv, // en
         "Bloqueada"sv, // es
         "Bloquée"sv, // fr
@@ -1378,6 +1430,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Procházet katalog"sv, // cs
         "Vezi catalogul"sv, // ro
         "Katalógus böngészése"sv, // hu
+    },
+    {
+        "Building"sv, // en
+        "Edificio"sv, // es
+        "Bâtiment"sv, // fr
+        "Здание"sv, // ru
+        "Gebäude"sv, // de
+        "Edifício"sv, // pt
+        "Edificio"sv, // it
+        "Gebouw"sv, // nl
+        "Bygning"sv, // nb
+        "Byggnad"sv, // sv
+        "Rakennus"sv, // fi
+        "建物"sv, // ja
+        "건물"sv, // ko
+        "Budynek"sv, // pl
+        "Будівля"sv, // uk
+        "Bina"sv, // tr
+        "مبنى"sv, // ar
+        "Κτίριο"sv, // el
+        "建筑物"sv, // zh
+        "ساختمان"sv, // fa
+        "Зграда"sv, // sr
+        "Budova"sv, // cs
+        "Clădire"sv, // ro
+        "Épület"sv, // hu
     },
     {
         "Bundled coastline"sv, // en
@@ -1898,6 +1976,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Potvrďte tlačítkem Použít"sv, // cs
         "Confirmați cu Aplică"sv, // ro
         "Az Alkalmaz gombbal erősítse meg"sv, // hu
+    },
+    {
+        "Channel"sv, // en
+        "Canal"sv, // es
+        "Chenal"sv, // fr
+        "Фарватер"sv, // ru
+        "Fahrwasser"sv, // de
+        "Canal"sv, // pt
+        "Canale"sv, // it
+        "Vaargeul"sv, // nl
+        "Led"sv, // nb
+        "Farled"sv, // sv
+        "Väylä"sv, // fi
+        "水路"sv, // ja
+        "수로"sv, // ko
+        "Tor wodny"sv, // pl
+        "Фарватер"sv, // uk
+        "Kanal"sv, // tr
+        "قناة"sv, // ar
+        "Δίαυλος"sv, // el
+        "航道"sv, // zh
+        "آبراه"sv, // fa
+        "Пловни пут"sv, // sr
+        "Plavební dráha"sv, // cs
+        "Canal"sv, // ro
+        "Hajóút"sv, // hu
     },
     {
         "Chart areas"sv, // en
@@ -5018,6 +5122,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Stav GPS"sv, // cs
         "Stare GPS"sv, // ro
         "GPS-állapot"sv, // hu
+    },
+    {
+        "Gate"sv, // en
+        "Compuerta"sv, // es
+        "Porte"sv, // fr
+        "Ворота"sv, // ru
+        "Tor"sv, // de
+        "Comporta"sv, // pt
+        "Paratoia"sv, // it
+        "Sluisdeur"sv, // nl
+        "Port"sv, // nb
+        "Port"sv, // sv
+        "Portti"sv, // fi
+        "水門"sv, // ja
+        "수문"sv, // ko
+        "Wrota"sv, // pl
+        "Ворота"sv, // uk
+        "Kapak"sv, // tr
+        "بوابة"sv, // ar
+        "Θυρόφραγμα"sv, // el
+        "水闸"sv, // zh
+        "دریچه"sv, // fa
+        "Капија"sv, // sr
+        "Vrata"sv, // cs
+        "Poartă"sv, // ro
+        "Kapu"sv, // hu
     },
     {
         "Geographic information"sv, // en
@@ -9024,6 +9154,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Válasszon másik térképet vagy állítsa vissza"sv, // hu
     },
     {
+        "Pier"sv, // en
+        "Muelle"sv, // es
+        "Jetée"sv, // fr
+        "Пирс"sv, // ru
+        "Pier"sv, // de
+        "Cais"sv, // pt
+        "Molo"sv, // it
+        "Pier"sv, // nl
+        "Brygge"sv, // nb
+        "Pir"sv, // sv
+        "Laituri"sv, // fi
+        "桟橋"sv, // ja
+        "부두"sv, // ko
+        "Pirs"sv, // pl
+        "Пірс"sv, // uk
+        "İskele"sv, // tr
+        "رصيف بحري"sv, // ar
+        "Προβλήτα"sv, // el
+        "码头"sv, // zh
+        "اسکله"sv, // fa
+        "Пристан"sv, // sr
+        "Molo"sv, // cs
+        "Dig"sv, // ro
+        "Móló"sv, // hu
+    },
+    {
         "Pin"sv, // en
         "Fijar"sv, // es
         "Fixer"sv, // fr
@@ -10218,6 +10374,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Omezené činnosti v této oblasti"sv, // cs
         "Activități restricționate în această zonă"sv, // ro
         "Korlátozott tevékenységek ezen a területen"sv, // hu
+    },
+    {
+        "Restricted area"sv, // en
+        "Zona restringida"sv, // es
+        "Zone réglementée"sv, // fr
+        "Запретный район"sv, // ru
+        "Sperrgebiet"sv, // de
+        "Área restrita"sv, // pt
+        "Area regolamentata"sv, // it
+        "Gebied met beperkingen"sv, // nl
+        "Restriksjonsområde"sv, // nb
+        "Skyddsområde"sv, // sv
+        "Rajoitusalue"sv, // fi
+        "制限区域"sv, // ja
+        "제한구역"sv, // ko
+        "Strefa ograniczona"sv, // pl
+        "Район обмежень"sv, // uk
+        "Kısıtlı bölge"sv, // tr
+        "منطقة محظورة"sv, // ar
+        "Περιοχή περιορισμών"sv, // el
+        "限制区"sv, // zh
+        "منطقه محدود"sv, // fa
+        "Забрањено подручје"sv, // sr
+        "Omezená oblast"sv, // cs
+        "Zonă restricționată"sv, // ro
+        "Korlátozott terület"sv, // hu
     },
     {
         "Resume"sv, // en

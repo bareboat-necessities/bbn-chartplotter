@@ -32,8 +32,9 @@ constexpr double halfWorldMetres = earthRadiusMetres * std::numbers::pi;
 constexpr sqlite3_int64 fewRecords = 4000;
 constexpr double firstCircleMetres = 5 * 1852;
 
-// How well a name fits. Streets and other things ashore follow after the rest.
-enum Rank { wholeName, partOfName, otherName, ashore };
+// How well a name fits. Streets, sections of a dredged channel and the like follow after the rest.
+enum Rank { wholeName, partOfName, otherName, aside };
+constexpr std::array<std::string_view, 5> minor{"AdministrationArea", "Building", "DredgedArea", "Railway", "Road"};
 
 struct Candidate {
     int rank;
@@ -338,9 +339,7 @@ private:
             if (!byName_.insert(id).second) continue;
             int rank = others ? otherName : partOfName;
             if (start.contains(id) && name_.whole(rows.textView(5))) rank = wholeName;
-            const auto type = rows.symbolView(6);
-            if (types_.empty() && (type == "Road" || type == "Railway" || type == "Building" || type == "AdministrationArea"))
-                rank += ashore;
+            if (types_.empty() && std::ranges::find(minor, rows.symbolView(6)) != minor.end()) rank += aside;
             add(rows, rank, reach);
         }
     }
@@ -428,7 +427,7 @@ private:
         }
         decodeFields(model, record_.bytes(12), dataset->second->view, record_.integer(14), forms_);
         if (!wantedValues(match.feature, model)) return {};
-        if (candidate.rank % ashore == otherName) {
+        if (candidate.rank % aside == otherName) {
             const auto found = alternative(match.feature.name, model);
             if (!found) return {};
             match.otherName = *found;
@@ -484,11 +483,14 @@ private:
     bool more_{};
 };
 
-// S-101 splits lights by the way they shine. On the water each is a light.
+// S-101 splits lights by the way they shine. On the water each is a light. Charts
+// also differ in what they call a piece of land or water.
 std::string_view family(const FeatureSearchResult& feature) {
     const std::string_view type = feature.type.empty() ? feature.sourceType : feature.type;
     if (type == "LightAllAround" || type == "LightSectored" || type == "LightAirObstruction" || type == "LightFogDetector")
         return "Light";
+    if (type == "LandArea" || type == "LandRegion") return "Land";
+    if (type == "SeaAreaNamedWaterArea" || type == "River" || type == "Lake" || type == "Canal") return "Water";
     return type;
 }
 
@@ -529,21 +531,24 @@ bool within(double metres, const FeatureQueryExtent& p, const FeatureQueryExtent
 // Charts of different scales place an object a little differently, and split an
 // area where they meet.
 bool sameObject(const ObjectMatch& a, const ObjectMatch& b) {
-    constexpr double samePlace = 60, adjoining = 500, sameRegion = 4000;
+    constexpr double samePlace = 60, adjoining = 500;
     const bool named = !a.feature.name.empty() && !b.feature.name.empty();
     if (named && !sameName(a.feature.name, b.feature.name)) return false;
     // An anchorage or a harbor often comes with the name of its water.
     if (family(a.feature) != family(b.feature)) return named && (isRegion(a) || isRegion(b)) && sameWater(a, b);
 
     const bool sameChart = a.feature.cell == b.feature.cell;
+    const double coarser = std::max(a.compilationScale, b.compilationScale);
     double tolerance = samePlace;
     // A millimeter on the coarser chart.
     if (!sameChart && a.compilationScale && b.compilationScale && a.compilationScale != b.compilationScale)
-        tolerance = std::clamp(std::max(a.compilationScale, b.compilationScale) * .001, samePlace, adjoining);
+        tolerance = std::clamp(coarser * .001, samePlace, adjoining);
     if (metresBetween(a, b) <= tolerance) return true;
     if (!a.feature.extent || !b.feature.extent) return false;
     if (!named) return !sameChart && sameWater(a, b);
-    if (isRegion(a) && !sameChart) return within(sameRegion, *a.feature.extent, *b.feature.extent);
+    // Charts write the name of a region where they have room for it.
+    if (isRegion(a) && !sameChart)
+        return within(std::clamp(coarser * .015, 4000., 20000.), *a.feature.extent, *b.feature.extent);
     // Two marks may share a number.
     return !(isPoint(a) && isPoint(b)) && within(adjoining, *a.feature.extent, *b.feature.extent);
 }
@@ -553,12 +558,22 @@ double clearance(const ObjectMatch& match) {
     double lowest = std::numeric_limits<double>::infinity();
     for (const auto* code : {"verticalClearanceSafe.verticalClearanceValue", "verticalClearanceFixed.verticalClearanceValue",
                              "verticalClearanceClosed.verticalClearanceValue"})
-        if (const auto* value = featureAttribute(match.attributes, code))
+        if (const auto* value = featureAttribute(match.attributes, code)) {
             if (const auto* metres = std::get_if<double>(value)) lowest = std::min(lowest, *metres);
+            // The store keeps whole numbers without a fraction.
+            if (const auto* metres = std::get_if<std::int64_t>(value)) lowest = std::min(lowest, double(*metres));
+        }
     return lowest;
 }
 
 void absorb(ObjectMatch& kept, ObjectMatch&& other) {
+    if (family(kept.feature) != family(other.feature)) {
+        // The name of a region says less than the object that carries it.
+        const auto rank = std::min(kept.feature.rank, other.feature.rank);
+        if (isRegion(kept) && (!isRegion(other) || family(kept.feature) == "Land" || family(kept.feature) == "Water")) std::swap(kept, other);
+        kept.feature.rank = rank;
+        return;
+    }
     auto extent = kept.feature.extent;
     if (extent && other.feature.extent && !isPoint(kept) && !isPoint(other)) {
         const auto& more = *other.feature.extent;
@@ -567,11 +582,11 @@ void absorb(ObjectMatch& kept, ObjectMatch&& other) {
                       std::max(extent->east, more.east), std::max(extent->north, more.north)};
     }
     // The chart with the most detail knows best.
-    const auto detail = [&](const ObjectMatch& match) {
-        const bool onlyName = family(kept.feature) != family(other.feature) && isRegion(match);
-        return std::pair(onlyName, match.compilationScale ? match.compilationScale : ~0U);
-    };
-    if (detail(other) < detail(kept) && !(isPoint(other) && !isPoint(kept))) {
+    const auto detail = [](const ObjectMatch& match) { return match.compilationScale ? match.compilationScale : ~0U; };
+    // A point inside an area is only where its name goes.
+    const bool label = isPoint(other) && !isPoint(kept) &&
+        within(0, *kept.feature.extent, {other.longitude, other.latitude, other.longitude, other.latitude});
+    if (detail(other) < detail(kept) && !label) {
         other.feature.rank = kept.feature.rank;
         if (other.distanceMetres > kept.distanceMetres && !isPoint(kept) && !isPoint(other))
             std::tie(other.distanceMetres, other.bearing) = std::tuple{kept.distanceMetres, kept.bearing};
@@ -586,16 +601,25 @@ void absorb(ObjectMatch& kept, ObjectMatch&& other) {
 } // namespace
 
 ObjectMatches uniqueObjects(ObjectMatches found, std::size_t limit) {
-    std::ranges::sort(found.list, nearer);
-    ObjectMatches result{{}, found.more};
-    for (auto& match : found.list) {
-        const auto same = std::ranges::find_if(result.list, [&](const auto& kept) { return sameObject(kept, match); });
-        if (same != result.list.end()) absorb(*same, std::move(match));
-        else if (result.list.size() < limit) result.list.push_back(std::move(match));
-        else result.more = true;
+    // First what is alike, then the names of regions with the objects that carry them.
+    for (const bool alike : {true, false}) {
+        std::ranges::sort(found.list, nearer);
+        std::vector<ObjectMatch> list;
+        for (auto& match : found.list) {
+            const auto same = std::ranges::find_if(list, [&](const auto& kept) {
+                return (family(kept.feature) == family(match.feature)) == alike && sameObject(kept, match);
+            });
+            if (same != list.end()) absorb(*same, std::move(match));
+            else list.push_back(std::move(match));
+        }
+        found.list = std::move(list);
     }
-    std::ranges::sort(result.list, nearer);
-    return result;
+    std::ranges::sort(found.list, nearer);
+    if (found.list.size() > limit) {
+        found.list.erase(found.list.begin() + std::ptrdiff_t(limit), found.list.end());
+        found.more = true;
+    }
+    return found;
 }
 
 ObjectMatches FeatureStore::objects(const ObjectSearch& query, std::stop_token stop) const {

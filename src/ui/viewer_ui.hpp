@@ -137,12 +137,19 @@ private:
         return false;
 #endif
     }
-    // Of the card with the found object.
+    // What the found objects take of the chart, at the bottom or at the side.
     [[nodiscard]] double searchHeight() const {
 #ifdef CHART_API_CHART_QUERIES
         return search.height();
 #else
         return 0;
+#endif
+    }
+    [[nodiscard]] Bounds searchPanel() const {
+#ifdef CHART_API_CHART_QUERIES
+        return search.panel();
+#else
+        return {};
 #endif
     }
     void drawSearch(const UiFrame& frame, std::optional<GeoPoint> boat);

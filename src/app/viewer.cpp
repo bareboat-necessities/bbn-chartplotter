@@ -405,6 +405,7 @@ struct ViewerState {
 #ifdef CHART_API_CHART_QUERIES
             dirty |= planner.finish(interaction.engine());
             dirty |= ui.search.tick();
+            if (const auto found = ui.search.takeTarget()) showFound(*found);
 #endif
             keepManOverboard();
             session.beginFrame();

@@ -244,11 +244,23 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
     }
 
     if (!joinMap && measureInput(event, interaction)) return Action::redraw;
+    bool found = false; // The pointer is on one of the objects of a search.
+#ifdef CHART_API_CHART_QUERIES
+    if (!mob_.placing()) {
+        if (search.tap(event, size, interaction.navigating())) {
+            interaction.cancelGesture();
+            crosshair_.cancelGesture();
+            return Action::redraw;
+        }
+        const auto pointer = widgets::pointerEvent(event, size);
+        found = pointer && search.covers(pointer->position);
+    }
+#endif
 #ifdef CHART_API_HAS_FEATURE_DATABASE
     if (!joinMap && geoInput(event, size)) return Action::redraw;
 #endif
     // A tap that sets the mark can land on a station.
-    if (!joinMap && !mob_.placing() && hydroInput(event, size)) return Action::redraw;
+    if (!joinMap && !mob_.placing() && !found && hydroInput(event, size)) return Action::redraw;
     if (!joinMap && vesselInput(event, size)) return Action::redraw;
     // A pinch or drag that started on the map remains a map gesture,
     // even if its next finger lands on a piano key.
@@ -325,9 +337,11 @@ void ViewerUi::updateAttribution(bool visible, const UiFrame& frame, bool commun
         return;
     }
     const double inset = layers_.graticule ? graticuleBand - 2 : 0; // Clear of the scale frame.
-    const Point position{8 + inset, std::max(12., logical.y - inset - statusHeight() - (crosshair_.visible() ? 109 : 14) -
+    const auto found = searchPanel();
+    const double left = found.valid() ? found.east + 8 : 8 + inset;
+    const Point position{left, std::max(12., logical.y - inset - statusHeight() - (crosshair_.visible() ? 109 : 14) -
                                        piano_.height() - mob_.height() - searchHeight() - measure_.height())};
-    const auto maxWidth = logical.x - 16 - 2 * inset;
+    const auto maxWidth = logical.x - left - 8 - inset;
     const auto layout = std::tuple{position, maxWidth, community, depth, frame.palette};
     if (attributionLayout_ == layout) return;
     const auto ink = community && frame.palette == chart::ChartPalette::day
@@ -423,7 +437,7 @@ void ViewerUi::drawMob(const UiFrame& frame) {
     // Lower left, across from the zoom buttons. An open panel there moves it, but never hides it.
     const auto usual = at(10, bottom);
     std::vector<Bounds> places{usual}, panels;
-    for (const auto& panel : {geographyPanel(size), stationPanel(size)}) {
+    for (const auto& panel : {geographyPanel(size), stationPanel(size), searchPanel()}) {
         if (!panel.valid()) continue;
         panels.push_back(panel);
         places.push_back(at(panel.east + 8, bottom));
@@ -663,10 +677,18 @@ void ViewerUi::draw(UiFrame frame, const chart_api::chart::StackSummary& plan) {
 void ViewerUi::drawSearch([[maybe_unused]] const UiFrame& frame, [[maybe_unused]] std::optional<GeoPoint> boat) {
 #ifdef CHART_API_CHART_QUERIES
     const auto size = frame.logical;
+    auto free = freeChart(size);
+    free.north += searchHeight();
+    // The buttons come back when the page of the search makes room for them.
+    const auto buttons = touchButtons(size);
+    if (buttons.valid() && buttons.north - buttons.south > buttons.east - buttons.west)
+        free.east = std::min(free.east, buttons.west - 8);
     search.layout({.size = size, .view = presentationView(frame.view, layers_.display), .palette = frame.palette, .boat = boat,
-                   .bottom = chartBottom(size) + searchHeight(),
+                   .free = free, .bottom = chartBottom(size) + searchHeight(),
                    // Somebody in the water needs the room and the attention.
-                   .allow = !frame.batchMode && !mob_.active() && !crosshair_.detailsOpen(),
+                   .allow = !frame.batchMode && !mob_.active() && !layerMenu_.open() && !packs_.open() && !touch_.menuOpen() &&
+                       !crosshair_.detailsOpen() && !statusBar_.expanded(),
+                   .list = !routeHeight && !measure_.open() && !geographyPanel(size).valid() && !stationPanel(size).valid(),
                    .touch = touchActive(), .feet = layers_.display.soundingUnit == SoundingUnit::feet ||
                        layers_.display.soundingUnit == SoundingUnit::fathoms});
     search.draw(renderer_);

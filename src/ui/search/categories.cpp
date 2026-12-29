@@ -42,20 +42,26 @@ constexpr Kind kinds[]{
     {"AdministrationArea", "Region", "chart", Tint::violet},
     {"AnchorBerth", "Anchorage", "anchor", Tint::sky},
     {"AnchorageArea", "Anchorage", "anchor", Tint::sky},
+    {"Berth", "Berth", "marina", Tint::sky},
     {"Bridge", "Bridge", "bridge", Tint::violet},
+    {"Building", "Building", "home", Tint::amber},
     {"BuiltUpArea", "Town", "home", Tint::amber},
+    {"Canal", "Water", "current", Tint::sky},
     {"CardinalBeacon", "Beacon", "buoy", Tint::accent},
     {"CardinalBuoy", "Buoy", "buoy", Tint::accent},
     {"CoastGuardStation", "Coast guard", "lifebuoy", Tint::coral},
+    {"DredgedArea", "Channel", "monitoring-route", Tint::sky},
     {"EmergencyWreckMarkingBuoy", "Buoy", "buoy", Tint::accent},
+    {"Fairway", "Channel", "monitoring-route", Tint::sky},
     {"FoulGround", "Foul ground", "wreck", Tint::coral},
-    {"Gate", "Lock", "lock", Tint::sky},
+    {"Gate", "Gate", "lock", Tint::sky},
     {"HarbourAreaAdministrative", "Harbor", "marina", Tint::sky},
     {"HarbourBasin", "Harbor", "marina", Tint::sky},
     {"HarbourFacility", "Harbor", "marina", Tint::sky},
     {"InstallationBuoy", "Mooring", "mooring", Tint::accent},
     {"IsolatedDangerBeacon", "Beacon", "buoy", Tint::accent},
     {"IsolatedDangerBuoy", "Buoy", "buoy", Tint::accent},
+    {"Lake", "Water", "current", Tint::sky},
     {"LandArea", "Land", "chart", Tint::amber},
     {"LandRegion", "Land", "chart", Tint::amber},
     {"Landmark", "Landmark", "location-generic", Tint::violet},
@@ -73,10 +79,12 @@ constexpr Kind kinds[]{
     {"MooringBuoy", "Mooring", "mooring", Tint::accent},
     {"Obstruction", "Obstruction", "warning-google", Tint::coral},
     {"RescueStation", "Rescue station", "lifebuoy", Tint::coral},
+    {"RestrictedArea", "Restricted area", "warning-google", Tint::violet},
     {"River", "Water", "current", Tint::sky},
     {"SafeWaterBeacon", "Beacon", "buoy", Tint::accent},
     {"SafeWaterBuoy", "Buoy", "buoy", Tint::accent},
     {"SeaAreaNamedWaterArea", "Water", "current", Tint::sky},
+    {"ShorelineConstruction", "Pier", "marina", Tint::sky},
     {"SmallCraftFacility", "Services", "service", Tint::amber},
     {"SpanFixed", "Bridge", "bridge", Tint::violet},
     {"SpanOpening", "Bridge", "bridge", Tint::violet},
@@ -120,9 +128,11 @@ std::optional<double> number(std::string_view text) {
     return value;
 }
 
+// Clearances and depths. A rounded one never promises more than the chart.
 std::string measure(double metres, bool feet) {
-    if (feet) return std::format("{:.0f} ft", metres / .3048);
-    return std::format("{:.{}f} m", metres, std::abs(metres) < 100 ? 1 : 0);
+    if (feet) return std::format("{:.0f} ft", std::floor(metres / .3048 + 1e-6));
+    return std::abs(metres) < 100 ? std::format("{:.1f} m", std::floor(metres * 10 + 1e-6) / 10)
+                                  : std::format("{:.0f} m", std::floor(metres));
 }
 
 // "LandRegion" reads "Land region". Community classes have a prefix.
@@ -212,7 +222,13 @@ Look look(const FoundObject& object) {
         if (list == "28") return {tr("Slipway"), "slipway", Tint::accent};
         // NOAA gives the names of marinas to their pump-out stations.
         if (lists(list, "1") || lists(list, "2") || (lists(list, "26") && !object.feature.name.empty())) return {tr("Marina"), "marina", Tint::sky};
+        if (!list.empty() && list.find(',') == list.npos)
+            if (auto only = offers(object); !only.empty()) return {std::move(only), "service", Tint::amber};
     }
+    if (name == "Gate" && attribute(object, "categoryOfGate") == "4") return {tr("Lock"), "lock", Tint::sky};
+    if (name == "ShorelineConstruction" && (lists(attribute(object, "categoryOfShorelineConstruction"), "12") ||
+                                            lists(attribute(object, "categoryOfShorelineConstruction"), "13")))
+        return {tr("Slipway"), "slipway", Tint::accent};
     if (name == "Landmark" && attribute(object, "categoryOfLandmark") == "26") return {tr("Bridge"), "bridge", Tint::violet};
     const auto found = std::ranges::lower_bound(kinds, name, {}, &Kind::name);
     if (found != std::end(kinds) && found->name == name) return {tr(found->title), found->icon, found->tint};
