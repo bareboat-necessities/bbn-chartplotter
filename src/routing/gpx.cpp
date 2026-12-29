@@ -63,6 +63,7 @@ Result<GpxDocument> parseGpx(std::string_view bytes, bool geometryOnly) {
         found = true;
         if (!geometryOnly) {
             result.route.name = label(r, "name");
+            result.routeDescription = label(r, "desc");
             if (result.route.name.size() > 256)
                 return invalid;
         }
@@ -102,6 +103,8 @@ std::string decimal(double value) {
 std::string element(std::string_view tag, const std::string &value) {
     if (value.empty())
         return {};
+    if (value.find('\0') != std::string::npos)
+        throw std::invalid_argument("Invalid GPX");
     std::unique_ptr<xmlChar, xmlFreeFunc> escaped(xmlEncodeSpecialChars(nullptr, BAD_CAST value.c_str()), xmlFree);
     if (!escaped)
         throw std::bad_alloc();
@@ -124,7 +127,7 @@ std::string writeGpx(const GpxDocument &doc) {
     for (auto &p : doc.marks)
         point(p, "wpt");
     if (!doc.route.points.empty() || !doc.route.name.empty()) {
-        xml += "<rte>" + element("name", doc.route.name);
+        xml += "<rte>" + element("name", doc.route.name) + element("desc", doc.routeDescription);
         for (auto &p : doc.route.points)
             point(p, "rtept");
         xml += "</rte>";
@@ -145,19 +148,47 @@ Result<void> exportGpx(const std::filesystem::path &path, const GpxDocument &doc
 } catch (const std::exception &) {
     return Error{ErrorCode::invalidArgument, "Invalid GPX"};
 }
-std::string writeRouteGpx(const RouteCandidate &route) {
-    std::string xml = std::string(header) + "<rte>";
-    bool scheduledWait = false;
+std::string gpxPassageNotes(const RouteCandidate &route) {
+    std::string text;
+    auto line = [&](const std::string &s) {
+        if (!text.empty())
+            text += '\n';
+        text += s;
+        if (text.size() > maxGpxBytes)
+            throw std::length_error("Invalid GPX");
+    };
     for (const auto &leg : route.legs)
-        scheduledWait |= leg.waitAfterArrival.has_value();
-    if (scheduledWait)
-        xml += "<desc>Requires a scheduled stop. GPX omits holding and environmental constraints. Revalidate before "
-               "use.</desc>";
-    else if (route.waypoints.size() > 2 && route.vessel.minimumTurningRadiusMeters > 0)
-        xml += "<desc>Requires independent swept-path validation. Minimum turn radius " +
-               decimal(route.vessel.minimumTurningRadiusMeters) + " m. Waypoints are not the vessel track.</desc>";
+        if (leg.waitAfterArrival) {
+            line("Requires a scheduled stop. GPX omits holding and environmental constraints. Revalidate before use.");
+            break;
+        }
+    if (route.waypoints.size() > 2 && route.vessel.minimumTurningRadiusMeters > 0)
+        line("Requires independent swept-path validation. Minimum turn radius " +
+             decimal(route.vessel.minimumTurningRadiusMeters) + " m. Waypoints are not the vessel track.");
+    if (!route.advisories.empty()) {
+        line("Chart cautions for planning. Recheck charts, restrictions and conditions before use.");
+        for (const auto &a : route.advisories) {
+            // The reported leg locates the first encounter, not the extent of a rule.
+            std::string entry;
+            if (a.leg)
+                entry = std::format("Leg {} · ", *a.leg + 1);
+            if (a.chart && !a.chart->cell.empty())
+                entry += a.chart->cell + " · ";
+            if (!a.name.empty())
+                entry += a.name + " · ";
+            entry += a.reason;
+            if (!a.note.empty())
+                entry += " · " + a.note;
+            line(entry);
+        }
+    }
+    return text;
+}
+std::string writeRouteGpx(const RouteCandidate &route) {
+    GpxDocument doc;
+    doc.routeDescription = gpxPassageNotes(route);
     for (auto p : route.waypoints)
-        xml += std::format(R"(<rtept lat="{}" lon="{}"/>)", decimal(p.latitude), decimal(p.longitude));
-    return xml + "</rte></gpx>";
+        doc.route.points.push_back({p});
+    return writeGpx(doc);
 }
 } // namespace chart_api::chart

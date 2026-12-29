@@ -835,8 +835,10 @@ bool RoutePlanner::finish(api::Engine &e) {
         case incompleteCoverage:
         case insufficientEvidence:
         case missingEnvironmentalData:
-        case conditional:
             notice = tr("Incomplete data");
+            break;
+        case conditional:
+            notice = tr("Check first");
             break;
         case searchLimitReached:
             notice = tr("Search limit");

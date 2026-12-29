@@ -52,7 +52,8 @@ int routeCommand(int argc, char **argv) {
             activate = true;
             continue;
         }
-        explicitVessel |= (arg.starts_with("--minimum-") && arg != "--minimum-water-level") || arg == "--cross-track-limit";
+        explicitVessel |= (arg.starts_with("--minimum-") && arg != "--minimum-water-level") ||
+                          arg == "--cross-track-limit" || arg.ends_with("-uncertainty") || arg.ends_with("-allowance");
         explicitMode |= arg == "--routing-mode";
         if (arg == "--accept-noaa-enc") {
             request.acceptNoaaAgreement = true;
@@ -201,6 +202,18 @@ int routeCommand(int argc, char **argv) {
             p.minimumOverheadClearanceMeters = number(value);
         else if (arg == "--minimum-lateral-clearance")
             p.minimumLateralClearanceMeters = number(value);
+        else if (arg == "--position-uncertainty")
+            p.horizontalPositionUncertaintyMeters = number(value);
+        else if (arg == "--chart-position-uncertainty")
+            p.chartPositionUncertaintyMeters = number(value);
+        else if (arg == "--depth-uncertainty")
+            p.depthUncertaintyMeters = number(value);
+        else if (arg == "--height-uncertainty")
+            p.heightUncertaintyMeters = number(value);
+        else if (arg == "--squat-allowance")
+            p.squatAllowanceMeters = number(value);
+        else if (arg == "--motion-allowance")
+            p.motionAllowanceMeters = number(value);
         else if (arg == "--cross-track-limit")
             p.crossTrackLimitMeters = number(value);
         else
@@ -363,9 +376,13 @@ int routeCommand(int argc, char **argv) {
     if (r.hasValidatedRoute()) {
         auto &route = r.preferred();
         if (!output.empty()) {
+            const auto xml = writeRouteGpx(route);
+            const auto points = readRouteGpx(xml);
+            if (!points || points.value() != route.waypoints)
+                throw std::runtime_error("Cannot round-trip route through GPX");
             std::ofstream gpx(output);
             gpx.exceptions(std::ios::badbit | std::ios::failbit);
-            gpx << writeRouteGpx(route);
+            gpx << xml;
             gpx.close();
         }
         for (auto &candidate : r.candidates) {

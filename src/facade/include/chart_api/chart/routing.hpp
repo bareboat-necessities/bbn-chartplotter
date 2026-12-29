@@ -315,7 +315,10 @@ struct SavedDraft {
 struct GpxDocument {
     RouteDraft route;
     std::vector<RoutePoint> marks;
+    // GPX route description. Never used as chart evidence or validation.
+    std::string routeDescription{};
 };
+std::string gpxPassageNotes(const RouteCandidate&);
 Result<GpxDocument> readGpx(std::string_view);
 std::string writeGpx(const GpxDocument&);
 // Publish only a complete, importable file, without replacing an existing destination.

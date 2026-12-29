@@ -660,8 +660,20 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
                             return;
                         }
                         doc.marks = std::move(stored).value();
-                    } else
+                    } else {
                         doc.route = editor.draft();
+                        if (accepted && reviewingResult()) {
+                            const auto &plan = result->candidates.at(selected);
+                            if (plan.waypoints == editor.points()) {
+                                try {
+                                    doc.routeDescription = api::gpxPassageNotes(plan);
+                                } catch (const std::length_error &) {
+                                    notice = tr("Invalid GPX");
+                                    return;
+                                }
+                            }
+                        }
+                    }
                     auto saved = api::exportGpx(file, doc);
                     notice = saved ? tr("Saved") : tr(saved.error().message);
                 }, Keys::text);
@@ -679,8 +691,16 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
                 heading += std::format(" · {} ", *i.leg + 1);
             if (i.feature)
                 heading += " " + i.feature->type;
-            if (i.requiredMeters && i.availableMeters)
-                heading += std::format("  {:.1f}/{:.1f} m", *i.availableMeters, *i.requiredMeters);
+            if (i.chart && !i.chart->cell.empty())
+                heading += " · " + i.chart->cell;
+            if (i.requiredMeters && i.availableMeters) {
+                if (i.status == api::RouteStatus::insufficientDepth) {
+                    const auto at = i.reason.find(": ");
+                    detail = at == i.reason.npos ? tr("Depth") : tr(i.reason.substr(0, at)) + " · " + tr("Depth");
+                } else
+                    detail += " · " + tr("Available");
+                detail += std::format(" {:.2f} m\n{} {:.2f} m", *i.availableMeters, tr("Required"), *i.requiredMeters);
+            }
             add("Show issue", "warning-google", [this] {
                 auto &i = result->issues[issue];
                 if (i.position)
@@ -711,7 +731,8 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
             for (const auto &place : result->nearbyWater)
                 farthest = std::max(farthest, place.distanceMeters);
             add("Move to water", "route-planning", [this] { moveToWater(); }, primary);
-            detail += "  ·  " + isolate(MeasureTool::distanceText(farthest));
+            detail += "\n" + tr("Move to water") + " · " + tr("Distance") + " " +
+                      isolate(MeasureTool::distanceText(farthest));
         } else if (!searched)
             add("Auto route", "route-planning", [this] { check(true, 1, previous ? previous->leg : std::nullopt); }, primary);
         break;

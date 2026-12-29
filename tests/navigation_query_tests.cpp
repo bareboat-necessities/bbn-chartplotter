@@ -1155,6 +1155,11 @@ void testOverviewReferral(const std::filesystem::path &path) {
                     notes.front().feature->sourceId == "rule" && notes.front().position && notes.front().leg == 0 &&
                     notes.front().note.find("Call first") != std::string::npos,
                 "Lost the charted rule along a route");
+        const auto xml = api::writeRouteGpx(advised->preferred());
+        const auto description = api::readGpx(xml).value().routeDescription;
+        require(description.find("Leg 1") != std::string::npos && description.find(reason) != std::string::npos && description.find("Call first") != std::string::npos &&
+                    api::readRouteGpx(xml).value() == advised->preferred().waypoints,
+                "GPX lost the charted restriction or changed the validated path");
     }
     // One section can hold several rules, and each chart spells a name its way.
     const auto rules = test;
@@ -1169,6 +1174,41 @@ void testOverviewReferral(const std::filesystem::path &path) {
                                                  {"INFORM", std::string(note)}};
         install(test);
         require(check(true)->preferred().advisories.size() == std::size_t(count), "Merged two rules or repeated one");
+        test = rules;
+    }
+    // Two different rules can share a CFR citation and an entry warning.
+    test.features.back().sourceAttributes = {{"RESTRN", std::vector<std::int64_t>{8, 25}},
+                                             {"OBJNAM", std::string("Harbor & <river>")},
+                                             {"INFORM", std::string("Security zone, 33 CFR 165.169")}};
+    auto second = feature("speed", "RestrictedArea", "RESARE", box);
+    second.sourceAttributes = {{"RESTRN", std::vector<std::int64_t>{8, 27}},
+                               {"INFORM", std::string("Security zone, 33 CFR 165.169")}};
+    test.features.push_back(second);
+    install(test);
+    auto security = check(true);
+    const auto exported = api::readGpx(api::writeRouteGpx(security->preferred())).value();
+    require(security->preferred().advisories.size() == 2 && exported.routeDescription.find("Stopping Prohibited") != std::string::npos &&
+                exported.routeDescription.find("Speed Restricted") != std::string::npos && exported.routeDescription.find("Harbor & <river>") != std::string::npos &&
+                exported.routeDescription.find("33 CFR 165.169") != std::string::npos,
+            "Merged different restrictions or lost charted text in GPX");
+    test = rules;
+    // A no-discharge zone starts at departure, even if the chart at the
+    // other end of the passage was visited first.
+    for (int reverse = 0; reverse < 2; ++reverse) {
+        test.features.back() = feature("east", "RestrictedArea", "RESARE", rectangle(.002, -.04, .03, .04));
+        test.features.push_back(feature("west", "RestrictedArea", "RESARE", rectangle(-.03, -.04, -.002, .04)));
+        for (auto &f : test.features)
+            if (f.sourceType == "RESARE")
+                f.sourceAttributes = {{"RESTRN", std::vector<std::int64_t>{16}}, {"INFORM", std::string("40 CFR 140")}};
+        install(test);
+        auto points = std::vector{request.start, api::GeoPosition{0, 0}, request.destination};
+        if (reverse)
+            std::ranges::reverse(points);
+        auto trip = engine->routing().validate(points, request.vessel).waitForResult().value();
+        const auto &notes = trip->preferred().advisories;
+        require(notes.size() == 1 && notes.front().leg == 0 && notes.front().position && notes.front().feature &&
+                    notes.front().feature->sourceId == (reverse ? "east" : "west"),
+                "A repeated rule is attached to the wrong leg");
         test = rules;
     }
     // The same rule can be a part of an anchorage or a fishery zone. Anchoring
@@ -1200,6 +1240,26 @@ void testOverviewReferral(const std::filesystem::path &path) {
     };
     install(sketchy(overview));
     require(check(true)->preferred().advisories.empty(), "Overview warned about detail that another chart has");
+    auto closed = sketchy(overview);
+    closed.features.back().sourceAttributes.push_back({"RESTRN", std::vector<std::int64_t>{16, 7}});
+    require(change(closed)->status == api::RouteStatus::prohibitedPassage,
+            "A detailed survey erased a prohibition on a caution area");
+    install(sketchy(overview));
+    // A tap on shore has no surveyed water. Report the actual land first
+    // even if the overview was read before the harbour chart.
+    auto shore = detail;
+    shore.features[1] = feature("land", "LandArea", "LNDARE", box);
+    install(shore);
+    const auto ashore = engine->routing().calculate(request).waitForResult().value();
+    require(!ashore->hasValidatedRoute() && ashore->status == api::RouteStatus::prohibitedPassage &&
+                !ashore->issues.empty() && ashore->issues.front().feature &&
+                ashore->issues.front().feature->type == "LNDARE" && ashore->issues.front().chart &&
+                ashore->issues.front().chart->cell == "US5TESTB" &&
+                std::ranges::any_of(ashore->issues, [](const auto &issue) {
+                    return issue.feature && issue.feature->type == "M_QUAL";
+                }),
+            "An overview warning hid the detailed chart's land at departure");
+    install(detail);
     require(change(sketchy(detail))->status == api::RouteStatus::insufficientEvidence,
             "Passed an area where the best chart leaves out dangers");
     const auto avoided = engine->routing().calculate(request).waitForResult().value();
@@ -1333,6 +1393,25 @@ void testChartedCrossings(const std::filesystem::path &path) {
     require(centred->preferred().crossings.size() == 1 &&
                 std::abs(*centred->preferred().minimumOverheadClearanceMeters - 6) < .01,
             "Lost the clearance under a deck");
+    {
+        auto side = noted(span(100, 20, 290), "OBJNAM", "Twin Bridge");
+        auto main = feature("main", "Bridge", "BRIDGE", rectangle(-10 * metre, 100 * metre, 10 * metre, 460 * metre));
+        main.sourceAttributes = {{"CATBRG", std::int64_t{1}}, {"VERCLR", 25.}, {"HORCLR", 345.},
+                                 {"OBJNAM", std::string("Twin Bridge")}};
+        // The side span clears the mast, but the adjacent higher one is
+        // preferable for a new passage. Do not reroute an exact check.
+        check({side, main}, validatedCandidate, "Side span no longer validates");
+        const auto balanced = bench.calculate();
+        require(balanced->hasValidatedRoute() && balanced->preferred().crossings.size() == 1 &&
+                    balanced->preferred().crossings.front().feature.sourceId == "main",
+                "Balanced routing missed the higher, wider opening");
+        auto shoal = RouteBench::depth("shoal", rectangle(-.002, 100 * metre, .002, 470 * metre), 0, 1);
+        check({side, main, shoal}, validatedCandidate, "The legal side span was closed");
+        const auto fallback = bench.calculate();
+        require(fallback->hasValidatedRoute() && fallback->preferred().waypoints.size() == 2 &&
+                    fallback->preferred().crossings.front().feature.sourceId == "deck",
+                "A preference for the higher opening displaced a safe passage");
+    }
     check({span(200, 14.5, 350)}, insufficientHeight, "Mast passed a low deck");
     check({span(200, 20, 5)}, insufficientWidth, "Boat passed a narrow span");
     check({span(2000, 20, 350)}, insufficientWidth, "Guessed where a long deck opens");
@@ -1762,6 +1841,8 @@ void testRouting(const std::filesystem::path& path) {
     auto precise=direct->preferred();
     precise.waypoints.back().longitude=.0100000000004;
     require(api::readRouteGpx(api::writeRouteGpx(precise)).value()==precise.waypoints,"Lost GPX precision");
+    require(api::readGpx(api::writeRouteGpx(precise)).value().routeDescription.empty(),
+            "Ordinary GPX acquired unrelated passage notes");
     require(direct->preferred().minimumUnderKeelClearanceMeters == 1, "Wrong minimum UKC");
     require(api::readRouteGpx(api::writeRouteGpx(direct->preferred())).value() == points, "GPX round trip");
     require(!api::readRouteGpx("<gpx><rte/></gpx>"), "Empty GPX accepted");

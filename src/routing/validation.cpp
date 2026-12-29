@@ -821,7 +821,7 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
     }
     // An endpoint may carry operational warnings as well as a coverage
     // gap. Keep both so a warning cannot make an unsurveyed cap eligible
-    // for a regional sketch. Preserve the original diagnostic order.
+    // for a regional sketch.
     if (result.issues.empty() || (endpoint && request && regionalRequest(*request))) {
         if (!data.complete)
             result.issues.push_back({insufficientEvidence, "Incomplete chart query or metadata", {}});
@@ -834,6 +834,22 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
         }
     }
     if (!result.issues.empty()) {
+        // An endpoint on shore has no depth survey to replace the overview.
+        // Lead with the local chart's finding (often land or a shoal), not
+        // the overview's request to use a more detailed chart. Keep every
+        // blocker, including restrictions on other charts.
+        if (endpoint && result.issues.front().chart) {
+            auto first = result.issues.begin();
+            for (auto it = first + 1; it != result.issues.end(); ++it) {
+                if (!it->chart)
+                    continue;
+                if (decidesOver(*it->chart, *first->chart) ||
+                    (it->chart->fingerprint == first->chart->fingerprint && scaledChart(*it->chart) &&
+                     it->status == prohibitedPassage && first->status != prohibitedPassage))
+                    first = it;
+            }
+            std::rotate(result.issues.begin(), first, first + 1);
+        }
         result.status = result.issues.front().status;
         return result;
     }

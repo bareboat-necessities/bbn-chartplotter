@@ -7,6 +7,7 @@
 #include "scene.hpp"
 #include <charconv>
 #include <format>
+#include <map>
 #include <numbers>
 namespace chart_api::chart {
 namespace native = ::chart;
@@ -378,6 +379,7 @@ struct RoutingStores {
     std::vector<Path> roots;
     bool hasLocal{};
     std::vector<std::shared_ptr<native::FeatureStore>> list;
+    std::map<const native::FeatureStore *, Path> packedAt{};
 };
 Result<RoutingStores> routingStores(detail::Scene &scene, RoutingDataPolicy policy) {
     const auto settings = scene.options.snapshot();
@@ -392,8 +394,10 @@ Result<RoutingStores> routingStores(detail::Scene &scene, RoutingDataPolicy poli
         auto file = root / "features.sqlite";
         if (!std::filesystem::is_regular_file(file))
             return unavailable("Installed chart pack is missing features.sqlite: " + root.string());
-        if (file != out.local || installedOnly)
+        if (file != out.local || installedOnly) {
             out.list.push_back(std::make_shared<native::FeatureStore>(file, native::FeatureStore::Mode::readOnly));
+            out.packedAt.emplace(out.list.back().get(), root);
+        }
     }
     return out;
 }
@@ -443,6 +447,7 @@ Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const Geo
         const auto generation = native::packGeneration();
         std::vector<Path> roots;
         std::vector<std::shared_ptr<native::FeatureStore>> stores;
+        std::map<const native::FeatureStore *, Path> packedAt;
         Path local;
         bool hasLocal = true;
         if (routing) {
@@ -453,6 +458,7 @@ Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const Geo
             local = std::move(sources.local);
             roots = std::move(sources.roots);
             stores = std::move(sources.list);
+            packedAt = std::move(sources.packedAt);
             hasLocal = sources.hasLocal;
         } else {
             local = database(scene.options.snapshot());
@@ -508,6 +514,25 @@ Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const Geo
                     auto entry = featureInfo(match.record, match.dataset, id(match.feature));
                     entry.id.lease = origin;
                     addRoles(entry, match);
+                    // A caution may consist solely of a TXTDSC reference
+                    // (e.g. Hell Gate currents). Read the immutable sibling
+                    // from the same store, including installed packs.
+                    if (routing && !provisional && entry.restricted && native::hasSupportingTextReferences(match.record) &&
+                        native::datasetGenerationFingerprint(match.dataset.version.fingerprint)) {
+                        const auto pack = packedAt.find(db.get());
+                        const bool packed = pack != packedAt.end();
+                        const auto root = packed ? pack->second : cache(scene.options.snapshot());
+                        const native::DatasetGeneration source(root, match.dataset.version,
+                                                               packed ? root / "features.sqlite" : local, stop, packed);
+                        auto docs = native::readSupportingText(source, match.dataset.metadata, match.record, {}, stop);
+                        for (auto &doc : docs.documents) {
+                            bytes += doc.text.size();
+                            if (bytes > (64U << 20))
+                                return Error{ErrorCode::resourceLimit, "Spatial query exceeds geometry budget"};
+                            if (doc.status == native::SupportingTextStatus::available && !doc.truncated)
+                                entry.supportingText.push_back({doc.reference, std::move(doc.text)});
+                        }
+                    }
                     entry.description = match.feature.name;
                     entry.distanceMeters = match.distanceMetres;
                     // The maximum depth of a dredged area is optional.

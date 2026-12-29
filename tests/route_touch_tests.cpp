@@ -419,6 +419,16 @@ void chartedRoute(const std::filesystem::path &folder, Point size) {
     user.tap("Next");
     require(user.surface.mentions("First words"), "A long note does not start over");
     user.tap("chevron-left-google");
+    // An unresolved rule is different from missing chart coverage.
+    chart.features.back().sourceAttributes.clear();
+    store.replace("local", "harbour.000", "unknown", chart);
+    engine->processEvents();
+    user.planner.edit(*engine, app::RoutePlanner::Edit::validate);
+    user.wait();
+    require(user.surface.mentions("Check first") && user.surface.mentions("RESARE") &&
+                user.surface.mentions("HARBOUR") && !user.surface.mentions("Incomplete data"),
+            "Unresolved rule looks like a missing chart");
+    user.tap("chevron-left-google");
     chart.features.back() = rules;
     store.replace("local", "harbour.000", "short", chart);
     engine->processEvents();
@@ -436,7 +446,9 @@ void chartedRoute(const std::filesystem::path &folder, Point size) {
     user.tap({280, 100});
     user.tap("Auto route");
     user.wait();
-    require(user.surface.mentions("Departure: Lower depth") && user.surface.shows("Move to water") &&
+    require(user.surface.mentions("Departure") && user.surface.mentions("Depth 0.00 m") &&
+                user.surface.mentions("Required 2.00 m") && user.surface.mentions("Distance") &&
+                user.surface.shows("Move to water") &&
                 user.planner.draft().points.front().position == berth,
             "A berth in shoal water leads nowhere");
     user.tap("Move to water");

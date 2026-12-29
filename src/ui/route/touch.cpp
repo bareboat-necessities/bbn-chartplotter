@@ -369,7 +369,7 @@ void RoutePlanner::layout(api::Presentation &renderer, const MeasureTool::Frame 
     if (page == Page::home && narrow)
         cols = 2;
     // A charted note takes as many rows as it needs.
-    const bool reading = page == Page::cautions && !task;
+    const bool reading = (page == Page::cautions || (page == Page::issues && !detail.empty())) && !task;
     const bool horizontal = !tracking && !narrow && !reading && list.size() * 90 < width * .61 && !minimized;
     std::optional<Item> corner;
     if (!horizontal)
@@ -402,7 +402,8 @@ void RoutePlanner::layout(api::Presentation &renderer, const MeasureTool::Frame 
         note = widgets::fitText(detail, width - 74, room, 13, 11);
         nextNoteLine = 0;
         const auto fitting = note.lines.size();
-        if (auto whole = widgets::fitText(detail, width - 74, 1e6, note.size, note.size); whole.lines.size() > fitting) {
+        if (auto whole = widgets::fitText(detail, width - 74, 1e6, note.size, note.size);
+            page == Page::cautions && whole.lines.size() > fitting) {
             // Next turns the page first.
             const auto first = noteLine < whole.lines.size() ? noteLine : 0, last = std::min(first + fitting, whole.lines.size());
             note.lines = {whole.lines.begin() + first, whole.lines.begin() + last};

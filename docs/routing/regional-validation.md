@@ -91,6 +91,47 @@ low bridge over the shorter branch. It requires validated detours around
 the bend in both directions. The benchmark reopens each GPX in a new
 process. The fixture does not establish safe passage on real charts.
 
+### Installed NOAA East pack with the boat form allowances
+
+With an installed NOAA East pack, run the offline check in both directions.
+It fails if either passage is rejected, an endpoint moves, the GPX loses a
+rule or a second process cannot validate the exported coordinates.
+
+```sh
+python3 tests/routing_noaa.py build/chartplotter /path/to/packs new-report
+```
+
+Add `--region boston --region lower-bay --region new-york-harbor` to exercise
+more NOAA cases with the same vessel. Use `--vessel-profile NAME` to test
+a saved profile instead. Each invocation needs a new output directory.
+The program reads installed charts only. No download or agreement prompt
+is part of the test.
+
+The default test adds 5 m each for position and chart position uncertainty,
+0.2 m each for depth and height uncertainty, 0.1 m for squat and 0.2 m for
+motion to the margins above. This requires at least 2.3716 m of charted
+water before any larger chart uncertainty. With NOAA East build
+`20261228212255-2c40ec9ffd89` the outbound route measured 56.21 NM with
+82 points and took 57.9 s to calculate in one local run. It crossed 12
+charted spans and cables. The lowest depth was 3.0 m and the lowest
+charted overhead height was 33.5 m. The return measured 56.19 NM with
+93 points and 13 crossings. Both directions crossed the two 42.3 m
+main spans of the Governor Mario M. Cuomo Bridge in US5NYCIH.
+
+For comparison, 82 original NOAA ZIPs in and around the passage were
+imported into a separate cache. All 346,666 feature records compared
+equal for identity, bounds, encoded attributes and geometry. All 18,038
+compact routing entries matched by fingerprint, geometry hash, outline,
+mesh, triangle count and checksum. The two outbound calculations used
+the same 23 cells and produced identical coordinates. Chart updates can
+change these results.
+
+The regional CSV includes deliberately unverified endpoints. For example,
+the East River start at −73.996,40.703 is on land in US5NYCDG. The
+Chesapeake destination overlaps shallow areas. Both checks rejected
+the original routes. Separate tests with the suggested water positions
+validated. Never substitute a suggested position without reviewing it.
+
 ## Reproduction
 
 Prepare the two provider caches independently, with a network connection.
