@@ -1432,6 +1432,58 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Katamarán"sv, // hu
     },
     {
+        "Caution area. Read the charted note"sv, // en
+        "Zona de precaución. Lea la nota de la carta"sv, // es
+        "Zone de prudence. Lire la note de la carte"sv, // fr
+        "Район осторожности. Прочтите примечание на карте"sv, // ru
+        "Vorsichtsgebiet. Kartenhinweis lesen"sv, // de
+        "Área de precaução. Leia a nota da carta"sv, // pt
+        "Area di cautela. Leggere la nota sulla carta"sv, // it
+        "Voorzichtigheidsgebied. Lees de kaartnotitie"sv, // nl
+        "Varsomhetsområde. Les merknaden i kartet"sv, // nb
+        "Försiktighetsområde. Läs anmärkningen i kortet"sv, // sv
+        "Varovaisuusalue. Lue kartan huomautus"sv, // fi
+        "警戒区域。海図の注記を確認"sv, // ja
+        "주의 구역. 해도 주석을 확인하세요"sv, // ko
+        "Obszar ostrożności. Przeczytaj uwagę na mapie"sv, // pl
+        "Район обережності. Прочитайте примітку на карті"sv, // uk
+        "Dikkat alanı. Harita notunu okuyun"sv, // tr
+        "منطقة حذر. اقرأ ملاحظة الخريطة"sv, // ar
+        "Περιοχή προσοχής. Διαβάστε τη σημείωση του χάρτη"sv, // el
+        "警戒区。请阅读海图注记"sv, // zh
+        "منطقه احتیاط. یادداشت نقشه را بخوانید"sv, // fa
+        "Подручје опреза. Прочитајте напомену на карти"sv, // sr
+        "Oblast opatrnosti. Přečtěte si poznámku v mapě"sv, // cs
+        "Zonă de precauție. Citiți nota de pe hartă"sv, // ro
+        "Figyelmeztető terület. Olvassa el a térkép megjegyzését"sv, // hu
+    },
+    {
+        "Cautions"sv, // en
+        "Avisos"sv, // es
+        "Avertissements"sv, // fr
+        "Предупреждения"sv, // ru
+        "Hinweise"sv, // de
+        "Avisos"sv, // pt
+        "Avvisi"sv, // it
+        "Waarschuwingen"sv, // nl
+        "Varsler"sv, // nb
+        "Varningar"sv, // sv
+        "Varoitukset"sv, // fi
+        "注意事項"sv, // ja
+        "주의 사항"sv, // ko
+        "Ostrzeżenia"sv, // pl
+        "Попередження"sv, // uk
+        "Uyarılar"sv, // tr
+        "تنبيهات"sv, // ar
+        "Προειδοποιήσεις"sv, // el
+        "注意事项"sv, // zh
+        "هشدارها"sv, // fa
+        "Упозорења"sv, // sr
+        "Upozornění"sv, // cs
+        "Avertismente"sv, // ro
+        "Figyelmeztetések"sv, // hu
+    },
+    {
         "Center"sv, // en
         "Centro"sv, // es
         "Centre"sv, // fr
@@ -1924,6 +1976,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Mapa ±"sv, // cs
         "Hartă ±"sv, // ro
         "Térkép ±"sv, // hu
+    },
+    {
+        "Charted track with one direction of traffic"sv, // en
+        "Derrota de la carta en un solo sentido"sv, // es
+        "Route de la carte à sens unique"sv, // fr
+        "Путь на карте с односторонним движением"sv, // ru
+        "Kartierter Weg mit nur einer Fahrtrichtung"sv, // de
+        "Rota da carta com sentido único"sv, // pt
+        "Rotta sulla carta a senso unico"sv, // it
+        "Route op de kaart met eenrichtingsverkeer"sv, // nl
+        "Kartlagt led med trafikk i én retning"sv, // nb
+        "Led i kortet med trafik i en riktning"sv, // sv
+        "Kartan reitti, jolla yksisuuntainen liikenne"sv, // fi
+        "海図上の一方通航の航路"sv, // ja
+        "해도상의 일방통행 항로"sv, // ko
+        "Tor na mapie z ruchem w jednym kierunku"sv, // pl
+        "Шлях на карті з одностороннім рухом"sv, // uk
+        "Haritada tek yönlü trafik rotası"sv, // tr
+        "مسار على الخريطة باتجاه واحد"sv, // ar
+        "Πορεία του χάρτη με μονόδρομη κυκλοφορία"sv, // el
+        "海图上的单向航路"sv, // zh
+        "مسیر یک‌طرفه روی نقشه"sv, // fa
+        "Пут на карти са једносмерним саобраћајем"sv, // sr
+        "Trasa v mapě s jednosměrným provozem"sv, // cs
+        "Drum pe hartă cu sens unic"sv, // ro
+        "Térképi útvonal egyirányú forgalommal"sv, // hu
     },
     {
         "Charts"sv, // en
@@ -3018,6 +3096,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Törlés"sv, // hu
     },
     {
+        "Departure"sv, // en
+        "Salida"sv, // es
+        "Départ"sv, // fr
+        "Отход"sv, // ru
+        "Abfahrt"sv, // de
+        "Partida"sv, // pt
+        "Partenza"sv, // it
+        "Vertrek"sv, // nl
+        "Avgang"sv, // nb
+        "Avgång"sv, // sv
+        "Lähtö"sv, // fi
+        "出発地"sv, // ja
+        "출발지"sv, // ko
+        "Wyjście"sv, // pl
+        "Відхід"sv, // uk
+        "Kalkış"sv, // tr
+        "نقطة الانطلاق"sv, // ar
+        "Αναχώρηση"sv, // el
+        "出发点"sv, // zh
+        "مبدأ"sv, // fa
+        "Полазак"sv, // sr
+        "Vyplutí"sv, // cs
+        "Plecare"sv, // ro
+        "Indulás"sv, // hu
+    },
+    {
         "Depth"sv, // en
         "Profundidad"sv, // es
         "Profondeur"sv, // fr
@@ -3146,6 +3250,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Neznámé hloubky"sv, // cs
         "Adâncimi necunoscute"sv, // ro
         "Ismeretlen mélység"sv, // hu
+    },
+    {
+        "Destination"sv, // en
+        "Destino"sv, // es
+        "Destination"sv, // fr
+        "Назначение"sv, // ru
+        "Ziel"sv, // de
+        "Destino"sv, // pt
+        "Destinazione"sv, // it
+        "Bestemming"sv, // nl
+        "Mål"sv, // nb
+        "Mål"sv, // sv
+        "Määränpää"sv, // fi
+        "目的地"sv, // ja
+        "목적지"sv, // ko
+        "Cel"sv, // pl
+        "Призначення"sv, // uk
+        "Varış"sv, // tr
+        "الوجهة"sv, // ar
+        "Προορισμός"sv, // el
+        "目的地"sv, // zh
+        "مقصد"sv, // fa
+        "Одредиште"sv, // sr
+        "Cíl"sv, // cs
+        "Destinație"sv, // ro
+        "Úti cél"sv, // hu
     },
     {
         "Detail"sv, // en
@@ -3770,6 +3900,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Zadejte délku. Zbytek se odhadne."sv, // cs
         "Introduceți lungimea. Restul se estimează."sv, // ro
         "Adja meg a hosszt. A többi becsült."sv, // hu
+    },
+    {
+        "Entry is restricted. Read the rule before you enter"sv, // en
+        "Entrada restringida. Lea la norma antes de entrar"sv, // es
+        "Entrée réglementée. Lire la règle avant d'entrer"sv, // fr
+        "Вход ограничен. Прочтите правила перед входом"sv, // ru
+        "Einfahrt eingeschränkt. Vorher die Vorschrift lesen"sv, // de
+        "Entrada restrita. Leia a regra antes de entrar"sv, // pt
+        "Ingresso limitato. Leggere la norma prima di entrare"sv, // it
+        "Toegang beperkt. Lees eerst de regel"sv, // nl
+        "Begrenset adgang. Les regelen før du går inn"sv, // nb
+        "Begränsat tillträde. Läs regeln innan du går in"sv, // sv
+        "Pääsy rajoitettu. Lue sääntö ennen alueelle menoa"sv, // fi
+        "進入制限あり。進入前に規則を確認"sv, // ja
+        "진입 제한. 진입 전에 규정을 확인하세요"sv, // ko
+        "Wejście ograniczone. Najpierw przeczytaj przepis"sv, // pl
+        "Вхід обмежено. Прочитайте правила перед входом"sv, // uk
+        "Giriş kısıtlı. Girmeden önce kuralı okuyun"sv, // tr
+        "الدخول مقيد. اقرأ القاعدة قبل الدخول"sv, // ar
+        "Περιορισμένη είσοδος. Διαβάστε πρώτα τον κανόνα"sv, // el
+        "限制进入。进入前请阅读规定"sv, // zh
+        "ورود محدود است. پیش از ورود مقررات را بخوانید"sv, // fa
+        "Улаз је ограничен. Прво прочитајте пропис"sv, // sr
+        "Vstup omezen. Nejprve si přečtěte pravidlo"sv, // cs
+        "Intrare restricționată. Citiți regula înainte de a intra"sv, // ro
+        "Korlátozott belépés. Előbb olvassa el a szabályt"sv, // hu
     },
     {
         "Estimated. Check before use."sv, // en
@@ -6424,6 +6580,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Áthelyezés"sv, // hu
     },
     {
+        "Move to water"sv, // en
+        "Mover al agua"sv, // es
+        "Déplacer vers l'eau"sv, // fr
+        "Перенести на воду"sv, // ru
+        "Ins Wasser setzen"sv, // de
+        "Mover para a água"sv, // pt
+        "Sposta in acqua"sv, // it
+        "Naar water verplaatsen"sv, // nl
+        "Flytt til vann"sv, // nb
+        "Flytta till vatten"sv, // sv
+        "Siirrä vesille"sv, // fi
+        "水域へ移動"sv, // ja
+        "수역으로 이동"sv, // ko
+        "Przenieś na wodę"sv, // pl
+        "Перенести на воду"sv, // uk
+        "Suya taşı"sv, // tr
+        "نقل إلى الماء"sv, // ar
+        "Μετακίνηση στο νερό"sv, // el
+        "移至水域"sv, // zh
+        "انتقال به آب"sv, // fa
+        "Премести на воду"sv, // sr
+        "Přesunout na vodu"sv, // cs
+        "Mută pe apă"sv, // ro
+        "Vízre helyezés"sv, // hu
+    },
+    {
         "My boat"sv, // en
         "Mi barco"sv, // es
         "Mon bateau"sv, // fr
@@ -6918,6 +7100,84 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Nincs előkészített állomás a nézetben"sv, // hu
     },
     {
+        "No way around found. Add a point where you would pass"sv, // en
+        "Sin paso alternativo. Añada un punto por donde pasaría"sv, // es
+        "Aucun contournement trouvé. Ajouter un point de passage"sv, // fr
+        "Обход не найден. Добавьте точку, где вы бы прошли"sv, // ru
+        "Kein Weg herum gefunden. Einen Punkt auf dem Weg setzen"sv, // de
+        "Nenhum desvio encontrado. Adicione um ponto por onde passaria"sv, // pt
+        "Nessun passaggio alternativo. Aggiungere un punto dove passare"sv, // it
+        "Geen omweg gevonden. Voeg een punt toe waar u langs zou gaan"sv, // nl
+        "Fant ingen vei rundt. Legg til et punkt der du ville gått"sv, // nb
+        "Ingen väg runt hittades. Lägg till en punkt där du skulle gå"sv, // sv
+        "Kiertotietä ei löytynyt. Lisää piste, jonka kautta kulkisit"sv, // fi
+        "迂回路が見つかりません。通る地点を追加してください"sv, // ja
+        "우회로가 없습니다. 지나갈 지점을 추가하세요"sv, // ko
+        "Nie znaleziono obejścia. Dodaj punkt, którędy popłyniesz"sv, // pl
+        "Обхід не знайдено. Додайте точку, де ви б пройшли"sv, // uk
+        "Dolaşan yol bulunamadı. Geçeceğiniz bir nokta ekleyin"sv, // tr
+        "لم يُعثر على طريق بديل. أضف نقطة تمر بها"sv, // ar
+        "Δεν βρέθηκε παράκαμψη. Προσθέστε ένα σημείο διέλευσης"sv, // el
+        "未找到绕行航线。请添加一个途经点"sv, // zh
+        "راه دور زدن پیدا نشد. نقطه‌ای در مسیر خود بیفزایید"sv, // fa
+        "Обилазак није пронађен. Додајте тачку куда бисте прошли"sv, // sr
+        "Objížďka nenalezena. Přidejte bod, kudy byste pluli"sv, // cs
+        "Nu s-a găsit ocolire. Adăugați un punct pe unde ați trece"sv, // ro
+        "Nincs megkerülő út. Adjon hozzá egy pontot, ahol áthaladna"sv, // hu
+    },
+    {
+        "No-discharge zone"sv, // en
+        "Zona sin vertidos"sv, // es
+        "Zone sans rejet"sv, // fr
+        "Зона запрета сброса"sv, // ru
+        "Einleitungsverbot"sv, // de
+        "Zona sem descargas"sv, // pt
+        "Zona con divieto di scarico"sv, // it
+        "Lozingsverbod"sv, // nl
+        "Utslippsforbud"sv, // nb
+        "Utsläppsförbud"sv, // sv
+        "Päästökieltoalue"sv, // fi
+        "排出禁止区域"sv, // ja
+        "배출 금지 구역"sv, // ko
+        "Strefa zakazu zrzutu"sv, // pl
+        "Зона заборони скидання"sv, // uk
+        "Boşaltım yasağı bölgesi"sv, // tr
+        "منطقة يُحظر فيها التصريف"sv, // ar
+        "Ζώνη απαγόρευσης απορρίψεων"sv, // el
+        "禁止排放区"sv, // zh
+        "منطقه ممنوعیت تخلیه"sv, // fa
+        "Зона забране испуштања"sv, // sr
+        "Zóna zákazu vypouštění"sv, // cs
+        "Zonă fără deversări"sv, // ro
+        "Kibocsátási tilalom"sv, // hu
+    },
+    {
+        "No-wake zone"sv, // en
+        "Zona sin estela"sv, // es
+        "Zone sans sillage"sv, // fr
+        "Не создавать волну"sv, // ru
+        "Sog und Wellenschlag vermeiden"sv, // de
+        "Zona sem ondulação"sv, // pt
+        "Zona senza onda"sv, // it
+        "Geen hinderlijke golfslag"sv, // nl
+        "Unngå skadelig bølgeslag"sv, // nb
+        "Undvik svall"sv, // sv
+        "Aallonmuodostuskielto"sv, // fi
+        "引き波禁止区域"sv, // ja
+        "항주파 금지 구역"sv, // ko
+        "Zakaz tworzenia fali"sv, // pl
+        "Не створювати хвилю"sv, // uk
+        "Dalga yapma yasağı"sv, // tr
+        "منطقة يُمنع فيها إحداث موج"sv, // ar
+        "Ζώνη χωρίς κυματισμό"sv, // el
+        "禁止兴浪区"sv, // zh
+        "منطقه بدون موج"sv, // fa
+        "Забрана стварања таласа"sv, // sr
+        "Zákaz vlnobití"sv, // cs
+        "Zonă fără valuri"sv, // ro
+        "Hullámkeltés tilos"sv, // hu
+    },
+    {
         "North America"sv, // en
         "Norteamérica"sv, // es
         "Amérique du Nord"sv, // fr
@@ -7358,6 +7618,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Výška"sv, // cs
         "Deasupra"sv, // ro
         "Fent"sv, // hu
+    },
+    {
+        "Overhead cable without a charted safe clearance"sv, // en
+        "Cable aéreo sin altura segura en la carta"sv, // es
+        "Câble aérien sans hauteur sûre sur la carte"sv, // fr
+        "Воздушная линия без безопасной высоты на карте"sv, // ru
+        "Freileitung ohne sichere Höhe in der Karte"sv, // de
+        "Cabo aéreo sem altura segura na carta"sv, // pt
+        "Cavo aereo senza altezza di sicurezza sulla carta"sv, // it
+        "Bovengrondse kabel zonder veilige hoogte op de kaart"sv, // nl
+        "Luftspenn uten sikker høyde i kartet"sv, // nb
+        "Luftledning utan säker höjd i kortet"sv, // sv
+        "Ilmajohto ilman turvallista korkeutta kartalla"sv, // fi
+        "安全な高さの記載がない架空線"sv, // ja
+        "해도에 안전 높이가 없는 가공선"sv, // ko
+        "Linia napowietrzna bez bezpiecznej wysokości na mapie"sv, // pl
+        "Повітряна лінія без безпечної висоти на карті"sv, // uk
+        "Haritada güvenli yüksekliği olmayan havai hat"sv, // tr
+        "كابل هوائي بلا ارتفاع آمن على الخريطة"sv, // ar
+        "Εναέριο καλώδιο χωρίς ασφαλές ύψος στον χάρτη"sv, // el
+        "海图未注明安全净高的架空电缆"sv, // zh
+        "کابل هوایی بدون ارتفاع ایمن در نقشه"sv, // fa
+        "Надземни вод без безбедне висине на карти"sv, // sr
+        "Vzdušné vedení bez bezpečné výšky v mapě"sv, // cs
+        "Cablu aerian fără înălțime sigură pe hartă"sv, // ro
+        "Légvezeték biztonságos magasság nélkül a térképen"sv, // hu
     },
     {
         "Overhead clearance"sv, // en
@@ -8140,6 +8426,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "NOAA feltételek"sv, // hu
     },
     {
+        "Read the charted note on this bridge"sv, // en
+        "Lea la nota de la carta sobre este puente"sv, // es
+        "Lire la note de la carte sur ce pont"sv, // fr
+        "Прочтите примечание к этому мосту на карте"sv, // ru
+        "Kartenhinweis zu dieser Brücke lesen"sv, // de
+        "Leia a nota da carta sobre esta ponte"sv, // pt
+        "Leggere la nota sulla carta per questo ponte"sv, // it
+        "Lees de kaartnotitie bij deze brug"sv, // nl
+        "Les merknaden om denne broen i kartet"sv, // nb
+        "Läs anmärkningen om bron i kortet"sv, // sv
+        "Lue kartan huomautus tästä sillasta"sv, // fi
+        "この橋の海図注記を確認"sv, // ja
+        "이 교량의 해도 주석을 확인하세요"sv, // ko
+        "Przeczytaj uwagę na mapie o tym moście"sv, // pl
+        "Прочитайте примітку до цього мосту на карті"sv, // uk
+        "Bu köprünün harita notunu okuyun"sv, // tr
+        "اقرأ ملاحظة الخريطة عن هذا الجسر"sv, // ar
+        "Διαβάστε τη σημείωση του χάρτη για τη γέφυρα"sv, // el
+        "请阅读海图上关于此桥的注记"sv, // zh
+        "یادداشت نقشه درباره این پل را بخوانید"sv, // fa
+        "Прочитајте напомену о овом мосту на карти"sv, // sr
+        "Přečtěte si poznámku o tomto mostu v mapě"sv, // cs
+        "Citiți nota de pe hartă despre acest pod"sv, // ro
+        "Olvassa el a térkép megjegyzését erről a hídról"sv, // hu
+    },
+    {
         "Recheck passage"sv, // en
         "Revisar ruta"sv, // es
         "Revérifier"sv, // fr
@@ -8320,6 +8632,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Před přepočtem obnovte podmínky"sv, // cs
         "Actualizați condițiile înainte de recalculare"sv, // ro
         "Újratervezés előtt frissítse a feltételeket"sv, // hu
+    },
+    {
+        "Regulated area. Read the rule before you enter"sv, // en
+        "Zona regulada. Lea la norma antes de entrar"sv, // es
+        "Zone réglementée. Lire la règle avant d'entrer"sv, // fr
+        "Регулируемый район. Прочтите правила перед входом"sv, // ru
+        "Gebiet mit Vorschriften. Vor der Einfahrt lesen"sv, // de
+        "Área regulamentada. Leia a regra antes de entrar"sv, // pt
+        "Area regolamentata. Leggere la norma prima di entrare"sv, // it
+        "Gereguleerd gebied. Lees eerst de regel"sv, // nl
+        "Regulert område. Les regelen før du går inn"sv, // nb
+        "Reglerat område. Läs regeln innan du går in"sv, // sv
+        "Säännelty alue. Lue sääntö ennen alueelle menoa"sv, // fi
+        "規制区域。進入前に規則を確認"sv, // ja
+        "규제 구역. 진입 전에 규정을 확인하세요"sv, // ko
+        "Obszar z przepisami. Najpierw przeczytaj przepis"sv, // pl
+        "Регульований район. Прочитайте правила перед входом"sv, // uk
+        "Kurallı alan. Girmeden önce kuralı okuyun"sv, // tr
+        "منطقة خاضعة للوائح. اقرأ القاعدة قبل الدخول"sv, // ar
+        "Περιοχή με κανόνες. Διαβάστε πρώτα τον κανόνα"sv, // el
+        "管制区域。进入前请阅读规定"sv, // zh
+        "منطقه دارای مقررات. پیش از ورود مقررات را بخوانید"sv, // fa
+        "Регулисано подручје. Прво прочитајте пропис"sv, // sr
+        "Regulovaná oblast. Nejprve si přečtěte pravidlo"sv, // cs
+        "Zonă reglementată. Citiți regula înainte de a intra"sv, // ro
+        "Szabályozott terület. Előbb olvassa el a szabályt"sv, // hu
     },
     {
         "Rejoin"sv, // en
@@ -8658,6 +8996,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Obnovit"sv, // cs
         "Reset"sv, // ro
         "Alaphelyzet"sv, // hu
+    },
+    {
+        "Restricted activities in this area"sv, // en
+        "Actividades restringidas en esta zona"sv, // es
+        "Activités réglementées dans cette zone"sv, // fr
+        "В этом районе ограничены некоторые действия"sv, // ru
+        "Eingeschränkte Tätigkeiten in diesem Gebiet"sv, // de
+        "Atividades restritas nesta área"sv, // pt
+        "Attività limitate in quest'area"sv, // it
+        "Beperkte activiteiten in dit gebied"sv, // nl
+        "Begrensede aktiviteter i dette området"sv, // nb
+        "Begränsade aktiviteter i detta område"sv, // sv
+        "Rajoitettuja toimintoja tällä alueella"sv, // fi
+        "この区域では一部の行為が制限"sv, // ja
+        "이 구역에서는 일부 행위가 제한됨"sv, // ko
+        "Ograniczone działania na tym obszarze"sv, // pl
+        "У цьому районі обмежено деякі дії"sv, // uk
+        "Bu alanda bazı faaliyetler kısıtlı"sv, // tr
+        "أنشطة مقيدة في هذه المنطقة"sv, // ar
+        "Περιορισμένες δραστηριότητες στην περιοχή"sv, // el
+        "此区域内部分活动受限"sv, // zh
+        "فعالیت‌های محدود در این منطقه"sv, // fa
+        "Ограничене активности у овом подручју"sv, // sr
+        "Omezené činnosti v této oblasti"sv, // cs
+        "Activități restricționate în această zonă"sv, // ro
+        "Korlátozott tevékenységek ezen a területen"sv, // hu
     },
     {
         "Resume"sv, // en
@@ -10376,6 +10740,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Fedettség"sv, // hu
     },
     {
+        "The chart leaves out dangers here. Get a more detailed chart"sv, // en
+        "La carta omite peligros aquí. Use una carta más detallada"sv, // es
+        "La carte omet des dangers ici. Prendre une carte plus détaillée"sv, // fr
+        "Карта не показывает здесь все опасности. Нужна более подробная карта"sv, // ru
+        "Karte zeigt hier nicht alle Gefahren. Genauere Karte verwenden"sv, // de
+        "A carta omite perigos aqui. Use uma carta mais detalhada"sv, // pt
+        "La carta omette pericoli qui. Usare una carta più dettagliata"sv, // it
+        "De kaart laat hier gevaren weg. Gebruik een gedetailleerdere kaart"sv, // nl
+        "Kartet utelater farer her. Bruk et mer detaljert kart"sv, // nb
+        "Kortet utelämnar faror här. Använd ett mer detaljerat kort"sv, // sv
+        "Kartalta puuttuu vaaroja tästä. Käytä tarkempaa karttaa"sv, // fi
+        "この海図は危険物を省略しています。より詳細な海図が必要"sv, // ja
+        "이 해도는 여기의 위험물을 생략합니다. 더 상세한 해도가 필요합니다"sv, // ko
+        "Mapa pomija tu niebezpieczeństwa. Użyj dokładniejszej mapy"sv, // pl
+        "Карта не показує тут усіх небезпек. Потрібна детальніша карта"sv, // uk
+        "Harita burada tehlikeleri göstermiyor. Daha ayrıntılı harita kullanın"sv, // tr
+        "الخريطة تغفل أخطارا هنا. استخدم خريطة أكثر تفصيلا"sv, // ar
+        "Ο χάρτης παραλείπει κινδύνους εδώ. Χρησιμοποιήστε λεπτομερέστερο χάρτη"sv, // el
+        "此处海图省略了危险物。请使用更详细的海图"sv, // zh
+        "نقشه خطرهای اینجا را نشان نمی‌دهد. نقشه دقیق‌تری به کار ببرید"sv, // fa
+        "Карта овде изоставља опасности. Користите детаљнију карту"sv, // sr
+        "Mapa zde vynechává nebezpečí. Použijte podrobnější mapu"sv, // cs
+        "Harta omite pericole aici. Folosiți o hartă mai detaliată"sv, // ro
+        "A térkép itt veszélyeket hagy ki. Használjon részletesebb térképet"sv, // hu
+    },
+    {
         "Tide stations"sv, // en
         "Estaciones de marea"sv, // es
         "Stations de marée"sv, // fr
@@ -11154,6 +11544,32 @@ constexpr std::array<std::string_view, languages.size()> messages[]{
         "Obrys plavidla"sv, // cs
         "Contur navă"sv, // ro
         "Hajó körvonala"sv, // hu
+    },
+    {
+        "Via point"sv, // en
+        "Punto de paso"sv, // es
+        "Point de passage"sv, // fr
+        "Промежуточная точка"sv, // ru
+        "Zwischenpunkt"sv, // de
+        "Ponto intermédio"sv, // pt
+        "Punto intermedio"sv, // it
+        "Tussenpunt"sv, // nl
+        "Mellompunkt"sv, // nb
+        "Mellanpunkt"sv, // sv
+        "Välipiste"sv, // fi
+        "経由地"sv, // ja
+        "경유지"sv, // ko
+        "Punkt pośredni"sv, // pl
+        "Проміжна точка"sv, // uk
+        "Ara nokta"sv, // tr
+        "نقطة مرور"sv, // ar
+        "Ενδιάμεσο σημείο"sv, // el
+        "途经点"sv, // zh
+        "نقطه میانی"sv, // fa
+        "Међутачка"sv, // sr
+        "Průjezdní bod"sv, // cs
+        "Punct intermediar"sv, // ro
+        "Köztes pont"sv, // hu
     },
     {
         "Viewer"sv, // en

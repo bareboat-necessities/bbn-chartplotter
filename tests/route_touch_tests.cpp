@@ -1,7 +1,10 @@
 #include "../src/ui/route/planner.hpp"
+#include "../src/charts/feature_store.hpp"
 #include "../src/sqlite/sqlite.hpp"
 #include <filesystem>
 #include <iostream>
+#include <ogr_geometry.h>
+#include <thread>
 
 namespace {
 using namespace chart;
@@ -77,6 +80,15 @@ struct Skipper {
         event.type = SDL_KEYDOWN;
         event.key.keysym.sym = key;
         planner.handle(engine, event, size, false);
+        draw();
+    }
+    void wait() {
+        for (int i = 0; i < 2000 && planner.pending(); ++i) {
+            engine.processEvents();
+            planner.finish(engine);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        require(!planner.pending(), "The calculation did not end");
         draw();
     }
     std::size_t points() const { return planner.draft().points.size(); }
@@ -321,6 +333,141 @@ void newBoat(api::Engine &engine, Point size) {
     user.hide();
     require(bool(engine.routing().deleteProfile("My boat")), "Cannot reset the boat");
 }
+
+ChartFeature area(const char *type, std::vector<double> box, std::vector<FeatureAttribute> attributes) {
+    OGRLinearRing ring;
+    for (auto [x, y] : {std::pair{0, 1}, {0, 3}, {2, 3}, {2, 1}, {0, 1}})
+        ring.addPoint(box[x], box[y]);
+    OGRPolygon shape;
+    shape.addRing(&ring);
+    ChartFeature feature;
+    feature.sourceId = feature.type = feature.sourceType = type;
+    feature.geometry.resize(shape.WkbSize());
+    require(static_cast<const OGRGeometry &>(shape).exportToWkb(wkbNDR, feature.geometry.data(), wkbVariantIso) == OGRERR_NONE, "Bad test geometry");
+    feature.bounds = FeatureBounds{box[0], box[1], box[2], box[3]};
+    feature.sourceAttributes = std::move(attributes);
+    feature.scaleMinimum = 1;
+    return feature;
+}
+// A checked route comes with the rules of the chart, and a start in a
+// marina can move to the water in front of it.
+void chartedRoute(const std::filesystem::path &folder, Point size) {
+    const std::vector sea{-.1, -.1, .1, .1};
+    ChartDataset chart;
+    chart.metadata.cell = "HARBOUR";
+    chart.metadata.producer = "TEST";
+    chart.metadata.edition = "1";
+    chart.metadata.update = "0";
+    chart.metadata.compilationScale = 12000;
+    chart.metadata.depthDatum = "MLLW";
+    chart.metadata.depthUnits = "m";
+    chart.features = {area("M_COVR", sea, {{"CATCOV", std::int64_t{1}}}),
+                      area("DEPARE", sea, {{"DRVAL1", 9.}, {"DRVAL2", 20.}}),
+                      area("RESARE", sea, {{"RESTRN", std::vector<std::int64_t>{16}},
+                                           {"INFORM", std::string("The discharge of treated and untreated sewage from "
+                                                                  "vessels is prohibited here. Ask the harbour master "
+                                                                  "about the nearest station for your holding tank")}})};
+    const auto database = folder / "features.sqlite";
+    api::EngineOptions options;
+    options.network.offline = true;
+    options.storage.cacheDirectory = folder / "cache";
+    options.storage.navigationDatabase = folder / "navigation.sqlite";
+    options.storage.featureDatabase = database;
+    FeatureStore store(database);
+    store.replace("local", "harbour.000", "one", chart);
+    auto engine = api::Engine::create(options).value();
+    engine->start().value();
+    api::RoutingProfile boat{.lengthMeters = 10, .beamMeters = 3, .draftMeters = 2, .airDraftMeters = 14};
+    boat.name = "Boat";
+    engine->routing().setActiveProfile(boat).value();
+    Skipper user{*engine, size};
+    user.show();
+    user.tap({80, 100});
+    user.tap({280, 100});
+    user.tap("Auto route");
+    user.wait();
+    require(user.surface.shows("Use route") && user.surface.shows("Cautions"), "A route hides the rules along it");
+    user.tap("Cautions");
+    require(user.surface.mentions("No-discharge zone") && user.surface.mentions("The discharge of treated") &&
+                user.surface.mentions("holding tank") && user.surface.mentions("HARBOUR"),
+            "The charted note is cut off");
+    user.planner.locate.reset();
+    user.tap("Show");
+    require(user.planner.locate.has_value(), "The rule has no place on the chart");
+    user.tap("chevron-left-google");
+    user.tap("Use route");
+    require(user.surface.shows("Cautions") && user.surface.shows("Start guidance"), "The rules are gone after a check");
+    // A note that is longer than the page continues on the next one.
+    const auto rules = chart.features.back();
+    std::string words = "First words.";
+    for (int i = 0; i < 90; ++i)
+        words += " Vessels must keep clear of the cables and follow the directions of the patrol.";
+    chart.features.back().sourceAttributes.back() = {"INFORM", words + " Last words"};
+    store.replace("local", "harbour.000", "long", chart);
+    engine->processEvents();
+    user.planner.edit(*engine, app::RoutePlanner::Edit::removeLast);
+    user.draw();
+    user.tap({280, 100});
+    user.tap("Auto route");
+    user.wait();
+    user.tap("Cautions");
+    require(user.surface.mentions("First words") && !user.surface.mentions("Last words"), "The test note is too short");
+    int pages = 1;
+    for (; pages < 20 && !user.surface.mentions("Last words"); ++pages)
+        user.tap("Next");
+    require(pages > 1 && pages < 20 && !user.surface.mentions("First words"), "The end of a long note is out of reach");
+    user.tap("Next");
+    require(user.surface.mentions("First words"), "A long note does not start over");
+    user.tap("chevron-left-google");
+    chart.features.back() = rules;
+    store.replace("local", "harbour.000", "short", chart);
+    engine->processEvents();
+
+    // The same trip from a berth on a shoal, about 220 m from deep water.
+    const auto berth = user.planner.draft().points.front().position;
+    chart.features.push_back(area("DEPARE",
+                                  {berth.longitude - .002, berth.latitude - .002, berth.longitude + .002,
+                                   berth.latitude + .002},
+                                  {{"DRVAL1", 0.}, {"DRVAL2", 1.8}}));
+    store.replace("local", "harbour.000", "two", chart);
+    engine->processEvents();
+    user.planner.edit(*engine, app::RoutePlanner::Edit::removeLast);
+    user.draw();
+    user.tap({280, 100});
+    user.tap("Auto route");
+    user.wait();
+    require(user.surface.mentions("Departure: Lower depth") && user.surface.shows("Move to water") &&
+                user.planner.draft().points.front().position == berth,
+            "A berth in shoal water leads nowhere");
+    user.tap("Move to water");
+    const auto moved = user.planner.draft().points.front().position;
+    require(user.planner.pending() && user.points() == 2 && moved != berth &&
+                std::abs(moved.latitude - berth.latitude) < .004 && std::abs(moved.longitude - berth.longitude) < .004,
+            "The start did not move to the water near the berth");
+    user.wait();
+    require(user.surface.shows("Use route"), "The route from the moved start failed");
+    user.planner.edit(*engine, app::RoutePlanner::Edit::undo);
+    require(user.planner.draft().points.front().position == berth, "Undo did not bring the berth back");
+
+    // A turn of an earlier calculation can lie there as well. Once moved, it stays.
+    const auto east = user.planner.draft().points.back().position;
+    engine->routing().saveDraft({"Turns", {{{east.latitude - .05, berth.longitude}, 1, "South"},
+                                           {.position = berth, .id = 2, .generated = true}, {east, 3, "East"}}}).value();
+    user.hide();
+    user.show();
+    user.tap("Saved");
+    user.tap("Turns");
+    user.tap("Use route");
+    require(user.points() == 3 && user.planner.draft().points[1].generated, "The saved turn is missing");
+    user.tap({180, 100});
+    user.tap("Auto route");
+    user.wait();
+    user.tap("Move to water");
+    require(!user.planner.draft().points[1].generated && user.planner.draft().points[1].position != berth,
+            "The next calculation can drop a turn that someone moved");
+    user.hide();
+    engine->shutdown();
+}
 } // namespace
 int main() try {
     estimates();
@@ -351,6 +498,9 @@ int main() try {
         newBoat(*engine, size);
     }
     for (auto size : {Point{800, 480}, Point{360, 640}}) {
+        const auto charts = folder.path / std::format("charts-{}", size.x);
+        std::filesystem::create_directories(charts);
+        chartedRoute(charts, size);
         Surface surface;
         app::RoutePlanner planner;
         MeasureTool::Frame frame{

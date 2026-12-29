@@ -94,6 +94,7 @@ class RoutePlanner {
         margins,
         issues,
         proposal,
+        cautions,
         console,
         summary,
         overlap,
@@ -130,6 +131,7 @@ class RoutePlanner {
     widgets::TextField entry;
     std::string placeholder; // What an empty entry stands for.
     std::size_t point{}, offset{}, issue{};
+    std::size_t noteLine{}, nextNoteLine{}; // Of a charted note that is longer than the page.
     std::optional<size_t> repair;
     std::optional<api::RouteEditor> repaired;
     std::optional<api::RouteDraft> splitTail;
@@ -199,6 +201,8 @@ class RoutePlanner {
     void check(bool automatic, unsigned options = 1, std::optional<size_t> leg = {});
     void check(const Check &wanted) { check(wanted.automatic, wanted.options, wanted.leg); }
     void applyProposal();
+    // Replaces positions that a boat cannot use by the water near them.
+    void moveToWater();
     void start(size_t leg = 0);
     void rejoin();
     void at(Point);

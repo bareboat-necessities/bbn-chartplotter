@@ -11,7 +11,8 @@ surface or separate routing daemon is involved.
 2. Queries read the intersecting chart records and resolve spatial metadata.
    [Depth](depth-evidence.md) and [span](bridge-clearance.md) evidence can
    reject an endpoint before a graph is constructed.
-3. Search projects the local region, builds a vessel-specific water mask
+3. For a long leg, a [rough course](pathfinding.md#long-detours) shows where to
+   look. Search projects the local region, builds a vessel-specific water mask
    and proposes waypoint sequences. Each [vector pack](routing-packs.md) includes a routing index. Search can reuse
    [triangle connectivity](navigation-graph.md) and simplified outlines or
    derive geometry from the chart when a hint is unavailable.

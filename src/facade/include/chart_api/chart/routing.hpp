@@ -145,6 +145,8 @@ struct RouteIssue {
     std::optional<Source> chart{};
     std::optional<double> requiredMeters{}, availableMeters{}, uncertaintyMeters{};
     std::string datum{};
+    // Name and note of the feature in the words of the chart.
+    std::string name{}, note{};
 };
 
 struct RouteLeg {
@@ -177,6 +179,7 @@ struct PassageWindow {
     std::vector<std::size_t> limitingLegs;
     std::chrono::seconds expectedWaiting{};
 };
+// Observations of smaller scale charts that a larger scale chart replaces.
 struct OverviewReplacement {
     Source detailedChart;
     std::vector<FeatureId> features;
@@ -207,11 +210,20 @@ struct RouteCandidate {
     std::optional<double> minimumOverheadClearanceMeters;
     std::vector<Source> sources;
     std::vector<OverviewReplacement> overviewReplacements;
+    // Charted rules and notes along the passage. The navigator has to read
+    // them. They do not close the water, so they do not reject the route.
+    std::vector<RouteIssue> advisories{};
 };
 struct RoutingStatistics {
     std::size_t graphVertices{}, visibilityTests{}, regions{}, validationPasses{};
     std::chrono::milliseconds elapsed{};
     std::size_t searchExpansions{}, meshTriangles{};
+};
+// Water near a required position that the vessel cannot use, such as a berth.
+struct NearbyWater {
+    std::size_t point{}; // Departure is 0, then the via points and the destination.
+    GeoPosition position;
+    double distanceMeters{};
 };
 struct RoutingResult {
     RoutingStatistics statistics;
@@ -220,6 +232,8 @@ struct RoutingResult {
     std::vector<RouteIssue> issues;
     std::vector<GeoPosition> gaps;
     std::vector<Source> sources;
+    // Set when a required position fails its own check.
+    std::vector<NearbyWater> nearbyWater;
     // Display only on a failed calculation. The grid sketch has no route ID,
     // surveyed corridor or clearance assessment. Never use for guidance.
     std::vector<GeoPosition> unverifiedSketch{};

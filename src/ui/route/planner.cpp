@@ -409,6 +409,8 @@ RoutePlanner::Page RoutePlanner::parent() const {
     case Page::points:
     case Page::files:
         return Page::tools;
+    case Page::cautions:
+        return proposal ? Page::proposal : Page::edit;
     default:
         return Page::edit;
     }
@@ -437,7 +439,7 @@ void RoutePlanner::invalidate() {
     repaired.reset();
     repair.reset();
     accepted = proposal = searched = false;
-    segment = selected = issue = 0;
+    segment = selected = issue = noteLine = 0;
     notice.clear();
 }
 void RoutePlanner::measure() {
@@ -727,6 +729,30 @@ void RoutePlanner::check(bool automatic, unsigned options, std::optional<size_t>
     task = automatic ? engine->routing().calculate(std::move(request))
                      : engine->routing().validatePassage(points, std::move(request));
     draw(*engine, tr("Checking"));
+}
+void RoutePlanner::moveToWater() {
+    if (!result || !previous)
+        return;
+    // The positions of the request, in the order that check() gave them.
+    const auto again = *previous;
+    auto draft = editor.draft();
+    std::vector<size_t> asked;
+    if (again.leg)
+        asked = {*again.leg, *again.leg + 1};
+    else
+        for (size_t i = 0; i < draft.points.size(); ++i)
+            if (!i || i + 1 == draft.points.size() || !draft.points[i].generated)
+                asked.push_back(i);
+    for (const auto &place : result->nearbyWater)
+        if (place.point < asked.size() && asked[place.point] < draft.points.size()) {
+            auto &point = draft.points[asked[place.point]];
+            point.position = place.position;
+            point.generated = false;
+            point.mark.clear();
+        }
+    changed(editor.apply(std::move(draft)));
+    if (notice.empty())
+        check(again);
 }
 void RoutePlanner::applyProposal() {
     if (!reviewingResult() || !proposal)

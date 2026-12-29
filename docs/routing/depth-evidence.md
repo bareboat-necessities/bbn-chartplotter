@@ -5,7 +5,13 @@ corridor within the corresponding cell coverage and outside its exclusions.
 Soundings can restrict the passage. Isolated points do not fill an area gap.
 Modeled terrain, interpolated depths and unsupported chart representations
 cannot establish clearance. A deeper record does not cancel a shallow one.
-The narrow NOAA overview referral rule is described in [Routing](../routing.md#noaa-survey-referrals-and-activity-restrictions).
+The exception for overlapping NOAA charts of different scale is described in
+[Routing](../routing.md#best-scale-and-activity-restrictions).
+
+A dredged area needs its minimum depth (DRVAL1). Its maximum is optional. A
+contour bounds two depth areas that are tested themselves. Along the seam of
+two surveys its quality is ambiguous. Such a contour counts only if its charted
+value is too shallow.
 
 Available depth is the charted lower bound in metres plus the applicable
 minimum signed water level. The required depth includes draft, requested

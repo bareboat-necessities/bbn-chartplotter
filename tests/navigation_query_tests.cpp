@@ -231,6 +231,24 @@ void testRouteMetadata(FeatureStore& writer, const FeatureStore& store) {
     const auto& observation = match(affected, "cross-datum-depth").chartedValues.front();
     require(observation.datum == "12" && observation.uncertain && affected.depth == NavigationDepthStatus::incomplete,
         "Doubtful quality in one part of a shared datum should affect the whole route observation");
+
+    // The defaults of the chart have a reference and a unit for each direction.
+    cell.metadata.elevationDatum = "17";
+    cell.metadata.elevationUnits = "ft";
+    cell.metadata.sourceAttributes = {{"DSPM_SDAT", std::int64_t{12}}, {"DSPM_VDAT", std::int64_t{17}},
+                                      {"DSPM_DUNI", std::int64_t{1}}, {"DSPM_HUNI", std::int64_t{2}}};
+    cell.features.push_back(feature("route-bridge", "Bridge", "BRIDGE", rectangle(-3.991, 50, -3.99, 50.02)));
+    cell.features.back().sourceAttributes = {{"VERCLR", 60.0}};
+    writer.replace("datum-route", "datum-route.000", "dr-1-2", cell);
+    query.featureClass.clear();
+    for (auto metadata : {NavigationMetadata::every, NavigationMetadata::defaults}) {
+        query.metadata = metadata;
+        const auto both = queryNavigation(store, query);
+        const auto& clearance = match(both, "route-bridge").chartedValues.front();
+        const auto& water = match(both, "cross-datum-depth").chartedValues.front();
+        require(clearance.value == 60 && clearance.datum == "17" && clearance.units == "ft" && water.datum == "12" &&
+                water.units == "m", "Mixed up the references of depths and heights");
+    }
 }
 
 void testUnknownHazardEvidence(FeatureStore& writer, const FeatureStore& store) {
@@ -981,7 +999,7 @@ void testOverviewReferral(const std::filesystem::path &path) {
             "Required data disagrees with validation");
     auto change = [&](ChartDataset modified) {
         install(modified);
-        check(false);
+        return check(false);
     };
     auto test = detail;
     request.vessel.minimumLateralClearanceMeters = 1; // The exclusion starts 2.2 m off axis.
@@ -1004,15 +1022,43 @@ void testOverviewReferral(const std::filesystem::path &path) {
     test.metadata.depthDatum = "12";
     change(test);
     install(detail);
+    // The larger scale decides, whatever the overview says about itself.
     test = overview;
     test.features[2].sourceAttributes.pop_back();
-    change(test);
+    install(test);
+    check(true);
+    // An overview that puts land, a shore line or shallow water over a
+    // detailed survey cannot close it.
+    for (auto [least, most] : {std::pair{-1., 7.3}, {0., 2.}}) {
+        test = overview;
+        test.features[1].sourceAttributes = {{"DRVAL1", least}, {"DRVAL2", most}};
+        install(test);
+        check(true);
+    }
     test = overview;
-    test.features[1].sourceAttributes = {{"DRVAL1", -1.0}, {"DRVAL2", 7.3}};
-    change(test);
-    test = overview;
-    test.features[1].sourceAttributes = {{"DRVAL1", 0.0}, {"DRVAL2", 2.0}};
-    change(test);
+    test.features.push_back(feature("shore", "LandArea", "LNDARE", rectangle(-.001, -.001, .001, .001)));
+    OGRLineString shoreline;
+    shoreline.addPoint(-.002, 0);
+    shoreline.addPoint(.002, 0);
+    test.features.push_back(feature("line", "Coastline", "COALNE", shoreline));
+    install(test);
+    const auto quilted = check(true);
+    require(quilted->preferred().overviewReplacements.size() == 1 &&
+                std::ranges::any_of(quilted->preferred().overviewReplacements.front().features,
+                                    [](const auto &id) { return id.sourceId == "shore"; }),
+            "Overview land closed surveyed water without a trace");
+    // The land of the chart that decides stays land.
+    install(overview);
+    auto island = detail;
+    island.features.push_back(feature("island", "LandArea", "LNDARE", rectangle(-.001, -.001, .001, .001)));
+    change(island);
+    install(detail);
+    // An assessed survey is what makes the detail better evidence.
+    install(test);
+    auto unassessed = detail;
+    unassessed.features[2].sourceAttributes = {{"CATZOC", std::int64_t{6}}};
+    change(unassessed);
+    install(detail);
     test = overview;
     test.features.push_back(feature("isolated", "Sounding", "SOUNDG", OGRPoint(0, 0, 1)));
     change(test);
@@ -1093,25 +1139,86 @@ void testOverviewReferral(const std::filesystem::path &path) {
     require(!engine->routing().calculate(request).waitForResult().value()->hasValidatedRoute(),
             "A detour left the detailed survey");
     install(detail);
-    test.features.back() = feature("shore", "LandArea", "LNDARE", rectangle(-.001, -.001, .001, .001));
-    change(test);
+    // A rule about activities does not close the water. It comes with the
+    // route, once for each rule.
     test.features.back() = feature("rule", "RestrictedArea", "RESARE", box);
-    for (auto code : {16, 13, 1}) {
-        test.features.back().sourceAttributes = {{"RESTRN", std::vector<std::int64_t>{code}}};
+    for (auto [code, reason] : {std::pair{16, "No-discharge zone"},
+                                {13, "No-wake zone"},
+                                {1, "Restricted activities in this area"},
+                                {8, "Entry is restricted. Read the rule before you enter"}}) {
+        test.features.back().sourceAttributes = {{"RESTRN", std::vector<std::int64_t>{code}},
+                                                 {"INFORM", std::string("Regulated by 33 CFR 1.05-1. Call first")}};
         install(test);
-        auto rejected = check(false);
-        require(rejected->status == api::RouteStatus::conditional &&
-                    rejected->issues.front().feature && rejected->issues.front().feature->sourceId == "rule",
-                "Activity prohibition reported as transit ban");
+        const auto advised = check(true);
+        const auto &notes = advised->preferred().advisories;
+        require(notes.size() == 1 && notes.front().reason == reason && notes.front().feature &&
+                    notes.front().feature->sourceId == "rule" && notes.front().position && notes.front().leg == 0 &&
+                    notes.front().note.find("Call first") != std::string::npos,
+                "Lost the charted rule along a route");
     }
+    // One section can hold several rules, and each chart spells a name its way.
+    const auto rules = test;
+    for (auto [name, code, note, count] :
+         {std::tuple{"", 1, "REGULATED BY 33 CFR 1.05-1.  Call first", 1}, {"Harbour", 1, "Regulated by 33 CFR 1.05-1(b). Call first", 2},
+          {"", 8, "Regulated by 33 CFR 1.05-1. Call first", 2}}) {
+        test.features.back().sourceAttributes = {{"RESTRN", std::int64_t{1}},
+                                                 {"OBJNAM", std::string("Harbor")},
+                                                 {"INFORM", std::string("Regulated by 33 CFR 1.05-1. Call first")}};
+        test.features.push_back(feature("another", "RestrictedArea", "RESARE", box));
+        test.features.back().sourceAttributes = {{"RESTRN", std::int64_t{code}}, {"OBJNAM", std::string(name)},
+                                                 {"INFORM", std::string(note)}};
+        install(test);
+        require(check(true)->preferred().advisories.size() == std::size_t(count), "Merged two rules or repeated one");
+        test = rules;
+    }
+    // The same rule can be a part of an anchorage or a fishery zone. Anchoring
+    // and trawling over a cable do not concern a vessel under way.
+    for (auto [codes, reason] : {std::pair{std::vector<std::int64_t>{16}, "No-discharge zone"},
+                                 {{13}, "No-wake zone"},
+                                 {{1, 27}, "Restricted activities in this area"},
+                                 {{2, 8}, "Entry is restricted. Read the rule before you enter"},
+                                 {{2, 6, 24}, ""}}) {
+        for (auto [name, code] : {std::pair{"AnchorageArea", "ACHARE"}, {"FisheryZone", "FSHZNE"}, {"CableArea", "CBLARE"}}) {
+            test.features.back() = feature("zone", name, code, box);
+            test.features.back().sourceAttributes = {{"RESTRN", codes}};
+            install(test);
+            const auto passed = check(true);
+            const auto &notes = passed->preferred().advisories;
+            require(*reason ? notes.size() == 1 && notes.front().reason == reason : notes.empty(),
+                    "Wrong caution for a rule outside a restricted area");
+        }
+    }
+    test.features.back() = feature("rule", "RestrictedArea", "RESARE", box);
+    // A chart that leaves out dangers cannot carry a route. That concerns
+    // the overview only where the detailed chart has none of its own.
+    const auto sketchy = [&](ChartDataset chart) {
+        chart.features.push_back(feature("sketchy", "CautionArea", "CTNARE", rectangle(-.002, -.002, .002, .002)));
+        chart.features.back().sourceAttributes = {
+            {"INFORM", std::string("Most features, including bathymetry, are omitted in this area. The minimal depiction "
+                                   "of detail in this area does not support safe navigation.")}};
+        return chart;
+    };
+    install(sketchy(overview));
+    require(check(true)->preferred().advisories.empty(), "Overview warned about detail that another chart has");
+    require(change(sketchy(detail))->status == api::RouteStatus::insufficientEvidence,
+            "Passed an area where the best chart leaves out dangers");
+    const auto avoided = engine->routing().calculate(request).waitForResult().value();
+    require(avoided->hasValidatedRoute() && avoided->preferred().waypoints.size() > 2, "No way around omitted detail");
+    install(detail);
+    // Nothing says what this area is about.
+    test.features.back().sourceAttributes.clear();
+    install(test);
+    require(check(false)->status == api::RouteStatus::conditional, "Unexplained restricted area opened");
     test.features.back().sourceAttributes = {{"RESTRN", std::vector<std::int64_t>{16, 7}}};
     install(test);
     require(check(false)->status == api::RouteStatus::prohibitedPassage, "Lost prohibition in mixed restriction list");
     install(overview);
     check(true);
-    // A replacement can be visible only through its exclusion. It cannot
-    // authorize older observations to establish positive coverage.
+    // A replacement can be visible only through its exclusion. An older
+    // edition of the detailed chart decides nothing any more. The current
+    // one still does beside an overview that has been withdrawn here.
     for (auto replacement : {detail, overview}) {
+        const bool current = replacement.metadata.cell == overview.metadata.cell;
         replacement.metadata.update = "10";
         replacement.features = {coverage("excluded", box, 2)};
         writer.replace("replacement", "", "newer-" + replacement.metadata.cell, replacement);
@@ -1121,13 +1228,390 @@ void testOverviewReferral(const std::filesystem::path &path) {
                     std::ranges::any_of(evidence.features, [](const auto &f) {
                         return f.chart.update == "10" && f.id.source == "replacement";
                     }), "Missing exclusion-only generation in regression fixture");
-        check(false);
+        check(current);
         auto required = engine->routing().requiredData(request).value();
         required.operation.wait().value();
-        require(required.result().value()->overviewReplacements.empty(),
+        require(required.result().value()->overviewReplacements.empty() != current,
                 "Superseded source authorized an overview referral");
     }
     engine->shutdown();
+}
+
+// Geometry in steps of about a metre at the equator.
+constexpr double metre = 1. / 111'320;
+
+// One engine over a fresh database, for routes from chart data in the test.
+struct RouteBench {
+    explicit RouteBench(const std::filesystem::path &path) : writer(path) {
+        options.storage.featureDatabase = path;
+        options.storage.cacheDirectory = path.parent_path() / (path.stem().string() + "-cache");
+        options.network.offline = true;
+        engine = chart_api::chart::Engine::create(options).value();
+        engine->start().value();
+        request.vessel = {.lengthMeters = 10,
+                          .beamMeters = 3,
+                          .draftMeters = 2,
+                          .airDraftMeters = 14,
+                          .minimumUnderKeelClearanceMeters = .5,
+                          .minimumOverheadClearanceMeters = 1};
+    }
+    ~RouteBench() { engine->shutdown(); }
+    void install(const ChartDataset &cell) {
+        writer.replace("noaa/" + cell.metadata.cell + ".zip", "", "version-" + std::to_string(++revision), cell);
+    }
+    auto validate() {
+        engine->processEvents();
+        return engine->routing().validate({request.start, request.destination}, request.vessel).waitForResult().value();
+    }
+    auto calculate() {
+        engine->processEvents();
+        return engine->routing().calculate(request).waitForResult().value();
+    }
+    static ChartDataset noaa(std::string cell, unsigned scale) {
+        ChartDataset data;
+        data.metadata = coarseCell().metadata;
+        data.metadata.producer = "550";
+        data.metadata.cell = std::move(cell);
+        data.metadata.compilationScale = scale;
+        data.metadata.depthDatum = "25";
+        data.metadata.elevationDatum = "17";
+        return data;
+    }
+    static ChartFeature depth(std::string id, const OGRGeometry &area, double least, double most) {
+        auto result = feature(std::move(id), "DepthArea", "DEPARE", area);
+        result.sourceAttributes = {{"DRVAL1", least}, {"DRVAL2", most}};
+        return result;
+    }
+    static ChartFeature survey(std::string id, const OGRGeometry &area, std::int64_t zone) {
+        auto result = feature(std::move(id), "QualityOfBathymetricData", "M_QUAL", area);
+        result.sourceAttributes = {{"CATZOC", zone}};
+        return result;
+    }
+    FeatureStore writer;
+    chart_api::chart::EngineOptions options;
+    std::unique_ptr<chart_api::chart::Engine> engine;
+    chart_api::chart::RoutingRequest request;
+    int revision{};
+};
+
+// NOAA draws a bridge as its whole deck. The charted height applies where
+// the opening is, and only a fairway shows that on a long deck.
+void testChartedCrossings(const std::filesystem::path &path) {
+    using enum chart_api::chart::RouteStatus;
+    RouteBench bench(path);
+    bench.request.start = {0, -.01};
+    bench.request.destination = {0, .01};
+    const auto box = rectangle(-.04, -.04, .04, .04);
+    auto chart = RouteBench::noaa("US5TESTB", 12000);
+    chart.features = {coverage("included", box), RouteBench::depth("water", box, 9.1, 20),
+                      RouteBench::survey("quality", box, 3)};
+    const auto base = chart.features;
+    const auto span = [&](double north, double height, std::optional<double> width) {
+        auto deck = feature("deck", "Bridge", "BRIDGE", rectangle(-10 * metre, -200 * metre, 10 * metre, north * metre));
+        deck.sourceAttributes = {{"CATBRG", std::int64_t{1}}, {"VERCLR", height}};
+        if (width)
+            deck.sourceAttributes.push_back({"HORCLR", *width});
+        return deck;
+    };
+    const auto lane = [&](double south, double north) {
+        return feature("lane", "Fairway", "FAIRWY", rectangle(-.01, south * metre, .01, north * metre));
+    };
+    const auto check = [&](std::initializer_list<ChartFeature> extra, chart_api::chart::RouteStatus expected,
+                           std::string_view what) {
+        chart.features = base;
+        chart.features.insert(chart.features.end(), extra);
+        bench.install(chart);
+        const auto report = bench.validate();
+        require(report->status == expected && report->hasValidatedRoute() == (expected == validatedCandidate), what);
+        return report;
+    };
+    const auto noted = [](ChartFeature f, std::string name, std::string text) {
+        f.sourceAttributes.push_back({std::move(name), std::move(text)});
+        return f;
+    };
+    const auto centred = check({span(200, 20, 350)}, validatedCandidate, "Closed the middle of a single span");
+    require(centred->preferred().crossings.size() == 1 &&
+                std::abs(*centred->preferred().minimumOverheadClearanceMeters - 6) < .01,
+            "Lost the clearance under a deck");
+    check({span(200, 14.5, 350)}, insufficientHeight, "Mast passed a low deck");
+    check({span(200, 20, 5)}, insufficientWidth, "Boat passed a narrow span");
+    check({span(2000, 20, 350)}, insufficientWidth, "Guessed where a long deck opens");
+    check({span(2000, 20, {})}, insufficientWidth, "Passed a deck without any charted opening");
+    check({span(2000, 20, 350), lane(-100, 100)}, validatedCandidate, "Fairway under a deck closed");
+    check({span(2000, 20, 350), lane(-100, 1)}, insufficientWidth, "Pier beside the fairway ignored");
+    check({span(2000, 20, 350), lane(300, 600)}, insufficientWidth, "Opening elsewhere on the deck used");
+    // The note gives the lowest height, or how much a hoist takes away.
+    check({noted(span(200, 20, 350), "INFORM", "Clearance 14.2 meters/47 feet at the sides")}, insufficientHeight,
+          "Lower height in a note ignored");
+    check({noted(span(200, 20, 350), "INFORM", "When in operation, traveler reduces vertical clearance by 2.1 meters")},
+          validatedCandidate, "Small reduction closed a high bridge");
+    check({noted(span(200, 16, 350), "INFORM", "When in operation, traveler reduces vertical clearance by 2.1 meters")},
+          insufficientHeight, "Traveler under the deck ignored");
+    for (const char *text : {"When in operation, traveler reduces vertical clearance",
+                             "When in operation, traveler reduces vertical clearance to 5 meters"})
+        check({noted(span(200, 20, 350), "INFORM", text)}, insufficientEvidence, "Reduction without a figure ignored");
+    // A note can give both. Heights without metres count as well.
+    for (const char *text :
+         {"Clearance 14.2 meters at the sides. When in operation, traveler reduces vertical clearance by 2.1 meters",
+          "When in operation, traveler reduces vertical clearance by 2.1 meters/7 feet. Clearance 14.2 meters at the sides",
+          "Clearance 47 feet at the sides", "Clearance 47 feet (14.2 meters) at the sides"})
+        check({noted(span(200, 20, 350), "INFORM", text)}, insufficientHeight, "Lower height beside a reduction ignored");
+    for (auto [text, height] :
+         {std::pair{"Horizontal clearance 1,280.2 meters/4,200 feet, vertical clearance 19 meters/62 feet at center", 19.},
+          {"Vertical clearance 19 m / 62ft. A platform when in operation reduces vertical clearances by 2 meters/6 feet", 17.}})
+        require(std::abs(check({noted(span(200, 20, 350), "INFORM", text)}, validatedCandidate, "Misread a bridge note")
+                             ->preferred().crossings.front().availableHeightMeters - height) < .01,
+                "Wrong height from a bridge note");
+    for (const char *text : {"Under construction", "Bridge is closed to navigation", "Clearance reported 2019",
+                             "Under construction. When in operation, platform reduces vertical clearance by 2 meters"})
+        check({noted(span(200, 20, 350), "INFORM", text)}, insufficientEvidence, "Bridge at work treated as finished");
+    check({noted(span(200, 20, 350), "STATUS", "4")}, insufficientEvidence, "Bridge status ignored");
+    // Suspension bridges and viaducts do not open. A list can name both.
+    for (auto kinds : {std::vector<std::int64_t>{12}, {1, 12}, {10}, {1, 9}}) {
+        auto hung = span(200, 20, 350);
+        hung.sourceAttributes.front() = {"CATBRG", kinds};
+        check({hung}, validatedCandidate, "Suspension bridge treated as movable");
+    }
+    for (auto kinds : {std::vector<std::int64_t>{1, 5}, {9}, {6}}) {
+        auto unclear = span(200, 20, 350);
+        unclear.sourceAttributes.front() = {"CATBRG", kinds};
+        check({unclear}, insufficientEvidence, "Partly movable bridge treated as fixed");
+    }
+    auto lift = span(200, 20, 350);
+    lift.sourceAttributes.front() = {"CATBRG", std::int64_t{5}};
+    check({lift}, insufficientEvidence, "Movable bridge treated as fixed");
+    // A wire needs room for the voltage beside the height of the mast.
+    OGRLineString line;
+    line.addPoint(0, -.01);
+    line.addPoint(0, .01);
+    auto cable = feature("cable", "CableOverhead", "CBLOHD", line);
+    cable.sourceAttributes = {{"VERCLR", 26.}};
+    const auto below = check({cable}, validatedCandidate, "High cable closed the water");
+    require(std::ranges::any_of(below->preferred().advisories,
+                                [](const auto &a) { return a.feature && a.feature->sourceId == "cable"; }),
+            "Cable without a safe clearance went unmentioned");
+    cable.sourceAttributes = {{"VERCLR", 24.}};
+    check({cable}, insufficientHeight, "Mast close to a wire");
+    // A bridge of the overview counts until the detailed chart has it too.
+    chart.features = base;
+    bench.install(chart);
+    auto overview = RouteBench::noaa("US2TESTA", 700000);
+    overview.features = {coverage("included", box), RouteBench::depth("water", box, 0, 10),
+                         RouteBench::survey("quality", box, 6), span(2000, 20, 350)};
+    bench.install(overview);
+    require(!bench.validate()->hasValidatedRoute(), "Bridge missing on the detailed chart ignored");
+    check({span(200, 20, 350)}, validatedCandidate, "Same bridge on two charts counted twice");
+}
+
+// Values that a chart leaves out, and limits that follow a survey.
+void testOptionalDepths(const std::filesystem::path &path) {
+    RouteBench bench(path);
+    bench.request.start = {0, -.01};
+    bench.request.destination = {0, .01};
+    const auto box = rectangle(-.04, -.04, .04, .04);
+    auto chart = RouteBench::noaa("US5TESTB", 12000);
+    const auto check = [&](bool expected, std::string_view what) {
+        bench.install(chart);
+        require(bench.validate()->hasValidatedRoute() == expected, what);
+    };
+    auto channel = feature("channel", "DredgedArea", "DRGARE", box);
+    channel.sourceAttributes = {{"DRVAL1", 9.1}};
+    chart.features = {coverage("included", box), channel, RouteBench::survey("quality", box, 3)};
+    check(true, "Dredged channel needs a maximum depth");
+    chart.features[1].sourceAttributes = {{"DRVAL2", 9.1}};
+    check(false, "Dredged channel without its minimum depth accepted");
+    chart.features[1] = feature("water", "DepthArea", "DEPARE", box);
+    chart.features[1].sourceAttributes = {{"DRVAL1", 9.1}};
+    check(false, "Incomplete depth area accepted");
+    // A contour along the seam of two surveys has the quality of neither.
+    chart.features = {coverage("included", box), RouteBench::depth("water", box, 9.1, 20),
+                      RouteBench::survey("west", rectangle(-.04, -.04, 0, .04), 3),
+                      RouteBench::survey("east", rectangle(0, -.04, .04, .04), 4)};
+    OGRLineString line;
+    line.addPoint(-.02, -.02);
+    line.addPoint(.02, .02);
+    chart.features.push_back(feature("contour", "DepthContour", "DEPCNT", line));
+    chart.features.back().sourceAttributes = {{"VALDCO", 9.1}};
+    check(true, "Deep contour across two surveys closed the water");
+    chart.features.back().sourceAttributes = {{"VALDCO", 1.8}};
+    check(false, "Shallow contour across two surveys ignored");
+    // One that weaves along the seam has more pieces than a query resolves.
+    chart.features[2] = RouteBench::survey("south", rectangle(-.04, -.04, .04, 0), 3);
+    chart.features[3] = RouteBench::survey("north", rectangle(-.04, 0, .04, .04), 4);
+    OGRLineString weave;
+    for (int i = 0; i <= 200; ++i)
+        weave.addPoint(-.008 + i * .00008, (i % 2 ? .5 : -.5) * metre);
+    chart.features.back() = feature("contour", "DepthContour", "DEPCNT", weave);
+    chart.features.back().sourceAttributes = {{"VALDCO", 9.1}};
+    check(true, "Deep contour with too many pieces closed the water");
+    chart.features.back().sourceAttributes = {{"VALDCO", 1.8}};
+    check(false, "Shallow contour with too many pieces ignored");
+}
+
+// Land with a gap far from the direct line. Rough shores make each window
+// too detailed for a visibility graph.
+void testLongDetour(const std::filesystem::path &path) {
+    RouteBench bench(path);
+    const auto box = rectangle(-.5, -.7, .5, .7);
+    auto chart = RouteBench::noaa("US4TESTB", 45000);
+    OGRLinearRing shore;
+    // About 80 km of coast with a small cove every 200 m, closed to the north.
+    constexpr int coves = 400;
+    for (int i = 0; i <= coves; ++i)
+        shore.addPoint(-.02 - (i % 2) * .0008, .6 - .9 * i / coves);
+    for (int i = coves; i >= 0; --i)
+        shore.addPoint(.02 + (i % 2) * .0008, .6 - .9 * i / coves);
+    shore.closeRings();
+    OGRPolygon peninsula;
+    peninsula.addRing(&shore);
+    chart.features = {coverage("included", box), RouteBench::depth("water", box, 9.1, 20),
+                      RouteBench::survey("quality", box, 3), feature("peninsula", "LandArea", "LNDARE", peninsula),
+                      feature("isthmus", "LandArea", "LNDARE", rectangle(-.01, .5, .01, .7))};
+    bench.install(chart);
+    bench.request.start = {.1, -.15};
+    bench.request.destination = {.1, .15};
+    const auto report = bench.calculate();
+    require(report->hasValidatedRoute(), "No passage around a peninsula");
+    const auto &route = report->preferred();
+    const auto south = std::ranges::min(route.waypoints, {}, &chart_api::chart::GeoPosition::latitude);
+    require(south.latitude < -.3 && south.latitude > -.32 && report->statistics.regions > 2 &&
+                route.distanceNauticalMiles > 50 && route.distanceNauticalMiles < 57,
+            "Poor passage around a peninsula");
+    // Soundings of an overview stay in force, and their survey is less exact
+    // than the vessel allows. The first proposal already has to avoid them.
+    auto overview = RouteBench::noaa("US3TESTB", 180000);
+    OGRMultiPoint row;
+    for (int i = 0; i < 200; ++i) {
+        const OGRPoint point(0, -.3 - 2 * i * metre, 15);
+        row.addGeometry(&point);
+    }
+    auto vague = RouteBench::survey("vague", box, 3);
+    vague.sourceAttributes.push_back({"POSACC", 1.});
+    overview.features = {coverage("included", box), RouteBench::depth("water", box, 9.1, 20), vague,
+                         feature("soundings", "Sounding", "SOUNDG", row)};
+    bench.install(overview);
+    const auto around = bench.calculate();
+    require(around->hasValidatedRoute() && around->statistics.regions == report->statistics.regions &&
+                std::ranges::min(around->preferred().waypoints, {}, &chart_api::chart::GeoPosition::latitude).latitude <
+                    -.3 - 398 * metre,
+            "Proposed a passage over soundings with an uncertain position");
+    overview.features.pop_back();
+    bench.install(overview);
+    // The same with a required stop, and with a request for alternatives.
+    bench.request.via = {{-.2, .05}};
+    const auto stop = bench.calculate();
+    require(stop->hasValidatedRoute() && stop->preferred().via == bench.request.via &&
+                std::ranges::count(stop->preferred().waypoints, bench.request.via.front()) == 1,
+            "No passage around a peninsula with a stop");
+    bench.request.via.clear();
+    bench.request.alternatives = 3;
+    bench.request.edgeBudget = 20'000;
+    require(bench.calculate()->hasValidatedRoute(), "Asking for alternatives lost the only passage found");
+    bench.request.alternatives = 1;
+    // A wall right across leaves no passage. That takes no longer.
+    chart.features.push_back(feature("wall", "LandArea", "LNDARE", rectangle(-.01, -.7, .01, 0)));
+    bench.install(chart);
+    const auto walled = bench.calculate();
+    require(!walled->hasValidatedRoute() && walled->status == chart_api::chart::RouteStatus::searchLimitReached &&
+                walled->issues.size() > 1 && walled->issues.front().reason.starts_with("No way around found") &&
+                !walled->issues.front().feature && walled->nearbyWater.empty(),
+            "Passage through land, or a failed search that only names the direct line");
+    // The outlines give a sketch of the same water.
+    size_t land = 0, others = 0;
+    const auto count = [&](const chart_api::chart::Feature &f) { ++(f.id.type == "LNDARE" ? land : others); };
+    bench.engine->queries().visitOutlines({-.3, -.3, .3, .3}, count).value();
+    require(land == 2 && others >= 2, "Missing charted outlines");
+    std::stop_source cancel;
+    cancel.request_stop();
+    require(!bench.engine->queries().visitOutlines({-.3, -.3, .3, .3}, count, cancel.get_token()) &&
+                !bench.engine->queries().visitOutlines({.3, -.3, .3, .3}, count),
+            "Cancelled or empty outline request accepted");
+}
+
+// Chart edges can run across the 180 degree meridian in raw coordinates.
+void testDateLineDetour(const std::filesystem::path &path) {
+    RouteBench bench(path);
+    const auto box = rectangle(179.85, -.1, -179.85, .1);
+    auto chart = RouteBench::noaa("US5TESTB", 12000);
+    chart.features = {coverage("included", box), RouteBench::depth("water", box, 9.1, 20),
+                      RouteBench::survey("quality", box, 3),
+                      feature("island", "LandArea", "LNDARE", rectangle(179.999, -.002, -179.999, .002))};
+    bench.install(chart);
+    for (double east : {-1., 1.}) {
+        bench.request.start = {0, east * 179.95};
+        bench.request.destination = {0, -east * 179.95};
+        const auto report = bench.calculate();
+        require(report->hasValidatedRoute() && report->preferred().distanceNauticalMiles < 6.1 &&
+                    report->preferred().waypoints.size() > 2,
+                "No way around an island on the date line");
+    }
+    // Land across the date line, seen from a place far from it.
+    const auto sea = rectangle(178.4, -.1, 178.6, .1);
+    chart.features = {coverage("included", sea), RouteBench::depth("water", sea, 9.1, 20),
+                      RouteBench::survey("quality", sea, 3),
+                      feature("land", "LandArea", "LNDARE", rectangle(178, -.002, -178, .002))};
+    bench.install(chart);
+    bench.request.start = {-.05, 178.5};
+    bench.request.destination = {.05, 178.5};
+    require(bench.validate()->status == chart_api::chart::RouteStatus::prohibitedPassage,
+            "Missed land that continues across the date line");
+}
+
+// A berth is often in water that a chart does not vouch for.
+// A round island has more corners than a visibility graph takes.
+void testDetailedShore(const std::filesystem::path &path) {
+    RouteBench bench(path);
+    const auto box = rectangle(-.03, -.03, .03, .03);
+    OGRLinearRing shore;
+    for (int i = 0; i <= 4000; ++i) {
+        const double angle = i % 4000 * std::numbers::pi / 2000, radius = .004 + .0001 * (i % 2);
+        shore.addPoint(radius * std::cos(angle), radius * std::sin(angle));
+    }
+    OGRPolygon island;
+    island.addRing(&shore);
+    auto chart = RouteBench::noaa("US5TESTB", 12000);
+    chart.features = {coverage("included", box), RouteBench::depth("water", box, 9.1, 20),
+                      RouteBench::survey("quality", box, 3), feature("island", "LandArea", "LNDARE", island)};
+    bench.install(chart);
+    bench.request.start = {0, -.015};
+    bench.request.destination = {0, .015};
+    const auto around = bench.calculate();
+    require(around->hasValidatedRoute() && around->statistics.visibilityTests > 10, "No way around a detailed shore");
+    bench.request.edgeBudget = 5;
+    const auto bounded = bench.calculate();
+    require(!bounded->hasValidatedRoute() && bounded->status == chart_api::chart::RouteStatus::searchLimitReached,
+            "The search of a detailed shore ignored its budget");
+}
+
+void testNearbyWater(const std::filesystem::path &path) {
+    RouteBench bench(path);
+    const auto box = rectangle(-.04, -.04, .04, .04);
+    auto chart = RouteBench::noaa("US5TESTB", 12000);
+    // The basin is closer than the river, but there is no way out of it.
+    const auto shoal = rectangle(-.012, -.002, -.008, .002), basin = rectangle(-.0114, -.0002, -.0110, .0002);
+    auto river = box, flats = shoal;
+    river.addRing(shoal.getExteriorRing());
+    flats.addRing(basin.getExteriorRing());
+    chart.features = {coverage("included", box), RouteBench::depth("river", river, 9.1, 20),
+                      RouteBench::depth("flats", flats, 0, 2), RouteBench::depth("basin", basin, 9.1, 20),
+                      RouteBench::survey("quality", box, 3)};
+    bench.install(chart);
+    bench.request.start = {0, -.0109};
+    bench.request.destination = {0, .01};
+    const auto closed = bench.calculate();
+    require(!closed->hasValidatedRoute() && closed->nearbyWater.size() == 1 && closed->nearbyWater.front().point == 0 &&
+                closed->issues.front().reason.starts_with("Departure: ") &&
+                closed->nearbyWater.front().distanceMeters > 120 && closed->nearbyWater.front().distanceMeters < 200,
+            "No usable water offered near a berth");
+    bench.request.start = closed->nearbyWater.front().position;
+    require(bench.calculate()->hasValidatedRoute(), "Offered water that a route cannot use");
+    // Both ends, and a position without any water around.
+    bench.request.start = {0, -.0095};
+    bench.request.destination = {1, 1};
+    const auto both = bench.calculate();
+    require(both->nearbyWater.size() == 1 &&
+                std::ranges::any_of(both->issues, [](const auto &i) { return i.reason.starts_with("Destination: "); }),
+            "Second closed position left out");
 }
 
 // Synthetic waterway, not chart data. A narrow winding river turns
@@ -1654,6 +2138,28 @@ void testRouting(const std::filesystem::path& path) {
         dynamic.holdingOptions.front().radiusMeters=.1;
         dynamic.holdingOptions.back().until=conditions.from+minutes(15);
         require(!trial()->hasValidatedRoute(),"Accepted an undersized or expired holding area");
+        // The legs are checked apart, but their cautions stay with the itinerary.
+        dynamic.holdingOptions.clear();
+        dynamic.environment=[conditions](auto, auto, double, api::UtcTime, auto) -> api::Result<api::PassageConditions> {
+            auto c=conditions;
+            c.eastCurrentMetersPerSecond=c.northCurrentMetersPerSecond=0;
+            return c;
+        };
+        auto ruled=cell;
+        ruled.features.push_back(feature("everywhere","RestrictedArea","RESARE",rectangle(-.02,-.02,.02,.02)));
+        ruled.features.back().sourceAttributes={{"RESTRN",std::vector<std::int64_t>{8}},
+                                                {"INFORM",std::string("See 33 CFR 1.05-1")}};
+        ruled.features.push_back(feature("east","AnchorageArea","ACHARE",
+                                         rectangle(dynamic.destination.longitude/2,-.02,.02,.02)));
+        ruled.features.back().sourceAttributes={{"RESTRN",std::vector<std::int64_t>{13}}};
+        writer.replace("local","test.000","ruled",ruled);
+        auto advised=trial();
+        require(advised->hasValidatedRoute(),"Cautions closed a forecast itinerary");
+        const auto &notes=advised->preferred().advisories;
+        require(notes.size()==2 && notes[0].feature->sourceId=="everywhere" && notes[0].leg==0 &&
+                notes[1].feature->sourceId=="east" && notes[1].leg==1 && notes[1].position,
+                "Lost the cautions of a forecast itinerary");
+        writer.replace("local","test.000","plain again",cell);
     }
     {
         auto local=cell;
@@ -1774,8 +2280,18 @@ void testRouting(const std::filesystem::path& path) {
             std::swap(trip.start, trip.destination);
         }
         auto rule = feature("condition","RestrictedArea","RESARE",rectangle(-74.1,40.65,-73.6,41.25));
+        // No discharge. That is no reason to stay out, but one to mention.
         rule.sourceAttributes = {{"RESTRN", std::vector<std::int64_t>{16}}};
         bend.features.push_back(rule);
+        writer.replace("local","test.000","discharge",bend);
+        auto allowed = engine->routing().calculate(trip).waitForResult().value();
+        require(allowed->hasValidatedRoute() && allowed->unverifiedSketch.empty() &&
+                std::ranges::any_of(allowed->preferred().advisories, [](auto &issue) {
+                    return issue.feature && issue.feature->sourceId == "condition";
+                }), "No-discharge zone closed the river or went unmentioned");
+        engine->processEvents();
+        // A restriction without any stated rule needs a person to check it.
+        bend.features.back().sourceAttributes.clear();
         writer.replace("local","test.000","conditional",bend);
         // The same fixed bridge appears on two charts. The approach
         // chart omits a height and the harbour chart supplies the span.
@@ -2599,6 +3115,12 @@ int main(int argc,char** argv) {
         testRoutingPacks(std::filesystem::path(directory)/"cross");
         testRoutingStoreIntegrity(std::filesystem::path(directory)/"pack-integrity");
         testOverviewReferral(std::filesystem::path(directory) / "overview.sqlite");
+        testChartedCrossings(std::filesystem::path(directory) / "crossings.sqlite");
+        testOptionalDepths(std::filesystem::path(directory) / "depths.sqlite");
+        testLongDetour(std::filesystem::path(directory) / "detour.sqlite");
+        testDateLineDetour(std::filesystem::path(directory) / "meridian.sqlite");
+        testDetailedShore(std::filesystem::path(directory) / "shore.sqlite");
+        testNearbyWater(std::filesystem::path(directory) / "berth.sqlite");
         testRouting(std::filesystem::path(directory) / "routing-test.sqlite");
         testGeographicSummary(std::filesystem::path(directory) / "channel.sqlite");
         testStableSpatialPages(std::filesystem::path(directory) / "pages.sqlite");

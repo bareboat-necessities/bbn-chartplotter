@@ -1,10 +1,13 @@
 #include "internal.hpp"
+#include "raster.hpp"
+#include "charts/spatial_partition.hpp"
 #include <chart_api/chart/coordinates.hpp>
 #include <chart_api/chart/radius.hpp>
 #include <ogr_geometry.h>
 #include <ogr_api.h>
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <numbers>
 #include <numeric>
 #include <queue>
@@ -72,7 +75,7 @@ struct Vertices : OGRDefaultGeometryVisitor {
 };
 struct Graph {
     Projection projection;
-    Shape water, channels, banks;
+    Shape water, channels, banks, regulated;
     Vertices vertices;
     std::unique_ptr<std::remove_pointer_t<OGRPreparedGeometryH>, decltype(&OGRDestroyPreparedGeometry)> prepared{
         nullptr, OGRDestroyPreparedGeometry};
@@ -80,7 +83,13 @@ struct Graph {
     std::vector<std::vector<signed char>> visible;
     size_t tests{}, expansions{};
     Mesh mesh;
-    size_t visibilityVertexBudget{2048};
+    // Fill the mesh. Only a graph needs it and triangulation is slow.
+    std::function<void(Mesh &)> triangulate;
+    size_t visibilityVertexBudget{2048}, edgeBudget{500000};
+    bool dense{}, expanded{};
+    double clearance{};
+    double shore{}; // Cost of water close to the edge of the mask.
+    double offChannel{};
     std::vector<std::vector<size_t>> adjacency;
 
     // Probe actual connected intervals of the eroded water mask at a
@@ -177,6 +186,11 @@ struct Graph {
         return nodes.size() > 2;
     }
 
+    static double turnCost(const RoutingRequest &request) {
+        return request.mode == RoutingMode::fewestTurns ? 100. :
+               request.mode == RoutingMode::balanced ? request.turnPenaltyMeters : 0.;
+    }
+
     std::vector<size_t> connectors(size_t endpoint) const {
         auto &nodes = vertices.points;
         std::vector<size_t> near;
@@ -191,22 +205,31 @@ struct Graph {
     }
 
 
-    bool build(const Observations &data, GeoPosition start, GeoPosition end, const RoutingProfile &p,
-               const PassageConditions *levels, double reach, RoutingMode mode, std::stop_token stop) {
+    // The window follows the course from its first to its last position.
+    bool build(const Observations &data, std::span<const GeoPosition> course, const RoutingProfile &p,
+               const PassageConditions *levels, double reach, RoutingMode mode, double channelWeight,
+               std::stop_token stop) {
+        const auto start = course.front(), end = course.back();
         GeoPoint a{start.longitude, start.latitude}, b{end.longitude, end.latitude};
         auto leg = ::chart::geodesicInverse(a, b);
         projection.centre = ::chart::geodesicDirect(a, leg.initialBearingDegrees, leg.distanceMetres / 2);
         auto &nodes = vertices.points;
         nodes = {projection.project(a), projection.project(b)};
         OGRLineString axis;
-        for (auto pt : nodes)
+        for (auto at : course) {
+            const auto pt = projection.project({at.longitude, at.latitude});
             axis.addPoint(pt.x, pt.y);
+        }
         Shape window(axis.Buffer(reach, 8));
         if (!window)
             return false;
-        OGRGeometryCollection areas, barriers, fairways;
+        OGRGeometryCollection areas, barriers, fairways, regulatedAreas;
+        // Adjoining charts can divide a common edge at different vertices.
+        constexpr double seam = .25;
         struct Cell {
-            OGRGeometryCollection depth, coverage, gaps;
+            const Source *chart{};
+            OGRGeometryCollection depth, coverage, gaps, quality;
+            Shape detail;
         };
         std::map<std::tuple<std::string, std::string, std::string>, Cell> cells;
         const Generations generations(data);
@@ -217,53 +240,25 @@ struct Graph {
                 return Shape{};
             Shape shape(raw);
             shape->flattenTo2D();
+            // A long edge is straight in degrees, not in this projection. One
+            // across the date line takes the short way.
+            if (shape->getDimension() > 0) {
+                OGREnvelope bounds;
+                shape->getEnvelope(&bounds);
+                if (bounds.MaxX - bounds.MinX > 180)
+                    shape = ::chart::unwrapSpatialGeometry(*shape, projection.centre.longitude);
+                if (!shape)
+                    return Shape{};
+                shape->segmentize(.005);
+            }
             shape->accept(&projection);
             return Shape(shape->Intersection(window.get()));
         };
-        // Validation lets one detailed chart replace an overview only if it
-        // proves the entire corridor. No chart does so for a search window
-        // with a shoal or a shore in it, and the overview then closes all of
-        // it. Propose tracks from the detailed charts wherever they have
-        // coverage. Validation of the proposal applies its own rule.
-        std::map<std::tuple<std::string, std::string, std::string, std::string>, Cell> detailed;
-        std::set<std::string> referring;
-        for (auto &f : data.features)
-            if (refersToDetail(f) && overviewChart(f.chart) && !generations.superseded(f.chart))
-                referring.insert(f.chart.cell);
-        for (auto &f : data.features) {
-            if (referring.empty() || stop.stop_requested())
-                break;
-            if (f.id.type != "M_COVR" || !detailedChart(f.chart) || generations.superseded(f.chart))
-                continue;
-            auto local = localShape(f);
-            if (!local)
-                return false;
-            auto &cell = detailed[{f.chart.datum, f.id.source, f.id.member, f.id.fingerprint}];
-            if (!local->IsEmpty() &&
-                (excludedCoverage(f) ? cell.gaps : cell.coverage).addGeometry(local.get()) != OGRERR_NONE)
-                return false;
-        }
-        // A chart's gaps say nothing about its neighbours.
-        std::map<std::string, OGRGeometryCollection> covered;
-        for (auto &[key, cell] : detailed) {
-            if (cell.coverage.IsEmpty())
-                continue;
-            Shape mask(cell.coverage.UnaryUnion());
-            if (mask && !cell.gaps.IsEmpty()) {
-                Shape gaps(cell.gaps.UnaryUnion());
-                mask.reset(gaps ? mask->Difference(gaps.get()) : nullptr);
-            }
-            if (!mask || covered[std::get<0>(key)].addGeometry(mask.get()) != OGRERR_NONE)
-                return false;
-        }
-        std::map<std::string, Shape> replacements;
-        for (auto &[datum, masks] : covered) {
-            Shape mask(masks.UnaryUnion());
-            if (!mask)
-                return false;
-            if (!mask->IsEmpty())
-                replacements[datum] = std::move(mask);
-        }
+        for (const auto &source : data.coverageSources)
+            cells[{source.source, source.member, source.fingerprint}].chart = &source;
+        // Smaller scale features that a larger scale chart can replace.
+        std::vector<std::pair<const Feature *, Shape>> overview;
+        std::vector<const Feature *> bridges, lanes;
         for (auto &f : data.features) {
             if (stop.stop_requested())
                 return false;
@@ -272,7 +267,8 @@ struct Graph {
             // known to be too shallow still saves a failed proposal.
             const auto problem = exclusion(f, p, levels);
             const bool contour = f.id.type == "DEPCNT" || f.id.type == "DepthContour";
-            bool blocked = problem && (!contour || problem->status == RouteStatus::insufficientDepth);
+            bool blocked = problem && (!contour || problem->status == RouteStatus::insufficientDepth) &&
+                           !(problem->status == RouteStatus::insufficientEvidence && provisionalWater(f, p, levels));
             // This changes only proposal generation. A valid direct
             // passage is retained if the preference has no detour.
             const bool lock = f.id.type == "LOKBSN" || f.objectClass == "LOKBSN" ||
@@ -289,18 +285,25 @@ struct Graph {
                                                            f.id.type == "FAIRWY" || f.objectClass == "Fairway");
             bool coverage = f.id.type == "DataCoverage" || f.objectClass == "M_COVR" || f.id.type == "M_COVR" ||
                             f.objectClass == "DataCoverage";
-            if (!blocked && !depth && !channel && !coverage)
+            const bool assessed = assessedSurvey(f);
+            const bool avoid = !blocked && avoidable(f);
+            if (deckFairway(f) && !generations.superseded(f.chart))
+                lanes.push_back(&f);
+            if (!blocked && chartedSpan(f))
+                bridges.push_back(&f);
+            if (!blocked && !depth && !channel && !coverage && !assessed && !avoid)
                 continue;
             Shape local = localShape(f);
             if (!local)
                 return false;
-            if (blocked && referring.contains(f.chart.cell))
-                if (auto detail = replacements.find(f.chart.datum);
-                    detail != replacements.end() && yieldsToDetail(f, f.chart, p, levels)) {
-                    local.reset(local->Difference(detail->second.get()));
-                    if (!local)
-                        return false;
-                }
+            // An area around either end cannot be avoided.
+            if (avoid && !depth) {
+                OGRPoint ends[]{{nodes[0].x, nodes[0].y}, {nodes[1].x, nodes[1].y}};
+                if (local->getDimension() == 2 && !local->Intersects(&ends[0]) && !local->Intersects(&ends[1]) &&
+                    regulatedAreas.addGeometry(local.get()) != OGRERR_NONE)
+                    return false;
+                continue;
+            }
             if (channel && !blocked && !depth) {
                 if (!local->IsEmpty() && local->getDimension() == 2 && fairways.addGeometry(local.get()) != OGRERR_NONE)
                     return false;
@@ -309,14 +312,16 @@ struct Graph {
             if (local->IsEmpty())
                 continue;
             if (blocked) {
-                if (barriers.addGeometry(local.get()) != OGRERR_NONE)
+                if (generalized(f) && scaledChart(f.chart))
+                    overview.emplace_back(&f, std::move(local));
+                else if (barriers.addGeometry(local.get()) != OGRERR_NONE)
                     return false;
                 continue;
             }
             if (coverage && generations.superseded(f.chart))
                 continue;
             auto &cell = cells[{f.id.source, f.id.member, f.id.fingerprint}];
-            auto &shapes = depth ? cell.depth : excludedCoverage(f) ? cell.gaps : cell.coverage;
+            auto &shapes = depth ? cell.depth : assessed ? cell.quality : excludedCoverage(f) ? cell.gaps : cell.coverage;
             if (shapes.addGeometry(local.get()) != OGRERR_NONE)
                 return false;
         }
@@ -339,18 +344,70 @@ struct Graph {
             Shape supported(depths->Intersection(mask.get()));
             if (!supported || areas.addGeometry(supported.get()) != OGRERR_NONE)
                 return false;
+            if (!cell.chart || cell.quality.IsEmpty() || generations.superseded(*cell.chart))
+                continue;
+            const Shape quality(cell.quality.UnaryUnion());
+            Shape detail(quality ? supported->Intersection(quality.get()) : nullptr);
+            // Close the seams between adjoining charts.
+            cell.detail.reset(detail ? detail->Buffer(seam, 2) : nullptr);
+            if (!cell.detail)
+                return false;
         }
         if (areas.IsEmpty())
             return false;
+        for (const auto *deck : bridges) {
+            auto closed = *deck;
+            const auto wkb = closedDeck(*deck, lanes);
+            if (wkb && wkb->empty())
+                continue;
+            if (wkb)
+                closed.geometryWkb = *wkb;
+            auto local = localShape(closed);
+            if (!local)
+                return false;
+            overview.emplace_back(deck, std::move(local));
+        }
+        // Validation applies the same rule to the corridor of the proposal.
+        for (auto &[f, local] : overview) {
+            if (stop.stop_requested())
+                return false;
+            for (const auto &[id, cell] : cells) {
+                if (local->IsEmpty())
+                    break;
+                if (!cell.detail || !decidesOver(*cell.chart, f->chart) || !cell.detail->Intersects(local.get()))
+                    continue;
+                if (f->overhead && std::ranges::none_of(data.features, [&](const Feature &other) {
+                        return other.id.fingerprint == cell.chart->fingerprint && samePassage(*f, other);
+                    }))
+                    continue;
+                local.reset(local->Difference(cell.detail.get()));
+                if (!local)
+                    return false;
+            }
+            if (!local->IsEmpty() && barriers.addGeometry(local.get()) != OGRERR_NONE)
+                return false;
+        }
         Shape region(areas.UnaryUnion());
+        if (region)
+            region.reset(region->Buffer(seam, 2));
         if (!region)
             return false;
         auto margin = radius(p) + std::max(1., radius(p) * .05);
-        water.reset(region->Buffer(-margin, 8));
-        if (!water)
+        water.reset(region->Buffer(-margin - seam, 8));
+        // The margin already keeps the water off everything outside the
+        // region. Only what stands within it takes away more.
+        Shape within(water ? region->Buffer(-seam - .5, 2) : nullptr);
+        const std::unique_ptr<std::remove_pointer_t<OGRPreparedGeometryH>, decltype(&OGRDestroyPreparedGeometry)> zone{
+            within ? OGRCreatePreparedGeometry(OGRGeometry::ToHandle(within.get())) : nullptr, OGRDestroyPreparedGeometry};
+        if (!zone)
             return false;
-        if (!barriers.IsEmpty()) {
-            Shape forbidden(barriers.Buffer(margin, 8));
+        OGRGeometryCollection hazards;
+        for (const auto *hazard : barriers)
+            if (OGRPreparedGeometryIntersects(zone.get(), OGRGeometry::ToHandle(const_cast<OGRGeometry *>(hazard))) &&
+                hazards.addGeometry(hazard) != OGRERR_NONE)
+                return false;
+        if (!hazards.IsEmpty()) {
+            Shape forbidden(hazards.Buffer(margin, 8));
             if (!forbidden)
                 return false;
             water.reset(water->Difference(forbidden.get()));
@@ -360,6 +417,33 @@ struct Graph {
         prepared.reset(OGRCreatePreparedGeometry(OGRGeometry::ToHandle(water.get())));
         if (!prepared)
             return false;
+        offChannel = mode == RoutingMode::balanced ? channelWeight : 1.;
+        shore = mode == RoutingMode::balanced ? 1. : 0.;
+        if (!fairways.IsEmpty() && !(channels = Shape(fairways.UnaryUnion())))
+            return false;
+        if (!regulatedAreas.IsEmpty() && !(regulated = Shape(regulatedAreas.UnaryUnion())))
+            return false;
+        clearance = margin;
+        struct Count : OGRDefaultConstGeometryVisitor {
+            size_t points{};
+            using OGRDefaultConstGeometryVisitor::visit;
+            void visit(const OGRPoint *) override { ++points; }
+        } count;
+        water->accept(&count);
+        dense = count.points > std::max<size_t>(2048, visibilityVertexBudget) && mode != RoutingMode::fastestPassage &&
+                mode != RoutingMode::greatestClearance;
+        return true;
+    }
+
+    // Vertices and edges of the visibility graph.
+    bool expand(RoutingMode mode, std::stop_token stop) {
+        if (expanded)
+            return !vertices.points.empty();
+        expanded = true;
+        if (triangulate)
+            triangulate(mesh);
+        auto &nodes = vertices.points;
+        const double margin = clearance;
         // Generate waypoints slightly inside the permitted region so visibility tests
         // never depend on boundary equality. Final validation uses original WKB.
         Shape inside(water->Buffer(-0.5, 4));
@@ -369,16 +453,21 @@ struct Graph {
         if (!reduced)
             return false;
         reduced->accept(&vertices);
-        if (!fairways.IsEmpty()) {
-            channels.reset(fairways.UnaryUnion());
-            if (!channels)
-                return false;
+        if (channels) {
             Shape usable(channels->Intersection(inside.get()));
             if (usable) {
                 Shape guide(usable->SimplifyPreserveTopology(std::max(1., margin)));
                 if (guide)
                     guide->accept(&vertices);
             }
+        }
+        if (regulated) {
+            Shape clear(regulated->Buffer(margin, 2));
+            Shape border(clear ? clear->Intersection(inside.get()) : nullptr);
+            Shape guide(border ? border->SimplifyPreserveTopology(std::max(1., margin)) : nullptr);
+            if (!guide)
+                return false;
+            guide->accept(&vertices);
         }
         if (mode == RoutingMode::greatestClearance) {
             banks.reset(water->Boundary());
@@ -394,7 +483,299 @@ struct Graph {
         return true;
     }
 
+    bool spent() const { return tests > edgeBudget; }
+    bool sees(XY a, XY b) {
+        if (spent() || ++tests > edgeBudget)
+            return false;
+        OGRLineString line;
+        line.addPoint(a.x, a.y);
+        line.addPoint(b.x, b.y);
+        return OGRPreparedGeometryContains(prepared.get(), OGRGeometry::ToHandle(&line)) == 1;
+    }
+
+    // Detailed charts leave too many corners for a visibility graph. Find
+    // the cheapest way over a grid of cells that lie wholly in the water, and
+    // pull it tight with the exact mask.
+    struct Lattice {
+        Raster grid;
+        std::vector<std::uint8_t> room;
+        std::vector<bool> outside, avoided;
+        std::vector<float> cost;
+        std::vector<std::uint8_t> from;
+        static constexpr std::array<std::pair<int, int>, 8> steps{
+            {{1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}, {0, -1}, {1, -1}}};
+
+        XY centre(size_t i) const {
+            return {grid.west + (i % grid.columns + .5) * grid.dx, grid.south + (i / grid.columns + .5) * grid.dy};
+        }
+        std::optional<size_t> at(XY p) const {
+            const double x = std::floor((p.x - grid.west) / grid.dx), y = std::floor((p.y - grid.south) / grid.dy);
+            if (!(x >= 0 && y >= 0 && x < grid.columns && y < grid.rows))
+                return {};
+            return size_t(y) * grid.columns + size_t(x);
+        }
+        // Open cells around a position, the nearest first.
+        std::vector<size_t> around(XY p) const {
+            std::vector<std::pair<double, size_t>> closest;
+            const int x = int((p.x - grid.west) / grid.dx), y = int((p.y - grid.south) / grid.dy);
+            for (int v = std::max(0, y - 12); v <= std::min(grid.rows - 1, y + 12); ++v)
+                for (int u = std::max(0, x - 12); u <= std::min(grid.columns - 1, x + 12); ++u)
+                    if (const auto i = size_t(v) * grid.columns + u; room[i])
+                        closest.emplace_back(centre(i).distance(p), i);
+            const auto limit = std::min<size_t>(closest.size(), 24);
+            std::ranges::partial_sort(closest, closest.begin() + limit);
+            std::vector<size_t> cells;
+            for (size_t i = 0; i < limit; ++i)
+                cells.push_back(closest[i].second);
+            return cells;
+        }
+    };
+    std::map<int, Lattice> lattices;
+
+    double weight(const Lattice &l, size_t i) const {
+        constexpr std::array crowded{.5, .5, .25, .1, 0.};
+        return 1 + shore * crowded[l.room[i]] + (!l.outside.empty() && l.outside[i] ? offChannel : 0.) +
+               (!l.avoided.empty() && l.avoided[i] ? 1. : 0.);
+    }
+
+    Lattice *lattice(int level) {
+        auto [entry, added] = lattices.try_emplace(level);
+        auto &l = entry->second;
+        if (added) {
+            OGREnvelope box;
+            water->getEnvelope(&box);
+            const double wide = box.MaxX - box.MinX, high = box.MaxY - box.MinY;
+            const double finest = level ? 3 : 8, cells = level ? 6e6 : 1.5e6;
+            const double size = std::max(finest, std::sqrt(wide * high / cells));
+            l.grid = {box.MinX, box.MinY, size, size, int(std::ceil(wide / size)), int(std::ceil(high / size))};
+            std::vector<bool> open(l.grid.count());
+            l.grid.fill(*water, [&](size_t i) { open[i] = true; });
+            l.grid.trace(*water, [&](size_t i) { open[i] = false; });
+            l.room = l.grid.clearance([&](size_t i) { return bool(open[i]); }, 4);
+            if (channels) {
+                l.outside.assign(l.grid.count(), true);
+                l.grid.fill(*channels, [&](size_t i) { l.outside[i] = false; });
+            }
+            if (regulated) {
+                l.avoided.assign(l.grid.count(), false);
+                l.grid.fill(*regulated, [&](size_t i) { l.avoided[i] = true; });
+            }
+        }
+        return l.grid.count() ? &l : nullptr;
+    }
+
+    // Cost of a straight leg in the water, sampled over the cells.
+    double legCost(const Lattice &l, XY a, XY b, double turn) const {
+        const double length = a.distance(b);
+        const int n = std::max(1, int(length / l.grid.dx));
+        double sum = 0;
+        for (int i = 0; i < n; ++i) {
+            const double t = (i + .5) / n;
+            const auto cell = l.at({std::lerp(a.x, b.x, t), std::lerp(a.y, b.y, t)});
+            sum += cell ? weight(l, *cell) : 1;
+        }
+        return length * sum / n + turn;
+    }
+
+    std::vector<XY> tighten(const Lattice &l, const std::vector<XY> &way, double turn, std::stop_token stop) {
+        if (way.size() < 3)
+            return way;
+        // Farthest visible point from each corner in turn.
+        std::vector<size_t> kept{0};
+        while (kept.back() + 1 < way.size() && !stop.stop_requested() && !spent()) {
+            const auto i = kept.back();
+            size_t good = i + 1, bad = way.size();
+            for (size_t step = 2; i + step < way.size(); step *= 2) {
+                if (!sees(way[i], way[i + step])) {
+                    bad = i + step;
+                    break;
+                }
+                good = i + step;
+            }
+            if (bad == way.size() && sees(way[i], way.back()))
+                good = way.size() - 1;
+            while (bad - good > 1) {
+                const auto middle = std::midpoint(good, bad);
+                (middle < way.size() && sees(way[i], way[middle]) ? good : bad) = middle;
+            }
+            kept.push_back(good);
+        }
+        // The best sequence of these corners and of samples along the way.
+        // A navigator prefers few of them to the last metre of distance.
+        const double corner = std::max(turn, 40.);
+        const size_t samples = 48;
+        for (size_t i = 1; i < samples; ++i)
+            kept.push_back(way.size() * i / samples);
+        std::ranges::sort(kept);
+        kept.erase(std::unique(kept.begin(), kept.end()), kept.end());
+        std::vector<double> cost(kept.size(), std::numeric_limits<double>::infinity());
+        std::vector<size_t> from(kept.size());
+        cost[0] = 0;
+        for (size_t j = 1; j < kept.size() && !stop.stop_requested() && !spent(); ++j)
+            for (size_t i = j; i--;) {
+                const auto a = way[kept[i]], b = way[kept[j]];
+                if (cost[i] + a.distance(b) + corner >= cost[j])
+                    continue;
+                const auto price = cost[i] + legCost(l, a, b, corner);
+                if (price < cost[j] && sees(a, b)) {
+                    cost[j] = price;
+                    from[j] = i;
+                }
+            }
+        if (!std::isfinite(cost.back()) || spent())
+            return {};
+        std::vector<XY> tight{way[kept.back()]};
+        for (size_t i = kept.size() - 1; i;)
+            tight.push_back(way[kept[i = from[i]]]);
+        std::ranges::reverse(tight);
+        return tight;
+    }
+
+    // The cheapest way to each goal from any start, given the cost of the
+    // starts. Pairs of a start and the positions after it, empty if there
+    // is no way.
+    std::vector<std::pair<size_t, Path>> sweep(std::span<const std::pair<GeoPosition, double>> starts,
+                                               std::span<const GeoPosition> goals, int level, double turn,
+                                               std::stop_token stop) {
+        std::vector<std::pair<size_t, Path>> found(goals.size());
+        auto *l = lattice(level);
+        if (!l)
+            return found;
+        l->cost.assign(l->grid.count(), std::numeric_limits<float>::infinity());
+        l->from.assign(l->grid.count(), 8);
+        using Item = std::pair<float, std::uint32_t>;
+        std::priority_queue<Item, std::vector<Item>, std::greater<>> queue;
+        std::map<size_t, size_t> origin;
+        const auto local = [&](GeoPosition p) { return projection.project({p.longitude, p.latitude}); };
+        for (size_t k = 0; k < starts.size(); ++k)
+            for (const auto i : l->around(local(starts[k].first))) {
+                const auto at = local(starts[k].first);
+                const auto price = float(starts[k].second + at.distance(l->centre(i)) * weight(*l, i));
+                if (price < l->cost[i] && sees(at, l->centre(i))) {
+                    l->cost[i] = price;
+                    origin[i] = k;
+                    queue.emplace(price, std::uint32_t(i));
+                }
+            }
+        std::vector<std::vector<size_t>> ends;
+        std::map<size_t, int> wanted;
+        for (const auto &goal : goals) {
+            auto &cells = ends.emplace_back();
+            for (const auto i : l->around(local(goal)))
+                if (cells.size() < 6 && sees(l->centre(i), local(goal))) {
+                    cells.push_back(i);
+                    ++wanted[i];
+                }
+        }
+        size_t missing = spent() ? 0 : wanted.size();
+        for (size_t n = 0; missing && !queue.empty(); ++n) {
+            if (n % 4096 == 0 && stop.stop_requested())
+                return found;
+            const auto [price, i] = queue.top();
+            queue.pop();
+            if (price > l->cost[i])
+                continue;
+            ++expansions;
+            missing -= wanted.contains(i);
+            const int x = int(i % l->grid.columns), y = int(i / l->grid.columns);
+            for (std::uint8_t s = 0; s < l->steps.size(); ++s) {
+                const auto [dx, dy] = l->steps[s];
+                if (x + dx < 0 || y + dy < 0 || x + dx >= l->grid.columns || y + dy >= l->grid.rows)
+                    continue;
+                const size_t j = size_t(y + dy) * l->grid.columns + x + dx;
+                if (!l->room[j])
+                    continue;
+                const auto next = float(price + (dx && dy ? std::numbers::sqrt2 : 1.) * l->grid.dx * weight(*l, j));
+                if (next < l->cost[j]) {
+                    l->cost[j] = next;
+                    l->from[j] = s;
+                    queue.emplace(next, std::uint32_t(j));
+                }
+            }
+        }
+        for (size_t g = 0; g < goals.size() && !stop.stop_requested() && !spent(); ++g) {
+            const auto goal = local(goals[g]);
+            double best = std::numeric_limits<double>::infinity();
+            size_t last{};
+            for (const auto i : ends[g])
+                if (const double price = l->cost[i] + goal.distance(l->centre(i)) * weight(*l, i); price < best)
+                    best = price, last = i;
+            if (!std::isfinite(best))
+                continue;
+            std::vector<XY> way{goal};
+            size_t i = last;
+            for (; l->from[i] != 8;) {
+                way.push_back(l->centre(i));
+                const auto [dx, dy] = l->steps[l->from[i]];
+                i = size_t(std::ptrdiff_t(i) - dy * l->grid.columns - dx);
+            }
+            way.push_back(l->centre(i));
+            const auto start = origin.at(i);
+            way.push_back(local(starts[start].first));
+            std::ranges::reverse(way);
+            const auto tight = tighten(*l, way, turn, stop);
+            if (tight.size() < 2)
+                continue;
+            found[g].first = start;
+            for (size_t k = 1; k + 1 < tight.size(); ++k)
+                found[g].second.push_back(projection.inverse(tight[k]));
+            found[g].second.push_back(goals[g]);
+        }
+        return found;
+    }
+
+    // Open water around the first position, the nearest first. Leave out
+    // basins that are small beside the largest part of the window.
+    Path nearest() {
+        const auto *l = lattice(0);
+        if (!l)
+            return {};
+        std::vector<const OGRGeometry *> parts;
+        double largest = 0;
+        const auto collect = [&](auto &self, const OGRGeometry &shape) -> void {
+            if (wkbFlatten(shape.getGeometryType()) == wkbPolygon) {
+                parts.push_back(&shape);
+                largest = std::max(largest, shape.toPolygon()->get_Area());
+            } else if (OGR_GT_IsSubClassOf(shape.getGeometryType(), wkbGeometryCollection))
+                for (const auto *part : *shape.toGeometryCollection())
+                    self(self, *part);
+        };
+        collect(collect, *water);
+        const auto origin = vertices.points.front();
+        std::vector<std::pair<double, size_t>> cells;
+        for (const auto *part : parts)
+            if (part->toPolygon()->get_Area() * 4 >= largest)
+                l->grid.fill(*part, [&](size_t i) {
+                    if (l->room[i] > 1)
+                        cells.emplace_back(l->centre(i).distance(origin), i);
+                });
+        std::ranges::sort(cells);
+        std::vector<XY> chosen;
+        for (const auto &[distance, i] : cells)
+            if (const auto at = l->centre(i);
+                chosen.size() < 6 && std::ranges::all_of(chosen, [&](XY other) { return other.distance(at) > 40; }))
+                chosen.push_back(at);
+        Path found;
+        for (const auto at : chosen)
+            found.push_back(projection.inverse(at));
+        return found;
+    }
+
     Path search(GeoPosition a, GeoPosition b, const RoutingRequest &request, std::stop_token stop) {
+        // The first proposal. Alternatives need the graph with its used edges.
+        if (dense && used.empty()) {
+            const std::array starts{std::pair{a, 0.}};
+            const std::array goals{b};
+            for (int level : {0, 1})
+                if (auto way = std::move(sweep(starts, goals, level, turnCost(request), stop).front().second); !way.empty()) {
+                    way.insert(way.begin(), a);
+                    used.emplace(0, 0);
+                    return way;
+                }
+        }
+        // A graph of so many corners has no way through either.
+        if (stop.stop_requested() || (dense && used.empty()) || !expand(request.mode, stop))
+            return {};
         auto mode = request.mode;
         const auto &nodes = vertices.points;
         using Item = std::pair<double, size_t>;
@@ -443,20 +824,19 @@ struct Graph {
                 if (length < .01 && !sparseGraph)
                     continue;
                 auto next = cost[u] + length * (used.contains({u, v}) ? 4. : 1.) +
-                            (mode == RoutingMode::fewestTurns ? 100. :
-                             mode == RoutingMode::balanced ? request.turnPenaltyMeters : 0.);
+                            turnCost(request);
                 if (next >= cost[v])
                     continue;
                 OGRLineString line;
                 line.addPoint(nodes[u].x, nodes[u].y);
                 line.addPoint(nodes[v].x, nodes[v].y);
                 if (sparseGraph) {
-                    if (++tests > request.edgeBudget || stop.stop_requested())
+                    if (++tests > edgeBudget || stop.stop_requested())
                         return {};
                     if (OGRPreparedGeometryContains(prepared.get(), OGRGeometry::ToHandle(&line)) != 1)
                         continue;
                 } else if (visible[u][v] < 0) {
-                    if (++tests > request.edgeBudget || stop.stop_requested())
+                    if (++tests > edgeBudget || stop.stop_requested())
                         return {};
                     visible[u][v] = visible[v][u] =
                         OGRPreparedGeometryContains(prepared.get(), OGRGeometry::ToHandle(&line)) == 1;
@@ -469,6 +849,13 @@ struct Graph {
                     if (outside && !outside->IsEmpty())
                         next += (mode == RoutingMode::balanced ? request.channelWeight : 1.) *
                                 std::max(0., OGR_G_Length(OGRGeometry::ToHandle(outside.get())));
+                }
+                // Go around a security zone or a caution area if that is
+                // no more than twice as far as through it.
+                if (regulated) {
+                    Shape inside(line.Intersection(regulated.get()));
+                    if (inside && !inside->IsEmpty())
+                        next += OGR_G_Length(OGRGeometry::ToHandle(inside.get()));
                 }
                 if (banks) {
                     auto clearance = line.Distance(banks.get());
@@ -499,55 +886,91 @@ struct Graph {
     }
 };
 
-// Split long legs into overlapping local charts and probe water intervals
-// at each section boundary. Retain the shortest path to each
-// reachable portal while releasing the previous chart and visibility graph.
-Path regionalPath(Queries &q, const StorageOptions &storage, const RoutingRequest &request, double reach,
-                  RoutingStatistics &stats, std::stop_token stop) {
-    const auto start = request.start, destination = request.destination;
-    const GeoPoint a{start.longitude, start.latitude}, b{destination.longitude, destination.latitude};
-    const auto leg = ::chart::geodesicInverse(a, b);
-    const auto count = static_cast<unsigned>(std::ceil(leg.distanceMetres / 18520.));
-    if (count < 2 || count > 64 || radius(request.vessel) * 4 >= reach)
+// A course measured along its geodesic legs.
+class Course {
+    Path points;
+    std::vector<double> stations;
+    auto leg(size_t i) const {
+        return ::chart::geodesicInverse({points[i - 1].longitude, points[i - 1].latitude},
+                                        {points[i].longitude, points[i].latitude});
+    }
+
+public:
+    explicit Course(Path path) : points(std::move(path)), stations{0} {
+        for (size_t i = 1; i < points.size(); ++i)
+            stations.push_back(stations.back() + leg(i).distanceMetres);
+    }
+    double length() const { return stations.back(); }
+    bool direct() const { return points.size() == 2; }
+    // Position and true bearing at a distance from the start.
+    std::pair<GeoPosition, double> at(double metres) const {
+        const size_t i = std::clamp<size_t>(std::ranges::upper_bound(stations, metres) - stations.begin(), 1,
+                                            points.size() - 1);
+        const auto edge = leg(i);
+        const GeoPoint from{points[i - 1].longitude, points[i - 1].latitude};
+        const auto here = ::chart::geodesicDirect(from, edge.initialBearingDegrees, metres - stations[i - 1]);
+        const auto rest = ::chart::geodesicInverse(here, {points[i].longitude, points[i].latitude});
+        return {{here.latitude, here.longitude},
+                rest.distanceMetres > .01 ? rest.initialBearingDegrees : edge.finalBearingDegrees};
+    }
+    Path between(double from, double to) const {
+        Path part{from > 0 ? at(from).first : points.front()};
+        for (size_t i = 1; i + 1 < points.size(); ++i)
+            if (stations[i] > from + 1 && stations[i] < to - 1)
+                part.push_back(points[i]);
+        part.push_back(to < length() ? at(to).first : points.back());
+        return part;
+    }
+};
+
+// The shortest known path to a position.
+struct Prefix {
+    double length;
+    Path path;
+};
+
+// Extend the known paths through one section of a course, to each portal at
+// its far end that has a way through the window.
+std::vector<Prefix> crossSection(Queries &q, const StorageOptions &storage, const RoutingRequest &request,
+                                 const Path &section, double reach, Path portals, const std::vector<Prefix> &frontier,
+                                 bool provisional, RoutingStatistics &stats, std::stop_token stop) {
+    ++stats.regions;
+    auto survey = provisional ? q.provisionalEvidence(section, reach, stop, request.dataPolicy)
+                              : q.routingEvidence(section, reach, stop, request.dataPolicy);
+    if (!survey || !survey.value().complete)
         return {};
-    struct Prefix {
-        double length;
-        Path path;
-    };
-    std::vector<Prefix> frontier{{0., {start}}};
-    GeoPosition previous = start;
-    for (unsigned i = 1; i <= count; ++i) {
-        if (stop.stop_requested())
-            return {};
-        const auto middle = ::chart::geodesicDirect(a, leg.initialBearingDegrees, leg.distanceMetres * i / count);
-        GeoPosition next = i == count ? destination : GeoPosition{middle.latitude, middle.longitude};
-        Path portals{next};
-        if (i < count) {
-            auto direction = ::chart::geodesicInverse(middle, b).initialBearingDegrees;
-            for (double side : {-90., 90.}) {
-                auto point = ::chart::geodesicDirect(middle, direction + side, reach * .65);
-                portals.push_back({point.latitude, point.longitude});
-            }
+    Graph graph;
+    graph.visibilityVertexBudget = request.visibilityVertexBudget;
+    graph.edgeBudget = request.edgeBudget;
+    graph.triangulate = [&](Mesh &mesh) { (void)prepareGeometry(survey.value(), storage, stop, &mesh); };
+    if (!graph.build(survey.value(), section, request.vessel, request.accountForTides ? &*request.conditions : nullptr,
+                     reach, request.mode, request.channelWeight, stop))
+        return {};
+    graph.addPortals(portals, request.portalBudget);
+    const auto extend = [](Prefix known, const Path &way) {
+        for (const auto &point : way) {
+            const auto last = known.path.back();
+            known.length += ::chart::geodesicInverse({last.longitude, last.latitude}, {point.longitude, point.latitude})
+                                .distanceMetres;
+            known.path.push_back(point);
         }
-        ++stats.regions;
-        std::array span{previous, next};
-        auto survey = q.routingEvidence(span, reach, stop, request.dataPolicy);
-        if (!survey || !survey.value().complete)
+        return known;
+    };
+    std::vector<Prefix> following;
+    if (graph.dense) {
+        std::vector<std::pair<GeoPosition, double>> starts;
+        for (const auto &partial : frontier)
+            starts.emplace_back(partial.path.back(), partial.length);
+        for (int level = 0; level < 2 && following.empty(); ++level)
+            for (const auto &[from, way] : graph.sweep(starts, portals, level, Graph::turnCost(request), stop))
+                if (!way.empty() && frontier[from].path.size() + way.size() <= 2048)
+                    following.push_back(extend(frontier[from], way));
+    } else {
+        if (!graph.expand(request.mode, stop))
             return {};
-        (void)selectDetail(survey.value(), span, reach, request.vessel,
-                           request.accountForTides ? &*request.conditions : nullptr, stop);
-        Graph graph;
-        graph.visibilityVertexBudget = request.visibilityVertexBudget;
-        (void)prepareGeometry(survey.value(), storage, stop, &graph.mesh);
-        if (!graph.build(survey.value(), previous, next, request.vessel,
-                         request.accountForTides ? &*request.conditions : nullptr, reach, request.mode, stop))
-            return {};
-        graph.addPortals(portals, request.portalBudget);
-        stats.graphVertices += graph.vertices.points.size();
-        std::vector<Prefix> following;
         for (auto v : portals) {
             Prefix best{std::numeric_limits<double>::infinity(), {}};
-            for (auto &partial : frontier) {
+            for (const auto &partial : frontier) {
                 if (stop.stop_requested())
                     return {};
                 const auto u = partial.path.back();
@@ -566,29 +989,83 @@ Path regionalPath(Queries &q, const StorageOptions &storage, const RoutingReques
                 auto local = graph.search(u, v, request, stop);
                 if (local.empty() || partial.path.size() + local.size() > 2049)
                     continue;
-                double cost = partial.length;
-                for (size_t k = 1; k < local.size(); ++k)
-                    cost += ::chart::geodesicInverse({local[k - 1].longitude, local[k - 1].latitude},
-                                                     {local[k].longitude, local[k].latitude})
-                                .distanceMetres;
-                if (cost >= best.length)
-                    continue;
-                best = partial;
-                best.length = cost;
-                best.path.insert(best.path.end(), local.begin() + 1, local.end());
+                local.erase(local.begin());
+                if (auto candidate = extend(partial, local); candidate.length < best.length)
+                    best = std::move(candidate);
             }
             if (!best.path.empty())
                 following.push_back(std::move(best));
         }
-        stats.visibilityTests += graph.tests;
-        stats.searchExpansions += graph.expansions;
-        stats.meshTriangles += graph.mesh.size();
-        if (following.empty() || stats.visibilityTests > 1000000)
+    }
+    stats.graphVertices += graph.vertices.points.size();
+    stats.visibilityTests += graph.tests;
+    stats.searchExpansions += graph.expansions;
+    stats.meshTriangles += graph.mesh.size();
+    return following;
+}
+
+// Split a long course into overlapping local charts and probe water intervals
+// at each section boundary. Retain the shortest path to each
+// reachable portal while releasing the previous chart and visibility graph.
+// A section without a way through is searched again in a wider window.
+Path regionalPath(Queries &q, const StorageOptions &storage, const RoutingRequest &request, const Course &course,
+                  std::span<const double> reaches, bool provisional, RoutingStatistics &stats, std::stop_token stop) {
+    const auto count = static_cast<unsigned>(std::ceil(course.length() / 18520.));
+    if ((course.direct() && count < 2) || count > 64 || radius(request.vessel) * 4 >= reaches.front())
+        return {};
+    std::vector<Prefix> frontier{{0., {request.start}}};
+    for (unsigned i = 1; i <= count; ++i) {
+        const auto section = course.between(course.length() * (i - 1) / count, course.length() * i / count);
+        const auto next = section.back();
+        Path portals{next};
+        if (i < count) {
+            const auto direction = course.at(course.length() * i / count).second;
+            for (double side : {-90., 90.}) {
+                auto point = ::chart::geodesicDirect({next.longitude, next.latitude}, direction + side,
+                                                     reaches.front() * .65);
+                portals.push_back({point.latitude, point.longitude});
+            }
+        }
+        std::vector<Prefix> following;
+        for (double reach : reaches)
+            if (following.empty() && !stop.stop_requested())
+                following = crossSection(q, storage, request, section, reach, portals, frontier, provisional, stats, stop);
+        if (following.empty() || stop.stop_requested() || stats.visibilityTests > 1000000)
             return {};
-        previous = next;
         frontier = std::move(following);
     }
     return std::move(frontier.front().path);
+}
+
+void add(RoutingStatistics &total, const RoutingStatistics &part) {
+    total.graphVertices += part.graphVertices;
+    total.visibilityTests += part.visibilityTests;
+    total.regions += part.regions;
+    total.validationPasses += part.validationPasses;
+    total.searchExpansions += part.searchExpansions;
+    total.meshTriangles += part.meshTriangles;
+}
+
+// The nearest position in open water that passes the check of a required one.
+std::optional<GeoPosition> nearbyWater(Queries &q, const RoutingRequest &request, GeoPosition from,
+                                       RoutingStatistics &stats, std::stop_token stop) {
+    const std::array here{from, from};
+    for (double reach : {1000., 4000.}) {
+        if (stop.stop_requested() || radius(request.vessel) * 4 >= reach)
+            continue;
+        const auto survey = q.provisionalEvidence(here, reach, stop, request.dataPolicy);
+        Graph graph;
+        if (!survey || !graph.build(survey.value(), here, request.vessel,
+                                    request.accountForTides && request.conditions ? &*request.conditions : nullptr, reach,
+                                    RoutingMode::shortestDistance, 0, stop))
+            continue;
+        for (const auto at : graph.nearest()) {
+            ++stats.validationPasses;
+            if (validate(q, {at, at}, request.vessel, stop, &request, true).hasValidatedRoute())
+                return at;
+        }
+    }
+    return {};
 }
 
 RoutingProfile fromNavigation(const NavigationSnapshot &nav) {
@@ -634,6 +1111,7 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
     unsigned passes = 0;
     auto endpoints = [&]() -> std::optional<RoutingResult> {
         std::optional<RoutingResult> blocked;
+        bool sketch = preflight;
         for (size_t i = 0; i < points.size(); ++i) {
             ++passes;
             // A zero-length native corridor has the same metric cap as
@@ -641,33 +1119,40 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
             auto cap = validate(q, {points[i], points[i]}, profile, stop, &request, true);
             if (cap.hasValidatedRoute())
                 continue;
-            auto label = i == 0 ? "Departure" : i + 1 == points.size() ? "Destination" : "Via point";
-            for (auto &issue : cap.issues)
-                issue.reason = std::string(label) + ": " + issue.reason;
-            cap.statistics.validationPasses = passes;
             // Only offer a map sketch for operational conditions or a
             // potential conflict with a generalized NOAA overview. Never
             // treat these as resolved or override detailed shoals or land.
-            if (!preflight || stop.stop_requested() || cap.issues.empty() ||
-                !std::ranges::all_of(cap.issues, [](const RouteIssue &issue) {
-                    if (!issue.feature)
-                        return false;
-                    auto &type = issue.feature->type;
-                    return (issue.status == RouteStatus::conditional && (type == "RESARE" || type == "CTNARE")) ||
-                           (issue.chart && overviewChart(*issue.chart) &&
-                            (type == "LNDARE" || type == "DEPARE" || type == "M_QUAL"));
-                }))
-                return cap;
+            sketch = sketch && !cap.issues.empty() && std::ranges::all_of(cap.issues, [](const RouteIssue &issue) {
+                if (!issue.feature)
+                    return false;
+                auto &type = issue.feature->type;
+                return (issue.status == RouteStatus::conditional && (type == "RESARE" || type == "CTNARE")) ||
+                       (issue.chart && overviewChart(*issue.chart) &&
+                        (type == "LNDARE" || type == "DEPARE" || type == "M_QUAL"));
+            });
+            auto label = i == 0 ? "Departure" : i + 1 == points.size() ? "Destination" : "Via point";
+            for (auto &issue : cap.issues)
+                issue.reason = std::string(label) + ": " + issue.reason;
+            // A berth or an anchorage in shoal water is often a little way
+            // from water that qualifies.
+            cap.statistics.validationPasses = 0;
+            const auto closest = nearbyWater(q, request, points[i], cap.statistics, stop);
+            passes += cap.statistics.validationPasses;
             if (!blocked)
                 blocked = std::move(cap);
             else {
-                blocked->issues.insert(blocked->issues.end(), cap.issues.begin(), cap.issues.end());
-                blocked->sources.insert(blocked->sources.end(), cap.sources.begin(), cap.sources.end());
+                std::ranges::move(cap.issues, std::back_inserter(blocked->issues));
+                std::ranges::move(cap.sources, std::back_inserter(blocked->sources));
             }
+            if (closest)
+                blocked->nearbyWater.push_back(
+                    {i, *closest, ::chart::geodesicInverse({points[i].longitude, points[i].latitude},
+                                                        {closest->longitude, closest->latitude}).distanceMetres});
         }
         if (blocked) {
             blocked->statistics.validationPasses = passes;
-            gridRoute(q, request, blocked->statistics, stop, &blocked->unverifiedSketch);
+            if (sketch && !stop.stop_requested())
+                gridRoute(q, request, blocked->statistics, stop, &blocked->unverifiedSketch);
         }
         return blocked;
     };
@@ -716,21 +1201,89 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
             return std::move(*blocked);
     RoutingStatistics stats;
     stats.validationPasses = passes;
-    if (!report.hasValidatedRoute() && request.via.empty() && request.alternatives == 1 &&
-        (request.mode == RoutingMode::balanced || request.mode == RoutingMode::shortestDistance)) {
-        if (regional)
-            if (auto result = gridRoute(q, request, stats, stop))
-                return std::move(*result);
-        for (double reach : {1000., 5000., 20000.}) {
-            auto path = regionalPath(q, storage, request, reach, stats, stop);
-            if (path.empty() || stop.stop_requested())
-                continue;
-            ++stats.validationPasses;
-            auto result = validate(q, path, profile, stop, &request);
-            if (result.hasValidatedRoute()) {
-                result.statistics = stats;
-                return result;
+    const bool sectioned = request.mode == RoutingMode::balanced || request.mode == RoutingMode::shortestDistance;
+    // Water between two distant places can lead far away from the line
+    // between them. One search window cannot hold all of it.
+    constexpr double longLeg = 18520, narrowWindow = 1000;
+    const bool distant = std::ranges::adjacent_find(points, [](GeoPosition a, GeoPosition b) {
+        return Course({a, b}).length() > longLeg;
+    }) != points.end();
+    const bool single = request.alternatives == 1 && sectioned;
+    // Each leg between required stops on its own, then the whole passage.
+    const auto legwise = [&]() -> std::optional<RoutingResult> {
+        Path path{points.front()};
+        for (size_t i = 1; i < points.size() && !stop.stop_requested(); ++i) {
+            auto leg = request;
+            leg.via.clear();
+            leg.start = points[i - 1];
+            leg.destination = points[i];
+            auto part = calculate(q, storage, leg, stop, progress);
+            add(stats, part.statistics);
+            if (!part.hasValidatedRoute()) {
+                for (auto &issue : part.issues)
+                    if (issue.leg)
+                        issue.leg = i - 1;
+                part.statistics = stats;
+                return part;
             }
+            const auto &found = part.preferred().waypoints;
+            path.insert(path.end(), found.begin() + 1, found.end());
+        }
+        ++stats.validationPasses;
+        auto whole = validate(q, path, profile, stop, &request);
+        if (!whole.hasValidatedRoute())
+            return {};
+        whole.statistics = stats;
+        return whole;
+    };
+    const auto follow = [&](const Course &course, std::initializer_list<double> reaches, bool provisional) {
+        auto path = regionalPath(q, storage, request, course, reaches, provisional, stats, stop);
+        if (path.empty() || stop.stop_requested())
+            return false;
+        ++stats.validationPasses;
+        auto result = validate(q, path, profile, stop, &request);
+        if (!result.hasValidatedRoute())
+            return false;
+        result.statistics = stats;
+        report = std::move(result);
+        return true;
+    };
+    // Let the charts suggest a course and search along it. Once they could be
+    // drawn, a wider window over the same water has nothing to add.
+    const auto suggested = [&] {
+        const double length = Course(points).length();
+        bool drawn = false;
+        for (double margin : {.35 * length + 20000, length + 60000}) {
+            const auto rough = roughCourse(q, request, margin, stop);
+            if (!rough)
+                continue;
+            drawn = true;
+            if (rough->size() < 2)
+                continue;
+            if (sectioned)
+                for (bool provisional : {true, false})
+                    if (follow(Course(*rough), {1000., 3000.}, provisional))
+                        return true;
+            return sectioned;
+        }
+        return drawn;
+    };
+    std::optional<bool> sketched;
+    if (!report.hasValidatedRoute() && regional)
+        if (auto result = gridRoute(q, request, stats, stop))
+            return std::move(*result);
+    if (!report.hasValidatedRoute() && single && distant) {
+        if (!request.via.empty()) {
+            if (auto result = legwise())
+                return std::move(*result);
+        } else {
+            sketched = suggested();
+            const Course straight(points);
+            for (double reach : {narrowWindow, 5000., 20000.})
+                if (report.hasValidatedRoute() || (*sketched && reach > narrowWindow) || follow(straight, {reach}, false))
+                    break;
+            if (report.hasValidatedRoute())
+                return report;
         }
     }
     // Start close to isolated dangers. A larger planning window can
@@ -746,6 +1299,20 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
     for (auto reach : limits) {
         if ((!localDetour && reach < 250) || reach <= radius(profile) * 2)
             continue;
+        if (reach > narrowWindow && !report.hasValidatedRoute()) {
+            if (request.via.empty()) {
+                if (!sketched)
+                    sketched = suggested();
+                // One more window can show alternatives to a short passage.
+                if (*sketched && (single || distant || !report.hasValidatedRoute()))
+                    break;
+            } else if (single) {
+                if (!distant)
+                    if (auto result = legwise())
+                        return std::move(*result);
+                break;
+            }
+        }
         std::vector<Graph> graphs(points.size() - 1);
         bool ready = true;
         for (size_t i = 0; i < graphs.size(); ++i) {
@@ -753,20 +1320,17 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
                 return report;
             ++stats.regions;
             auto survey = q.routingEvidence(std::span(points).subspan(i, 2), reach, stop, request.dataPolicy);
-            if (survey) {
-                (void)selectDetail(survey.value(), std::span(points).subspan(i, 2), reach, profile,
-                                   request.accountForTides && request.conditions ? &*request.conditions : nullptr,
-                                   stop);
-                (void)prepareGeometry(survey.value(), storage, stop, &graphs[i].mesh);
-            }
             graphs[i].visibilityVertexBudget = request.visibilityVertexBudget;
+            graphs[i].edgeBudget = request.edgeBudget;
             if (!survey ||
-                !graphs[i].build(survey.value(), points[i], points[i + 1], profile,
+                !graphs[i].build(survey.value(), std::span(points).subspan(i, 2), profile,
                                  request.accountForTides && request.conditions ? &*request.conditions : nullptr, reach,
-                                 request.mode, stop)) {
+                                 request.mode, request.channelWeight, stop)) {
                 ready = false;
                 break;
             }
+            graphs[i].triangulate = [&storage, stop, data = std::make_shared<Observations>(std::move(survey).value())](
+                                        Mesh &mesh) { (void)prepareGeometry(*data, storage, stop, &mesh); };
         }
         if (!ready)
             continue;
@@ -838,9 +1402,22 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
             break;
         progress(reach / 100000.);
     }
+    // Alternatives between required stops need one window for each leg.
+    if (!report.hasValidatedRoute() && request.alternatives > 1 && sectioned && !request.via.empty() &&
+        !stop.stop_requested()) {
+        auto one = request;
+        one.alternatives = 1;
+        auto result = calculate(q, storage, one, stop, progress);
+        add(result.statistics, stats);
+        return result;
+    }
     if (!report.hasValidatedRoute()) {
         report.status = RouteStatus::searchLimitReached;
-        report.issues.push_back({report.status, "No verified detour within bounded visibility search", {}});
+        // The other issues concern the direct line only.
+        RouteIssue summary{report.status, "No way around found. Add a point where you would pass", {}};
+        if (!report.issues.empty())
+            summary.position = report.issues.front().position;
+        report.issues.insert(report.issues.begin(), std::move(summary));
     }
     // Report the union of the retained candidates, including alternatives
     // selected before a better channel or clearance solution was found.
@@ -1009,6 +1586,10 @@ RoutingResult Routing::evaluateSchedule(Queries &q, const RoutingRequest &intent
         append(combined.locks, part.locks);
         append(combined.overviewReplacements, part.overviewReplacements);
         append(combined.sources, part.sources);
+        for (auto note : part.advisories) {
+            note.leg = i-1;
+            routing::addAdvisory(combined.advisories, std::move(note));
+        }
     }
     if (intent.forecastRevision && combined.forecastGeneration != intent.forecastRevision->load())
         return fail(missingEnvironmentalData, "Forecast changed while validating itinerary");
