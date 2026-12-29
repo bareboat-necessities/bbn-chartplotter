@@ -105,6 +105,9 @@ void detail::Scene::close() {
         std::lock_guard lock(nav.mutex);
         nav.closed = true;
     }
+#ifndef CHART_API_CHART_CAMERA_ONLY
+    weather.shutdown();
+#endif
     closed = true;
     running = false;
 #ifdef CHART_API_CHART_QUERIES
@@ -141,6 +144,9 @@ Presentation* Rendering::presentation() const noexcept {
     return scene.surface ? &scene.surface->presentation() : nullptr;
 }
 void Rendering::detach() {
+#ifndef CHART_API_CHART_CAMERA_ONLY
+    scene.weather.detach();
+#endif
     scene.surface.reset();
     scene.pending = false;
     scene.animating = false;
@@ -207,6 +213,9 @@ Result<void> Rendering::update() {
                 if (auto r = resize(size); !r)
                     return r;
             }
+#ifndef CHART_API_CHART_CAMERA_ONLY
+            scene.weather.update();
+#endif
             scene.surface->update(scene);
         }
         scene.publishState();
@@ -247,6 +256,9 @@ Result<bool> Rendering::draw(Image* capture) {
         if (scene.suspended)
             return false;
         auto start = Clock::now();
+#ifndef CHART_API_CHART_CAMERA_ONLY
+        scene.weather.update();
+#endif
         if (!scene.surface->present(scene, capture))
             return false;
         scene.dirty = false;

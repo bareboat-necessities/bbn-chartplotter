@@ -12,7 +12,7 @@ COMPONENTS = {
     "Development": "libbbn-chart-engine-dev",
     "Examples": "bbn-chart-engine-examples",
 }
-DEV_DEPENDENCIES = """cmake (>= 3.25), pkg-config, libarchive-dev, liblzma-dev,
+DEV_DEPENDENCIES = """cmake (>= 3.25), pkg-config, libeccodes-dev, libarchive-dev, liblzma-dev,
 libcairo2-dev, libcurl4-openssl-dev, libgdal-dev (>= 3.10), libgeos-dev,
 libhdf5-dev, liblua5.4-dev, libproj-dev, libpng-dev, libpango1.0-dev,
 libfribidi-dev, librsvg2-dev, libsdl2-dev, libsqlite3-dev, libssl-dev,

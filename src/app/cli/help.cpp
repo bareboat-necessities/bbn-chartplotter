@@ -86,6 +86,19 @@ Chart selection and access
   --skip-setup                    Skip setup and repair checks.
   --config FILE                   Select a viewer profile.
   --online                        Override the saved network mode for this run.
+  --grib FILE                     Local GRIB1/2 forecast. F4 opens Weather.
+  --grib-info                     Print inventory without a window.
+  --grib-field NAME               wind, gusts, pressure, waves, wave-period,
+                                  wave-direction, precipitation, rain-rate,
+                                  temperature, sea-temperature, currents.
+  --grib-time UTC                 YYYY-MM-DDTHH:MM:SSZ, first or last.
+  --grib-opacity VALUE            0 to 1 (default 0.4).
+  --grib-arrows on|off            Wind/current arrows (default on).
+  --grib-isobars on|off           4 hPa contours (default off).
+  --grib-play                     Start forecast playback.
+  --grib-loop                     Repeat forecast frames.
+  --grib-speed VALUE              0.5, 1, 2 or 4 frames per second.
+  --grib-fit                      Fit selected field coverage.
   --offline                       Use local inputs and cached data only.
   --packs-only                    Like --offline, but packs can be installed and
                                   updated online on demand. No charts, tiles, terrain

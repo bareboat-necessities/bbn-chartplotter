@@ -372,6 +372,7 @@ struct ViewerState {
     void pumpEvents() {
         SDL_Event event{};
         const bool visible = (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MINIMIZED) == 0;
+        if (!visible) interaction.engine().weather().pause();
         if (!dirty || !visible) {
             auto clock = visible ? ui.manOverboard().wait() : std::nullopt;
             if (markPending)
@@ -410,6 +411,7 @@ struct ViewerState {
             keepManOverboard();
             session.beginFrame();
             pumpEvents();
+            interaction.engine().processEvents();
             if (!running)
                 break;
             dirty |= ui.pollPacks();
@@ -487,7 +489,7 @@ TouchMode touchModeOn(SDL_Window* window, double scale, TouchMode requested) {
 } // namespace
 
 bool show(chart_api::chart::sdl::SessionPlan plan, navigation::NavigationState* feed,
-          setup::Profile* profile, const std::filesystem::path& routePreview) {
+          setup::Profile* profile, const std::filesystem::path& routePreview, const WeatherOptions& weather) {
     const auto& options = plan.settings;
     const Sdl sdl;
     int width = options.width;
@@ -533,6 +535,7 @@ bool show(chart_api::chart::sdl::SessionPlan plan, navigation::NavigationState* 
         interaction.setHomeEnlargement([&](const chart::View&) { return windowScale(window.get()) / automaticScale; },
                                        true);
     auto session = plan.open(interaction.engine(), window.get(), fitted.symbols, automaticScale);
+    weather.apply(interaction.engine());
     const auto inspectEvent = SDL_RegisterEvents(1);
     if (inspectEvent == static_cast<Uint32>(-1))
         throw std::runtime_error("Could not register ENC inspection events");
@@ -559,6 +562,17 @@ bool show(chart_api::chart::sdl::SessionPlan plan, navigation::NavigationState* 
                  .offline = options.configuration.network.offline,
                  .customCache = options.customCache},
                 touchModeOn(window.get(), scale, options.touchMode), &interaction.engine().storage());
+    ui.weather.engine = &interaction.engine();
+    const auto weatherEvent = SDL_RegisterEvents(1);
+    if (weatherEvent == Uint32(-1)) throw std::runtime_error(SDL_GetError());
+    interaction.engine().events().setWakeupCallback([weatherEvent, owner = SDL_ThreadID()] {
+        if (SDL_ThreadID() == owner) return;
+        SDL_Event event{};
+        event.type = weatherEvent;
+        SDL_PushEvent(&event);
+    });
+    auto weatherChange = interaction.engine().events().subscribe<chart_api::chart::WeatherChanged>(
+        [&](const auto&) { session->dirty = true; });
     ui.setButtonScale(fitted.buttons);
     ui.suggestPacks=options.configuration.network.packsOnly;
     session->panels = {

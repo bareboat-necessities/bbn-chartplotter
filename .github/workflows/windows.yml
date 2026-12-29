@@ -190,6 +190,9 @@ jobs:
           foreach ($name in @('chartplotter', 'chart-pdf', 'chart-query')) {
             $null = Invoke-ChartApi $name @('--help')
           }
+          foreach ($sample in @('steps.grib1','gfs.grib2','waves.grib2')) {
+            $null = Invoke-ChartApi 'chartplotter' @('--grib', (Resolve-Path "tests/weather/$sample").Path, '--grib-info')
+          }
           $null = Invoke-ChartApi 'windows-bundle-tests' @()
           $s101 = Join-Path $test 'S-101 charts'
           $null = Invoke-ChartApi 'windows-bundle-tests' @('--s101', $s101)

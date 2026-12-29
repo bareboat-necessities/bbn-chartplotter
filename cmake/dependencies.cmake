@@ -19,6 +19,12 @@ endfunction()
 # Without it, S-101 charts need a system GDAL of 3.14 or later.
 set(CHART_API_GDAL_ROOT "" CACHE PATH "GDAL built by tools/build_gdal.sh, to link and to ship in the package")
 
+find_path(ECCODES_INCLUDE_DIR eccodes.h REQUIRED)
+find_library(ECCODES_LIBRARY NAMES eccodes REQUIRED)
+add_library(deps::eccodes UNKNOWN IMPORTED)
+set_target_properties(deps::eccodes PROPERTIES IMPORTED_LOCATION "${ECCODES_LIBRARY}"
+    INTERFACE_INCLUDE_DIRECTORIES "${ECCODES_INCLUDE_DIR}")
+
 if(MSVC)
     if(CHART_API_GDAL_ROOT)
         find_package(GDAL 3.14 CONFIG REQUIRED PATHS "${CHART_API_GDAL_ROOT}" NO_DEFAULT_PATH)

@@ -41,6 +41,7 @@ int main(int argc, char **argv) {
         std::filesystem::path file;
         bool force = false, skip = false, online = false, positional = false;
         bool managePacks = false;
+        chart::app::WeatherOptions weather;
         int kept = 1;
         for (int i = 1; i < argc; ++i) {
             const std::string_view input(argv[i]);
@@ -51,6 +52,7 @@ int main(int argc, char **argv) {
                 argv[kept++] = argv[i];
                 continue;
             }
+            if (weather.parse(i, argc, argv)) continue;
             if (input == "--setup") {
                 force = true;
                 continue;
@@ -109,6 +111,8 @@ int main(int argc, char **argv) {
         }
         argc = kept;
         argv[argc] = nullptr;
+        if (!weather.seen.empty() && (weather.file.empty() || managePacks))
+            throw std::invalid_argument("Weather options require --grib FILE and cannot manage packs");
         if (managePacks && !routePreview.empty())
             throw std::invalid_argument("Cannot combine a route preview with pack management");
         if (managePacks) {
@@ -155,6 +159,17 @@ int main(int argc, char **argv) {
             std::cout << chart::app::cli::usage;
             return 0;
         }
+        if (!weather.file.empty()) {
+            if (!request.snapshot.empty() && (weather.play || weather.info || weather.file == request.snapshot ||
+                (std::filesystem::exists(request.snapshot) && std::filesystem::equivalent(weather.file, request.snapshot))))
+                throw std::invalid_argument("Use a separate snapshot file without --grib-play or --grib-info");
+            if (weather.info) {
+                if (weather.play || weather.fit) throw std::invalid_argument("--grib-info is headless");
+                weather.report();
+                return 0;
+            }
+            skip = !force;
+        }
         request.configuration.storage.packDirectory = std::move(packDirectory);
         auto &net = request.configuration.network;
         if (online && (net.offline || net.packsOnly))
@@ -179,7 +194,7 @@ int main(int argc, char **argv) {
         if (!setup::interactive(request))
             return api::sdl::run(
                 std::move(request),
-                [routePreview](auto plan) { chart::app::show(std::move(plan), nullptr, nullptr, routePreview); },
+                [routePreview, weather](auto plan) { chart::app::show(std::move(plan), nullptr, nullptr, routePreview, weather); },
                 chart::app::showOverlayBenchmark);
         if (file.empty())
             file = setup::defaultFile();
@@ -205,7 +220,7 @@ int main(int argc, char **argv) {
             auto code = api::sdl::run(
                 std::move(job),
                 [&](auto plan) {
-                    settings = chart::app::show(std::move(plan), nullptr, &profile);
+                    settings = chart::app::show(std::move(plan), nullptr, &profile, {}, weather);
                 },
                 chart::app::showOverlayBenchmark);
             if (!settings || code)

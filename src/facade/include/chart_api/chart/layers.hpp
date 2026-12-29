@@ -31,6 +31,7 @@ enum class Layer {
     ownship,
     rangeRings,
     userOverlays,
+    weather,
     count
 };
 enum class VisibilityReason {

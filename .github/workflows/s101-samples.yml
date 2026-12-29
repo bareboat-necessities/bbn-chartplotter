@@ -41,7 +41,7 @@ jobs:
           apt-get -o Acquire::Retries=3 update
           apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
             build-essential ca-certificates ccache cmake fonts-dejavu-core git glslang-tools ninja-build pkg-config python3 \
-            libarchive-dev liblzma-dev libcairo2-dev libcurl4-openssl-dev libgeos-dev libgeotiff-dev libhdf5-dev \
+            libeccodes-dev libarchive-dev liblzma-dev libcairo2-dev libcurl4-openssl-dev libgeos-dev libgeotiff-dev libhdf5-dev \
             libjson-c-dev liblua5.4-dev libopenjp2-7-dev libproj-dev libtiff-dev libnetcdf-dev libpng-dev libpango1.0-dev \
             libfribidi-dev librsvg2-dev libsdl2-dev libsqlite3-dev libssl-dev libvulkan-dev libxml2-dev nlohmann-json3-dev \
             libzstd-dev zlib1g-dev

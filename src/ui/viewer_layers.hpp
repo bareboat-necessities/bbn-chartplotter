@@ -101,6 +101,7 @@ struct ViewerLayers {
     bool geoPanel{}, landLine{}, depths{};
     bool compass{true}, gps{true}, ownship{true}, follow{}, predictor{}, headingLine{}, accuracy{}, outline{}, lookAhead{};
     bool measure{};
+    bool weather{true};
     Magnification magnification{};
 
     [[nodiscard]] std::vector<LayerMenuEntry> entries(const LayerMenuOptions& options) const;
