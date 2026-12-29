@@ -69,7 +69,8 @@ public:
 
     [[nodiscard]] std::shared_ptr<const HeightTile> apply(std::shared_ptr<const HeightTile> tile,
                                                           std::stop_token stop = {}, bool includeDepths = true,
-                                                          LakeConstraints* constraints = nullptr) const {
+                                                          LakeConstraints* constraints = nullptr,
+                                                          const std::filesystem::path& indexedPack = {}) const {
         if (!tile || tile->id.zoom < firstZoom || cells_.empty()) return tile;
         const bool depths = includeDepths && tile->id.zoom >= 12 && detailZoom(tile->id) == depthZoom;
         if (!depths && std::ranges::none_of(tile->elevations, [](auto z) { return z > 0; })) return tile;
@@ -122,7 +123,7 @@ public:
             result->classification[i] = TerrainSurface::water;
         }
         if (depths) {
-            applyDepths(*tile, area, mask, result, stop);
+            applyDepths(*tile, area, mask, result, stop, indexedPack);
             if (stop.stop_requested()) return {};
         }
         if (result) return result;
@@ -140,7 +141,8 @@ private:
     using Mask = std::array<Surface, HeightTile::side * HeightTile::side>;
 
     void applyDepths(const HeightTile& tile, Bounds area, const Mask& mask,
-                     std::shared_ptr<HeightTile>& result, std::stop_token stop) const;
+                     std::shared_ptr<HeightTile>& result, std::stop_token stop,
+                     const std::filesystem::path& indexedPack) const;
 
     static Bounds footprint(TerrainTileId id) {
         const auto nw = terrainTileSample(id, -HeightTile::halo, -HeightTile::halo);

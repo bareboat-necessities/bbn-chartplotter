@@ -558,7 +558,9 @@ An inland river can sit above sea level. Its visible outline depends on chart co
 
 ## Resource limits
 
-On Raspberry Pi, CPU and GPU share physical memory. If a relief tile is waiting for CPU memory, the viewer keeps coarser terrain and retries. Try `--prefetch-nm 0 --prepare-jobs 2` to limit concurrent work. Keep the cache to avoid repeating downloads. **F9** reports current resource usage and chart visibility.
+**Relief CPU · 16** means 16 relief tiles are waiting for memory. The viewer keeps coarser terrain and retries. Run `chartplotter --profile` and look for `Relief memory` to see separate counts for height tiles and regional downloads.
+
+On Raspberry Pi, CPU and GPU share physical memory. Try `--prefetch-nm 0 --prepare-jobs 2` to limit concurrent work. Keep the cache to avoid repeating downloads. **F9** reports current resource usage and chart visibility.
 
 | Option | Effect |
 | --- | --- |

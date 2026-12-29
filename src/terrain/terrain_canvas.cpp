@@ -84,11 +84,11 @@ public:
         const auto overlay = [&](auto base, bool depths = true) {
             LakeConstraints constraints{};
             const auto surface = surface_.load();
-            auto active = surface->apply(std::move(base),stop,depths,&constraints);
-#ifdef CHART_API_HAS_FEATURE_DATABASE
             // Without a regional archive the vector pack still owns
             // observations, including the harbor's charted depth bands.
             const auto index = surface->depthIndex(id);
+            auto active = surface->apply(std::move(base), stop, depths, &constraints, index.parent_path());
+#ifdef CHART_API_HAS_FEATURE_DATABASE
             if (active && !index.empty()) {
                 try {
                     return applyChartDepths(index,active,stop,nullptr,&constraints);
@@ -117,7 +117,7 @@ public:
             const auto hi = toGeographic({bounds.east,bounds.north});
             if (!packIntersects(chart,lo.longitude,lo.latitude,hi.longitude,hi.latitude)) return worldTile();
             LakeConstraints constraints{};
-            auto active = surface_.load()->apply(std::move(base),stop,true,&constraints);
+            auto active = surface_.load()->apply(std::move(base), stop, true, &constraints, chart);
 #ifdef CHART_API_HAS_FEATURE_DATABASE
             try {
                 return applyChartDepths(chart/"depths.sqlite",std::move(active),stop,support,&constraints);

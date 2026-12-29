@@ -345,7 +345,8 @@ std::filesystem::path ChartSurface::depthIndex(TerrainTileId id) const {
 }
 
 void ChartSurface::applyDepths(const HeightTile& tile, Bounds area, const Mask& mask,
-                               std::shared_ptr<HeightTile>& result, std::stop_token stop) const {
+                               std::shared_ptr<HeightTile>& result, std::stop_token stop,
+                               const std::filesystem::path& indexedPack) const {
 #ifdef CHART_API_HAS_FEATURE_DATABASE
     if (!tile.interpolatedSources && !tile.contributions.empty() &&
         std::ranges::none_of(tile.contributions, coarseSource, &TerrainSourceContribution::source)) return;
@@ -353,8 +354,12 @@ void ChartSurface::applyDepths(const HeightTile& tile, Bounds area, const Mask& 
     struct Estimate { const Chart* source{}; double z{}; TerrainSurface surface{TerrainSurface::water}; };
     std::array<Estimate, HeightTile::side * HeightTile::side> estimates{};
     ChartShore shore;
+    // The pack will replay these observations through its spatial index.
+    // A second feature cache for the whole cell can block visible tiles
+    // while charts occupy the resident budget. Keep other revisions live.
+    const auto indexedFeatures = indexedPack.empty() ? std::filesystem::path{} : indexedPack / "features.sqlite";
     for (const auto& cell : cells_) {
-        if (!cell.depth) continue;
+        if (!cell.depth || cell.owner->generation->featureDatabase() == indexedFeatures) continue;
         const auto local = localArea(area, cell.bounds);
         if (!cell.bounds.intersects(local)) continue;
         if (stop.stop_requested()) return;
@@ -428,7 +433,7 @@ void ChartSurface::applyDepths(const HeightTile& tile, Bounds area, const Mask& 
         terrain_trace::instant("enc_shore_samples", tile.id, changed - water);
     }
 #else
-    (void)tile; (void)area; (void)mask; (void)result; (void)stop;
+    (void)tile; (void)area; (void)mask; (void)result; (void)stop; (void)indexedPack;
 #endif
 }
 
