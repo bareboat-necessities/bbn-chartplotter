@@ -255,7 +255,7 @@ bool ChartShapes::underLowerSpan(GeoPosition a, GeoPosition b) const {
     OGREnvelope extent;
     line.getEnvelope(&extent);
     return std::ranges::any_of(lower, [&](const OGREnvelope &box) {
-        return box.Intersects(extent) && OGRPolygon(box).Intersects(&line);
+        return box.Intersects(extent) && rectangle(box).Intersects(&line);
     });
 }
 

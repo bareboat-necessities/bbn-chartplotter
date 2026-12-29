@@ -6,6 +6,19 @@
 #include <vector>
 
 namespace chart_api::chart::routing {
+// GDAL 3.10 has no constructor for this.
+inline OGRPolygon rectangle(const OGREnvelope &box) {
+    OGRLinearRing ring;
+    ring.addPoint(box.MinX, box.MinY);
+    ring.addPoint(box.MaxX, box.MinY);
+    ring.addPoint(box.MaxX, box.MaxY);
+    ring.addPoint(box.MinX, box.MaxY);
+    ring.closeRings();
+    OGRPolygon result;
+    result.addRing(&ring);
+    return result;
+}
+
 // The vertices of a shape in runs with their own boxes. A small window skips
 // most of a long shore. Longitudes continue across the date line.
 struct Outline {

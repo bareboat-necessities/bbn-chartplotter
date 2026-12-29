@@ -88,7 +88,7 @@ void testFill() {
                 OGREnvelope cell;
                 cell.Merge(west, south);
                 cell.Merge(west + grid.dx, south + grid.dy);
-                const OGRPolygon square(cell);
+                const auto square = rectangle(cell);
                 require(edge[i] == (boundary->Intersects(&square) ? 1 : 0),
                         "A boundary touches another cell");
                 filled += cells[i], ++checked;
