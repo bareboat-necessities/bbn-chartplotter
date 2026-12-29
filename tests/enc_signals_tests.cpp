@@ -146,9 +146,13 @@ void normalizedLights() {
     using Attributes = std::vector<chart::FeatureAttribute>;
     const auto code = [](const Attributes& attributes) { return chart::encLightCode(attributes); };
     requireEqual("", code({}));
-    requireEqual("Fl(1)G 2.5s 8m 5M", code({{"rhythmOfLight.lightCharacteristic", std::int64_t(2)}, {"colour", List{"4"}},
-                                            {"rhythmOfLight.signalGroup", List{"(1)"}}, {"rhythmOfLight.signalPeriod", 2.5},
-                                            {"height", 8.}, {"valueOfNominalRange", 5.}}));
+    // Like the labels on the chart, without the group of a single flash.
+    requireEqual("Fl G 2.5s 8m 5M", code({{"rhythmOfLight.lightCharacteristic", std::int64_t(2)}, {"colour", List{"4"}},
+                                          {"rhythmOfLight.signalGroup", List{"(1)"}}, {"rhythmOfLight.signalPeriod", 2.5},
+                                          {"height", 8.}, {"valueOfNominalRange", 5.}}));
+    for (const auto& [group, text] : {std::pair{"(2)", "Fl(2)"}, {"3", "Fl(3)"}, {"()", "Fl"}})
+        requireEqual(text, code({{"rhythmOfLight.lightCharacteristic", std::int64_t(2)}, {"rhythmOfLight.signalGroup", std::string(group)}}));
+    requireEqual("Q(6)+LFl(1)", code({{"rhythmOfLight.lightCharacteristic", std::int64_t(25)}, {"rhythmOfLight.signalGroup", std::string("(6)(1)")}}));
     requireEqual("Aero F R (priv)", code({{"rhythmOfLight.lightCharacteristic", std::int64_t(1)}, {"colour", List{"3"}},
                                           {"categoryOfLight", List{"5"}}, {"status", List{"8"}}}));
     // The first characteristic stands for the sectors. Their ranges differ, so none is right for all.

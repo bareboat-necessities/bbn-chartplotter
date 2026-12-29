@@ -96,6 +96,8 @@ struct ObjectMatch {
     std::optional<double> bearing;       // True, towards that part. Empty at the object.
     double longitude{}, latitude{};      // On the object, close to its middle.
     unsigned compilationScale{};
+    // The attributes keep the units of the chart. Empty if they are unknown.
+    std::optional<double> clearanceMetres, depthMetres, heightMetres;
 };
 
 // The same object on several charts, or in several parts, counts once. `more`
@@ -105,6 +107,8 @@ struct ObjectMatches {
     bool more{};
 };
 [[nodiscard]] ObjectMatches uniqueObjects(ObjectMatches found, std::size_t limit);
+// The nearest objects of several stores, as far as each of them has answered.
+[[nodiscard]] ObjectMatches mergeObjects(std::span<const std::optional<ObjectMatches>> parts);
 
 struct StoredDatasetMetadata {
     DatasetVersionRef version;

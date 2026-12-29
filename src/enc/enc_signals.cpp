@@ -308,6 +308,8 @@ std::string encLightCode(std::span<const FeatureAttribute> attributes) {
         }
     }
     if (severalRanges) signal.range.clear();
+    // The labels on the chart leave a single flash out too.
+    if (signal.group == "(1)") signal.group.clear();
     return lightCode(signal);
 }
 

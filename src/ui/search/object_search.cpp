@@ -153,6 +153,7 @@ struct ObjectSearch::Panel : setup::PackControls {
     std::optional<api::Error> failure;
     Clock::time_point asked{};
     int firstRow{-1};
+    std::size_t firstShown{}; // The first object on the page.
 
     // The objects on the chart, and the one that stands out.
     struct Marker {
@@ -208,8 +209,10 @@ struct ObjectSearch::Panel : setup::PackControls {
         toChart = false;
         found = {};
         looks.clear();
+        markers.clear();
         failure.reset();
         answered = false;
+        firstShown = 0;
     }
     void leavePage() {
         if (std::exchange(visible, false)) SDL_StopTextInput();
@@ -288,6 +291,11 @@ struct ObjectSearch::Panel : setup::PackControls {
                 found = {};
                 failure = answer->error();
             }
+            // Nothing on the screen belongs to the new answer yet.
+            controls.clear();
+            markers.clear();
+            focus = firstRow = -1;
+            firstShown = 0;
             looks.clear();
             for (const auto& object : found.objects) looks.push_back(search::look(object));
             page = 0;
@@ -573,6 +581,8 @@ struct ObjectSearch::Panel : setup::PackControls {
             label({left, c.y + 40, right, c.y + 72}, tr("Searching…"), 18, muted());
             return false;
         }
+        // What is missing may be in the charts that did not open.
+        if (found.incomplete && !keys) banner(tr("Some charts could not be loaded"));
         if (found.objects.empty()) {
             if (reach) {
                 nothing("search", tr("Nothing found"), tr("Try a larger distance."), tr("Any distance"), [this] {
@@ -581,13 +591,14 @@ struct ObjectSearch::Panel : setup::PackControls {
                 });
             } else if (!field.text.empty()) {
                 nothing("search", tr("Nothing found"), tr("Check the spelling or type fewer letters."));
+            } else if (found.incomplete) {
+                nothing("search", tr("Nothing found"), {}, tr("Retry"), [this] { again(); });
             } else {
                 nothing("search", tr("Nothing found"), tr("The charts on this device do not show any."),
                         tr("Find available chart packs"), charts);
             }
             return false;
         }
-        if (found.incomplete && !keys) banner(tr("Some charts could not be loaded"));
         return true;
     }
 
@@ -606,7 +617,11 @@ struct ObjectSearch::Panel : setup::PackControls {
         firstRow = int(controls.size());
         const Bounds body{left, top, right, bottom};
         const int columns = wide(body) >= 860 ? 2 : 1;
-        grid(body, int(found.objects.size()), columns, shallow() || keys ? 52 : 60, 72, [&](Bounds b, int i) { row(b, std::size_t(i)); });
+        firstShown = found.objects.size();
+        grid(body, int(found.objects.size()), columns, shallow() || keys ? 52 : 60, 72, [&](Bounds b, int i) {
+            firstShown = std::min(firstShown, std::size_t(i));
+            row(b, std::size_t(i));
+        });
         // The arrows of the list come first in the order of controls.
         if (pages > 1) firstRow = std::min(int(controls.size()) - 1, firstRow + (page > 0) + (page + 1 < pages));
     }
@@ -719,11 +734,13 @@ struct ObjectSearch::Panel : setup::PackControls {
         view = Page::results;
     }
     void highlight(std::size_t i) {
+        if (i >= found.objects.size()) return;
         chosen = i;
         reveal = dirty = true;
     }
     // Moves the chart only if the object is out of sight.
     void select(std::size_t i) {
+        if (i >= found.objects.size()) return;
         highlight(i);
         const auto position = geo(found.objects[i].position);
         if (!contains(room(), ChartCoordinates(frame.view, frame.size, frame.size).screenAtGeo(position)))
@@ -731,6 +748,7 @@ struct ObjectSearch::Panel : setup::PackControls {
     }
     // Shows the object up close.
     void goTo(std::size_t i) {
+        if (i >= found.objects.size()) return;
         dock();
         chosen = i;
         const auto& object = found.objects[i];
@@ -978,14 +996,10 @@ struct ObjectSearch::Panel : setup::PackControls {
         case SDLK_KP_ENTER:
             if (focus >= 0 && focus < count) activate(controls[std::size_t(focus)].area.center());
             else if (keys) keys = false;
-            else if (view == Page::results && answered && !found.objects.empty()) goTo(std::size_t(page * std::max(1, perPage())));
+            else if (view == Page::results && answered && !found.objects.empty()) goTo(firstShown);
             break;
         default: break;
         }
-    }
-    [[nodiscard]] int perPage() const {
-        const int total = int(found.objects.size());
-        return pages > 1 ? (total + pages - 1) / pages : total;
     }
 
     void wheel(const SDL_MouseWheelEvent& event) {

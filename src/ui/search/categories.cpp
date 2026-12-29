@@ -241,16 +241,10 @@ std::string facts(const FoundObject& object, bool feet) {
     if (name == "SmallCraftFacility" || name == "HarbourFacility" || name.starts_with("osea:")) return offers(object);
     if (name.ends_with("Buoy") || name.ends_with("Beacon")) return ui::isolate(colors(attribute(object, "colour")));
     if (name == "Bridge" || name.starts_with("Span")) {
-        std::optional<double> least;
-        for (const auto* part : {"Safe", "Fixed", "Closed"}) {
-            const auto value = number(attribute(object, std::string("verticalClearance") + part + ".verticalClearanceValue"));
-            if (value && (!least || *value < *least)) least = value;
-        }
-        return least ? tr("Clearance") + " " + ui::isolate(measure(*least, feet)) : std::string{};
+        return object.clearanceMeters ? tr("Clearance") + " " + ui::isolate(measure(*object.clearanceMeters, feet)) : std::string{};
     }
     if (name == "Wreck" || name == "UnderwaterAwashRock" || name == "Obstruction") {
-        const auto depth = number(attribute(object, "valueOfSounding"));
-        return depth ? tr("Depth") + " " + ui::isolate(measure(*depth, feet)) : std::string{};
+        return object.depthMeters ? tr("Depth") + " " + ui::isolate(measure(*object.depthMeters, feet)) : std::string{};
     }
     return {};
 }

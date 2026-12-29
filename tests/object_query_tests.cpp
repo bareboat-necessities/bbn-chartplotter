@@ -62,6 +62,7 @@ ChartDataset cell(std::string name, int scale, std::vector<ChartFeature> feature
     ChartDataset cell;
     cell.metadata.cell = std::move(name);
     cell.metadata.compilationScale = scale;
+    cell.metadata.depthUnits = cell.metadata.elevationUnits = "m";
     cell.features = std::move(features);
     return cell;
 }
@@ -87,7 +88,9 @@ void writeCoast(FeatureStore& store) {
         feature("town", "BuiltUpArea", "Castle", town),
         feature("road", "Road", "Castle Road", road),
         feature("malmo", "BuiltUpArea", "Malm\u00f6", town),
-        feature("pier", "ShorelineConstruction", "Main Pier", old, {{"featureName.name[1]", std::string("Schlossbr\u00fccke")}})}));
+        feature("pier", "ShorelineConstruction", "Main Pier", old, {{"featureName.name[1]", std::string("Schlossbr\u00fccke")}}),
+        feature("mole", "ShorelineConstruction", "Old Mole", old, {{"featureName.name[1]", std::string("Harbour Island")},
+                                                                   {"featureName.name[2]", std::string("\u00c5s Rock")}})}));
 }
 
 std::vector<std::string> names(const ObjectMatches& found) {
@@ -109,6 +112,12 @@ void testNearest(const FeatureStore& store) {
     search.limit = 100;
     found = store.objects(search);
     require(found.list.size() == 9 && !found.more, "A nearest search has to go on until everything is found");
+    // The ferries are of the same class, but nobody asked for them.
+    search.limit = 9;
+    require(!store.objects(search).more, "Nothing is left out if the last one just fits");
+    search.limit = 8;
+    found = store.objects(search);
+    require(found.list.size() == 8 && found.more, "One is left out");
     search.radiusMetres = 3000;
     require(names(store.objects(search)) == std::vector<std::string>{"Marina 4", "Marina 5", "Marina 3"}, "The radius does not hold");
     search.kinds = {{"LateralBuoy", {}, {}}, {"HarbourFacility", "categoryOfHarbourFacility", {"3"}}};
@@ -133,12 +142,17 @@ void testNames(const FeatureStore& store) {
     require(names(find("castle")) == std::vector<std::string>{"Castle", "The Old Castle", "Castle Point Light", "Castle Road"},
             "Wrong order of names");
     require(names(find("CAST lig")) == std::vector<std::string>{"Castle Point Light"}, "Beginnings of words do not match");
+    for (const auto* text : {"cas-poi", "CASTLE/point", "castle, (light)"})
+        require(names(find(text)) == std::vector<std::string>{"Castle Point Light"}, "Punctuation separates words");
     require(names(find("malmo")) == std::vector<std::string>{"Malm\u00f6"}, "Accents must not matter");
     require(find("astle").list.empty(), "The middle of a word is no match");
     require(find("\"* ( AND NEAR").list.empty(), "Punctuation is not a query");
     const auto other = find("schloss");
     require(other.list.size() == 1 && other.list[0].feature.name == "Main Pier" &&
             other.list[0].otherName == "Schlossbr\u00fccke", "Lost the name in another language");
+    require(find("harbour rock").list.empty(), "The words are in two different names");
+    const auto accent = find("as roc");
+    require(accent.list.size() == 1 && accent.list[0].otherName == "\u00c5s Rock", "Shows a name without the words");
     const auto kind = store.objects({.name = "castle", .kinds = {{"Landmark", {}, {}}}, .longitude = 0, .latitude = 0, .radiusMetres = {}, .limit = 20});
     require(names(kind) == std::vector<std::string>{"Castle Point Light"}, "Name and class do not combine");
 }
@@ -201,6 +215,63 @@ void testRepeats(const std::filesystem::path& path) {
             city[0].distanceMetres > 3900, "A town is not as near as the island with its name");
     require(uniqueObjects(store.objects({.name = {}, .kinds = {{"LateralBuoy", {}, {}}}, .longitude = 0, .latitude = 0, .radiusMetres = {}, .limit = 50}), 1).more,
             "Lost that there is more");
+}
+
+// What one chart shows twice is there twice.
+void testNeighbors(const std::filesystem::path& path) {
+    FeatureStore store(path);
+    const auto rock = [](std::string id, double x) { return feature(std::move(id), "UnderwaterAwashRock", "", OGRPoint(x, 0)); };
+    store.replace("n", "fine", "1", cell("FINE", 12000, {rock("a", 0), rock("b", .0003),
+        feature("white", "LightSectored", "", OGRPoint(0, .1)), feature("red", "LightAllAround", "", OGRPoint(0, .1)),
+        feature("rear", "LightAllAround", "", OGRPoint(0, .1002)),
+        feature("west", "Obstruction", "", rectangle(.2, 0, .2002, .0002)), feature("east", "Obstruction", "", rectangle(.2003, 0, .2005, .0002))}));
+    store.replace("n", "coarse", "1", cell("COARSE", 40000, {rock("a", .0001), rock("b", .0004)}));
+    const auto count = [&](std::vector<FeatureKind> kinds) {
+        return uniqueObjects(store.objects({.name = {}, .kinds = std::move(kinds), .longitude = -.01, .latitude = 0, .radiusMetres = {}, .limit = 50}), 50).list.size();
+    };
+    require(count({{"UnderwaterAwashRock", {}, {}}}) == 2, "Lost one of two rocks");
+    require(count({{"Obstruction", {}, {}}}) == 2, "Lost one of two obstructions");
+    require(count({{"LightAllAround", {}, {}}, {"LightSectored", {}, {}}}) == 2, "The parts of a light are one, but its neighbor is another");
+}
+
+// Charts say in which unit they measure.
+void testUnits(const std::filesystem::path& path) {
+    FeatureStore store(path, FeatureStore::Mode::readWrite, {.shards = 4});
+    const auto clear = [](double height) { return FeatureAttribute{"verticalClearanceFixed.verticalClearanceValue", height}; };
+    const auto write = [&](std::string name, std::string units, double height) {
+        auto chart = cell(name, name == "FEET" ? 12000 : 40000, {
+            feature("bridge", "Bridge", "Ferry Bridge", rectangle(0, 0, .001, .001), {clear(height), {"verticalClearanceOpen.verticalClearanceValue", 1.}}),
+            feature("wreck", "Wreck", name, OGRPoint(1, 1), {{"valueOfSounding", std::int64_t{10}}, {"height", 10.}})});
+        chart.metadata.depthUnits = chart.metadata.elevationUnits = std::move(units);
+        store.replace("u", name, "1", chart);
+    };
+    const auto find = [&](std::string type) {
+        return uniqueObjects(store.objects({.name = {}, .kinds = {{std::move(type), {}, {}}}, .longitude = 0, .latitude = 0, .radiusMetres = {}, .limit = 9}), 9).list;
+    };
+    const auto near = [](std::optional<double> metres, double expected) { return metres && std::abs(*metres - expected) < 1e-9; };
+    write("PLAIN", "", 1);
+    require(find("Bridge").size() == 1 && !find("Bridge")[0].clearanceMetres && !find("Wreck")[0].depthMetres, "Guessed a unit");
+    write("METRES", "m", 9);
+    require(near(find("Bridge")[0].clearanceMetres, 9), "Lost a clearance in metres");
+    write("FEET", "ft", 20);
+    const auto bridge = find("Bridge");
+    require(bridge.size() == 1 && near(bridge[0].clearanceMetres, 6.096) &&
+            attributeText(*featureAttribute(bridge[0].attributes, clear(0).code)) == "20", "Twenty feet are less than nine metres");
+    for (const auto& wreck : find("Wreck"))
+        if (wreck.feature.name == "FEET") require(near(wreck.depthMetres, 3.048) && near(wreck.heightMetres, 3.048), "Took feet for metres");
+}
+
+// A store that has more may hide something nearer than what others found.
+void testMerge() {
+    const auto matches = [](std::vector<double> metres, bool more) {
+        ObjectMatches found{{}, more};
+        for (const auto distance : metres) found.list.emplace_back().distanceMetres = distance;
+        return found;
+    };
+    const std::vector<std::optional<ObjectMatches>> parts{matches({1, 3}, true), std::nullopt, matches({2, 4, 9}, false)};
+    const auto merged = mergeObjects(parts);
+    require(merged.more && merged.list.size() == 3 && std::ranges::none_of(merged.list, [](const auto& match) { return match.distanceMetres > 3; }),
+            "Went beyond what a store has answered");
 }
 
 // An installed pack has its own inventory, which says what is active.
@@ -305,6 +376,28 @@ void testPacks(const std::filesystem::path& path) {
     options.storage.cacheDirectory = path / "empty";
     const auto none = open()->queries().findObjects(light5);
     require(!none && none.error().code == api::ErrorCode::unavailable, "No charts are not the same as no lights");
+
+    // Many charts of one light must not hide the next one.
+    options.storage.cacheDirectory = path / "many";
+    std::filesystem::create_directories(path / "many" / "packs");
+    {
+        FeatureStore writer(path / "many" / "features.sqlite", FeatureStore::Mode::readWrite, {.shards = 4});
+        for (int i = 0; i < 40; ++i) {
+            auto s57 = light("own", "Everywhere", 0);
+            // As the import leaves a light in feet with a group.
+            s57.sourceAttributes = {{"SIGGRP", std::string("(2)")}};
+            s57.attributes.emplace_back("height", 50.);
+            auto chart = cell("N" + std::to_string(i), 12000 + i, {std::move(s57)});
+            if (!i) chart.features.push_back(light("next", "Next", .1));
+            chart.metadata.elevationUnits = "ft";
+            writer.replace("many", std::to_string(i), "1", chart);
+        }
+    }
+    auto two = light5;
+    two.limit = 2;
+    found = value(open()->queries().findObjects(two), "Search");
+    require(found.objects.size() == 2 && found.objects[1].feature.name == "Next" && !found.more, "Copies of one light hide the next one");
+    require(found.objects[0].light == "Fl(2)R 4s 15.2m", "Wrong light: " + found.objects[0].light);
 }
 
 } // namespace
@@ -323,6 +416,9 @@ int main() {
         }
         testAreas(root / "areas.sqlite");
         testRepeats(root / "repeats.sqlite");
+        testNeighbors(root / "neighbors.sqlite");
+        testUnits(root / "units.sqlite");
+        testMerge();
         testPacks(root / "engine");
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

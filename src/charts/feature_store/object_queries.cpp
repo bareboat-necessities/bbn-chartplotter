@@ -4,6 +4,7 @@
 
 #include "charts/feature_store/impl.hpp"
 #include "charts/feature_store/query.hpp"
+#include "charts/spatial_metadata.hpp"
 
 #include <ogr_geometry.h>
 #include <ogr_spatialref.h>
@@ -162,11 +163,10 @@ bool wordCharacter(unsigned char c) { return c >= 0x80 || std::isalnum(c); }
 class NameQuery {
 public:
     explicit NameQuery(std::string_view text) {
-        for (std::size_t i = 0; i < text.size();) {
-            const auto end = std::min(text.find_first_of(" \t\r\n", i), text.size());
-            const auto word = text.substr(i, end - i);
-            if (std::ranges::any_of(word, wordCharacter)) words_.push_back(phrase(word));
-            i = end + 1;
+        for (std::size_t i = 0, end; i < text.size(); i = end) {
+            for (end = i; end < text.size() && wordCharacter(text[end]);) ++end;
+            if (end > i) words_.push_back('"' + std::string(text.substr(i, end - i)) + '"');
+            else ++end;
         }
         if (words_.size() > 12) words_.resize(12);
         tokens_ = tokens(text);
@@ -188,11 +188,6 @@ public:
     [[nodiscard]] bool whole(std::string_view name) const { return tokens(name) == tokens_; }
 
 private:
-    static std::string phrase(std::string_view word) {
-        std::string quoted{'"'};
-        for (const char c : word) quoted += c == '"' ? ' ' : c;
-        return quoted + '"';
-    }
     static std::size_t tokens(std::string_view text) {
         std::size_t count = 0;
         bool word = false;
@@ -209,6 +204,31 @@ private:
     }
     std::vector<std::string> words_;
     std::size_t tokens_{};
+};
+
+// NEAR also finds words that only stand close to a name, or in two of them. This
+// asks FTS5 itself whether a text has them all.
+class OneName {
+public:
+    explicit OneName(const NameQuery& query)
+        : db_(sqlite::open(":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE)), words_(query.main()) {
+        sqlite::execute(db_.get(), "CREATE VIRTUAL TABLE one USING fts5(name)");
+        put_.emplace(db_.get(), "REPLACE INTO one(rowid, name) VALUES(1, ?1)");
+        match_.emplace(db_.get(), "SELECT 1 FROM one WHERE one MATCH ?1");
+    }
+    [[nodiscard]] bool fits(std::string_view text) const {
+        put_->bind(1, text);
+        put_->run();
+        match_->bind(1, words_);
+        const bool found = match_->row();
+        match_->reset();
+        return found;
+    }
+
+private:
+    sqlite::Connection db_;
+    std::string words_;
+    std::optional<sqlite::Statement> put_, match_;
 };
 
 bool nameCode(std::string_view code) {
@@ -235,14 +255,31 @@ bool listed(const std::vector<FeatureAttribute>& attributes, const FeatureKind& 
     return false;
 }
 
+// The store keeps whole numbers without a fraction.
+std::optional<double> measured(const std::vector<FeatureAttribute>& attributes, std::string_view code, std::string_view units) {
+    const auto* value = featureAttribute(attributes, code);
+    if (!value) return {};
+    if (const auto* number = std::get_if<double>(value)) return chartMetres(*number, units);
+    if (const auto* number = std::get_if<std::int64_t>(value)) return chartMetres(double(*number), units);
+    return {};
+}
+
+std::size_t oneMore(std::size_t limit) { return limit + (limit != std::numeric_limits<std::size_t>::max()); }
+
+ObjectMatches limited(std::vector<ObjectMatch> list, std::size_t limit) {
+    const bool more = list.size() > limit;
+    if (more) list.erase(list.begin() + std::ptrdiff_t(limit), list.end());
+    return {std::move(list), more};
+}
+
 // Reads the candidates of one physical store, the most promising ones first.
 class ObjectReader {
 public:
     ObjectReader(sqlite3* db, StoredForms& forms, const ObjectSearch& query, std::stop_token stop)
-        : db_(db), forms_(forms), query_(query), name_(query.name), stop_(stop), plane_(query.longitude, query.latitude),
+        : db_(db), forms_(forms), query_(query), wanted_(oneMore(query.limit)), name_(query.name), stop_(stop), plane_(query.longitude, query.latitude),
           record_(db, "SELECT " + std::string(summaries) +
               ", coalesce(f.payload,p.payload), d.extensions, f.workspace, f.geometry, f.wkb_bytes"
-              ", CASE WHEN f.wkb_bytes < 0 THEN p.geometry END, f.dataset_id, f.ordinal, d.compilation_scale" +
+              ", CASE WHEN f.wkb_bytes < 0 THEN p.geometry END, f.dataset_id, f.ordinal, d.compilation_scale, d.depth_units, d.elevation_units" +
               std::string(features) +
               " LEFT JOIN dataset_record p ON p.id=f.owner AND p.dataset_id=f.dataset_id AND p.ordinal=f.ordinal-1"
               " WHERE f.id=?1") {
@@ -257,7 +294,7 @@ public:
             byName(name_.main(), false, reach);
             take(reach);
             // The other names of an object rank behind every main name.
-            if (matches_.size() < query_.limit) {
+            if (matches_.size() < wanted_) {
                 byName(name_.others(), true, reach);
                 take(reach);
             }
@@ -268,23 +305,18 @@ public:
             for (double radius = std::min(firstCircleMetres, reach);; radius = std::min(radius * 4, reach)) {
                 around(radius);
                 matches_.clear();
-                more_ = false;
                 take(radius);
-                if (radius >= reach) break;
-                if (matches_.size() >= query_.limit) {
-                    more_ = true;
-                    break;
-                }
+                if (radius >= reach || matches_.size() >= wanted_) break;
             }
         }
         std::ranges::sort(matches_, nearer);
-        return {std::move(matches_), more_};
+        return limited(std::move(matches_), query_.limit);
     }
 
 private:
     static constexpr int firstType = 10;
     // The numbered outline of a clipped area only repeats that area.
-    static constexpr std::string_view wanted =
+    static constexpr std::string_view shown =
         " f.name IS NOT NULL AND f.record_kind=0 AND f.source_type<>?5 AND +f.dataset_id IN (SELECT id FROM visible_dataset)";
 
     [[nodiscard]] std::string typeList() const {
@@ -330,7 +362,7 @@ private:
         }
         const Statement rows(db_, "SELECT f.id, f.west, f.south, f.east, f.north, f.name, f.type"
             " FROM feature_text t CROSS JOIN dataset_record f ON f.id=t.rowid WHERE feature_text MATCH ?6 AND" +
-            std::string(wanted) + typeFilter());
+            std::string(shown) + typeFilter());
         rows.bindSymbol(5, "osea:boundary");
         rows.bind(6, expression);
         bindTypes(rows);
@@ -349,7 +381,7 @@ private:
             return "SELECT id FROM dataset_record WHERE " + std::string(column) + " IN " + typeList() + " AND name IS NOT NULL";
         };
         const Statement rows(db_, "SELECT f.id, f.west, f.south, f.east, f.north FROM (" + ids("type") + " UNION " +
-            ids("source_type") + ") c CROSS JOIN dataset_record f ON f.id=c.id WHERE" + std::string(wanted));
+            ids("source_type") + ") c CROSS JOIN dataset_record f ON f.id=c.id WHERE" + std::string(shown));
         rows.bindSymbol(5, "osea:boundary");
         bindTypes(rows);
         while (rows.row()) add(rows, 0, reach);
@@ -361,7 +393,7 @@ private:
             " CROSS JOIN dataset_record f ON f.id=e.id WHERE e.north>=?1 AND e.south<=?2 AND " +
             std::string(extent.west <= extent.east ? "((e.east>=?3 AND e.west<=?4) OR e.east-e.west>180)"
                                                    : "(e.east>=?3 OR e.west<=?4 OR e.east-e.west>180)") +
-            " AND" + std::string(wanted) + typeFilter());
+            " AND" + std::string(shown) + typeFilter());
         rows.bind(1, extent.south);
         rows.bind(2, extent.north);
         rows.bind(3, extent.west);
@@ -378,14 +410,11 @@ private:
         std::ranges::make_heap(matches_, nearer);
         for (const auto& candidate : candidates) {
             checkStop(stop_);
-            if (matches_.size() >= query_.limit) {
-                more_ = true;
-                if (!query_.limit || std::pair(double(candidate.rank), candidate.atLeast) >=
-                        std::pair(matches_.front().feature.rank, matches_.front().distanceMetres)) break;
-            }
+            if (matches_.size() >= wanted_ && std::pair(double(candidate.rank), candidate.atLeast) >=
+                    std::pair(matches_.front().feature.rank, matches_.front().distanceMetres)) break;
             auto match = read(candidate, reach);
             if (!match) continue;
-            if (matches_.size() >= query_.limit) {
+            if (matches_.size() >= wanted_) {
                 if (!nearer(*match, matches_.front())) continue;
                 std::ranges::pop_heap(matches_, nearer);
                 matches_.pop_back();
@@ -432,6 +461,17 @@ private:
             if (!found) return {};
             match.otherName = *found;
         }
+        // The crosswalk of S-57 leaves the group of a light behind.
+        if (const auto* group = featureAttribute(model.sourceAttributes, "SIGGRP");
+            group && std::ranges::none_of(model.attributes, [](const auto& a) { return a.code.text().find("signalGroup") != std::string::npos; }))
+            model.attributes.emplace_back("rhythmOfLight.signalGroup", attributeText(*group));
+        const auto heights = record_.symbolView(22);
+        match.heightMetres = measured(model.attributes, "height", heights);
+        for (const auto* code : {"verticalClearanceSafe.verticalClearanceValue", "verticalClearanceFixed.verticalClearanceValue",
+                                 "verticalClearanceClosed.verticalClearanceValue"})
+            if (const auto metres = measured(model.attributes, code, heights);
+                metres && (!match.clearanceMetres || *metres < *match.clearanceMetres)) match.clearanceMetres = metres;
+        match.depthMetres = measured(model.attributes, "valueOfSounding", record_.symbolView(21));
         match.attributes = std::move(model.attributes);
         return match;
     }
@@ -443,13 +483,9 @@ private:
         });
     }
 
-    // NEAR also finds words that only stand close to a name.
-    [[nodiscard]] std::optional<std::string> alternative(std::string_view main, const ChartFeature& model) const {
-        const auto first = query_.name.substr(0, query_.name.find(' '));
-        const auto fits = [&](const std::string& text) {
-            return text != main && (!std::ranges::search(text, first, sameLetters).empty() ||
-                std::ranges::any_of(text, [](unsigned char c) { return c >= 0x80; }));
-        };
+    [[nodiscard]] std::optional<std::string> alternative(std::string_view main, const ChartFeature& model) {
+        if (!oneName_) oneName_.emplace(name_);
+        const auto fits = [&](const std::string& text) { return text != main && oneName_->fits(text); };
         for (const auto* attributes : {&model.attributes, &model.sourceAttributes}) {
             for (const auto& attribute : *attributes) {
                 if (!nameCode(attribute.code)) continue;
@@ -463,7 +499,7 @@ private:
 
     // The dictionary of a dataset, which its records refer to.
     struct Dictionary {
-        explicit Dictionary(View source) : bytes(source.begin(), source.end()), view(bytes) {}
+        explicit Dictionary(feature_store_detail::View source) : bytes(source.begin(), source.end()), view(bytes) {}
         std::vector<std::uint8_t> bytes;
         ExtensionView view;
     };
@@ -471,7 +507,9 @@ private:
     sqlite3* db_;
     StoredForms& forms_;
     const ObjectSearch& query_;
+    std::size_t wanted_; // One beyond the limit tells whether there are more.
     NameQuery name_;
+    std::optional<OneName> oneName_;
     std::stop_token stop_;
     LocalPlane plane_;
     Statement record_;
@@ -480,7 +518,6 @@ private:
     std::unordered_set<sqlite3_int64> byName_;
     std::vector<ObjectMatch> matches_;
     std::unordered_map<sqlite3_int64, std::unique_ptr<Dictionary>> datasets_;
-    bool more_{};
 };
 
 // S-101 splits lights by the way they shine. On the water each is a light. Charts
@@ -538,6 +575,9 @@ bool sameObject(const ObjectMatch& a, const ObjectMatch& b) {
     if (family(a.feature) != family(b.feature)) return named && (isRegion(a) || isRegion(b)) && sameWater(a, b);
 
     const bool sameChart = a.feature.cell == b.feature.cell;
+    const bool spans = a.feature.type == "Bridge" || a.feature.type.starts_with("Span");
+    // One chart shows two rocks as two, however close they are. Only the parts of a light share their place.
+    if (sameChart && !named && !spans) return metresBetween(a, b) < 1;
     const double coarser = std::max(a.compilationScale, b.compilationScale);
     double tolerance = samePlace;
     // A millimeter on the coarser chart.
@@ -551,19 +591,6 @@ bool sameObject(const ObjectMatch& a, const ObjectMatch& b) {
         return within(std::clamp(coarser * .015, 4000., 20000.), *a.feature.extent, *b.feature.extent);
     // Two marks may share a number.
     return !(isPoint(a) && isPoint(b)) && within(adjoining, *a.feature.extent, *b.feature.extent);
-}
-
-// Of the parts of a bridge, the lowest one is worth knowing.
-double clearance(const ObjectMatch& match) {
-    double lowest = std::numeric_limits<double>::infinity();
-    for (const auto* code : {"verticalClearanceSafe.verticalClearanceValue", "verticalClearanceFixed.verticalClearanceValue",
-                             "verticalClearanceClosed.verticalClearanceValue"})
-        if (const auto* value = featureAttribute(match.attributes, code)) {
-            if (const auto* metres = std::get_if<double>(value)) lowest = std::min(lowest, *metres);
-            // The store keeps whole numbers without a fraction.
-            if (const auto* metres = std::get_if<std::int64_t>(value)) lowest = std::min(lowest, double(*metres));
-        }
-    return lowest;
 }
 
 void absorb(ObjectMatch& kept, ObjectMatch&& other) {
@@ -595,7 +622,11 @@ void absorb(ObjectMatch& kept, ObjectMatch&& other) {
     if (kept.feature.name.empty()) kept.feature.name = std::move(other.feature.name);
     if (kept.otherName.empty() && !kept.feature.name.empty()) kept.otherName = std::move(other.otherName);
     if (!isPoint(kept)) kept.feature.extent = extent;
-    if (clearance(other) < clearance(kept)) kept.attributes = std::move(other.attributes);
+    // Of the parts of a bridge, the lowest one is worth knowing.
+    if (other.clearanceMetres && (!kept.clearanceMetres || *other.clearanceMetres < *kept.clearanceMetres)) {
+        kept.clearanceMetres = other.clearanceMetres;
+        kept.attributes = std::move(other.attributes);
+    }
 }
 
 } // namespace
@@ -615,11 +646,25 @@ ObjectMatches uniqueObjects(ObjectMatches found, std::size_t limit) {
         found.list = std::move(list);
     }
     std::ranges::sort(found.list, nearer);
-    if (found.list.size() > limit) {
-        found.list.erase(found.list.begin() + std::ptrdiff_t(limit), found.list.end());
-        found.more = true;
+    auto result = limited(std::move(found.list), limit);
+    result.more |= found.more;
+    return result;
+}
+
+ObjectMatches mergeObjects(std::span<const std::optional<ObjectMatches>> parts) {
+    ObjectMatches all;
+    // What a store left out may be nearer than what another one found.
+    const ObjectMatch* end = nullptr;
+    for (const auto& part : parts) {
+        if (!part) continue;
+        if (part->more) {
+            all.more = true;
+            if (!part->list.empty() && (!end || nearer(part->list.back(), *end))) end = &part->list.back();
+        }
     }
-    return found;
+    for (const auto& part : parts)
+        if (part) std::ranges::copy_if(part->list, std::back_inserter(all.list), [&](const auto& match) { return !end || !nearer(*end, match); });
+    return all;
 }
 
 ObjectMatches FeatureStore::objects(const ObjectSearch& query, std::stop_token stop) const {
@@ -629,13 +674,14 @@ ObjectMatches FeatureStore::objects(const ObjectSearch& query, std::stop_token s
     }
     if (!shards_.empty()) {
         std::atomic_bool more{};
-        auto list = queryShards(shards_, query.limit, [&](const FeatureStore& store) {
+        auto list = queryShards(shards_, oneMore(query.limit), [&](const FeatureStore& store) {
             auto found = store.objects(query, stop);
             if (found.more) more = true;
             return std::move(found.list);
         }, nearer);
-        const bool full = query.limit && list.size() >= query.limit;
-        return {std::move(list), more || full};
+        auto result = limited(std::move(list), query.limit);
+        result.more |= more;
+        return result;
     }
     checkStop(stop);
     const std::lock_guard lock(impl_->mutex);

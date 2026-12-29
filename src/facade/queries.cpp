@@ -14,6 +14,7 @@
 #include <future>
 #include <map>
 #include <numbers>
+#include <numeric>
 namespace chart_api::chart {
 namespace native = ::chart;
 namespace hydro = native::hydro;
@@ -375,6 +376,15 @@ Result<std::vector<FeatureSummary>> Queries::search(const SearchRequest& request
         return output;
     });
 }
+namespace {
+// Charts write the height of a light in metres.
+std::string lightCode(const native::ObjectMatch& match) {
+    auto attributes = match.attributes;
+    std::erase_if(attributes, [](const auto& a) { return a.code.text() == "height"; });
+    if (match.heightMetres) attributes.emplace_back("height", std::round(*match.heightMetres * 10) / 10);
+    return native::encLightCode(attributes);
+}
+} // namespace
 Result<FoundObjects> Queries::findObjects(const ObjectRequest& request, std::stop_token stop) const {
     if (!request.limit || request.limit > 1000 || (request.name.empty() && request.kinds.empty()) ||
         (request.radiusMeters && !(*request.radiusMeters > 0)))
@@ -383,9 +393,6 @@ Result<FoundObjects> Queries::findObjects(const ObjectRequest& request, std::sto
         const auto [longitude, latitude] = point(request.near);
         native::ObjectSearch search{request.name, {}, longitude, latitude, request.radiusMeters, 0};
         for (const auto& kind : request.kinds) search.kinds.push_back({kind.objectClass, kind.attribute, kind.values});
-        // Neighbouring charts repeat what they share.
-        search.limit = request.limit * 3 + 20;
-
         const native::PackScope scope(scene.mounts);
         const auto settings = scene.options.snapshot();
         const auto local = database(settings);
@@ -413,42 +420,47 @@ Result<FoundObjects> Queries::findObjects(const ObjectRequest& request, std::sto
             return store.objects(search, stop);
         };
         std::vector<std::optional<native::ObjectMatches>> found(databases.size());
-        std::atomic_size_t next{};
-        const auto work = [&] {
-            for (std::size_t i; !stop.stop_requested() && (i = next++) < databases.size();) {
-                try {
-                    found[i] = look(databases[i]);
-                } catch (const std::invalid_argument&) {
-                    throw;
-                } catch (const std::exception&) {
-                    // One damaged chart must not hide what the others know.
-                }
-            }
-        };
-        {
-            // Each database already reads its own shards side by side.
-            std::vector<std::future<void>> helpers;
-            for (std::size_t i = 1; i < std::min<std::size_t>(databases.size(), 3); ++i)
-                helpers.push_back(std::async(std::launch::async, work));
-            work();
-            for (auto& helper : helpers) helper.get();
-        }
-        if (stop.stop_requested()) return cancelled();
-
-        native::ObjectMatches all;
+        std::vector<std::size_t> open(databases.size());
+        std::iota(open.begin(), open.end(), 0);
         FoundObjects output;
-        bool any = false;
-        for (auto& part : found) {
-            if (!part) {
-                output.incomplete = true;
-                continue;
+        native::ObjectMatches all;
+        // Neighbouring charts repeat what they share. Where that leaves too few objects, read on.
+        for (search.limit = request.limit * 3 + 20;; search.limit *= 4) {
+            std::atomic_size_t next{};
+            const auto work = [&] {
+                for (std::size_t i; !stop.stop_requested() && (i = next++) < open.size();) {
+                    auto& part = found[open[i]];
+                    part.reset();
+                    try {
+                        part = look(databases[open[i]]);
+                    } catch (const std::invalid_argument&) {
+                        throw;
+                    } catch (const std::exception&) {
+                        // One damaged chart must not hide what the others know.
+                    }
+                }
+            };
+            {
+                // Each database already reads its own shards side by side.
+                std::vector<std::future<void>> helpers;
+                for (std::size_t i = 1; i < std::min<std::size_t>(open.size(), 3); ++i)
+                    helpers.push_back(std::async(std::launch::async, work));
+                work();
+                for (auto& helper : helpers) helper.get();
             }
-            any = true;
-            all.more |= part->more;
-            std::ranges::move(part->list, std::back_inserter(all.list));
+            if (stop.stop_requested()) return cancelled();
+
+            all = native::mergeObjects(found);
+            all.more = false;
+            all = native::uniqueObjects(std::move(all), request.limit);
+            open.clear();
+            for (std::size_t i = 0; i < found.size(); ++i)
+                if (found[i] && found[i]->more) open.push_back(i);
+            if (all.more || open.empty()) break;
         }
-        if (!any) return unavailable("The charts could not be read");
-        all = native::uniqueObjects(std::move(all), request.limit);
+        if (std::ranges::none_of(found, [](const auto& part) { return part.has_value(); }))
+            return unavailable("The charts could not be read");
+        output.incomplete = std::ranges::any_of(found, [](const auto& part) { return !part; });
         output.more = all.more;
         for (auto& match : all.list) {
             auto& s = match.feature;
@@ -456,7 +468,9 @@ Result<FoundObjects> Queries::findObjects(const ObjectRequest& request, std::sto
             entry.feature = {id(s), s.cell, s.type, s.name, std::nullopt};
             if (auto b = s.extent) entry.feature.bounds = GeoBounds{b->west, b->south, b->east, b->north};
             entry.otherName = std::move(match.otherName);
-            if (s.type.starts_with("Light")) entry.light = native::encLightCode(match.attributes);
+            entry.clearanceMeters = match.clearanceMetres;
+            entry.depthMeters = match.depthMetres;
+            if (s.type.starts_with("Light")) entry.light = lightCode(match);
             for (auto& a : match.attributes)
                 entry.attributes.push_back({a.code.text(), native::attributeText(a.value())});
             entry.position = {match.latitude, match.longitude};

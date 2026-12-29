@@ -102,6 +102,8 @@ struct FoundObject {
     FeatureSummary feature;
     std::string otherName; // In another language, where that one matched.
     std::string light; // As on a chart, for example Fl(2)R 5s 15m 10M.
+    // The lowest clearance and the depth. Empty if not charted, or in an unknown unit.
+    std::optional<double> clearanceMeters, depthMeters;
     std::vector<Attribute> attributes;
     GeoPosition position; // On the object, close to its middle.
     double distanceMeters{};

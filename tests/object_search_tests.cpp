@@ -68,13 +68,13 @@ api::FoundObject object(std::string name, double longitude, double miles) {
 struct Skipper {
     Point size;
     Canvas canvas;
-    ObjectSearch search;
     ObjectSearch::Frame frame{.size = size, .view = {{0, 0}, 20, 0, 0}, .palette = {}, .boat = {},
                               .free = {0, 0, size.x, size.y - 48}, .bottom = size.y - 48};
     std::mutex mutex;
     api::Result<api::FoundObjects> answer{api::FoundObjects{}};
     std::vector<api::ObjectRequest> asked;
     std::vector<ObjectSearch::Target> moves;
+    ObjectSearch search; // Its worker uses the members above until it ends.
 
     explicit Skipper(Point window) : size(window) {
         search.connect([this](const api::ObjectRequest& request, std::stop_token) {
@@ -341,6 +341,103 @@ void trouble() {
     require(user.search.takePackRequest() && !user.search.open(), "No way to get charts");
 }
 
+// Nothing in the charts that opened is not nothing at all.
+void incomplete() {
+    Skipper user({1280, 800});
+    api::FoundObjects none;
+    none.incomplete = true;
+    user.answer = none;
+    user.open();
+    user.tap("Lights");
+    user.wait();
+    require(user.canvas.shows("Nothing found") && user.canvas.shows("Some charts could not be loaded") && user.canvas.shows("Retry") &&
+            !user.canvas.shows("The charts on this device do not show any."), "Claims to know all charts");
+    user.answer = api::FoundObjects{.objects = {object("Found", 0, 0)}};
+    user.tap("Retry");
+    user.wait();
+    require(user.canvas.shows("Found") && !user.canvas.shows("Some charts could not be loaded"), "Cannot look again");
+}
+
+// Enter opens the first object on the page, also on the last page, which is not full.
+void pages() {
+    Skipper user({1280, 800});
+    api::FoundObjects many;
+    for (int i = 0; i < 21; ++i) many.objects.push_back(object("Place " + std::to_string(i), (i + 1) / 60., i + 1));
+    user.answer = many;
+    user.open();
+    user.type("place");
+    user.wait();
+    user.press(SDLK_PAGEDOWN);
+    int first = 0;
+    while (first < 21 && !user.canvas.shows("Place " + std::to_string(first))) ++first;
+    require(first > 11 && first < 21, "There is no second page of this kind");
+    user.press(SDLK_RETURN);
+    require(user.pinned(first), "Enter opened an object of another page");
+}
+
+// Fingers and keys can be quicker than the screen.
+void stale() {
+    for (const auto& [finger, left] : {std::pair{true, 1}, {true, 4}, {false, 1}, {false, 4}}) {
+        Skipper user({1280, 800});
+        user.open();
+        user.type("marina");
+        user.wait();
+        const auto row = user.canvas.find("Marina 3");
+        if (!finger) for (int i = 0; i < 4; ++i) user.press(SDLK_DOWN);
+        api::FoundObjects others;
+        for (int i = 0; i < left; ++i) others.objects.push_back(object("Other " + std::to_string(i), (i + 1) / 60., i + 1));
+        user.answer = others;
+        SDL_Event event{};
+        event.type = SDL_TEXTINPUT;
+        event.text.text[0] = 's';
+        (void)user.search.handle(event, user.size);
+        for (int i = 0; i < 2000 && user.search.waiting(); ++i) {
+            (void)user.search.tick();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        event = {};
+        if (finger) {
+            event.tfinger.touchId = event.tfinger.fingerId = 1;
+            event.tfinger.x = float(row.x / user.size.x);
+            event.tfinger.y = float(row.y / user.size.y);
+            for (const Uint32 type : {SDL_FINGERDOWN, SDL_FINGERUP}) {
+                event.type = type;
+                (void)user.search.handle(event, user.size);
+            }
+            require(!user.search.takeTarget() && user.search.open(), "A tap opened what was not on the screen");
+        } else {
+            event.type = SDL_KEYDOWN;
+            event.key.keysym.sym = SDLK_RETURN;
+            (void)user.search.handle(event, user.size);
+            user.follow();
+            require(user.moves.size() == 1 && user.pinned(0), "Enter does not take the new answer");
+        }
+    }
+}
+
+// The engine has converted the units of the chart.
+void measures() {
+    Skipper user({1280, 800});
+    auto bridge = object("Low", 1 / 60., 1), unknown = object("High", 2 / 60., 2);
+    bridge.feature.objectClass = unknown.feature.objectClass = "Bridge";
+    bridge.attributes = unknown.attributes = {{"verticalClearanceFixed.verticalClearanceValue", "20"}};
+    bridge.clearanceMeters = 6.096;
+    user.answer = api::FoundObjects{.objects = {bridge, unknown}};
+    const auto lines = [&](std::string_view text) {
+        return std::ranges::count_if(user.canvas.shown, [&](const auto& item) {
+            const auto* label = std::get_if<OverlayAnnotation>(&item.second.geometry);
+            return label && label->text.find(text) != std::string::npos;
+        });
+    };
+    user.open();
+    user.tap("Bridges");
+    user.wait();
+    require(lines("6.0 m") == 1 && lines("Clearance") == 1 && !lines("20"), "Wrong clearance in metres");
+    user.frame.feet = true;
+    user.draw();
+    require(lines("20 ft") == 1 && lines("Clearance") == 1, "Wrong clearance in feet");
+}
+
 // The answer to an old question must not replace that to a new one.
 void hurry() {
     Skipper user({800, 480});
@@ -361,6 +458,10 @@ int main() try {
     names({390, 780}, true);
     names({800, 480}, true);
     trouble();
+    incomplete();
+    pages();
+    stale();
+    measures();
     hurry();
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
