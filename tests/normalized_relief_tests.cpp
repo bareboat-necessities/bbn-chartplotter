@@ -82,6 +82,29 @@ void testLakeOutlines() {
                 wet->displayElevation(i) == 96 && tile->classification[i] == TerrainSurface::land,
                 "Lake Michigan lost its reference across an overview or detail transition");
     }
+    const auto [overlap,o] = sample(-83.7146,43.6131,18,150);
+    require(lakeOverlayPossible(overlap->id) && applyLakeOutlines(overlap)->shorePlane(o) == 176,
+            "An overlapping outline erased the Lake Huron reference");
+    LakeConstraints drying{};
+    drying[o] = LakeConstraint::blocked;
+    auto coarse = sample(-87.1,43.2,10,96);
+    drying[coarse.second] = LakeConstraint::blocked;
+    require(applyChartDepths({},coarse.first,{},nullptr,&drying)->classification[coarse.second] == TerrainSurface::land,
+            "The installed terrain path discarded an active drying constraint");
+    const auto [alaska,a] = sample(-158.90625,60.24,3,30);
+    require(applyLakeOutlines(alaska)->classification[a] == TerrainSurface::water,
+            "The western halo of column zero wrapped across the date line");
+    const auto bank = sample(-87.60,41.90,10,178).first;
+    const auto shore = applyLakeOutlines(bank);
+    bool crossing{};
+    for (int y=0;y<HeightTile::intervals;++y) for (int x=0;x<HeightTile::intervals;++x) {
+        const auto j = HeightTile::sampleIndex(x,y);
+        if (shore->classification[j] == shore->classification[j+1]) continue;
+        require(shore->reliefElevation(j) == 2 && shore->reliefElevation(j+1) == 2,
+                "A flat Chicago shoreline gained a lake-height cliff");
+        crossing = true;
+    }
+    require(crossing,"Chicago fixture does not cross the shoreline");
     const auto [tile,i] = sample(-87.2,47.8,14,-55);
     tile->classification.fill(TerrainSurface::water);
     tile->shorePlanes.resize(tile->elevations.size(),183.2f);
@@ -231,8 +254,8 @@ void testLiveDepths(const fs::path& root, bool inland) {
     constexpr auto inlet = "POLYGON ((-179.998 -.002,-179.995 -.002,-179.995 .002,-179.998 .002,-179.998 -.002))";
     harbor.features = {
         feature("osea:DataCoverage", "inlet", inlet),
-        feature("osea:LandArea", "pier", "POLYGON ((-179.9963 -.0004,-179.9961 -.0004,"
-                "-179.9961 .0004,-179.9963 .0004,-179.9963 -.0004))"),
+        feature("osea:LandArea", "pier", "GEOMETRYCOLLECTION (POLYGON ((-179.9963 -.0004,-179.9961 -.0004,"
+                "-179.9961 .0004,-179.9963 .0004,-179.9963 -.0004)))"),
         feature("osea:DepthArea", "channel", inlet, {{"osea:datum",std::string("MSL")},
                 {"DRVAL1",1.},{"DRVAL2",20.}}),
         // The shoal and deeper sounding share a grid point at all three close zooms.
@@ -259,6 +282,16 @@ void testLiveDepths(const fs::path& root, bool inland) {
     exportChartDepths(root,root/"depth-index");
     const auto packed=root/"depths.sqlite";
     fs::rename(root/"depth-index",packed);
+    {
+        auto packs = std::make_shared<pack_roots_detail::Registry>();
+        PackScope scope(packs);
+        packs->roots.push_back(root);
+        ++packs->generation;
+        const ChartSurface active(charts);
+        require(active.depthIndex(base->id) == packed && active.depthIndex({16,100,100}).empty() &&
+                active.depthIndex({10,512,512}).empty() && surface.depthIndex(base->id).empty(),
+                "World terrain must use the covering vector generation only at depth levels");
+    }
     const auto replay=applyChartDepths(packed,base);
     auto edge = std::make_shared<HeightTile>(*base);
     edge->id.x = 0;

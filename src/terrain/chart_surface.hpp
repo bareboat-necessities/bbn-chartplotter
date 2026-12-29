@@ -7,6 +7,7 @@
 #include "terrain/height_tile.hpp"
 #include "terrain/lake_outlines.hpp"
 
+#include <filesystem>
 #include <span>
 #include <stop_token>
 
@@ -35,11 +36,14 @@ public:
         for (const auto& cell : cells_) {
             if (!cell.bounds.intersects(localArea(area, cell.bounds))) continue;
             // Projected spacing of 38 m for water masks and 4.8 m for harbour depths.
-            if (cell.depth) return depthZoom;
+            if (cell.depth || !cell.depthIndex.empty()) return depthZoom;
             zoom = 15;
         }
         return zoom;
     }
+
+    // The active generation owns its pack lease, even with just the global DEM.
+    [[nodiscard]] std::filesystem::path depthIndex(TerrainTileId id) const;
 
     [[nodiscard]] bool intersects(TerrainTileId id) const { return detailZoom(id) != 0; }
 
@@ -121,7 +125,12 @@ public:
     }
 
 private:
-    struct Cell { Owner owner; Bounds bounds; std::shared_ptr<ChartDepth> depth; };
+    struct Cell {
+        Owner owner;
+        Bounds bounds;
+        std::shared_ptr<ChartDepth> depth;
+        std::filesystem::path depthIndex;
+    };
     std::vector<Cell> cells_;
     using Mask = std::array<Surface, HeightTile::side * HeightTile::side>;
 

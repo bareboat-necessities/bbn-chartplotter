@@ -367,8 +367,11 @@ Regional relief stores only the terrain and its coverage index. When the
 matching chart or a referenced feature is unavailable, the viewer selects
 the finest covering `world-3d` tile. Above zoom 9 it samples that tile's
 triangles in memory without writing another tile to disk.
-At close zoom the viewer also applies the active chart's water and land
-outlines to the refined world grid. This step leaves bed heights alone.
+The active chart supplies water, land and drying constraints on the refined
+world grid. When the vector pack is installed without regional terrain,
+levels 12 through 18 also query its depth index. The chart generation keeps
+the matching revision open. An unavailable index leaves the world grid and
+active outlines in view.
 
 The pack stores each 35 by 35 elevation grid as signed differences with
 zigzag encoding, split into low and high byte planes. Each surface class

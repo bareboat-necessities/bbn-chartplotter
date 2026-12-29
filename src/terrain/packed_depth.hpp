@@ -1,6 +1,7 @@
 #pragma once
 
 #include "terrain/height_tile.hpp"
+#include "terrain/lake_outlines.hpp"
 
 #include <array>
 #include <string_view>
@@ -26,5 +27,6 @@ using LandSupport = std::array<bool, HeightTile::side * HeightTile::side>;
 std::shared_ptr<const HeightTile> refinePackedTerrain(const HeightTile& parent, TerrainTileId id,
     LandSupport* support = nullptr);
 std::shared_ptr<const HeightTile> applyChartDepths(const std::filesystem::path& database,
-    std::shared_ptr<const HeightTile> tile, std::stop_token stop = {}, const LandSupport* support = nullptr);
+    std::shared_ptr<const HeightTile> tile, std::stop_token stop = {}, const LandSupport* support = nullptr,
+    const LakeConstraints* constraints = nullptr);
 } // namespace chart

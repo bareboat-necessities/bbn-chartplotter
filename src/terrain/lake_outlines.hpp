@@ -16,6 +16,9 @@ namespace chart {
 enum class LakeConstraint : std::uint8_t { none, blocked, water };
 using LakeConstraints = std::array<LakeConstraint, HeightTile::side * HeightTile::side>;
 
+// Error estimates for a raw parent and child are invalid if either may use a lake.
+bool lakeOverlayPossible(TerrainTileId id);
+
 bool isLandModel(const SharedName& name);
 
 std::shared_ptr<const HeightTile> applyLakeOutlines(std::shared_ptr<const HeightTile> tile,

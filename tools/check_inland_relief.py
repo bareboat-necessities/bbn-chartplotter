@@ -3,7 +3,8 @@
 
 Requires Pillow, the NOAA lakes/rivers vector and relief pair, and world-3d.
 Pass --baseline for a directory of earlier images from the same GPU to
-compare tidal controls. Keep the PNGs for inspection of marks and shorelines.
+compare tidal controls. Run --harbors with the OSEA North Sea chart, once
+with world-3d alone and again with the regional relief installed. Keep the PNGs for inspection of marks and shorelines.
 """
 
 import argparse
@@ -31,10 +32,23 @@ VIEWS = {
     "NY": (-74.040, 40.692),
     "Shilshole": (-122.407, 47.682),
 }
+HARBORS = {
+    "CuxDeep": (8.7105, 53.8703),  # Cuxhaven, 5 to 7 m
+    "BrunsPort": (9.138, 53.89),  # Brunsbüttel, 12 to 15 m
+    "HelgoHarbor": (7.894, 54.1744),  # Helgoland, 5 to 10 m
+    "KielChannel": (10.171, 54.375),  # Kiel, 10 to 15 m
+}
 TIDAL = ("NY", "Shilshole")
 
 
-def cases():
+def cases(harbors):
+    if harbors:
+        for name in HARBORS:
+            yield name, .65, 72, 27
+            for km in (.45, 2.5, 6):
+                for tilt, rotation in ((61, 0), (76, 30), (80, 105)):
+                    yield name, km, tilt, rotation
+        return
     for name in VIEWS:
         if name in TIDAL:
             widths = (1.5, 24)
@@ -48,7 +62,7 @@ def cases():
 
 
 def render(args, name, km, tilt, rotation, image):
-    lon, lat = VIEWS[name]
+    lon, lat = (HARBORS if args.harbors else VIEWS)[name]
     dx = km / (2 * 111.31949 * math.cos(math.radians(lat)))
     dy = km * .21 / 111.31949
     bounds = f"{lon-dx:.9f},{lat-dy:.9f},{lon+dx:.9f},{lat+dy:.9f}"
@@ -67,6 +81,17 @@ def check(name, km, image):
         return sum(b > r + 7 for r, _, b in pixels) / len(pixels)
 
     if name in TIDAL:
+        return
+    if name in HARBORS:
+        if km == .65:
+            if water((384, 224, 416, 256)) < .55:
+                return "charted channel or basin filled with land"
+            # At these cameras the quays and channel walls cast dark relief.
+            pixels = list(image.crop((40, 40, 760, 440)).getdata())
+            if sum(r + 7 < b < 140 for r, _, b in pixels) < .05 * len(pixels):
+                return "check chart depth replay, no visible channel relief"
+        elif water((40, 40, 760, 440)) < .08:
+            return "harbor disappeared during zoom or rotation"
         return
     if name == "Belmont" and km == 4:
         # The foreshortened basin and its label cross the centre. Require
@@ -100,11 +125,14 @@ def main():
     cli.add_argument("output", type=Path)
     cli.add_argument("--baseline", type=Path)
     cli.add_argument("--check-only", action="store_true", help="inspect a previously rendered matrix")
+    cli.add_argument("--harbors", action="store_true", help="run the German coastal harbor matrix")
     args = cli.parse_args()
+    if args.baseline and args.baseline.resolve() == args.output.resolve():
+        cli.error("choose an output directory separate from the baseline")
     args.viewer = args.viewer.resolve()
     args.output.mkdir(parents=True, exist_ok=True)
     failures = []
-    for name, km, tilt, rotation in cases():
+    for name, km, tilt, rotation in cases(args.harbors):
         path = args.output / f"{name}-{km:g}-{tilt}-{rotation}-auto.png"
         if not args.check_only:
             render(args, name, km, tilt, rotation, path)
@@ -112,14 +140,23 @@ def main():
             image = source.convert("RGB")
         error = check(name, km, image)
         if name in TIDAL and args.baseline:
-            with Image.open(args.baseline / path.name) as old:
-                if ImageChops.difference(old.convert("RGB"), image).getbbox():
-                    error = "tidal control changed"
+            with Image.open(args.baseline / path.name) as source:
+                old = source.convert("RGB")
+            diff = ImageChops.difference(old, image)
+            if name == "Shilshole" and km == 24 and rotation in (0, 30):
+                # The east side includes Lake Washington and Sammamish.
+                # Check the sound exactly and forbid losing water anywhere.
+                diff = diff.crop((0, 0, 410, 480))
+                if any(b > r + 7 and rr > bb + 7
+                       for (r, _, b), (rr, _, bb) in zip(old.getdata(), image.getdata())):
+                    error = "water became land in Puget Sound or nearby lakes"
+            if diff.getbbox():
+                error = "tidal control changed"
         if error:
             failures.append(f"{path.name}  {error}")
     if failures:
         raise SystemExit("\n".join(failures))
-    print(f"Checked {len(list(cases()))} offline views")
+    print(f"Checked {len(list(cases(args.harbors)))} offline views")
 
 
 if __name__ == "__main__":

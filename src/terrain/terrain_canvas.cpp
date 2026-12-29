@@ -71,10 +71,10 @@ public:
     std::shared_ptr<const TerrainErrorCertificates> errorCertificates() const { return world_.errorCertificates(); }
     void setSurface(std::shared_ptr<const ChartSurface> surface) { surface_.store(std::move(surface)); }
     bool certificateEligible(TerrainTileId id) const {
-        return !inventory_.mayContribute(id) && !surface_.load()->intersects(id);
+        return !lakeOverlayPossible(id) && !inventory_.mayContribute(id) && !surface_.load()->intersects(id);
     }
     void recordErrorCertificate(const HeightTile& tile, const TerrainSurfaceApproximation& error) {
-        world_.recordErrorCertificate(tile, error);
+        if (!lakeOverlayPossible(tile.id)) world_.recordErrorCertificate(tile, error);
     }
     std::shared_ptr<const HeightTile> packagedRoot() const { return packagedRoot_.load(); }
     void releasePackagedRoot() { packagedRoot_.store({}); }
@@ -83,7 +83,21 @@ public:
         const terrain_trace::Scope trace("canvas_tile_load", id);
         const auto overlay = [&](auto base, bool depths = true) {
             LakeConstraints constraints{};
-            auto active = surface_.load()->apply(std::move(base),stop,depths,&constraints);
+            const auto surface = surface_.load();
+            auto active = surface->apply(std::move(base),stop,depths,&constraints);
+#ifdef CHART_API_HAS_FEATURE_DATABASE
+            // The vector pack owns the observations. A regional terrain
+            // archive is optional and may have gaps within its footprint.
+            const auto index = surface->depthIndex(id);
+            if (active && !index.empty()) {
+                try {
+                    return applyChartDepths(index,active,stop,nullptr,&constraints);
+                } catch (const std::exception&) {
+                    if (stop.stop_requested()) return std::shared_ptr<const HeightTile>{};
+                    terrain_trace::instant("packed_depth_unavailable",id);
+                }
+            }
+#endif
             return applyLakeOutlines(std::move(active),stop,&constraints);
         };
         const auto worldTile = [&]() -> std::shared_ptr<const HeightTile> {
@@ -102,10 +116,11 @@ public:
             const auto lo = toGeographic({bounds.west,bounds.south});
             const auto hi = toGeographic({bounds.east,bounds.north});
             if (!packIntersects(chart,lo.longitude,lo.latitude,hi.longitude,hi.latitude)) return worldTile();
-            auto active = surface_.load()->apply(std::move(base),stop);
+            LakeConstraints constraints{};
+            auto active = surface_.load()->apply(std::move(base),stop,true,&constraints);
 #ifdef CHART_API_HAS_FEATURE_DATABASE
             try {
-                return applyChartDepths(chart/"depths.sqlite",std::move(active),stop,support);
+                return applyChartDepths(chart/"depths.sqlite",std::move(active),stop,support,&constraints);
             } catch (const std::exception&) {
                 if (stop.stop_requested()) return {};
                 terrain_trace::instant("packed_depth_unavailable",id);

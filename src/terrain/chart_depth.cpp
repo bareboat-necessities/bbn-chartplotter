@@ -7,6 +7,7 @@
 #include "terrain/lake_outlines.hpp"
 #include "terrain/terrain_store.hpp"
 #include "charts/pack_roots.hpp"
+#include "charts/chart_plan.hpp"
 #include "charts/pack_inventory.hpp"
 #include "cache/cache_paths.hpp"
 
@@ -183,7 +184,7 @@ struct Observations {
         // OSEA encodes multiple paths as a geometry collection. Only
         // polygon components can establish an inland footprint.
         if (kind != wkbPolygon && kind != wkbMultiPolygon) {
-            if (!mask || kind != wkbGeometryCollection || geometry->IsEmpty()) return;
+            if ((!mask && type != "LNDARE") || kind != wkbGeometryCollection || geometry->IsEmpty()) return;
             for (auto part : *geometry->toGeometryCollection())
                 if (wkbFlatten(part->getGeometryType()) != wkbPolygon) return;
         }
@@ -284,6 +285,9 @@ private:
 
 ChartSurface::ChartSurface(std::span<const Owner> charts, const std::shared_ptr<ResourceManager>& resources,
                            const ChartSurface* previous) {
+#ifdef CHART_API_HAS_FEATURE_DATABASE
+    const auto roots = vectorPackRoots();
+#endif
     for (const auto& chart : charts) {
         if (!chart || !chart->atlas || chart->rasterPage) continue;
         const auto bounds = chart->meshPage ? chart->meshPage->region : chart->bounds;
@@ -306,8 +310,28 @@ ChartSurface::ChartSurface(std::span<const Owner> charts, const std::shared_ptr<
         (void)resources;
         (void)previous;
 #endif
-        cells_.push_back({chart, bounds, std::move(depth)});
+        std::filesystem::path index;
+#ifdef CHART_API_HAS_FEATURE_DATABASE
+        if (chart->generation) {
+            const auto root = chart->generation->featureDatabase().parent_path();
+            if (std::ranges::find(roots,root) != roots.end()) index = root/"depths.sqlite";
+        }
+#endif
+        cells_.push_back({chart, bounds, std::move(depth), std::move(index)});
     }
+}
+
+std::filesystem::path ChartSurface::depthIndex(TerrainTileId id) const {
+    if (id.zoom < 12 || id.zoom > depthZoom) return {};
+    const auto area = footprint(id);
+    for (auto it=cells_.rbegin();it!=cells_.rend();++it) {
+        if (it->depthIndex.empty()) continue;
+        const auto local = localArea(area,it->bounds);
+        if (!it->bounds.intersects(local)) continue;
+        if (it->owner->packClipped && !coverageContains(*it->owner,local.center())) continue;
+        return it->depthIndex;
+    }
+    return {};
 }
 
 void ChartSurface::applyDepths(const HeightTile& tile, Bounds area, const Mask& mask,
@@ -743,15 +767,17 @@ void readDepthWindow(sqlite3* db, FeatureStore& features, const HeightTile& tile
 } // namespace
 
 std::shared_ptr<const HeightTile> applyChartDepths(const std::filesystem::path& database,
-    std::shared_ptr<const HeightTile> tile, std::stop_token stop, const LandSupport* support) {
-    if (!tile || tile->id.zoom < 11) return applyLakeOutlines(std::move(tile),stop);
+    std::shared_ptr<const HeightTile> tile, std::stop_token stop, const LandSupport* support,
+    const LakeConstraints* constraints) {
+    if (!tile || tile->id.zoom < 11) return applyLakeOutlines(std::move(tile),stop,constraints);
     if (tile->id.zoom == 11 && std::ranges::none_of(tile->contributions, isLandModel,
-                                                   &TerrainSourceContribution::source)) return applyLakeOutlines(std::move(tile),stop);
+                                                   &TerrainSourceContribution::source)) return applyLakeOutlines(std::move(tile),stop,constraints);
     const auto path = database.u8string();
     auto db = sqlite::open(reinterpret_cast<const char*>(path.c_str()),SQLITE_OPEN_READONLY);
     sqlite::execute(db.get(),"PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA cache_size=-256");
     std::vector<PackedEstimate> estimates(tile->elevations.size());
     ChartShore shore;
+    if (constraints) shore.constraints = *constraints;
     sqlite::Statement schema(db.get(),"PRAGMA user_version");
     if (!schema.row() || schema.integer(0)!=5) throw std::runtime_error("Unsupported chart depth index");
     FeatureStore features(database.parent_path()/"features.sqlite", FeatureStore::Mode::readOnly);
