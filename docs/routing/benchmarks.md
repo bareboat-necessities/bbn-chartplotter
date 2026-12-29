@@ -112,7 +112,7 @@ for name in many-charts depth-stack soundings small-island detailed-island penin
     elif [ "$name" = soundings ]; then
         ends+=(--route-via -.011,0 --route-via .002,0)
     fi
-    build/chartplotter --offline --cache-dir "$root/$name" "${ends[@]}" \
+    build/chartplotter "${ends[@]}" --offline --cache-dir "$root/$name" \
         --vessel-length 10 --vessel-beam 3 --vessel-draft 2 --vessel-air-draft 14 \
         --minimum-ukc .5 --minimum-overhead-clearance 1 --route-report "$root/$name.json"
 done
