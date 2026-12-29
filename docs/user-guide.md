@@ -29,9 +29,9 @@ chartplotter --cell US4NY1AQ --cell US5NYCBG --cell US5NYCDG
 
 The viewer starts with the visible area. Broader charts can appear first while finer detail loads. At world scale the basemap takes over. A location or file on the command line takes precedence over the starting view in Setup. Without either, the viewer can restore the last saved NOAA view, including rotation and tilt. Use **Home** to return to the starting view during a session.
 
-To add [prepared charts](packs.md), tap **Packs** in the status bar or Layers menu, or press **Ctrl+K**. The same cart and installation screens are available in Setup. Choose **Browse catalogue** to find a region, select **Include 3D relief** for matching terrain, then review your cart. Use **Hide** to keep using the chart while installation continues. Reopen **Packs** to check progress or manage installed charts.
+To add [prepared charts](packs.md), tap **Packs** in the status bar or Layers menu, or press **Ctrl+K**. The same screens are available in Setup. Choose **Browse catalogue** to find a region, turn on **3D relief** for matching terrain, then tap **Download**. Use **Hide** to keep using the chart while installation continues. Reopen **Packs** to check progress or manage installed charts.
 
-For USB installation, open **Packs → Import from files** and select the folder containing the manifest and numbered volumes. Follow the [offline installation instructions](packs.md#usb-and-offline-use). To check a pack, select it under **Charts and storage** and choose **Verify installation**. To uninstall it, choose **Remove** and confirm.
+For USB installation, open **Packs → Import from files** and select the folder containing the manifest and numbered volumes. Follow the [offline installation instructions](packs.md#usb-and-offline-use). To check a pack, tap it on the **Charts** page and choose **Verify installation**. To uninstall it, choose **Remove** and confirm.
 
 Press **Shift+L** to switch individual providers, including **Local ENC files** when present. **Show all** followed by **Apply** also enables NOAA online tiles and can start downloads. **Nautical charts** hides the whole group without losing the individual selections. The basemap and 3D relief have separate switches. The **Layers hidden** notice indicates a filter on a layer enabled at startup.
 
@@ -317,7 +317,7 @@ The chart has zoom and menu buttons at the lower right on every screen, for a mo
 - **+** and **−** zoom. You can also pinch. Drag with one finger to pan and with three to rotate and tilt.
 - **☰** opens the menu. The first row opens panels. Below it are switches, which light up when they are on, then settings with their present value. **Hold a symbol to see its name** without using it, or point at it with a mouse. Switches and settings change with each tap and leave the menu open. Tap ✕ or the chart to go back.
 - **Safety contour** and **Safety depth** open a keypad. Enter metres and tap **Apply**. Without a touchscreen, type the number and press **Enter**.
-- Names have a full keyboard and boat dimensions a number pad with **−** and **+** steps. A value you open is highlighted and the first key replaces it. Tap the value to edit it instead.
+- In the route editor, names have a full keyboard and boat dimensions a number pad with **−** and **+** steps. A value you open is highlighted and the first key replaces it. Tap the value to edit it instead.
 - Tap near a symbol to inspect it. Tap the same place again for the next object there. For small or crowded objects, turn on **Center cursor** and move the chart under it.
 - Swipe sideways in Layers to change pages. Hold a chart key for its options.
 

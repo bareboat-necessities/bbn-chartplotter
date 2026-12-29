@@ -39,8 +39,8 @@ from typical boats of that size. Estimates carry **≈** until someone enters a
 number, and follow later changes of the length. They lean toward a deeper draft
 and a taller mast, but remain a starting point: a fin keel, a tall rig or a
 heavy load can exceed them. Saving the form confirms every value in it, like
-any other profile. The formulas are in `src/ui/route/boat.hpp`. SDK and CLI
-callers get no estimates.
+any other profile, and remembers which ones were estimates. The formulas are in
+`src/ui/route/boat.hpp`. SDK and CLI callers get no estimates.
 
 Existing profiles gain local IDs on first open. No migration chooses a vessel.
 Edits increment the revision. Deletion followed by recreation assigns another

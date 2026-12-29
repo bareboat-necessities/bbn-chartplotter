@@ -102,6 +102,23 @@ int main() {
     fs::remove(stage);
     recovered.save(file);
     require(fs::exists(file) && !fs::exists(tmp) && Profile::read(file).complete());
+    // Terms stay accepted until their text changes.
+    const std::string terms = "NOAA terms";
+    auto open = Profile::read(file);
+    require(!open.acceptedNoaa(terms) && !open.acceptedNoaa(""));
+    open.data["vessel"]["name"] = "Unsaved";
+    open.acceptNoaa(terms);
+    require(open.acceptedNoaa(terms) && !open.acceptedNoaa(terms + ".") && !Profile::read(file).acceptedNoaa(terms));
+    Profile::rememberNoaa(file, terms);
+    const auto kept = Profile::read(file);
+    require(kept.acceptedNoaa(terms) && !kept.acceptedNoaa(terms + ".") && kept.complete());
+    require(kept.vessel().draftMeters == 1.85 && kept.data["vessel"].value("name", "") != "Unsaved");
+    for (auto damaged : {R"({"agreements":7})", R"({"agreements":{"noaa":true}})", R"({"agreements":{"noaa":{"terms":1}}})"}) {
+        std::ofstream(file) << damaged;
+        require(!Profile::read(file).acceptedNoaa(terms));
+        Profile::rememberNoaa(file, terms);
+        require(Profile::read(file).acceptedNoaa(terms));
+    }
     std::ofstream(file) << R"({"setup":{"completed":true}})";
     require(Profile::read(file).complete());
     for (auto invalid : {R"({"schemaVersion":999})", R"({"schemaVersion":1.5})", R"({"schemaVersion":"1"})",

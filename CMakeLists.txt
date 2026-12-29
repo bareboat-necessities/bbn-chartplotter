@@ -379,13 +379,21 @@ foreach(ICON sensor-gps-bad sensor-gps-full sensor-gps-medium sensor-gps-low sat
              route-import-iec route-planning route screen-full-google
              settings-iec sign-exit tide undo-iec
              waypoint-add-iec waypoint-delete-iec waypoint-edit-iec
-             content-copy-google delete edit-google palette-dusk palette-night plus-minus
-             redo-iec save-proposal widget-add-google screen-split-bottom ship-sailboat ship-yacht
-             close-google chevron-left-google chevron-right-google backspace-google menu-iec
-             more-google shift shift-lock screen-full-exit-google catamaran)
-    set(SVG_PATH "${OPENBRIDGE_DIR}/${ICON}.svg")
-    if(NOT EXISTS "${SVG_PATH}") # BBN's own, in the same style.
-        set(SVG_PATH "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/icons/${ICON}.svg")
+             ship ship-sailboat ship-yacht ship-highspeed ship-fishing ship-container ship-bulkcarrier
+             chart-national-language-proposal-2 wifi2-google wifi2-off-google file-download-google
+             database usb-stick delete close-google arrow-left-google arrow-right-google
+             arrow-bidirectional-vertical arrow-bidirectional-horizontal refresh-google media-play
+             pending backspace-google chart chart-search edit-google configure altitude satellite-full
+             speed depth shift
+             content-copy-google palette-dusk palette-night plus-minus redo-iec save-proposal widget-add-google
+             screen-split-bottom chevron-left-google chevron-right-google menu-iec more-google shift-lock
+             screen-full-exit-google
+             bbn-catamaran bbn-folder)
+    # BBN draws what the OpenBridge set lacks.
+    if(ICON MATCHES "^bbn-")
+        set(SVG_PATH "${CMAKE_CURRENT_SOURCE_DIR}/src/render/icons/${ICON}.svg")
+    else()
+        set(SVG_PATH "${OPENBRIDGE_DIR}/${ICON}.svg")
     endif()
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SVG_PATH}")
     file(READ "${SVG_PATH}" SVG_DATA)

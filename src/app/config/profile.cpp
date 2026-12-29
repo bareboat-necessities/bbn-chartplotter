@@ -1,5 +1,7 @@
 #include "profile.hpp"
 #include <chart_api/chart/language.hpp>
+#include <chrono>
+#include <format>
 #include <fstream>
 #include <cstdlib>
 #include <cmath>
@@ -81,6 +83,7 @@ api::RoutingProfile Profile::routing() const {
 #endif
 Profile Profile::read(const fs::path &file) {
     Profile p;
+    p.file = file;
     auto tmp = file;
     tmp += ".tmp";
     auto source = fs::exists(file) ? file : tmp;
@@ -180,6 +183,39 @@ void Profile::save(const fs::path &file) const {
     if (fsync(lock.directory) != 0)
         throw std::system_error(errno, std::generic_category(), "Profile replaced but directory sync failed");
 #endif
+}
+namespace {
+// FNV-1a. This recognizes a text again. It does not protect anything.
+std::string fingerprint(std::string_view text) {
+    std::uint64_t hash = 14695981039346656037ULL;
+    for (unsigned char c : text)
+        hash = (hash ^ c) * 1099511628211ULL;
+    return std::format("{:016x}", hash);
+}
+} // namespace
+bool Profile::acceptedNoaa(std::string_view terms) const {
+    const auto agreements = data.find("agreements");
+    if (terms.empty() || agreements == data.end() || !agreements->is_object())
+        return false;
+    const auto noaa = agreements->find("noaa");
+    if (noaa == agreements->end() || !noaa->is_object())
+        return false;
+    const auto accepted = noaa->find("terms");
+    return accepted != noaa->end() && *accepted == fingerprint(terms);
+}
+void Profile::acceptNoaa(std::string_view terms) {
+    if (terms.empty())
+        return;
+    const auto today = std::chrono::floor<std::chrono::days>(std::chrono::system_clock::now());
+    auto &agreements = data["agreements"];
+    if (!agreements.is_object())
+        agreements = Json::object();
+    agreements["noaa"] = {{"terms", fingerprint(terms)}, {"accepted", std::format("{:%F}", today)}};
+}
+void Profile::rememberNoaa(const fs::path &file, std::string_view terms) {
+    auto saved = read(file);
+    saved.acceptNoaa(terms);
+    saved.save(file);
 }
 void Profile::apply(api::JobRequest &job, Overrides flags) const {
     auto &c = job.configuration;

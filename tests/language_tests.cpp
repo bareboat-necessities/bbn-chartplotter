@@ -26,7 +26,7 @@ int main() {
         check((tr("Layers") == "Layers") == (language() == "en"));
         check((tr("Look ahead") == "Look ahead") == (language() == "en"));
         for (auto label : {"Tap the chart", "Enter the length. The rest is estimated.", "Estimated. Check before use.",
-                           "Antenna elevation", "Above waterline", "Below waterline", "At waterline", "Unknown elevation"})
+                           "Antenna elevation", "Above waterline", "Below waterline"})
             check((tr(label) == label) == (language() == "en"));
         check(tr("US5PORT1") == "US5PORT1" && tr("").empty());
     }

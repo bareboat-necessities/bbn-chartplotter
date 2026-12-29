@@ -18,6 +18,7 @@ struct Overrides {
 };
 struct Profile {
     Json data;
+    fs::path file; // Where it was read from.
     Profile();
     static Profile read(const fs::path &);
     void save(const fs::path &) const;
@@ -26,6 +27,11 @@ struct Profile {
     api::RoutingProfile routing() const;
 #endif
     bool complete() const { return data.at("setup").at("completed"); }
+    // Acceptance belongs to the exact text. Changed terms ask again.
+    bool acceptedNoaa(std::string_view terms) const;
+    void acceptNoaa(std::string_view terms);
+    // Save it at once, apart from other changes that may still be cancelled.
+    static void rememberNoaa(const fs::path &, std::string_view terms);
     void apply(api::JobRequest &, Overrides) const;
 };
 bool interactive(const api::JobRequest &);

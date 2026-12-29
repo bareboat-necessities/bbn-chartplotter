@@ -224,7 +224,7 @@ std::string RoutePlanner::boatText(route::BoatField field) const {
            std::format("{:.1f} {}", !knots && feet ? *value / .3048 : *value, knots ? "kn" : feet ? "ft" : "m");
 }
 std::string RoutePlanner::boatIcon() const {
-    return hull == route::Hull::sail ? "ship-sailboat" : hull == route::Hull::motor ? "ship-yacht" : "catamaran";
+    return hull == route::Hull::sail ? "ship-sailboat" : hull == route::Hull::motor ? "ship-yacht" : "bbn-catamaran";
 }
 void RoutePlanner::configure(const api::RoutingProfile &v) {
     boatValues = {v.lengthMeters,

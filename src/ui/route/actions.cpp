@@ -532,7 +532,7 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
         for (auto type : route::hulls) {
             const auto [title, icon] = type == route::Hull::sail    ? std::pair{"Sailing yacht", "ship-sailboat"}
                                        : type == route::Hull::motor ? std::pair{"Motorboat", "ship-yacht"}
-                                                                    : std::pair{"Catamaran", "catamaran"};
+                                                                    : std::pair{"Catamaran", "bbn-catamaran"};
             add(title, icon, [this, type] { hull = type; }, type == hull ? Item::Look::chosen : normal);
         }
         list.push_back(boatItem("Length", route::length));
