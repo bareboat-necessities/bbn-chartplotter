@@ -5,6 +5,8 @@
 #include "charts/feature_store/impl.hpp"
 #include "charts/feature_store/query.hpp"
 #include "charts/spatial_partition.hpp"
+#include "scheduler/parallel.hpp"
+#include <atomic>
 #include <unordered_set>
 #include <cpl_string.h>
 #include <ogr_geometry.h>
@@ -427,52 +429,79 @@ std::vector<NearbyFeature> FeatureStore::nearby(double lon, double lat, double r
 // No association resolution, coverage claims or navigation evidence.
 bool FeatureStore::visitPlanningFeatures(FeatureQueryExtent extent, std::span<const std::string_view> types,
         std::size_t limit, const std::function<bool(const StoredDatasetMetadata&, const ChartFeature&)>& visitor,
-        std::stop_token stop) const {
-    if (!validExtent(extent) || extent.west > extent.east || limit > 1000000 || types.empty() || types.size() > 64)
+        std::stop_token stop, unsigned workers, const RecordFilter& wanted) const {
+    if (!validExtent(extent) || extent.west > extent.east || limit > 1000000 || types.empty() || types.size() > 192)
         throw std::invalid_argument("Invalid regional planning scan");
     if (!shards_.empty()) {
-        for (auto& shard : shards_) {
-            auto count = [&](const auto& dataset, const auto& record) {
-                if (!limit) return false;
-                --limit;
-                return visitor(dataset, record);
+        std::atomic<std::int64_t> left{static_cast<std::int64_t>(limit)};
+        std::atomic<std::size_t> next{};
+        std::atomic<bool> complete{true};
+        runWorkers(std::min<unsigned>(std::max(1U, workers), static_cast<unsigned>(shards_.size())), [&] {
+            const auto count = [&](const auto& dataset, const auto& record) {
+                return left.fetch_sub(1, std::memory_order_relaxed) > 0 && complete.load(std::memory_order_relaxed) &&
+                    visitor(dataset, record);
             };
-            if (!shard->visitPlanningFeatures(extent, types, limit, count, stop)) return false;
-        }
-        return true;
+            for (auto i = next.fetch_add(1); complete && i < shards_.size(); i = next.fetch_add(1))
+                if (!shards_[i]->visitPlanningFeatures(extent, types, limit, count, stop, 1, wanted)) complete = false;
+        });
+        return complete;
     }
     const std::lock_guard lock(impl_->mutex);
     auto* db = impl_->database.get();
     const sqlite::Progress progress(db, 512, stop);
     auto read = impl_->beginVisibleRead(stop);
-    std::string filter;
-    for (std::size_t i = 0; i < types.size(); ++i) {
-        if (i) filter += ',';
-        filter += '?' + std::to_string(i + 6);
-    }
-    const Statement candidates(db, "SELECT d.id,d.source,d.member,d.fingerprint,f.ordinal FROM (" +
-        std::string(localBoxes) + ") e CROSS JOIN dataset_record f ON f.id=e.id "
-        "JOIN dataset d ON d.id=f.dataset_id WHERE f.name IS NOT NULL "
-        "AND +f.dataset_id IN (SELECT id FROM visible_dataset) AND f.type IN (" + filter +
-        ") ORDER BY d.id,f.ordinal LIMIT ?5");
-    bindQuery(candidates, FeatureSearch{{}, {}, extent});
-    candidates.bind(5, static_cast<sqlite3_int64>(limit + 1));
-    for (std::size_t i = 0; i < types.size(); ++i) candidates.bindSymbol(static_cast<int>(i + 6), types[i]);
+    // Rows of a dataset follow each other. Reading them in this order needs few
+    // passes over the file, and a filter saves most of them.
+    std::vector<sqlite3_int64> rows;
+    const Statement boxes(db, localBoxes, &impl_->statements);
+    bindQuery(boxes, FeatureSearch{{}, {}, extent});
+    while (boxes.row())
+        if (!wanted || wanted(*this, boxes.integer(0))) rows.push_back(boxes.integer(0));
+    std::ranges::sort(rows);
+    const std::unordered_set<std::string_view> classes(types.begin(), types.end());
+    const Statement row(db, "SELECT dataset_id, ordinal, type FROM dataset_record WHERE id = ?1 AND name IS NOT NULL",
+        &impl_->statements);
+    const Statement dataset(db, "SELECT d.source, d.member, d.fingerprint FROM dataset d "
+        "JOIN visible_dataset v ON v.id = d.id WHERE d.id = ?1", &impl_->statements);
     const StoredForms::EdgeScope edges(impl_->forms);
-    bool more = candidates.row();
-    while (more) {
-        auto id = candidates.integer(0);
-        const auto source = candidates.text(1), member = candidates.text(2);
-        const DatasetSnapshot snapshot(db, impl_->statements, source, member, candidates.text(3));
-        if (!snapshot.available() || snapshot.id() != id) return false;
-        const auto metadata = snapshot.summary(false);
-        const RecordLookup lookup(db, snapshot, impl_->forms);
-        do {
-            if (stop.stop_requested() || !limit) return false;
-            --limit;
-            if (!visitor(metadata, lookup.record(candidates.integer(4), false))) return false;
-            more = candidates.row();
-        } while (more && candidates.integer(0) == id);
+    for (std::size_t i = 0; i < rows.size();) {
+        // Skip to the next record of one of the classes.
+        const auto read = [&] {
+            row.reset();
+            row.bind(1, rows[i++]);
+            return row.row() && classes.contains(row.symbolView(2));
+        };
+        if (stop.stop_requested()) return false;
+        if (!read()) continue;
+        const auto id = row.integer(0);
+        dataset.reset();
+        dataset.bind(1, id);
+        const bool visible = dataset.row();
+        const auto source = visible ? dataset.text(0) : "", member = visible ? dataset.text(1) : "";
+        std::optional<DatasetSnapshot> snapshot;
+        std::optional<RecordLookup> lookup;
+        StoredDatasetMetadata metadata;
+        if (visible) {
+            snapshot.emplace(db, impl_->statements, source, member, dataset.text(2));
+            if (!snapshot->available() || snapshot->id() != id) return false;
+            metadata = snapshot->summary();
+            lookup.emplace(db, *snapshot, impl_->forms);
+        }
+        for (;;) {
+            if (visible) {
+                if (stop.stop_requested() || !limit) return false;
+                --limit;
+                if (!visitor(metadata, lookup->record(row.integer(1), false))) return false;
+            }
+            bool found = false;
+            while (i < rows.size() && !(found = read()))
+                if (stop.stop_requested()) return false;
+            if (!found) break;
+            if (row.integer(0) != id) {
+                --i;
+                break;
+            }
+        }
     }
     return !stop.stop_requested();
 }
@@ -480,8 +509,10 @@ bool FeatureStore::visitPlanningFeatures(FeatureQueryExtent extent, std::span<co
 SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent extent, std::string_view type,
     const std::optional<SpatialQueryCursor>& cursor, std::size_t candidateLimit,
     const std::function<void(const IndexedFeature&)>& coverageVisitor,
-    const std::function<bool(const IndexedFeature&)>& visitor, std::stop_token stop) const {
-    if (!validExtent(extent)) throw std::invalid_argument("Invalid navigation query extent");
+    const std::function<bool(const IndexedFeature&)>& visitor, std::stop_token stop,
+    std::span<const FeatureQueryExtent> boxes) const {
+    if (!validExtent(extent) || !std::ranges::all_of(boxes, validExtent))
+        throw std::invalid_argument("Invalid navigation query extent");
     if (candidateLimit == 0) throw std::invalid_argument("A spatial candidate limit must be positive");
     if (stop.stop_requested()) return {.next = {}, .cancelled = true};
     std::array bounds{extent.west, extent.south, extent.east, extent.north};
@@ -491,6 +522,8 @@ SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent ext
     Xxh64 hash;
     hash.add(bounds.data(), bounds.size() * sizeof(bounds.front()));
     if (!type.empty()) hash.add(type.data(), type.size());
+    const auto windows = windowList(boxes);
+    if (!windows.empty()) hash.add(windows.data(), windows.size());
     const auto scope = hash.value();
     if (cursor && cursor->candidateScope != scope) {
         return {.next = {}, .cursorScopeMismatch = true};
@@ -553,7 +586,7 @@ SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent ext
             // snapshot. The dataset identity and ordinal uniquely order ties.
             // Sort just the keys and one lookahead row. Fetch geometry only
             // when visiting a candidate, even for a broad geographic query.
-            const Statement keys(db, "SELECT f.id" + matching(query, {}, true, true) + classes + R"sql(
+            const Statement keys(db, "SELECT f.id" + matching(query, {}, true, true, !windows.empty()) + classes + R"sql(
                 AND (?7 = 0 OR (d.cell, d.source, d.member, d.fingerprint, f.ordinal) > (
                     SELECT p.cell, p.source, p.member, p.fingerprint, r.ordinal
                     FROM dataset_record r JOIN dataset p ON p.id = r.dataset_id WHERE r.id = ?7
@@ -561,6 +594,7 @@ SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent ext
                 ORDER BY d.cell, d.source, d.member, d.fingerprint, f.ordinal LIMIT ?10
             )sql", &part.statements);
             bindQuery(keys, query);
+            if (!windows.empty()) keys.bind(12, windows);
             keys.bind(7, static_cast<sqlite3_int64>(after));
             if (coverageOnly) {
                 keys.bindSymbol(8, "M_COVR");
@@ -607,8 +641,8 @@ SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent ext
                     decoded = part.forms.geometry(rows, 13, 14, 15, 16, 12);
                     geometry = decoded;
                 }
-                IndexedFeature candidate{summary(rows), geometry, {}};
-                candidate.details = [&] {
+                IndexedFeature candidate{summary(rows), geometry, {}, {}};
+                const auto select = [&] {
                     const auto dataset = rows.integer(16);
                     if (!lookup || snapshot->id() != dataset) {
                         lookup.reset();
@@ -620,9 +654,16 @@ SpatialCandidateScan FeatureStore::visitSpatialCandidates(FeatureQueryExtent ext
                         metadata = snapshot->summary();
                         lookup.emplace(db, *snapshot, part.forms);
                     }
+                };
+                candidate.attributes = [&] {
+                    select();
+                    return lookup->record(rows.integer(12), false, false);
+                };
+                candidate.details = [&] {
+                    select();
                     IndexedFeatureDetails details{*metadata, {}, {}};
-                    const auto ordinal = rows.integer(12);
-                    details.record = lookup->record(ordinal);
+                    details.record = lookup->record(rows.integer(12), true, false);
+                    details.record.geometry.assign(geometry.begin(), geometry.end());
                     details.links.reserve(details.record.links.size());
                     for (const auto& link : details.record.links) {
                         details.links.push_back(lookup->resolveLink(link));

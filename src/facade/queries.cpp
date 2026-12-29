@@ -678,8 +678,39 @@ Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const Geo
         return out;
     });
 }
+Result<void> outlines(const routing::Stores &stores, const GeoBounds &b, const std::function<void(const Feature &)> &visitor,
+                      std::stop_token stop, bool dangers = false, unsigned workers = 1,
+                      const native::FeatureStore::RecordFilter &wanted = {}) {
+    for (const auto &store : stores)
+        if (!native::visitOutlines(*store, {b.west, b.south, b.east, b.north}, [&](const native::NavigationMatch &match) {
+                auto entry = featureInfo(match.record, match.dataset, id(match.feature));
+                addRoles(entry, match);
+                visitor(entry);
+            }, stop, dangers, workers, wanted))
+            return stop.stop_requested() ? cancelled() : unavailable();
+    return {};
+}
 Land land(const nav::Land &l) { return {geo(l.point), l.metres, l.bearingTrue, l.inside, source(l.source)}; }
 } // namespace
+Result<routing::Outlines> routing::Outlines::open(Queries &q, RoutingDataPolicy policy) {
+    auto stores = planningStores(q, policy);
+    if (!stores)
+        return stores.error();
+    Outlines result;
+    result.stores = std::move(stores.value());
+    return result;
+}
+Result<void> routing::Outlines::visit(const GeoBounds &b, const std::function<void(const Feature &)> &visitor,
+                                      std::stop_token stop) {
+    std::mutex mutex;
+    const auto wanted = [&](const native::FeatureStore &store, std::int64_t row) {
+        const std::lock_guard lock(mutex);
+        return seen.emplace(&store, row).second;
+    };
+    return guard<void>([&]() -> Result<void> {
+        return outlines(stores, b, visitor, stop, true, native::defaultWorkerCount(), wanted);
+    });
+}
 Result<Observations> Queries::depthAt(GeoPosition p, double r, std::stop_token t) const {
     return survey(scene, r ? Kind::nearest : Kind::point, {&p, 1}, r, t, Subset::full, true);
 }
@@ -723,17 +754,10 @@ Result<void> Queries::visitOutlines(GeoBounds b, const std::function<void(const 
         return invalid();
     return guard<void>([&]() -> Result<void> {
         native::PackScope packScope(scene.mounts);
-        const auto stores = routingStores(scene, policy);
+        auto stores = routingStores(scene, policy);
         if (!stores)
             return stores.error();
-        for (const auto &store : stores.value().list)
-            if (!native::visitOutlines(*store, {b.west, b.south, b.east, b.north}, [&](const native::NavigationMatch &match) {
-                    auto entry = featureInfo(match.record, match.dataset, id(match.feature));
-                    addRoles(entry, match);
-                    visitor(entry);
-                }, stop))
-                return stop.stop_requested() ? cancelled() : unavailable();
-        return {};
+        return outlines(stores.value().list, b, visitor, stop);
     });
 }
 Result<Observations> Queries::featuresAlongRoute(std::span<const GeoPosition> p, double r, std::stop_token t) const {

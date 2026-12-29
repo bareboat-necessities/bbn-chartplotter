@@ -141,6 +141,10 @@ double radius(const RoutingProfile &p) {
                            p.minimumTurningRadiusMeters);
 }
 
+double straightRadius(const RoutingProfile &p) {
+    return .25 + 1.001 * (.5 * *p.beamMeters + lateralAllowance(p));
+}
+
 namespace {
 bool operationalNotes(const Feature &f, bool allowBoundaryEdges = false) {
     auto flagged = [](const auto &a) {
@@ -189,9 +193,6 @@ std::optional<double> spanWidth(const Feature &f, const PassageConditions *water
 }
 } // namespace
 
-static double straightRadius(const RoutingProfile &p) {
-    return .25 + 1.001 * (.5 * *p.beamMeters + lateralAllowance(p));
-}
 static bool fixedDeck(const Feature &f) {
     return fixedBridge(f) && number(f, "HORCLR") &&
            !operationalNotes(f, true) && f.chart.units == "m" && !f.chart.fingerprint.empty();
@@ -488,7 +489,7 @@ static const char *gaugeRequirement(const PassageConditions &water, bool tides,
 
 RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points, const RoutingProfile &p,
                        std::stop_token stop, const RoutingRequest *request, bool endpoint,
-                       const StorageOptions *cache, bool allHeadings) {
+                       const StorageOptions *cache, bool allHeadings, std::vector<Conflict> *conflicts) {
     RoutingResult result;
     auto fail = [&](RouteStatus status, std::string message) {
         result.status = status;
@@ -662,23 +663,8 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
     // The first contact on the same metric capsule as the check. This is a
     // station on the vessel path, not a claimed survey position of the feature.
     const auto locate = [&](const Feature &f) -> std::optional<GeoPosition> {
-        const auto matches = sections.legs(f.geometryWkb);
-        if (matches.empty())
-            return {};
-        const auto i = matches.front();
-        const auto a = corridor.points[i];
-        const auto axis = ::chart::geodesicInverse(a, corridor.points[i + 1]);
-        ::chart::NavigationQuery prefix;
-        prefix.kind = ::chart::NavigationQueryKind::corridor;
-        prefix.radiusMetres = corridor.segmentRadii.empty() ? corridor.radiusMetres : corridor.segmentRadii.at(i);
-        double lo = 0, hi = axis.distanceMetres;
-        for (int n = 0; n < 20 && hi - lo > 1 && !stop.stop_requested(); ++n) {
-            const double mid = (lo + hi) / 2;
-            prefix.points = {a, ::chart::geodesicDirect(a, axis.initialBearingDegrees, mid)};
-            (::chart::corridorLegs(prefix, f.geometryWkb, stop).empty() ? lo : hi) = mid;
-        }
-        const auto at = ::chart::geodesicDirect(a, axis.initialBearingDegrees, hi);
-        return GeoPosition{at.latitude, at.longitude};
+        const auto at = sections.contact(f.geometryWkb);
+        return at ? std::optional{GeoPosition{at->latitude, at->longitude}} : std::nullopt;
     };
     const auto advise = [&](const Feature &f, RouteIssue note) {
         note.name = chartedName(f);
@@ -727,6 +713,8 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
                     problem->position = locate(f);
             }
             result.issues.push_back(std::move(*problem));
+            if (conflicts)
+                conflicts->push_back({f, locate(f)});
             continue;
         }
         if (auto rule = chartedRule(f))
@@ -767,6 +755,8 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
                     result.issues.back().leg = affected.front();
                 if (result.issues.size() == 1 && !cache && !endpoint)
                     result.issues.back().position = locate(f);
+                if (conflicts)
+                    conflicts->push_back({f, locate(f)});
                 continue;
             }
             const auto &d = f.depths.front();
@@ -850,12 +840,19 @@ RoutingResult validate(Queries &queries, const std::vector<GeoPosition> &points,
     if (result.issues.empty() || (endpoint && request && regionalRequest(*request))) {
         if (!data.complete)
             result.issues.push_back({insufficientEvidence, "Incomplete chart query or metadata", {}});
-        else if (!sections.covers(areas, false))
-            result.issues.push_back({incompleteCoverage, "Missing continuous chart coverage", {}});
-        else {
+        // Charted depths lie within the coverage of their chart.
+        else if (std::vector<GeoPoint> open; sections.covers(areas, true, conflicts ? &open : nullptr))
             result.gaps.clear();
-            if (!sections.covers(areas, true))
+        else {
+            if (conflicts)
+                for (auto at : open)
+                    conflicts->push_back({{}, GeoPosition{at.latitude, at.longitude}});
+            if (!sections.covers(areas, false))
+                result.issues.push_back({incompleteCoverage, "Missing continuous chart coverage", {}});
+            else {
+                result.gaps.clear();
                 result.issues.push_back({insufficientEvidence, "No continuous qualifying depth coverage", {}});
+            }
         }
     }
     if (!result.issues.empty()) {

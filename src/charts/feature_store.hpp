@@ -183,6 +183,8 @@ struct IndexedFeature {
     std::span<const std::uint8_t> geometry;
     // Valid during the visitor call. Reads from the same SQLite snapshot.
     std::function<IndexedFeatureDetails()> details;
+    // The attributes alone, without geometry and links.
+    std::function<ChartFeature()> attributes;
 };
 
 struct SpatialCandidateScan {
@@ -341,9 +343,13 @@ public:
         const std::function<void(std::size_t, const ChartFeature&)>& visitor, std::stop_token stop = {}) const;
     // Proposal-only bounding-box scan of normalized classes in an unwrapped
     // window. Skips associations. A false return discards the entire proposal.
+    // Several workers read the shards at the same time and call the visitor
+    // concurrently. A filter can leave out records by store and row before
+    // they are read.
+    using RecordFilter = std::function<bool(const FeatureStore&, std::int64_t row)>;
     bool visitPlanningFeatures(FeatureQueryExtent extent, std::span<const std::string_view> types,
         std::size_t limit, const std::function<bool(const StoredDatasetMetadata&, const ChartFeature&)>& visitor,
-        std::stop_token stop) const;
+        std::stop_token stop, unsigned workers = 1, const RecordFilter& wanted = {}) const;
     // Sorts by distance to chart geometry in a local azimuthal equidistant
     // projection. The radius is nautical miles and input is WGS 84 degrees.
     [[nodiscard]] std::vector<NearbyFeature> nearby(double lon, double lat, double radiusNm,
@@ -365,11 +371,14 @@ public:
     // visitor returns false to leave its current candidate for the next page.
     // Reuse a cursor only for the same extent and feature class. If the scope
     // or catalogue changed, restart with an empty cursor.
+    // Boxes within the extent, if any, replace it in the index scan: a long
+    // narrow corridor touches few of the features in its bounding box.
     // Visitors must not reenter this FeatureStore connection.
     [[nodiscard]] SpatialCandidateScan visitSpatialCandidates(FeatureQueryExtent extent,
         std::string_view type, const std::optional<SpatialQueryCursor>& cursor, std::size_t candidateLimit,
         const std::function<void(const IndexedFeature&)>& coverageVisitor,
-        const std::function<bool(const IndexedFeature&)>& visitor, std::stop_token stop = {}) const;
+        const std::function<bool(const IndexedFeature&)>& visitor, std::stop_token stop = {},
+        std::span<const FeatureQueryExtent> boxes = {}) const;
 
 private:
     // A new database takes schema `created`, or the current one for zero.

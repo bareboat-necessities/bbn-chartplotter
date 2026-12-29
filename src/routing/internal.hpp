@@ -2,6 +2,7 @@
 #include <chart_api/chart/engine.hpp>
 #include <map>
 #include <array>
+#include <set>
 
 namespace chart {
 class CorridorSections;
@@ -10,6 +11,19 @@ class FeatureStore;
 namespace chart_api::chart::routing {
 using Stores = std::vector<std::shared_ptr<::chart::FeatureStore>>;
 Result<Stores> planningStores(Queries &, RoutingDataPolicy);
+// Charted areas, structures and dangers, from stores that stay open. They come
+// without resolved metadata and coverage, so they can only guide a proposal.
+class Outlines {
+public:
+    static Result<Outlines> open(Queries &, RoutingDataPolicy);
+    // Calls the visitor from several threads, and only once for each feature
+    // in the lifetime of this object.
+    Result<void> visit(const GeoBounds &, const std::function<void(const Feature &)> &, std::stop_token);
+
+private:
+    Stores stores;
+    std::set<std::pair<const ::chart::FeatureStore *, std::int64_t>> seen;
+};
 bool regionalRequest(const RoutingRequest &);
 struct ChartTrack {
     std::vector<GeoPosition> points;
@@ -32,6 +46,8 @@ private:
 };
 bool excludedCoverage(const Feature &);
 double radius(const RoutingProfile &);
+// On a straight leg, with the bow ahead.
+double straightRadius(const RoutingProfile &);
 // Lateral reserve on each side of the hull, including permitted cross-track error.
 double lateralAllowance(const RoutingProfile &);
 bool valid(const RoutingProfile &);
@@ -72,6 +88,8 @@ bool settledStructure(const Feature &);
 // A fixed span charted as a polygon between its supports.
 bool chartedSpan(const Feature &);
 bool fixedBridge(const Feature &);
+// Whether another opening of the same bridge is higher and as wide.
+bool hasHigherSpan(const Feature &deck, std::span<const Feature *const> spans);
 // Lowest height that the note on the structure leaves of the charted one.
 std::optional<double> notedHeight(const Feature &, double charted);
 // The part of a span outside its charted opening, as WKB. Empty if none.
@@ -83,7 +101,13 @@ bool deckFairway(const Feature &);
 // to search and never replaces a survey.
 std::optional<std::vector<GeoPosition>> roughCourse(Queries &, const RoutingRequest &, double margin, std::stop_token);
 std::optional<RouteIssue> exclusion(const Feature &, const RoutingProfile &, const PassageConditions * = nullptr);
+// Why a check has rejected a route, and where. Without a feature the charts have
+// no continuous depths there.
+struct Conflict {
+    std::optional<Feature> feature;
+    std::optional<GeoPosition> position;
+};
 RoutingResult validate(Queries &, const std::vector<GeoPosition> &, const RoutingProfile &, std::stop_token,
                        const RoutingRequest * = nullptr, bool endpoint = false, const StorageOptions *cache = nullptr,
-                       bool allHeadings = false);
+                       bool allHeadings = false, std::vector<Conflict> *conflicts = nullptr);
 } // namespace chart_api::chart::routing

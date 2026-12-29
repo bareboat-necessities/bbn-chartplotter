@@ -35,8 +35,19 @@ inline constexpr auto localBoxes = R"sql(
         AND east - west > 180 AND (east < ?3 OR west > ?4)
 )sql";
 
+// The same for a list of windows within that extent, as JSON arrays of south,
+// north, west and east. No window crosses the date line.
+inline constexpr auto windowBoxes = R"sql(
+    SELECT e.id FROM json_each(?12) w CROSS JOIN feature_extent e
+        ON e.north >= json_extract(w.value, '$[0]') AND e.south <= json_extract(w.value, '$[1]')
+        AND e.east >= json_extract(w.value, '$[2]') AND e.west <= json_extract(w.value, '$[3]')
+    UNION
+    SELECT id FROM feature_extent WHERE north >= ?1 AND south <= ?2 AND east >= 0 AND west <= 0 AND east - west > 180
+)sql";
+std::string windowList(std::span<const FeatureQueryExtent> boxes);
+
 std::string matching(const FeatureSearch& query, std::string_view additionalJoin = {}, bool active = true,
-                     bool wrappedGeometry = false);
+                     bool wrappedGeometry = false, bool windows = false);
 void bindQuery(const Statement& rows, const FeatureSearch& query);
 FeatureSearchResult summary(const Statement& result);
 // The extent around a circle, a little larger than exact.
@@ -126,7 +137,7 @@ inline constexpr std::string_view recordSelect = R"sql(
 )sql";
 
 ChartFeature readRecord(const Statement& row, const ExtensionView& extensions, StoredForms& forms,
-                        bool attributes = true);
+                        bool attributes = true, bool geometry = true);
 FeatureLink readLink(const Statement& row);
 
 inline constexpr std::string_view linksSelect = R"sql(
@@ -192,12 +203,12 @@ public:
         return result;
     }
 
-    ChartFeature record(sqlite3_int64 ordinal, bool includeLinks = true) const {
+    ChartFeature record(sqlite3_int64 ordinal, bool includeLinks = true, bool includeGeometry = true) const {
         record_.bind(1, datasetId_);
         record_.bind(2, ordinal);
         if (!record_.row()) invalidModel();
         FeatureVocabulary vocabulary;
-        auto result = readRecord(record_, extensions_, forms_);
+        auto result = readRecord(record_, extensions_, forms_, true, includeGeometry);
         record_.reset();
         if (includeLinks) result.links = links(ordinal);
         return result;

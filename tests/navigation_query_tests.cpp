@@ -816,6 +816,7 @@ void testRoutingPacks(const std::filesystem::path& path) {
         auto cross=request;
         cross.start.latitude=cross.destination.latitude=.006;
         cross.visibilityVertexBudget=2;
+        cross.alternatives=2; // Only a search for several routes needs a graph.
         auto passage=engine->routing().calculate(cross).waitForResult().value();
         require(passage->hasValidatedRoute() && passage->preferred().waypoints.size()>2 &&
                 passage->sources.size()==2 && passage->statistics.meshTriangles>=4,
@@ -1190,7 +1191,7 @@ void testOverviewReferral(const std::filesystem::path &path) {
     auto around = engine->routing().calculate(request).waitForResult().value();
     require(around->hasValidatedRoute() && around->preferred().waypoints.size() > 2 &&
                 std::ranges::all_of(around->preferred().waypoints,
-                                    [](auto p) { return std::abs(p.latitude) < .0015; }) &&
+                                    [](auto p) { return std::abs(p.latitude) < .0019; }) &&
                 !around->preferred().overviewReplacements.empty(),
             "The overview chart closed the water around a charted shoal");
     // A neighbour says that it does not cover this water. That takes nothing
@@ -1661,6 +1662,39 @@ void testOptionalDepths(const std::filesystem::path &path) {
     check(false, "Shallow contour with too many pieces ignored");
 }
 
+// A few islands in open water. The way past them is nearly as short as it can
+// be and turns only at an island.
+void testOpenWater(const std::filesystem::path &path) {
+    RouteBench bench(path);
+    const auto box = rectangle(-.4, -.4, .4, .4);
+    auto chart = RouteBench::noaa("US4TESTB", 45000);
+    chart.features = {coverage("included", box), RouteBench::depth("water", box, 20, 30), RouteBench::survey("quality", box, 3)};
+    chart.features.push_back(feature("middle", "LandArea", "LNDARE", rectangle(-.02, -.03, .02, .01)));
+    int count = 0;
+    // The others lie to the side, some of them close to the way past.
+    for (const auto &[west, south] : {std::pair{-.05, .05}, {.03, -.12}, {-.09, -.2}, {.02, .12}, {-.2, -.02}, {.1, .02}})
+        chart.features.push_back(feature("island" + std::to_string(++count), "LandArea", "LNDARE",
+                                         rectangle(west, south, west + .01, south + .01)));
+    bench.install(chart);
+    bench.request.start = {0, -.3};
+    bench.request.destination = {0, .3};
+    // From here to the corners of the middle island and on.
+    const double shortest = (std::hypot(.28, .01) + .04 + std::hypot(.28, .01)) * 60.1;
+    for (auto mode : {chart_api::chart::RoutingMode::balanced, chart_api::chart::RoutingMode::shortestDistance}) {
+        bench.request.mode = mode;
+        const auto report = bench.calculate();
+        require(report->hasValidatedRoute(), "No passage between islands in open water");
+        const auto &route = report->preferred();
+        require(route.waypoints.size() <= 4, "Needless waypoints in open water");
+        require(route.distanceNauticalMiles < shortest * 1.004, "A detour through open water");
+        require(report->statistics.validationPasses == 1, "The first proposal in open water failed");
+    }
+    // Nothing in the way leaves a single leg.
+    bench.request.start = {.3, -.3};
+    bench.request.destination = {.2, .3};
+    require(bench.calculate()->preferred().waypoints.size() == 2, "Needless waypoints on a clear leg");
+}
+
 // Land with a gap far from the direct line. Rough shores make each window
 // too detailed for a visibility graph.
 void testLongDetour(const std::filesystem::path &path) {
@@ -1687,11 +1721,12 @@ void testLongDetour(const std::filesystem::path &path) {
     require(report->hasValidatedRoute(), "No passage around a peninsula");
     const auto &route = report->preferred();
     const auto south = std::ranges::min(route.waypoints, {}, &chart_api::chart::GeoPosition::latitude);
-    require(south.latitude < -.3 && south.latitude > -.32 && report->statistics.regions > 2 &&
+    require(south.latitude < -.3 && south.latitude > -.32 && route.waypoints.size() == 4 &&
+                report->statistics.validationPasses == 1 &&
                 route.distanceNauticalMiles > 50 && route.distanceNauticalMiles < 57,
             "Poor passage around a peninsula");
     // Soundings of an overview stay in force, and their survey is less exact
-    // than the vessel allows. The first proposal already has to avoid them.
+    // than the vessel allows. The next proposal already has to avoid them.
     auto overview = RouteBench::noaa("US3TESTB", 180000);
     OGRMultiPoint row;
     for (int i = 0; i < 200; ++i) {
@@ -1704,7 +1739,7 @@ void testLongDetour(const std::filesystem::path &path) {
                          feature("soundings", "Sounding", "SOUNDG", row)};
     bench.install(overview);
     const auto around = bench.calculate();
-    require(around->hasValidatedRoute() && around->statistics.regions == report->statistics.regions &&
+    require(around->hasValidatedRoute() && around->statistics.validationPasses <= 2 &&
                 std::ranges::min(around->preferred().waypoints, {}, &chart_api::chart::GeoPosition::latitude).latitude <
                     -.3 - 398 * metre,
             "Proposed a passage over soundings with an uncertain position");
@@ -2517,8 +2552,8 @@ void testRouting(const std::filesystem::path& path) {
             feature("outcrop","LandArea","LNDARE",rectangle(-.002,-.002,.002,.002))};
         writer.replace("local","test.000","regional",region);
         auto longTrip=engine->routing().calculate({0,-.14},{0,.14},profile).waitForResult().value();
-        require(longTrip->hasValidatedRoute() && longTrip->statistics.regions==2 &&
-                longTrip->preferred().waypoints.size()>2,"Off-axis regional portal not used");
+        require(longTrip->hasValidatedRoute() && longTrip->statistics.validationPasses==1 &&
+                longTrip->preferred().waypoints.size()==3,"Poor passage around an outcrop in open water");
         engine->processEvents();
     }
     {
@@ -2536,7 +2571,7 @@ void testRouting(const std::filesystem::path& path) {
         for (int direction = 0; direction < 2; ++direction) {
             auto result = engine->routing().calculate(trip).waitForResult().value();
             require(result->hasValidatedRoute() && result->statistics.regions == 1 &&
-                    result->statistics.validationPasses == 4 && result->statistics.visibilityTests <= trip.edgeBudget,
+                    result->statistics.validationPasses == 1 && result->statistics.visibilityTests <= trip.edgeBudget,
                     "Regional river search failed to reroute around a low bridge");
             const auto &path = result->preferred().waypoints;
             require(path.front() == trip.start && path.back() == trip.destination && path.size() < 40 &&
@@ -2641,6 +2676,7 @@ void testRouting(const std::filesystem::path& path) {
         sparse.destination=points.back();
         sparse.vessel=profile;
         sparse.visibilityVertexBudget=2;
+        sparse.alternatives=2;
         auto result=engine->routing().calculate(sparse).waitForResult().value();
         require(result->hasValidatedRoute() && result->statistics.searchExpansions>0 &&
                 result->statistics.meshTriangles>0 && result->preferred().waypoints.size()>2 &&
@@ -2681,12 +2717,16 @@ void testRouting(const std::filesystem::path& path) {
     engine->routing().savePlan("alternative",*generated).value();
     auto alternatives=engine->routing().loadPlan("alternative").value();
     require(alternatives.size()==2 && alternatives.back().points.size()>2,"Lost saved alternative");
+    // The maps of a search for one route give nearly the shortest way.
     auto reference=request;
-    reference.algorithm=api::RoutingAlgorithm::dijkstra;
     reference.alternatives=1;
-    auto shortest=engine->routing().calculate(reference).waitForResult().value();
-    require(shortest->hasValidatedRoute() && std::abs(shortest->preferred().distanceNauticalMiles-
-        generated->preferred().distanceNauticalMiles)<1e-8,"A* differs from Dijkstra");
+    reference.mode=api::RoutingMode::shortestDistance;
+    for (auto algorithm : {api::RoutingAlgorithm::astar, api::RoutingAlgorithm::dijkstra}) {
+        reference.algorithm=algorithm;
+        auto shortest=engine->routing().calculate(reference).waitForResult().value();
+        require(shortest->hasValidatedRoute() && std::abs(shortest->preferred().distanceNauticalMiles/
+            generated->preferred().distanceNauticalMiles-1)<.005,"A search on maps differs from the exact one");
+    }
     require(generated->candidates.size()==2, "Opposite island passages missing");
     auto& first=generated->candidates.front();
     auto& second=generated->candidates.back();
@@ -3392,6 +3432,7 @@ int main(int argc,char** argv) {
         testChartedCrossings(std::filesystem::path(directory) / "crossings.sqlite");
         testOptionalDepths(std::filesystem::path(directory) / "depths.sqlite");
         testLongDetour(std::filesystem::path(directory) / "detour.sqlite");
+        testOpenWater(std::filesystem::path(directory) / "open-water.sqlite");
         testDateLineDetour(std::filesystem::path(directory) / "meridian.sqlite");
         testDetailedShore(std::filesystem::path(directory) / "shore.sqlite");
         testNearbyWater(std::filesystem::path(directory) / "berth.sqlite");

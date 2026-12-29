@@ -1,5 +1,6 @@
 #include "internal.hpp"
 #include "clearance.hpp"
+#include "planner.hpp"
 #include "raster.hpp"
 #include "charts/spatial_partition.hpp"
 #include "charts/navigation_queries.hpp"
@@ -75,31 +76,6 @@ struct Vertices : OGRDefaultGeometryVisitor {
             points.push_back({p->getX(), p->getY()});
     }
 };
-// Compare adjacent openings of one fixed bridge in one survey. A taller
-// opening must be at least as wide and have a usable charted clearance.
-bool hasHigherSpan(const Feature &deck, std::span<const Feature *const> spans) {
-    const auto name = chartedName(deck);
-    const auto width = number(deck, "HORCLR");
-    const auto &d = deck.depths.front();
-    const auto h = metres(d);
-    const auto height = h ? notedHeight(deck, *h) : std::nullopt;
-    if (name.empty() || !width || !height || !scaledChart(deck.chart))
-        return false;
-    for (const auto *other : spans) {
-        if (other == &deck || deck.id.fingerprint != other->id.fingerprint ||
-            other->depths.front().datum != d.datum || number(*other, "HORCLR").value_or(0) < *width ||
-            chartedName(*other) != name)
-            continue;
-        const auto limit = metres(other->depths.front());
-        if (!limit || notedHeight(*other, *limit).value_or(0) <= *height)
-            continue;
-        const auto gap = ::chart::separation(deck.geometryWkb, other->geometryWkb);
-        if (gap && *gap <= 1.)
-            return true;
-    }
-    return false;
-}
-
 struct Graph {
     Projection projection;
     Shape water, channels, banks, regulated;
@@ -1127,10 +1103,21 @@ void add(RoutingStatistics &total, const RoutingStatistics &part) {
 }
 
 // The nearest position in open water that passes the check of a required one.
-std::optional<GeoPosition> nearbyWater(Queries &q, const RoutingRequest &request, GeoPosition from,
+std::optional<GeoPosition> nearbyWater(Queries &q, const RoutingRequest &request, GeoPosition from, Planner *planner,
                                        RoutingStatistics &stats, std::stop_token stop) {
+    const auto usable = [&](GeoPosition at) {
+        ++stats.validationPasses;
+        return validate(q, {at, at}, request.vessel, stop, &request, true).hasValidatedRoute();
+    };
+    constexpr double farthest = 4000;
+    if (planner) {
+        for (const auto at : planner->nearby(from, farthest))
+            if (usable(at))
+                return at;
+        return {};
+    }
     const std::array here{from, from};
-    for (double reach : {1000., 4000.}) {
+    for (double reach : {1000., farthest}) {
         if (stop.stop_requested() || radius(request.vessel) * 4 >= reach)
             continue;
         const auto survey = q.provisionalEvidence(here, reach, stop, request.dataPolicy);
@@ -1139,11 +1126,9 @@ std::optional<GeoPosition> nearbyWater(Queries &q, const RoutingRequest &request
                                     request.accountForTides && request.conditions ? &*request.conditions : nullptr, reach,
                                     RoutingMode::shortestDistance, 0, stop))
             continue;
-        for (const auto at : graph.nearest(stop)) {
-            ++stats.validationPasses;
-            if (validate(q, {at, at}, request.vessel, stop, &request, true).hasValidatedRoute())
+        for (const auto at : graph.nearest(stop))
+            if (usable(at))
                 return at;
-        }
     }
     return {};
 }
@@ -1188,6 +1173,13 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
     const bool regional = regionalRequest(request);
     const bool preflight = regional && !request.accountForTides && !request.accountForCurrents &&
                            !request.environment && valid(profile);
+    const bool sectioned = request.mode == RoutingMode::balanced || request.mode == RoutingMode::shortestDistance;
+    const bool single = request.alternatives == 1 && sectioned;
+    // Maps of the charted water show most passages without a survey of them.
+    std::optional<Planner> planner;
+    if (single && valid(profile) && (!request.accountForTides || request.conditions))
+        planner.emplace(q, request, points, stop);
+    const bool mapped = planner && planner->usable();
     unsigned passes = 0;
     auto endpoints = [&]() -> std::optional<RoutingResult> {
         std::optional<RoutingResult> blocked;
@@ -1216,7 +1208,7 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
             // A berth or an anchorage in shoal water is often a little way
             // from water that qualifies.
             cap.statistics.validationPasses = 0;
-            const auto closest = nearbyWater(q, request, points[i], cap.statistics, stop);
+            const auto closest = nearbyWater(q, request, points[i], mapped ? &*planner : nullptr, cap.statistics, stop);
             passes += cap.statistics.validationPasses;
             if (!blocked)
                 blocked = std::move(cap);
@@ -1236,11 +1228,19 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
         }
         return blocked;
     };
-    if (preflight)
+    if (preflight && !mapped)
         if (auto blocked = endpoints())
             return std::move(*blocked);
-    ++passes;
-    auto report = validate(q, points, profile, stop, &request, false, &storage);
+    RoutingResult report;
+    std::vector<Conflict> conflicts;
+    const auto straight = [&] {
+        ++passes;
+        conflicts.clear();
+        report = validate(q, points, profile, stop, &request, false, &storage, false, mapped ? &conflicts : nullptr);
+    };
+    const bool direct = !mapped || planner->direct();
+    if (direct)
+        straight();
     // A short straight line may already clear a side span. Try a local
     // detour before accepting it, and retain it if the main opening is
     // inaccessible or would lead to a lower clearance elsewhere.
@@ -1293,46 +1293,110 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
         report.statistics = stats;
         return report;
     }
+    RoutingStatistics stats;
+    bool disconnectedTracks = false;
+    const auto noWay = [&] {
+        report.status = RouteStatus::searchLimitReached;
+        // The other issues concern the direct line only.
+        RouteIssue summary{report.status, "No way around found. Add a point where you would pass", {}};
+        if (disconnectedTracks)
+            summary.reason = "No connected charted track found. Check shorter legs and add via points";
+        if (!report.issues.empty())
+            summary.position = report.issues.front().position;
+        report.issues.insert(report.issues.begin(), std::move(summary));
+    };
+    const auto complete = [&](RoutingResult result) {
+        result.statistics = stats;
+        result.statistics.validationPasses += passes;
+        result.statistics.searchExpansions += planner->expansions();
+        result.statistics.visibilityTests += planner->legs();
+        return result;
+    };
+    // A passage along connected charted tracks.
+    const auto tracked = [&]() -> std::optional<RoutingResult> {
+        auto track = recommendedTrack(q, request, stop);
+        disconnectedTracks = track.disconnected;
+        if (track.points.size() < 3 || stop.stop_requested())
+            return {};
+        ++passes;
+        auto checked = validate(q, track.points, profile, stop, &request);
+        if (!checked.hasValidatedRoute())
+            return {};
+        return checked;
+    };
+    const auto lacksInputs = [](const RoutingResult &result) {
+        // A missing crossing observation blocks that feature, not every path.
+        return result.status == RouteStatus::missingEnvironmentalData &&
+               std::ranges::any_of(result.issues, [](const RouteIssue &i) { return !i.feature; });
+    };
+    // Propose a passage, check it, and avoid what the check finds. Nothing if
+    // that does not settle whether there is one.
+    const auto planned = [&]() -> std::optional<RoutingResult> {
+        if (direct && !planner->learn(conflicts))
+            return {};
+        if (points.size() == 2 && request.mode == RoutingMode::balanced)
+            if (auto result = tracked())
+                return result;
+        constexpr int rounds = 12;
+        for (int round = 0; round < rounds && !stop.stop_requested(); ++round) {
+            Path path;
+            const auto outcome = planner->propose(path);
+            if (stop.stop_requested() || outcome == Planner::Outcome::unsettled)
+                return {};
+            if (outcome == Planner::Outcome::unreachable) {
+                if (auto blocked = endpoints())
+                    return blocked;
+                if (!direct)
+                    straight();
+                if (!report.hasValidatedRoute())
+                    noWay();
+                return report;
+            }
+            ++stats.regions;
+            progress(.1 + .8 * round / rounds);
+            ++passes;
+            conflicts.clear();
+            auto checked = validate(q, path, profile, stop, &request, false, nullptr, false, &conflicts);
+            if (checked.hasValidatedRoute())
+                return checked;
+            if (lacksInputs(checked) || !planner->learn(conflicts))
+                return {};
+        }
+        return {};
+    };
+    if (mapped && !report.hasValidatedRoute() && !lacksInputs(report) && !stop.stop_requested()) {
+        if (auto result = planned())
+            return complete(std::move(*result));
+        if (!direct)
+            straight();
+    }
     const bool preferUnscheduled = request.mode == RoutingMode::avoidOpeningBridges ||
         request.mode == RoutingMode::avoidLocks || request.mode == RoutingMode::minimumWaitingTime;
     const bool optimize = preferUnscheduled ||
         request.mode == RoutingMode::preferredChannels || request.mode == RoutingMode::greatestClearance;
-    // A missing crossing observation blocks that feature, not every path.
-    const bool missingInputs = report.status == RouteStatus::missingEnvironmentalData &&
-                               std::ranges::any_of(report.issues, [](const RouteIssue &i) { return !i.feature; });
-    if (missingInputs || report.status == RouteStatus::failed || !valid(profile) || stop.stop_requested() ||
+    if (lacksInputs(report) || report.status == RouteStatus::failed || !valid(profile) || stop.stop_requested() ||
         (report.hasValidatedRoute() && !optimize && request.alternatives == 1)) {
         report.statistics.validationPasses = passes;
         return report;
     }
-    if (!preflight && !report.hasValidatedRoute())
+    if ((mapped || !preflight) && !report.hasValidatedRoute())
         if (auto blocked = endpoints())
             return std::move(*blocked);
-    RoutingStatistics stats;
     stats.validationPasses = passes;
-    bool disconnectedTracks = false;
-    if (!report.hasValidatedRoute() && points.size() == 2 && request.alternatives == 1 &&
+    if (!mapped && !report.hasValidatedRoute() && points.size() == 2 && request.alternatives == 1 &&
         (request.mode == RoutingMode::balanced || request.mode == RoutingMode::preferredChannels) &&
-        std::ranges::any_of(report.sources, scaledChart)) {
-        auto track = recommendedTrack(q, request, stop);
-        disconnectedTracks = track.disconnected;
-        if (track.points.size() > 2 && !stop.stop_requested()) {
-            ++stats.validationPasses;
-            auto checked = validate(q, track.points, profile, stop, &request);
-            if (checked.hasValidatedRoute()) {
-                checked.statistics = stats;
-                return checked;
-            }
+        std::ranges::any_of(report.sources, scaledChart))
+        if (auto result = tracked()) {
+            stats.validationPasses = passes;
+            result->statistics = stats;
+            return std::move(*result);
         }
-    }
-    const bool sectioned = request.mode == RoutingMode::balanced || request.mode == RoutingMode::shortestDistance;
     // Water between two distant places can lead far away from the line
     // between them. One search window cannot hold all of it.
     constexpr double longLeg = 18520, narrowWindow = 1000;
     const bool distant = std::ranges::adjacent_find(points, [](GeoPosition a, GeoPosition b) {
         return Course({a, b}).length() > longLeg;
     }) != points.end();
-    const bool single = request.alternatives == 1 && sectioned;
     // Each leg between required stops on its own, then the whole passage.
     const auto legwise = [&]() -> std::optional<RoutingResult> {
         Path path{points.front()};
@@ -1545,16 +1609,8 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
         add(result.statistics, stats);
         return result;
     }
-    if (!report.hasValidatedRoute()) {
-        report.status = RouteStatus::searchLimitReached;
-        // The other issues concern the direct line only.
-        RouteIssue summary{report.status, "No way around found. Add a point where you would pass", {}};
-        if (disconnectedTracks)
-            summary.reason = "No connected charted track found. Check shorter legs and add via points";
-        if (!report.issues.empty())
-            summary.position = report.issues.front().position;
-        report.issues.insert(report.issues.begin(), std::move(summary));
-    }
+    if (!report.hasValidatedRoute())
+        noWay();
     // Report the union of the retained candidates, including alternatives
     // selected before a better channel or clearance solution was found.
     if (report.hasValidatedRoute()) {

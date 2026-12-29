@@ -43,11 +43,13 @@ chartplotter --route-from -0.01,0 --route-to 0.01,0 --cache-dir ./cache \
 
 CLI coordinates are longitude,latitude. Repeat `--route-via` in travel order. GPX exports the preferred passage. The SDK offers `calculate(start,destination,vessel)`, `calculate(start,destination)`, `calculateTo(destination)` and `calculateVia(start,via,destination)`. The last three require [confirmed vessel settings](routing/vessel-profiles.md). See [passage validity and recalculation](routing/route-validation.md). A current valid fix is required for calculateTo.
 
-The planner checks the direct itinerary first. For a leg over 10 NM it then [sketches a rough course](routing/pathfinding.md#long-detours) on the charts and searches in detail along it. Shorter legs start with windows of 250 m and 1 km around the direct line and use the sketch if these have no way through. A wreck, obstruction or isolated rock can also trigger a 50 m search if the vessel corridor fits. Each proposed route goes through independent validation against the original chart evidence.
+The planner looks for a short way with few turns on [maps of the charted water](routing/pathfinding.md#charted-water-maps) that it draws for the vessel. A clear direct itinerary needs no search. Each proposed route goes through independent validation against the original chart evidence, and anything that rejects it is avoided by the next proposal.
+
+Requests for alternatives or for another mode use a [graph search](routing/pathfinding.md#graph-search). For a leg over 10 NM it [sketches a rough course](routing/pathfinding.md#long-detours) on the charts and searches in detail along it. Shorter legs start with windows of 250 m and 1 km around the direct line and use the sketch if these have no way through. A wreck, obstruction or isolated rock can also trigger a 50 m search if the vessel corridor fits.
 
 A start or destination in a marina is often in water without a sufficient charted depth. The search does not move it. The result then names the reason and offers the nearest usable water in `nearbyWater`.
 
-The [search algorithm](routing/pathfinding.md) uses a visibility graph for smaller problems and a triangle graph when the visibility budget is exceeded. Balanced mode accounts for turn costs and travel outside charted fairways. Shortest-distance mode prioritizes length. A request accepts up to 32 via points and one to five candidates.
+The graph search uses a visibility graph for smaller problems and a triangle graph when the visibility budget is exceeded. Balanced mode accounts for turn costs. Shortest-distance mode prioritizes length. A request accepts up to 32 via points and one to five candidates.
 
 | Search setting | Default | Allowed range |
 | --- | ---: | ---: |
@@ -55,7 +57,7 @@ The [search algorithm](routing/pathfinding.md) uses a visibility graph for small
 | `--routing-portal-budget` | 12 | 3–32 |
 | `--routing-edge-budget` | 500,000 | 1–10,000,000 |
 
-For a single balanced or shortest-distance passage the engine divides a long course into up to 64 sections of about 10 NM each, with windows of 1 and 3 km around the course. Only the cheapest path to each intermediate crossing survives. With via points each leg is searched on its own. A bounded search can miss feasible routes. Exhausting a budget does not prove that the destination is unreachable.
+For a single passage the graph search divides a long course into up to 64 sections of about 10 NM each, with windows of 1 and 3 km around the course. Only the cheapest path to each intermediate crossing survives. With via points each leg is searched on its own. A bounded search can miss feasible routes. Exhausting a budget does not prove that the destination is unreachable.
 
 ## Storage, viewer and guidance
 
@@ -73,7 +75,7 @@ After **Use route** or a successful **Check**, export the unchanged passage to k
 
 Call `routing().guidance(candidate, activeLeg)` with a zero-based leg index to read guidance from a fresh fix. Cross-track (positive to starboard) and along-track distances share the WGS84 projection used by the monitor and tracker. Time to the waypoint requires positive closing speed. For continuous updates, call `routing().startGuidance(candidate.id, activeLeg)` on a current validated result. Read `navigation().snapshot().route` after host fixes or freshness changes. Use `suspendGuidance()`, `resumeGuidance()`, `confirmNextLeg(snapshot.revision, snapshot.leg)` and `stopGuidance()` on the routing facade. Confirm the revision and leg the operator reviewed. A lost fix blocks confirmation and restarts any required wait. A reliable fix inside the waypoint radius can restore a previously observed arrival. If a transition reports `historyLost`, refresh the navigation snapshot before acting. Multi-leg plans with positive turn radius cannot use the straight-leg tracker.
 
-Detour searches reuse triangle connectivity and simplified geographic outlines in the cache's routing.sqlite. Geometry is keyed by source fingerprint, WKB hash and generator table version, independent of vessel. Read failure falls back to source geometry. To warm this cache for a small region, use `chartplotter --prepare-routing west,south,east,north --cache-dir ./cache` with decimal degrees. Regional preparation streams spatial candidates from local and mounted stores in batches. A bounding box may cache extra outlines. Successful preparation establishes no survey, coverage or clearance claim. A full scan retires obsolete source fingerprints. Search still requires the original feature databases.
+Graph searches reuse triangle connectivity and simplified geographic outlines in the cache's routing.sqlite. Charted water maps read the original outlines and need neither. Geometry is keyed by source fingerprint, WKB hash and generator table version, independent of vessel. Read failure falls back to source geometry. To warm this cache for a small region, use `chartplotter --prepare-routing west,south,east,north --cache-dir ./cache` with decimal degrees. Regional preparation streams spatial candidates from local and mounted stores in batches. A bounding box may cache extra outlines. Successful preparation establishes no survey, coverage or clearance claim. A full scan retires obsolete source fingerprints. Search still requires the original feature databases.
 
 ## Time and water levels
 

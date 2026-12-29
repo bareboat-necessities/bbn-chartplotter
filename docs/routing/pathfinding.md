@@ -1,5 +1,61 @@
 # Search behavior
 
+A request for one balanced or shortest passage is planned on
+[charted water maps](#charted-water-maps). Requests for alternatives, for
+another mode or with a geographic forecast provider use the
+[graph search](#graph-search). So do regions the maps do not support, and
+searches that end without a clear answer on them.
+
+## Charted water maps
+
+The planner draws depth areas, survey quality, land, structures and rules on
+grids in degrees. In each cell the
+[largest scale](../routing.md#best-scale-and-activity-restrictions) decides, and
+the vessel decides whether the cell is open. Three maps cover the same region:
+
+| Map | Cell size | Purpose |
+| --- | --- | --- |
+| Wide | Four coarse cells | Finds the way around whole islands |
+| Coarse | 25–75 m depending on the distance | Follows that way closely |
+| Fine | A quarter of half the corridor width, at least 3 m | Decides at narrow parts |
+
+The region extends beyond the points by half the distance plus 30 km. It is
+drawn in blocks when the search first reaches them, so open water that nobody
+crosses costs nothing. Every cell knows its distance to the nearest danger, up
+to 16 cells away.
+
+1. If the maps show open water all along the straight legs, only these are
+   checked against the charts.
+2. A front spreads over the wide map from both ends and over the coarse map
+   along what it found. It measures the distance in any direction rather than
+   in eight, which keeps the way over open water straight.
+3. The fine map confirms narrow parts. Cells without a way through are closed
+   and the search repeats.
+4. The way is pulled tight. Waypoints stay only where a leg cannot pass, and
+   each moves to the place where its legs cost least.
+5. The [full check](route-validation.md) tests the result against the original
+   chart features. Whatever it rejects is closed on the maps for the next
+   proposal, up to twelve times.
+
+A cell with an edge through it may still hold a passage. If there is no way
+over open cells the search tries these too, and settles them on the fine map.
+When this fails as well, the charted water ends before the destination and the
+result says so. The maps only suggest where to go. No route is returned without
+the full check.
+
+Balanced mode counts each waypoint as `turnPenaltyMeters`, but at least 0.1% of
+the distance within 40–150 m. A metre close to a danger costs up to 60% more and
+one in an area with rules 20% more. Shortest-distance mode drops both and passes
+dangers as closely as the vessel may. `channelWeight` has no effect here. Use
+`preferredChannels` to follow fairways.
+
+`edgeBudget` limits each search to 16 cells per unit. In the report `regions`
+counts proposals, `searchExpansions` cells and `visibilityTests` the legs that
+were tested on the maps. Regions across the 180° meridian or close to a pole have
+no maps.
+
+## Graph search
+
 Short routes use visibility A* over a metric water mask. Windows with more
 than `visibilityVertexBudget` vertices switch to the sparse triangle graph, or
 to a [grid](#long-detours) where the shores are very detailed.
@@ -10,7 +66,7 @@ is a lower bound on the nonnegative edge costs within a single projection.
 ## Long detours
 
 The water between two distant places can lead far away from the line between
-them.
+them. The graph search has two ways to find it.
 
 ### Regional grid
 
