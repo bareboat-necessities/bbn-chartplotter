@@ -57,6 +57,9 @@ struct PackRequest {
     // Invoked serially by storage and transfer workers. Copy events before posting to a UI thread.
     std::function<void(const PackInstallProgress&)> onProgress{};
     bool ensurePortrayal{};
+    // Delete the revisions that an installation or update replaces. One that a
+    // reader still uses, or that cannot be deleted, stays until PackAction::prune.
+    bool pruneReplaced{};
     // Pass the available or preview report's snapshot to install the exact
     // revisions reviewed by the user. installMedia rejects changes to the
     // reviewed files. Actions other than install and installMedia ignore it.

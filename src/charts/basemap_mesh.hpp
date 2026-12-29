@@ -37,6 +37,9 @@ using BasemapPreparationObserver = std::function<void(const BasemapPreparationPr
 
 [[nodiscard]] std::filesystem::path preparedBasemapPath(const std::filesystem::path& cacheDir,
                                                        BasemapResolution resolution);
+// The mesh that a store opens: the cache's own, else that of the installed world-shapes pack.
+[[nodiscard]] std::filesystem::path mountedBasemapPath(const std::filesystem::path& cacheDir,
+                                                       BasemapResolution resolution);
 [[nodiscard]] std::filesystem::path basemapPreparationLockPath(const std::filesystem::path& cacheDir,
                                                               BasemapResolution resolution);
 [[nodiscard]] std::uintmax_t preparedBasemapTemporaryBytes(const std::filesystem::path& cacheDir);

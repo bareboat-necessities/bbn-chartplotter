@@ -31,7 +31,7 @@ The viewer starts with the visible area. Broader charts can appear first while f
 
 To add [prepared charts](packs.md), tap **Packs** in the status bar or Layers menu, or press **Ctrl+K**. The same screens are available in Setup. Choose **Browse catalogue** to find a region, turn on **3D relief** for matching terrain, then tap **Download**. Use **Hide** to keep using the chart while installation continues. Reopen **Packs** to check progress or manage installed charts.
 
-For USB installation, open **Packs → Import from files** and select the folder containing the manifest and numbered volumes. Follow the [offline installation instructions](packs.md#usb-and-offline-use). To check a pack, tap it on the **Charts** page and choose **Verify installation**. To uninstall it, choose **Remove** and confirm.
+For USB installation, open **Packs → Import from files** and select the folder containing the manifest and numbered volumes. Follow the [offline installation instructions](packs.md#usb-and-offline-use). To check a pack, tap it on the **Charts** page and choose **Verify installation**. To uninstall it, choose **Remove** and confirm. **Check for updates** on the same page looks for newer revisions of your installed charts, and **Update all** installs them. See [chart updates](packs.md#maintenance).
 
 Press **Shift+L** to switch individual providers, including **Local ENC files** when present. **Show all** followed by **Apply** also enables NOAA online tiles and can start downloads. **Nautical charts** hides the whole group without losing the individual selections. The basemap and 3D relief have separate switches. The **Layers hidden** notice indicates a filter on a layer enabled at startup.
 

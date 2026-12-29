@@ -77,7 +77,7 @@ InventoryStamp stamp(const std::filesystem::path& cache) {
     InventoryStamp result{};
     for (const auto level : levels) {
         chart::platform::FileInfo info{};
-        if (chart::platform::stat(preparedBasemapPath(cache, level).c_str(), &info) == 0) {
+        if (chart::platform::stat(mountedBasemapPath(cache, level).c_str(), &info) == 0) {
             result[resolutionIndex(level)] = {info.st_ino, info.st_dev, info.st_size,
                                               info.st_mtim.tv_sec, info.st_mtim.tv_nsec};
         }

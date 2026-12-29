@@ -28,7 +28,15 @@ bool ready(api::EngineOptions c) {
     if (!engine)
         return false;
     std::ostringstream log;
-    return bool(engine.value()->storage().processPacks(verifyBase(), {}, log));
+    auto &storage = engine.value()->storage();
+    if (!storage.processPacks(verifyBase(), {}, log))
+        return false;
+    // An update leaves the revisions that the viewer showed at that moment.
+    // A failure to delete them must not keep the viewer from starting.
+    Request leftovers;
+    leftovers.action = Action::prune;
+    static_cast<void>(storage.processPacks(leftovers, {}, log));
+    return true;
 }
 namespace {
 using namespace std::string_literals;
@@ -184,13 +192,14 @@ struct Wizard : PackControls {
     std::optional<Press> pressed;
     Bounds boat{};
 
-    std::set<std::string> selected;
+    std::set<std::string> selected, updating; // The cart, and the installed packs that are being updated.
     std::string region, search;
     std::vector<fs::path> media;
     Report inventory, catalogue;
     std::optional<Report> plan;
     std::function<void()> stopped; // Runs in place of the result of a stopped job.
     bool autoRelief{}, accepted{}, repair{}, remote{}, verified{}, verifying{}, disconnected{};
+    bool published{}; // The catalogue came from the publisher and can hold updates.
 
     Wizard(Profile &p, fs::path f, const api::JobRequest &job, Overrides o, int start,
            ViewerPacks *host = nullptr, PackProcess process = {}, std::string_view agreement = {})
@@ -386,7 +395,7 @@ struct Wizard : PackControls {
             banner(tr(failureText()));
             press({left, from, right, top - 8}, [this] { failureDetails(); });
         } else if (!message.empty())
-            banner(tr(message));
+            banner(tr(message), message != "Verified" && message != "Installed" && message != "No updates available");
     }
     void failureDetails() {
         open(tr("Details"), [this] {
@@ -1163,8 +1172,9 @@ struct Wizard : PackControls {
         region.clear();
         search.clear();
         inventory = {};
-        remote = wantReady = false;
+        remote = published = wantReady = false;
         media.clear();
+        updating.clear();
         refresh();
         std::error_code ec;
         disconnected = repair && !fs::is_directory(directory(config), ec);
@@ -1192,15 +1202,72 @@ struct Wizard : PackControls {
                 catalogueRequest();
         });
     }
-    void catalogueRequest() {
+    void loadCatalogue(std::function<void()> then) {
         media.clear();
         plan.reset();
         Request available;
         available.action = Action::available;
-        jobs.start(config, available, [this](auto &r) {
+        jobs.start(config, available, [this, then = std::move(then)](auto &r) {
             catalogue = r;
-            remote = true;
+            published = true;
             page = 0;
+            then();
+        });
+    }
+    void catalogueRequest() {
+        loadCatalogue([this] { remote = true; });
+    }
+
+    // Installed packs that have a newer revision in the published catalogue.
+    Updates updates() const { return published ? Updates(catalogue) : Updates{}; }
+    void checkUpdates() {
+        loadCatalogue([this] {
+            if (updates().ids.empty())
+                message = "No updates available";
+        });
+    }
+    // Replace installed packs with their published revisions. The cart stays as it is.
+    void update(std::set<std::string> ids, bool reload = false) {
+        closeSheets();
+        if (!published || reload) {
+            loadCatalogue([this, ids = std::move(ids)]() mutable {
+                const auto offered = updates().ids;
+                std::erase_if(ids, [&](const auto &id) { return !offered.contains(id); });
+                if (ids.empty()) {
+                    updating.clear();
+                    message = "No updates available";
+                } else
+                    update(std::move(ids));
+            });
+            return;
+        }
+        media.clear();
+        updating = std::move(ids);
+        preview();
+    }
+    bool renewing() const { return media.empty() && !updating.empty(); }
+    // Return to the page that the update started from, with the new revisions.
+    void finishUpdate() {
+        jobs.start(config, {}, [this](auto &report) {
+            inventory = report;
+            catalogue.availableBytes = report.availableBytes;
+            for (auto &p : catalogue.packs) {
+                const auto now = std::ranges::find(report.packs, p.id, &api::PackInfo::id);
+                if (now == report.packs.end())
+                    continue;
+                p.installedRevision = now->installedRevision;
+                p.outdated = now->outdated;
+                p.installedExpired = now->installedExpired;
+                if (packCurrent(p))
+                    p.remainingBytes = 0;
+            }
+            updating.clear();
+            plan.reset();
+            closeSheets();
+            step = chartsPage;
+            page = 0;
+            focus = -1;
+            message = "Installed";
         });
     }
     Request request() const {
@@ -1212,12 +1279,15 @@ struct Wizard : PackControls {
             r.matchingTerrain = autoRelief;
         } else {
             r.action = Action::install;
-            r.ids = Cart(catalogue, selected, autoRelief).requestIds();
+            if (renewing())
+                r.ids.assign(updating.begin(), updating.end());
+            else
+                r.ids = Cart(catalogue, selected, autoRelief).requestIds();
             r.catalogue = catalogue.catalogue;
         }
         if (plan)
             r.catalogue = plan->catalogue;
-        r.ensurePortrayal = true;
+        r.ensurePortrayal = r.pruneReplaced = true;
         r.acceptNoaaAgreement = consent();
         return r;
     }
@@ -1235,6 +1305,7 @@ struct Wizard : PackControls {
     }
     void download() {
         media.clear();
+        updating.clear();
         Cart cart(catalogue, selected, autoRelief);
         if (!cart.unavailable.empty()) {
             if (sheets.empty())
@@ -1250,7 +1321,7 @@ struct Wizard : PackControls {
     }
     void approve() {
         if (!fitsStorage(*plan)) {
-            if (media.empty() && sheets.empty())
+            if (media.empty() && sheets.empty() && !renewing())
                 selection();
             message = "Not enough space. Remove packs or change drive.";
             return;
@@ -1261,10 +1332,15 @@ struct Wizard : PackControls {
             install();
     }
     void install() {
-        verifying = verified = false;
+        verifying = false;
+        verified = verified && renewing(); // Updates keep a checked basemap or check the new one.
         auto r = request();
         go(installPage);
         jobs.start(config, r, [this](const Report &result) {
+            if (renewing()) {
+                finishUpdate();
+                return;
+            }
             // A newly activated map passed content, database, symbol and
             // storage checks in this operation. Recheck pre-existing maps.
             if (viewer || std::ranges::find(result.activated, "world-shapes") != result.activated.end())
@@ -1291,7 +1367,8 @@ struct Wizard : PackControls {
             }
             // The catalogue still describes the time before the installation.
             catalogue = report;
-            remote = false;
+            updating.clear();
+            remote = published = false;
             verified = true;
             go(single ? settingsPage : readyPage);
         });
@@ -1415,6 +1492,7 @@ struct Wizard : PackControls {
             auto select = [this, importing](fs::path p) {
                 closeSheets();
                 if (importing) {
+                    updating.clear();
                     media = {p};
                     preview();
                 } else {
@@ -1526,8 +1604,13 @@ struct Wizard : PackControls {
             return;
         }
         const bool base = hasBase();
+        const auto news = updates();
+        if (online && !news.ids.empty())
+            row(tr("Update all"), [this] { updateAll(); }, base, updateSize(news), "refresh-google", amber);
         if (online)
             row(tr("Browse catalogue"), [this] { catalogueRequest(); }, !base, {}, "chart-search", accent);
+        if (online && news.ids.empty() && !inventory.packs.empty())
+            row(tr("Check for updates"), [this] { checkUpdates(); }, false, {}, "refresh-google", sky);
         row(tr("Import from files"), [this] { browse({}, true); }, !online && !base, {}, "usb-stick", amber);
         if (!viewer) {
             storageRow();
@@ -1535,12 +1618,16 @@ struct Wizard : PackControls {
         }
         if (repair)
             row(tr("Repair installation"), [this] { inspect(); }, false, {}, "refresh-google", violet);
-        for (auto &p : inventory.packs)
-            if (p.id != "world-shapes" || repair) {
-                const auto symbol = packIcon(p.id, p.type);
-                row(chartName(p), [this, id = p.id] { details(id); }, false,
-                    p.outdated || p.installedExpired ? tr("Update") : "✓", symbol, packHue(symbol));
-            }
+        // What needs attention comes first.
+        const auto old = [&](const api::PackInfo &p) { return p.outdated || p.installedExpired || news.ids.contains(p.id); };
+        for (bool update : {true, false})
+            for (auto &p : inventory.packs)
+                if (old(p) == update && (p.id != "world-shapes" || repair || update)) {
+                    const auto symbol = packIcon(p.id, p.type);
+                    row(chartName(p), [this, id = p.id] { details(id); }, false,
+                        !update ? "✓" : published && !news.ids.contains(p.id) ? tr("Unavailable") : tr("Update"), symbol,
+                        packHue(symbol));
+                }
         list({left, top, right, bottom}, across);
         if (viewer)
             footer(tr("Close"), "check-google", [this] { quit = true; });
@@ -1577,6 +1664,11 @@ struct Wizard : PackControls {
         return result;
     }
     bool chosen(const api::PackInfo &p, const Cart &cart) const { return cart.ids.contains(p.id) || packCurrent(p); }
+
+    static std::string updateSize(const Updates &news) {
+        return news.downloadBytes ? (news.estimated ? "≈ " : "") + sizeText(news.downloadBytes) : "";
+    }
+    void updateAll() { update(updates().ids); }
 
     // In Arabic and Persian a mark keeps the number in front of its unit.
     std::string downloadLabel(const Cart &cart) const {
@@ -1691,10 +1783,14 @@ struct Wizard : PackControls {
             top += height + gap;
         }
         const auto all = regions();
-        const int extra = viewer ? 0 : 1, across = std::clamp(int((right - left) / 220), 2, 4);
+        const auto news = updates();
+        const int first = news.ids.empty() ? 0 : 1, extra = first + (viewer ? 0 : 1);
+        const int across = std::clamp(int((right - left) / 220), 2, 4);
         grid({left, top, right, bottom}, int(all.size()) + extra, across, 84, 190, [&](Bounds b, int i) {
-            if (i < int(all.size()))
-                regionTile(b, all[i], cart);
+            if (i < first)
+                tile(b, "refresh-google", amber, tr("Update all"), updateSize(news), [this] { updateAll(); });
+            else if (i - first < int(all.size()))
+                regionTile(b, all[i - first], cart);
             else
                 tile(b, "usb-stick", amber, tr("Import from files"), {}, [this] { browse({}, true); });
         });
@@ -1846,7 +1942,10 @@ struct Wizard : PackControls {
             const bool installed = !p->installedRevision.empty() || p->installedOnly;
             const bool picked = cart.ids.contains(id), fixed = id == "world-shapes" || cart.automatic.contains(id);
             const bool offered = remote && !fixed && !packCurrent(*p) && (packAvailable(*p) || picked);
-            if (offered)
+            // Without the published catalogue, look there first for what can't be used any more.
+            const bool update = !offered && !config.network.offline &&
+                                (published ? packUpdate(*p) : installed && (p->outdated || p->installedExpired));
+            if (offered || update)
                 reserve();
             auto [area, body] = panes(.46, std::clamp((bottom - top) * .4, 80., 260.));
             paint.box({area.west - 1, area.south - 1, area.east + 1, area.north + 1}, {edge(), 0, 2}, 5, 2);
@@ -1885,9 +1984,17 @@ struct Wizard : PackControls {
                 }, false, {}, "check-google", sky);
                 row(tr("Remove"), [this, id] { removePacks(id); }, false, {}, "delete", coral);
             }
-            if (p->generatedUtc.size() >= 10)
-                row(tr("Published"), {}, false, p->generatedUtc.substr(0, 10), "time", muted());
+            if (p->generatedUtc.size() >= 10) {
+                auto date = p->generatedUtc.substr(0, 10);
+                // An update shows what it replaces.
+                const auto before = std::ranges::find(inventory.packs, id, &api::PackInfo::id);
+                if (published && packUpdate(*p) && before != inventory.packs.end() && before->generatedUtc.size() >= 10)
+                    date = before->generatedUtc.substr(0, 10) + " → " + date;
+                row(tr("Published"), {}, false, date, "time", muted());
+            }
             list(body);
+            if (update)
+                footer(tr("Update"), "refresh-google", [this, id] { this->update({id}); });
             if (offered)
                 footer(tr(picked ? "Remove" : "Add"), picked ? "delete" : "check-google", [this, id] {
                     closeSheet();
@@ -2022,6 +2129,8 @@ struct Wizard : PackControls {
         jobs.error.clear();
         if (!media.empty())
             preview();
+        else if (renewing())
+            update(updating, true); // The publisher may have replaced the revision again.
         else if (stale || !remote)
             catalogueRequest();
         else
@@ -2045,7 +2154,7 @@ struct Wizard : PackControls {
     void abandon() {
         stopThen([this] {
             // The first run has no other page of charts to return to.
-            if (!remote && !viewer && !single && !repair)
+            if (!remote && !viewer && !single && !repair && (!profile.complete() || inventory.packs.empty()))
                 go(boatPage);
         });
     }

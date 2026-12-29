@@ -13,6 +13,8 @@
 
 #include <format>
 #include <numbers>
+#include <optional>
+#include <system_error>
 #include <thread>
 
 namespace chart::hydro {
@@ -87,13 +89,33 @@ std::vector<Sample> load(sqlite3* db, const Path& cache, std::int64_t id, Time n
 // Never resolve a packed product using a writable database's rowid.
 template<class F>
 void withInstalledHydro(F visit) {
-    for (const auto& root : packRoots()) {
-        if (root.parent_path().filename() != "tides-currents") continue;
-        const auto path = (root / "hydro" / "hydro.sqlite").u8string();
-        auto db = sqlite::open(reinterpret_cast<const char*>(path.c_str()), SQLITE_OPEN_READONLY);
-        sqlite::execute(db.get(), "PRAGMA trusted_schema=OFF; PRAGMA cache_size=-512");
-        visit(db.get(),root);
+    const auto mounted = [] {
+        for (const auto& root : packRoots())
+            if (root.parent_path().filename() == "tides-currents") return root;
+        return Path{};
+    };
+    // An update deletes the revision that it replaces, unless a lease is held.
+    std::optional<CacheLock> lease;
+    auto root = mounted();
+    while (!root.empty()) {
+        lease.reset();
+        try {
+            lease.emplace(Path(root) += ".lease", std::stop_token{}, LOCK_SH);
+        } catch (const std::system_error& error) {
+            // Whoever may not write here can still read the pack.
+            if (error.code() != std::errc::permission_denied &&
+                error.code() != std::errc::read_only_file_system) throw;
+        }
+        // The update can have come before the lease.
+        auto current = mounted();
+        if (current == root) break;
+        root = std::move(current);
     }
+    if (root.empty()) return;
+    const auto path = (root / "hydro" / "hydro.sqlite").u8string();
+    auto db = sqlite::open(reinterpret_cast<const char*>(path.c_str()), SQLITE_OPEN_READONLY);
+    sqlite::execute(db.get(), "PRAGMA trusted_schema=OFF; PRAGMA cache_size=-512");
+    visit(db.get(),root);
 }
 
 using Candidate = std::pair<std::int64_t, Station>;
