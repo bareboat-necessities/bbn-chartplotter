@@ -307,6 +307,8 @@ int routeCommand(int argc, char **argv) {
                           {"searchRegions", r.statistics.regions},
                           {"validationPasses", r.statistics.validationPasses},
                           {"calculationMilliseconds", r.statistics.elapsed.count()}};
+    for (auto g : r.unverifiedSketch)
+        json["unverifiedSketchLonLat"].push_back({g.longitude, g.latitude});
     for (auto g : r.gaps)
         json["gapsLonLat"].push_back({g.longitude, g.latitude});
     for (auto &issue : r.issues) {

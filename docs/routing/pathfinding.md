@@ -6,7 +6,42 @@ The default is 2,048. Set 2 to exercise the mesh on small fixtures.
 The reference Dijkstra search uses zero heuristic. Euclidean distance
 is a lower bound on the nonnegative edge costs within a single projection.
 
-Long routes split at approximately ten nautical miles. In addition to the
+For single-result balanced and shortest-distance trips between 18 and
+100 NM, the planner tries a regional grid when there are no via points
+or geographic forecast provider. Requests with an `environment` provider
+use a separate itinerary search with multiple proposals. On static trips
+it checks the mandatory endpoints before spending time on a long direct
+track. If the endpoints pass and the direct track fails, one indexed
+scan per store reads depth areas, land, spans and selected hazards into a
+temporary grid of at most 2,500 × 2,500 cells. The window extends beyond
+both endpoints so the path can double back around a peninsula. It uses a
+local longitude/latitude scale, excluding polar and date-line windows.
+Cell size starts at 40 m. The grid may miss narrow channels or obstacles.
+
+Eight-way search starts at the more confined end to limit work in open
+water. Balanced mode puts an extra cost on passages only a pixel from the
+edge. Straight chords reduce the number of turns. The full validator checks
+the resulting track in the requested direction against the original chart
+features, including the vessel sweep, coverage and crossing clearances.
+The planner can mask conflicting features and retry once within the same
+edge budget. Only a validated track can become a route candidate.
+
+If endpoint checks fail solely on certain operational conditions or
+generalized NOAA overview features, a failed result may also contain an
+**unchecked sketch**. The orange sketch uses detailed chart geometry
+and may omit generalized land, depth areas and bridge symbols without
+heights from NOAA charts at 1:350,000 or smaller scale. In the search
+grid a measured fixed span can clear an overlapping unknown bridge symbol
+from a less detailed chart. Known low spans remain obstacles. The sketch
+has no survey of the intervening legs. The UI labels it as unsuitable
+for navigation. It keeps the editable draft visible in red and the sketch
+outside the editor and guidance. The CLI reports
+`unverifiedSketchLonLat` separately, returns exit code 3 and writes no GPX.
+Detailed endpoint shoals, entry prohibitions and missing coverage still
+stop the search.
+
+If the grid cannot produce a validated candidate for a trip with clear
+endpoints, long routes split at approximately ten nautical miles. In addition to the
 nominal centre and side positions the frontier probes midpoints of connected
 water intervals on the transverse cut. `portalBudget` limits the frontier
 to 3–32 positions (default 12). Only the cheapest prefix per portal survives.

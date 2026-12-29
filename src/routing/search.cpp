@@ -626,6 +626,55 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
     points.insert(points.begin(), request.start);
     points.push_back(request.destination);
     const auto &profile = request.vessel;
+    // A long beeline across land can touch thousands of unrelated
+    // features. Check the mandatory caps first for regional searches.
+    const bool regional = regionalRequest(request);
+    const bool preflight = regional && !request.accountForTides && !request.accountForCurrents &&
+                           !request.environment && valid(profile);
+    unsigned passes = 0;
+    auto endpoints = [&]() -> std::optional<RoutingResult> {
+        std::optional<RoutingResult> blocked;
+        for (size_t i = 0; i < points.size(); ++i) {
+            ++passes;
+            // A zero-length native corridor has the same metric cap as
+            // either end of a moving leg. Search cannot move these points.
+            auto cap = validate(q, {points[i], points[i]}, profile, stop, &request, true);
+            if (cap.hasValidatedRoute())
+                continue;
+            auto label = i == 0 ? "Departure" : i + 1 == points.size() ? "Destination" : "Via point";
+            for (auto &issue : cap.issues)
+                issue.reason = std::string(label) + ": " + issue.reason;
+            cap.statistics.validationPasses = passes;
+            // Only offer a map sketch for operational conditions or a
+            // potential conflict with a generalized NOAA overview. Never
+            // treat these as resolved or override detailed shoals or land.
+            if (!preflight || stop.stop_requested() || cap.issues.empty() ||
+                !std::ranges::all_of(cap.issues, [](const RouteIssue &issue) {
+                    if (!issue.feature)
+                        return false;
+                    auto &type = issue.feature->type;
+                    return (issue.status == RouteStatus::conditional && (type == "RESARE" || type == "CTNARE")) ||
+                           (issue.chart && overviewChart(*issue.chart) &&
+                            (type == "LNDARE" || type == "DEPARE" || type == "M_QUAL"));
+                }))
+                return cap;
+            if (!blocked)
+                blocked = std::move(cap);
+            else {
+                blocked->issues.insert(blocked->issues.end(), cap.issues.begin(), cap.issues.end());
+                blocked->sources.insert(blocked->sources.end(), cap.sources.begin(), cap.sources.end());
+            }
+        }
+        if (blocked) {
+            blocked->statistics.validationPasses = passes;
+            gridRoute(q, request, blocked->statistics, stop, &blocked->unverifiedSketch);
+        }
+        return blocked;
+    };
+    if (preflight)
+        if (auto blocked = endpoints())
+            return std::move(*blocked);
+    ++passes;
     auto report = validate(q, points, profile, stop, &request, false, &storage);
     // If a legal direct passage runs close to the minimum depth, price a
     // second proposal through deeper water. The larger margin only guides
@@ -639,7 +688,7 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
         deeper.vessel.minimumUnderKeelClearanceMeters += .25 * *profile.draftMeters;
         auto option = calculate(q, storage, deeper, stop, progress);
         auto stats = option.statistics;
-        stats.validationPasses += 1;
+        stats.validationPasses += passes;
         if (option.hasValidatedRoute() && option.preferred().waypoints != points) {
             auto checked = validate(q, option.preferred().waypoints, profile, stop, &request);
             ++stats.validationPasses;
@@ -658,28 +707,20 @@ RoutingResult calculate(Queries &q, const StorageOptions &storage, const Routing
     const bool missingInputs = report.status == RouteStatus::missingEnvironmentalData &&
                                std::ranges::any_of(report.issues, [](const RouteIssue &i) { return !i.feature; });
     if (missingInputs || report.status == RouteStatus::failed || !valid(profile) || stop.stop_requested() ||
-        (report.hasValidatedRoute() && !optimize && request.alternatives == 1))
+        (report.hasValidatedRoute() && !optimize && request.alternatives == 1)) {
+        report.statistics.validationPasses = passes;
         return report;
-    // Mandatory endpoints cannot be moved by the search. A zero-length native
-    // corridor produces the same metric cap as either end of a moving leg.
-    unsigned passes = 1;
-    if (!report.hasValidatedRoute()) {
-        for (size_t i = 0; i < points.size(); ++i) {
-            ++passes;
-            auto cap = validate(q, {points[i], points[i]}, profile, stop, &request, true);
-            if (!cap.hasValidatedRoute()) {
-                auto label = i == 0 ? "Departure" : i + 1 == points.size() ? "Destination" : "Via point";
-                for (auto &issue : cap.issues)
-                    issue.reason = std::string(label) + ": " + issue.reason;
-                cap.statistics.validationPasses = passes;
-                return cap;
-            }
-        }
     }
+    if (!preflight && !report.hasValidatedRoute())
+        if (auto blocked = endpoints())
+            return std::move(*blocked);
     RoutingStatistics stats;
     stats.validationPasses = passes;
     if (!report.hasValidatedRoute() && request.via.empty() && request.alternatives == 1 &&
         (request.mode == RoutingMode::balanced || request.mode == RoutingMode::shortestDistance)) {
+        if (regional)
+            if (auto result = gridRoute(q, request, stats, stop))
+                return std::move(*result);
         for (double reach : {1000., 5000., 20000.}) {
             auto path = regionalPath(q, storage, request, reach, stats, stop);
             if (path.empty() || stop.stop_requested())

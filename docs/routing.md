@@ -256,7 +256,7 @@ chartplotter --validate-route sample.gpx --cache-dir ./sample --offline \
 
 Both commands returned a 0.163 NM candidate. Edition 1 update 0 has a lower bound of 2 m in DEPARE FFFF7F4F0F8002D3, referenced to datum 23. The test vessel had 1 m under the keel. This is a software test cell from 1998 and has no navigational use.
 
-S-57 stores the intermediate vertices of an edge separately from its two connected nodes. The query resolves the endpoints in the same chart generation, including straight edges with no intermediate vertices. Missing nodes or ambiguous quality prevent validation. At most 1,024 distinct S-57 boundary edges per feature can be resolved in one query, subject to the available memory budget.
+S-57 stores the intermediate vertices of an edge separately from its two connected nodes. The query resolves the endpoints in the same chart generation, including straight edges with no intermediate vertices. Missing nodes or ambiguous quality prevent validation. A query resolves up to 1,024 distinct S-57 boundary edges per feature, or 2,048 for restricted areas (RESARE), subject to the available memory budget.
 
 ## NOAA survey referrals and activity restrictions
 

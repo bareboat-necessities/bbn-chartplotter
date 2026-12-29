@@ -220,6 +220,9 @@ struct RoutingResult {
     std::vector<RouteIssue> issues;
     std::vector<GeoPosition> gaps;
     std::vector<Source> sources;
+    // Display only on a failed calculation. The grid sketch has no route ID,
+    // surveyed corridor or clearance assessment. Never use for guidance.
+    std::vector<GeoPosition> unverifiedSketch{};
     bool hasValidatedRoute() const { return status == RouteStatus::validatedCandidate && !candidates.empty(); }
     const RouteCandidate &preferred() const { return candidates.at(0); }
 };

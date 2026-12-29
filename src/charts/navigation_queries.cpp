@@ -364,6 +364,14 @@ Shape parseShape(std::span<const std::uint8_t> geometry) {
     return result;
 }
 
+// Use the same conservative, wrap-aware rejection as queryNavigation
+// when replaying a matched feature against the individual legs.
+bool mayIntersect(const QueryPart& part, const OGRGeometry& shape) {
+    OGREnvelope box;
+    shape.getEnvelope(&box);
+    return overlaps(part.extent, {box.MinX, box.MinY, box.MaxX, box.MaxY});
+}
+
 GeosShape projected(const Geos& geos, const QueryPart& part, const OGRGeometry& shape,
                     MetricEdgeWorkspace* edges = nullptr) {
     Shape copy(shape.clone());
@@ -1061,7 +1069,10 @@ MetadataAssociations metadataAssociations(const Geos& geos, const FeatureStore& 
     FeatureQueryExtent extent, ResourceReservation& scratch, NavigationQueryResult& result, std::stop_token stop) {
     // Cells can have hundreds of boundary segments for one depth area.
     // Keep the separate limit on direct metadata and other associations.
-    constexpr std::size_t edgeLimit = 1024;
+    // A single Hudson River RESARE has over 1,200 distinct edges. Keep
+    // the workspace reservation and node checks for every edge, including
+    // those beyond the usual limit, so endpoint surveys can finish.
+    const std::size_t edgeLimit = match.feature.sourceType == "RESARE" ? 2048 : 1024;
     std::size_t edges{}, others{};
     MetadataAssociations associated;
     associated.reference = std::midpoint(extent.west, extent.west <= extent.east ? extent.east : extent.east + 360);
@@ -1433,6 +1444,7 @@ std::vector<std::size_t> corridorLegs(const NavigationQuery& query, std::span<co
         leg.points = {query.points[i-1],query.points[i]};
         if (!query.segmentRadii.empty()) leg.radiusMetres = query.segmentRadii.at(i-1);
         for (const auto& part : queryParts(geos,leg,working,stop)) {
+            if (!mayIntersect(part, *shape)) continue;
             const auto copies = projectedCopies(geos,part,*shape,nullptr,stop);
             if (copies.incomplete) throw std::runtime_error("Incomplete leg evidence projection");
             if (std::ranges::any_of(copies.geometry,[&](auto& copy){
@@ -1485,6 +1497,7 @@ bool coversCorridor(const NavigationQuery& query, std::span<const CorridorEviden
                 if (stop.stop_requested()) return geos.own(nullptr);
                 const auto shape = parseShape(wkb);
                 if (!shape || shape->getDimension() != 2) return geos.own(nullptr);
+                if (!mayIntersect(part, *shape)) continue;
                 const auto copies = projectedCopies(geos, part, *shape, nullptr, stop);
                 if (copies.incomplete) return geos.own(nullptr);
                 for (const auto& copy : copies.geometry) {
@@ -1493,12 +1506,16 @@ bool coversCorridor(const NavigationQuery& query, std::span<const CorridorEviden
                     if (!result) return geos.own(nullptr);
                 }
             }
+            // A different section may be the sole reason this cell was
+            // loaded. Distinguish an empty local contribution from an error.
+            if (!result) return geos.own(GEOSGeom_createEmptyPolygon_r(geos));
             return result;
         };
         for (const auto& cell : areas) {
             if (cell.coverage.empty() || (requireDepth && cell.depths.empty())) continue;
             auto available = dissolve(cell.coverage);
             if (!available) return false;
+            if (GEOSisEmpty_r(geos, available.get()) == 1) continue;
             if (!cell.exclusions.empty()) {
                 auto removed = dissolve(cell.exclusions);
                 if (!removed) return false;
