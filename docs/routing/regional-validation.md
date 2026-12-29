@@ -69,14 +69,22 @@ for an 8.5344 m sailing vessel with 2.7432 m beam, 1.3716 m draft and
 lateral and 10 m cross-track, with no minimum turn radius. It covers the
 Battery and East River as well as the endpoint rectangle.
 
-An offline NOAA East pack test in both directions also included 5 m
-each for position and chart position error, 0.2 m each for depth and
-height uncertainty, 0.1 m squat and 0.2 m motion. The search reached the
-Battery and the East River. Both results remained blocked. US3NY1BE and
-US2ATLPC generalize land across the departure area, and the endpoint
-queries returned operational restrictions including no-discharge zones.
-The [unchecked sketches](pathfinding.md) are diagnostic output only.
-No GPX was produced. Chart revisions can change these results.
+With the NOAA cells of December 2026 and these margins both directions
+validate, since the [best available scale](../routing.md#best-scale-and-activity-restrictions)
+decides at each place and rules that do not forbid the passage are listed as
+advisories. These are single runs on a 4-core x86-64 virtual machine, with
+three calculations at once.
+
+| Direction | NM | Lowest charted depth | Spans and cables | Advisories | Time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Haverstraw to western Sound | 55.8 | 2.0 m | 12 | 15 | 42.8 s |
+| Return | 57.1 | 2.0 m | 13 | 14 | 17.5 s |
+
+Before that change an offline NOAA East pack test in both directions remained
+blocked. US3NY1BE and US2ATLPC generalize land across the departure area, and
+no-discharge zones counted as unresolved restrictions. The search showed only
+an [unchecked sketch](pathfinding.md#regional-grid). Chart revisions can change
+these results.
 
 The independent offline `hudson` fixture uses a synthetic channel and a
 low bridge over the shorter branch. It requires validated detours around

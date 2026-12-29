@@ -1,10 +1,18 @@
 # Search behavior
 
 Short routes use visibility A* over a metric water mask. Windows with more
-than `visibilityVertexBudget` vertices switch to the sparse triangle graph.
+than `visibilityVertexBudget` vertices switch to the sparse triangle graph, or
+to a [grid](#long-detours) where the shores are very detailed.
 The default is 2,048. Set 2 to exercise the mesh on small fixtures.
 The reference Dijkstra search uses zero heuristic. Euclidean distance
 is a lower bound on the nonnegative edge costs within a single projection.
+
+## Long detours
+
+The water between two distant places can lead far away from the line between
+them.
+
+### Regional grid
 
 For single-result balanced and shortest-distance trips between 18 and
 100 NM, the planner tries a regional grid when there are no via points
@@ -40,13 +48,37 @@ outside the editor and guidance. The CLI reports
 Detailed endpoint shoals, entry prohibitions and missing coverage still
 stop the search.
 
-If the grid cannot produce a validated candidate for a trip with clear
-endpoints, long routes split at approximately ten nautical miles. In addition to the
+### Rough course
+
+`roughCourse` handles legs over ten nautical miles for which the regional grid
+gives no validated candidate, and shorter ones without a way through a window
+of 1 km. It draws the charted water on a coarse grid of at most six million
+cells. In each cell the [largest scale](../routing.md#best-scale-and-activity-restrictions)
+decides. A cell is open if its depth area, survey quality and structures suit
+the vessel. An A* search over the grid prefers the middle of a channel and
+returns a simplified course. The region extends beyond both ends by 35% of the
+distance plus 20 km, and by the whole distance plus 60 km if that has no way
+through.
+
+The course only says where to search. If the grid shows no way through, or the
+search along the course fails, wider windows are skipped. A channel narrower
+than a cell, 40 m or more depending on the region, can be missed. Regions
+across the 180° meridian or beyond 80° latitude are not drawn. They use windows
+around the direct line, up to 90 km wide.
+
+The search follows the course in sections of about ten nautical miles. A
+window with more than 2,048 vertices along its shores uses a grid of cells that
+lie entirely in the water mask. The path over the grid is then shortened with
+exact line-of-sight tests against that mask. In addition to the
 nominal centre and side positions the frontier probes midpoints of connected
 water intervals on the transverse cut. `portalBudget` limits the frontier
 to 3–32 positions (default 12). Only the cheapest prefix per portal survives.
-This can miss detours that initially head away from the destination.
 No global optimality is claimed.
+
+A window can hold several surveys, and then the quality or the reference of
+a large depth area is not the same everywhere. For a proposal its charted depth
+is enough. Validation resolves both along the corridor. Soundings are resolved
+at once, since each lies in one survey.
 
 Balanced search charges five equivalent metres per edge and an extra 15%
 of the distance outside charted fairways where available. Adjust

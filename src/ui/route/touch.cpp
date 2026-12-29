@@ -1,6 +1,7 @@
 #include "../../ui_widgets/panel_colors.hpp"
 #include "planner.hpp"
 #include <algorithm>
+#include <chart_api/chart/text_layout.hpp>
 
 namespace chart::app {
 using ui::tr;
@@ -367,7 +368,9 @@ void RoutePlanner::layout(api::Presentation &renderer, const MeasureTool::Frame 
     size_t cols = std::min<size_t>(narrow ? 4 : 6, size_t((width - 8) / 54));
     if (page == Page::home && narrow)
         cols = 2;
-    const bool horizontal = !tracking && !narrow && list.size() * 90 < width * .61 && !minimized;
+    // A charted note takes as many rows as it needs.
+    const bool reading = page == Page::cautions && !task;
+    const bool horizontal = !tracking && !narrow && !reading && list.size() * 90 < width * .61 && !minimized;
     std::optional<Item> corner;
     if (!horizontal)
         if (auto item = std::ranges::find_if(list, &Item::header); item != list.end()) {
@@ -393,6 +396,11 @@ void RoutePlanner::layout(api::Presentation &renderer, const MeasureTool::Frame 
     if (rows && !paging)
         cols = (list.size() + rows - 1) / rows;
     double topHeight = tracking ? (narrow ? 116 : 86) + (page == Page::summary ? 72 : 0) : 56;
+    widgets::FittedText note;
+    if (reading) {
+        note = widgets::fitText(detail, width - 74, std::max(18., bottom - rows * 52 - 120), 13, 11);
+        topHeight += (note.lines.size() - 1) * note.size * widgets::textPitch;
+    }
     double height = topHeight + (horizontal ? 0 : rows * 52) + 4;
     panel = {x, bottom - height, x + width, bottom};
     paint.box(panel, {edge, widgets::withAlpha(base, 250), 1}, 104, 9);
@@ -420,14 +428,19 @@ void RoutePlanner::layout(api::Presentation &renderer, const MeasureTool::Frame 
             button({left + headingWidth, y, left + headingWidth + 48, y + 48}, std::move(*corner));
         }
         paint.text({left + 4, y + 13}, heading, headingWidth - 12, 16, ink, 107, true);
-        paint.text({left + 4, y + 35}, detail, headingWidth - 12, 13, accent, 107, true);
+        if (reading)
+            for (size_t i = 0; i < note.lines.size(); ++i)
+                paint.text({left + 4, y + 35 + i * note.size * widgets::textPitch}, note.lines[i], headingWidth - 12,
+                           note.size, accent, 107, true);
+        else
+            paint.text({left + 4, y + 35}, detail, headingWidth - 12, 13, accent, 107, true);
         if (!horizontal)
             buttons.push_back({{left, y, left + headingWidth, y + 48}, [this] { minimized = !minimized; }});
         if (horizontal)
             left += headingWidth;
         else {
             left = x + 5;
-            y += 52;
+            y += topHeight - 4;
         }
     }
     if (rows) {

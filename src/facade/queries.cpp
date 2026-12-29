@@ -372,38 +372,59 @@ Result<std::vector<FeatureSummary>> Queries::search(const SearchRequest& request
 namespace {
 using Kind = native::NavigationQueryKind;
 using Subset = native::NavigationSubset;
-// Share the routing source selection with proposal generation. Only the
-// full survey below can produce evidence or stamp an accepted revision.
-Result<routing::Stores> openCharts(detail::Scene& scene, const EngineOptions& settings,
-                                   const std::vector<Path>& roots, bool hasLocal) {
-    routing::Stores stores;
-    auto local = database(settings);
-    if (hasLocal)
-        stores.push_back(scene.queryState->open(local));
-    for (const auto &root : roots) {
+// The local database and that of every installed pack, in this order.
+struct RoutingStores {
+    Path local;
+    std::vector<Path> roots;
+    bool hasLocal{};
+    std::vector<std::shared_ptr<native::FeatureStore>> list;
+};
+Result<RoutingStores> routingStores(detail::Scene &scene, RoutingDataPolicy policy) {
+    const auto settings = scene.options.snapshot();
+    const bool installedOnly = policy == RoutingDataPolicy::installedOnly;
+    RoutingStores out{database(settings), native::chartPackRoots(), false, {}};
+    out.hasLocal = !installedOnly && std::filesystem::exists(out.local);
+    if (out.hasLocal)
+        out.list.push_back(scene.queryState->open(out.local));
+    if (!installedOnly && !settings.storage.featureDatabase.empty() && !std::filesystem::is_regular_file(out.local))
+        return unavailable("Configured feature database is missing");
+    for (const auto &root : out.roots) {
         auto file = root / "features.sqlite";
         if (!std::filesystem::is_regular_file(file))
             return unavailable("Installed chart pack is missing features.sqlite: " + root.string());
-        if (!hasLocal || file != local)
-            stores.push_back(std::make_shared<native::FeatureStore>(file, native::FeatureStore::Mode::readOnly));
+        if (file != out.local || installedOnly)
+            out.list.push_back(std::make_shared<native::FeatureStore>(file, native::FeatureStore::Mode::readOnly));
     }
-    return stores;
+    return out;
+}
+void addRoles(Feature &entry, const native::NavigationMatch &match) {
+    using enum native::NavigationFeatureRole;
+    auto has = [&](auto role) { return std::ranges::find(match.roles, role) != match.roles.end(); };
+    entry.barrier = has(land) || has(underwaterDanger) || has(prohibitedArea);
+    entry.restricted = has(restrictedArea) || has(trafficSeparation);
+    entry.overhead = has(overhead);
+    if (!entry.modeled)
+        for (const auto &v : match.chartedValues)
+            entry.depths.push_back(depth(v, match.metadataRegions));
 }
 } // namespace
-Result<routing::Stores> routing::planningStores(Queries& q, RoutingDataPolicy policy) {
-    return guard<Stores>([&]() {
-        auto& scene = detail::Scene::from(q);
+// Share the routing source selection with proposal generation. Only the
+// full survey below can produce evidence or stamp an accepted revision.
+Result<routing::Stores> routing::planningStores(Queries &q, RoutingDataPolicy policy) {
+    return guard<Stores>([&]() -> Result<Stores> {
+        auto &scene = detail::Scene::from(q);
         native::PackScope scope(scene.mounts);
-        auto settings = scene.options.snapshot();
-        bool local = policy != RoutingDataPolicy::installedOnly && std::filesystem::exists(database(settings));
-        return openCharts(scene, settings, native::chartPackRoots(), local);
+        auto opened = routingStores(scene, policy);
+        if (!opened)
+            return opened.error();
+        return std::move(opened.value().list);
     });
 }
 namespace {
 Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const GeoPosition> pts, double radius,
                             std::stop_token stop, Subset subset = Subset::full, bool onlyDepth = false,
                             bool routing = false, RoutingDataPolicy policy = RoutingDataPolicy::allAvailable,
-                            std::span<const double> segmentRadii = {}) {
+                            std::span<const double> segmentRadii = {}, bool provisional = false) {
     if (!(radius >= 0 && radius <= 100000) || pts.empty() || pts.size() > 100000)
         return invalid();
     return guard<Observations>([&]() -> Result<Observations> {
@@ -414,21 +435,29 @@ Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const Geo
         request.radiusMetres = radius;
         request.segmentRadii.assign(segmentRadii.begin(), segmentRadii.end());
         request.subset = subset;
+        if (routing)
+            request.metadata = provisional ? native::NavigationMetadata::defaults : native::NavigationMetadata::values;
         for (auto p : pts)
             request.points.push_back(point(p));
         native::PackScope packScope(scene.mounts);
         const auto generation = native::packGeneration();
-        auto roots = routing ? native::chartPackRoots() : std::vector<Path>{};
-        auto settings = scene.options.snapshot();
-        auto local = database(settings);
-        bool hasLocal = !routing || (policy != RoutingDataPolicy::installedOnly && std::filesystem::exists(local));
-        if (routing && policy != RoutingDataPolicy::installedOnly && !settings.storage.featureDatabase.empty() &&
-            !std::filesystem::is_regular_file(local))
-            return unavailable("Configured feature database is missing");
-        auto opened = openCharts(scene, settings, roots, hasLocal);
-        if (!opened)
-            return opened.error();
-        auto stores = std::move(opened).value();
+        std::vector<Path> roots;
+        std::vector<std::shared_ptr<native::FeatureStore>> stores;
+        Path local;
+        bool hasLocal = true;
+        if (routing) {
+            auto opened = routingStores(scene, policy);
+            if (!opened)
+                return opened.error();
+            auto &sources = opened.value();
+            local = std::move(sources.local);
+            roots = std::move(sources.roots);
+            stores = std::move(sources.list);
+            hasLocal = sources.hasLocal;
+        } else {
+            local = database(scene.options.snapshot());
+            stores.push_back(scene.queryState->open(local));
+        }
         std::vector<native::FeatureStore::Revision> revisions;
         for (auto &store : stores)
             revisions.push_back(store->revision());
@@ -460,7 +489,8 @@ Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const Geo
                     return cancelled();
                 using Issue = native::NavigationQueryIssue;
                 for (auto issue : results.issues)
-                    if (!(routing && issue == Issue::coverageGap) &&
+                    // Routing looks at the unresolved attributes of each feature.
+                    if (!(routing && (issue == Issue::coverageGap || issue == Issue::incompleteAttributes)) &&
                         (!results.next || (issue != Issue::resultLimit && issue != Issue::candidateLimit)))
                         out.complete = false;
                 if (!request.cursor) {
@@ -477,18 +507,17 @@ Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const Geo
                         return Error{ErrorCode::resourceLimit, "Spatial query exceeds geometry budget"};
                     auto entry = featureInfo(match.record, match.dataset, id(match.feature));
                     entry.id.lease = origin;
-                    using enum native::NavigationFeatureRole;
-                    auto has = [&](auto role) {
-                        return std::find(match.roles.begin(), match.roles.end(), role) != match.roles.end();
-                    };
-                    entry.barrier = has(land) || has(underwaterDanger) || has(prohibitedArea);
-                    entry.restricted = has(restrictedArea) || has(trafficSeparation);
-                    entry.overhead = has(overhead);
+                    addRoles(entry, match);
                     entry.description = match.feature.name;
                     entry.distanceMeters = match.distanceMetres;
-                    if (!entry.modeled)
-                        for (auto &v : match.chartedValues)
-                            entry.depths.push_back(depth(v, match.metadataRegions));
+                    // The maximum depth of a dredged area is optional.
+                    const bool dredged = entry.id.type == "DRGARE" || entry.id.type == "DredgedArea";
+                    entry.incomplete = std::ranges::any_of(match.chartedValues, [&](const auto &v) {
+                        return v.uncertain ||
+                               (v.kind == native::ChartedValueKind::depthAreaLimits && !v.upperValue && !dredged);
+                    }) || std::ranges::any_of(match.links, [](const auto &link) {
+                        return link.resolution != native::LinkResolution::resolved;
+                    });
                     if (!onlyDepth || !entry.depths.empty())
                         out.features.push_back(std::move(entry));
                 }
@@ -541,6 +570,29 @@ Result<Observations> Queries::routingEvidence(GeoBounds b, std::stop_token t) co
 Result<Observations> Queries::routingEvidence(std::span<const GeoPosition> p, double r, std::stop_token t, RoutingDataPolicy policy,
                                                std::span<const double> radii) const {
     return survey(scene, Kind::corridor, p, r, t, Subset::full, false, true, policy, radii);
+}
+Result<Observations> Queries::provisionalEvidence(std::span<const GeoPosition> p, double r, std::stop_token t,
+                                                   RoutingDataPolicy policy) const {
+    return survey(scene, Kind::corridor, p, r, t, Subset::full, false, true, policy, {}, true);
+}
+Result<void> Queries::visitOutlines(GeoBounds b, const std::function<void(const Feature &)> &visitor,
+                                    std::stop_token stop, RoutingDataPolicy policy) const {
+    if (!(b.north > b.south) || b.east == b.west)
+        return invalid();
+    return guard<void>([&]() -> Result<void> {
+        native::PackScope packScope(scene.mounts);
+        const auto stores = routingStores(scene, policy);
+        if (!stores)
+            return stores.error();
+        for (const auto &store : stores.value().list)
+            if (!native::visitOutlines(*store, {b.west, b.south, b.east, b.north}, [&](const native::NavigationMatch &match) {
+                    auto entry = featureInfo(match.record, match.dataset, id(match.feature));
+                    addRoles(entry, match);
+                    visitor(entry);
+                }, stop))
+                return stop.stop_requested() ? cancelled() : unavailable();
+        return {};
+    });
 }
 Result<Observations> Queries::featuresAlongRoute(std::span<const GeoPosition> p, double r, std::stop_token t) const {
     return survey(scene, r ? Kind::corridor : Kind::polyline, p, r, t);

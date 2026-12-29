@@ -7,6 +7,12 @@ operations, local rules and traffic before use. No route drives an autopilot.
 * A nonzero turn can avoid the intersection of straight legs. Straight-leg
   guidance is unavailable for multi-leg plans with positive turning radius.
   Use the checked maneuver geometry when reviewing a proposal.
+* Advisories do not block a route. Whoever plans it must read them. Notes of
+  the chart are shown as written and are not interpreted, apart from the cases
+  in [crossings](bridge-clearance.md) and
+  [omitted detail](../routing.md#best-scale-and-activity-restrictions).
+* The best scale rule applies to NOAA cells only. Charts of other producers
+  keep every adverse observation, also from an overview.
 * Aggregate bridge lines, free-text operations, unconfirmed openings, unsafe
   cable clearances and deficient pier geometry cannot establish a passage.
 * S-57 and supported S-101 depth and crossing objects require resolved

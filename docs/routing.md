@@ -29,9 +29,9 @@ The routing command must come first. Supply one GPX route with 2–2048 points. 
 
 ## Interpretation
 
-The validator uses the mounted chart packs and local feature store, including shards. It checks the geodesic corridor against the original indexed vector features. It intersects depth areas with their own cell coverage after removing exclusions. It retains adverse observations across overlaps, with the narrow exception for explicit NOAA survey referrals described below. For the same producer and cell, a higher numeric edition or a later numeric update in that edition takes precedence for positive coverage. A superseded depth area cannot fill a gap in the replacement. Unknown edition order provides no basis for discarding a hazard. Modeled data, CM93 and individual soundings cannot establish continuous depth. The minimum reported UKC subtracts draft, squat and motion from the lowest applicable depth, including limiting soundings, contours and confirmed sill depths. Only qualifying depth areas can establish continuous depth. Required clearance and depth uncertainty are additional acceptance thresholds. For each observation the validator takes the maximum of the configured vertical allowance and the resolved chart accuracy, including applicable survey areas. It rejects ambiguous accuracy and horizontal uncertainty outside the configured corridor allowance. A local datum (code 24) is scoped to its source generation and metadata origin. Equal codes from unrelated local references cannot establish continuous clearance.
+The validator uses the mounted chart packs and local feature store, including shards. It checks the geodesic corridor against the original indexed vector features. It intersects depth areas with their own cell coverage after removing exclusions. It retains adverse observations across overlaps, except for the outlines of smaller-scale NOAA charts where a [larger scale decides](#best-scale-and-activity-restrictions). For the same producer and cell, a higher numeric edition or a later numeric update in that edition takes precedence for positive coverage. A superseded depth area cannot fill a gap in the replacement. Unknown edition order provides no basis for discarding a hazard. Modeled data, CM93 and individual soundings cannot establish continuous depth. The minimum reported UKC subtracts draft, squat and motion from the lowest applicable depth, including limiting soundings, contours and confirmed sill depths. Only qualifying depth areas can establish continuous depth. Required clearance and depth uncertainty are additional acceptance thresholds. For each observation the validator takes the maximum of the configured vertical allowance and the resolved chart accuracy, including applicable survey areas. It rejects ambiguous accuracy and horizontal uncertainty outside the configured corridor allowance. A local datum (code 24) is scoped to its source generation and metadata origin. Equal codes from unrelated local references cannot establish continuous clearance.
 
-The [swept footprint](routing/geometry.md) uses beam and lateral allowances on straight legs and bounded rotating hulls at tangent turns. See [bridge evidence](routing/bridge-clearance.md) and [inland references](routing/inland-datums.md). A restriction, bridge without independently verified span, or unconfirmed gate blocks acceptance. Static validation excludes water levels, currents and operational windows. Only charted conditions and supported feature classes are checked. Survey metadata and regional restrictions may be incomplete. Revalidate after updates and before use. A candidate is for planning only and cannot guarantee safe passage.
+The [swept footprint](routing/geometry.md) uses beam and lateral allowances on straight legs and bounded rotating hulls at tangent turns. See [bridge evidence](routing/bridge-clearance.md) and [inland references](routing/inland-datums.md). A prohibited area, a bridge without a verified span or an unconfirmed gate blocks acceptance. Other charted rules come with the route as advisories. Static validation excludes water levels, currents and operational windows. Only charted conditions and supported feature classes are checked. Survey metadata and regional restrictions may be incomplete. Revalidate after updates and before use. A candidate is for planning only and cannot guarantee safe passage.
 
 ## Generate a passage
 
@@ -43,7 +43,9 @@ chartplotter --route-from -0.01,0 --route-to 0.01,0 --cache-dir ./cache \
 
 CLI coordinates are longitude,latitude. Repeat `--route-via` in travel order. GPX exports the preferred passage. The SDK offers `calculate(start,destination,vessel)`, `calculate(start,destination)`, `calculateTo(destination)` and `calculateVia(start,via,destination)`. The last three require [confirmed vessel settings](routing/vessel-profiles.md). See [passage validity and recalculation](routing/route-validation.md). A current valid fix is required for calculateTo.
 
-The planner checks the direct itinerary first. A detour search can widen from 250 m to 90 km. A wreck, obstruction or isolated rock can also trigger a 50 m search if the vessel corridor fits. Each proposed route goes through independent validation against the original chart evidence.
+The planner checks the direct itinerary first. For a leg over 10 NM it then [sketches a rough course](routing/pathfinding.md#long-detours) on the charts and searches in detail along it. Shorter legs start with windows of 250 m and 1 km around the direct line and use the sketch if these have no way through. A wreck, obstruction or isolated rock can also trigger a 50 m search if the vessel corridor fits. Each proposed route goes through independent validation against the original chart evidence.
+
+A start or destination in a marina is often in water without a sufficient charted depth. The search does not move it. The result then names the reason and offers the nearest usable water in `nearbyWater`.
 
 The [search algorithm](routing/pathfinding.md) uses a visibility graph for smaller problems and a triangle graph when the visibility budget is exceeded. Balanced mode accounts for turn costs and travel outside charted fairways. Shortest-distance mode prioritizes length. A request accepts up to 32 via points and one to five candidates.
 
@@ -53,7 +55,7 @@ The [search algorithm](routing/pathfinding.md) uses a visibility graph for small
 | `--routing-portal-budget` | 12 | 3–32 |
 | `--routing-edge-budget` | 500,000 | 1–10,000,000 |
 
-For a single balanced or shortest-distance detour without via points, the engine can divide a long leg into up to 64 sections of about 10 NM each. It tries widths of 1, 5 and 20 km before a full-leg search. Only the cheapest path to each intermediate crossing survives. A bounded search can miss feasible routes. Exhausting a budget does not prove that the destination is unreachable.
+For a single balanced or shortest-distance passage the engine divides a long course into up to 64 sections of about 10 NM each, with windows of 1 and 3 km around the course. Only the cheapest path to each intermediate crossing survives. With via points each leg is searched on its own. A bounded search can miss feasible routes. Exhausting a budget does not prove that the destination is unreachable.
 
 ## Storage, viewer and guidance
 
@@ -258,15 +260,48 @@ Both commands returned a 0.163 NM candidate. Edition 1 update 0 has a lower boun
 
 S-57 stores the intermediate vertices of an edge separately from its two connected nodes. The query resolves the endpoints in the same chart generation, including straight edges with no intermediate vertices. Missing nodes or ambiguous quality prevent validation. A query resolves up to 1,024 distinct S-57 boundary edges per feature, or 2,048 for restricted areas (RESARE), subject to the available memory budget.
 
-## NOAA survey referrals and activity restrictions
+## Best scale and activity restrictions
 
-A NOAA overview can explicitly refer the navigator to a more detailed ENC. The router recognizes the exact M_QUAL instruction `Use Larger Scale ENCs` with CATZOC 6. The overview must be at 1:350,000 or smaller scale. One more detailed cell at 1:90,000 or larger scale must independently cover the whole corridor with chart coverage, CATZOC 1–3 survey areas and qualifying depth areas. The overview referral must also cover the whole corridor. Coverage exclusions apply. Both cells need NOAA cache provenance, producer 550, version and fingerprint, depths in metres and the same supported sounding datum (12 or 25). Superseded cells are ineligible. A newer edition or update still counts when its coverage exclusions remove the entire corridor.
+NOAA charts the same water at several scales. A small-scale chart draws land, shores and depth areas in rough outline, so its land can lie over a channel that a harbor chart shows in detail. At each place the largest-scale chart with a real survey decides, as on an ECDIS.
 
-Only the referral and eligible generalized zero-based depth bands whose upper limit exceeds the vessel requirement can yield to that detail. Drying areas, isolated hazards, soundings, contours and restrictions remain in force. Each candidate and required-data survey reports the affected feature identities and the selected detailed cell in `overviewReplacements`. The CLI includes these decisions in the candidate JSON. Recheck after changing the vessel, corridor, chart data or water level.
+A cell decides where all of these hold:
 
-The detour search covers a much larger area than one corridor, usually with a shoal or a shore in it, so no detailed cell can prove all of that water. To propose a track the search therefore ignores the same eligible overview features wherever a detailed cell has coverage. It also ignores depth contours, because the depth areas on both sides are tested. This affects proposals only. Each proposed track must still pass the rules above over its own corridor, and is rejected otherwise.
+* its own coverage, without exclusions, and one of its depth areas
+* a survey area (M_QUAL) with CATZOC 1 to 4
+* NOAA cache provenance, producer 550, version and fingerprint, depths in metres, and the same sounding datum (12 or 25) as the chart it overrides
+* no newer edition or update of the same cell, including one whose exclusions remove the water
 
-A single RESARE no-discharge or no-wake restriction is reported as an operational condition. Unconfirmed conditions still block acceptance. An accompanying entry prohibition retains its mandatory exclusion.
+There it overrides these features of smaller-scale cells: land, coastline, shoreline construction, pontoons, depth areas, dredged areas, contours, survey quality, unsurveyed areas and areas where the chart says that it leaves out dangers. A bridge or cable is overridden only if the detailed cell has one of the same kind at that place.
+
+**Everything else stays in force from every chart**: soundings, wrecks, rocks, obstructions and restrictions. Where no detailed cell qualifies, the smaller scale still decides. Overlaps are never averaged. Each candidate lists the overridden features and the deciding cell in `overviewReplacements`, also in the CLI report. Recheck after changing the vessel, corridor, chart data or water level.
+
+Some cells have caution areas with a note such as "Most features, including bathymetry, are omitted in this area". A route cannot cross such an area on the word of that cell.
+
+### Rules along the passage
+
+Many regulated areas forbid an activity and not the passage. They no longer block the route. The candidate lists them in `advisories`, with the note of the chart, and the viewer shows them under **Cautions**. **Read them before you go.**
+
+| Charted | Result |
+| --- | --- |
+| Entry prohibited (RESTRN 7), area to be avoided (14) | Blocked |
+| Entry restricted (8) | Advisory, avoided where there is other water |
+| Other restrictions, e.g. anchoring, fishing, discharge, wake | Advisory |
+| Regulated area without a restriction code but with a note | Advisory, avoided where there is other water |
+| Regulated area without either, unknown codes, military areas, dumping grounds, traffic separation, one-way fairways | Not verified |
+| Caution and precautionary areas | Advisory, avoided where there is other water |
+
+### Haverstraw to Westbrook
+
+This trip leads down the Hudson, around the Battery, through Hell Gate and along Long Island Sound. The direct line crosses land.
+
+```sh
+chartplotter --route-from -73.960,41.217 --route-to -72.466,41.253 \
+  --vessel-length 10 --vessel-beam 3.3 --vessel-draft 2 --vessel-air-draft 16 \
+  --minimum-ukc 0.5 --minimum-overhead-clearance 1 --minimum-lateral-clearance 2 --cross-track-limit 10 \
+  --cache-dir cache --offline --route-export sound.gpx --route-report sound.json
+```
+
+With the NOAA cells of December 2026 the engine found and validated a passage of 116 NM under 12 charted bridge spans and cables, in 45 s on a 4-core x86-64 virtual machine. The lowest charted depth was 3.0 m. A separate script compared the track with the original cells, always with the largest scale at each place. It found sufficiently deep charted water over the whole corridor, no isolated danger in it and no bridge below the mast. This is a software check and no passage guidance.
 
 ### Reproduce the Lake Michigan check
 
@@ -281,4 +316,4 @@ chartplotter --validate-route detour.gpx --cache-dir cache --offline \
   --minimum-ukc 0.5 --route-report verification.json
 ```
 
-The unmodified straight segment intersected WRECKS 02260BE308CD21E3 in US4IL1XY. The engine generated a three-point 0.1753 NM detour. Adding `--minimum-lateral-clearance 10` to both commands produced and validated a four-point 0.1764 NM detour. Both reported a minimum 7.3 m charted lower bound under static test assumptions. The New York test from -74.0200,40.7000 to -74.0100,40.4800 remained unresolved at departure due to conflicting depth and survey evidence and unconfirmed restrictions. These observations apply only to the tested chart revisions and hypothetical profiles. They are software checks and provide no operational passage guidance.
+The unmodified straight segment intersected WRECKS 02260BE308CD21E3 in US4IL1XY. The engine generated a three-point 0.1753 NM detour. Adding `--minimum-lateral-clearance 10` to both commands produced and validated a four-point 0.1764 NM detour. Both reported a minimum 7.3 m charted lower bound under static test assumptions. These observations apply only to the tested chart revisions and hypothetical profiles. They are software checks and provide no operational passage guidance.

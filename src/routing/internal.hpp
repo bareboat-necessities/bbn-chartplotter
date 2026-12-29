@@ -3,7 +3,10 @@
 #include <map>
 #include <array>
 
-namespace chart { class FeatureStore; }
+namespace chart {
+class CorridorSections;
+class FeatureStore;
+}
 namespace chart_api::chart::routing {
 using Stores = std::vector<std::shared_ptr<::chart::FeatureStore>>;
 Result<Stores> planningStores(Queries &, RoutingDataPolicy);
@@ -27,13 +30,52 @@ double radius(const RoutingProfile &);
 // Lateral reserve on each side of the hull, including permitted cross-track error.
 double lateralAllowance(const RoutingProfile &);
 bool valid(const RoutingProfile &);
-std::vector<OverviewReplacement> selectDetail(Observations &, std::span<const GeoPosition>, double,
-                                              const RoutingProfile &, const PassageConditions *, std::stop_token);
-// The charts and features between which an explicit survey referral can transfer responsibility.
+// Attributes of the source chart take precedence over the normalized ones.
+const std::string *attribute(const Feature &, std::string_view);
+std::optional<double> number(const Feature &, std::string_view);
+bool type(const Feature &, std::initializer_list<std::string_view>);
+std::optional<double> metres(const DepthEvidence &);
+bool depthContour(const Feature &);
+
+// The best scale rule. Where a larger scale chart of the same producer has
+// a depth area with an assessed survey, it decides over land, depth areas and
+// other generalized features of a smaller scale chart.
+bool scaledChart(const Source &);
 bool overviewChart(const Source &);
-bool detailedChart(const Source &);
-bool refersToDetail(const Feature &);
-bool yieldsToDetail(const Feature &, const Source &overview, const RoutingProfile &, const PassageConditions *);
+bool decidesOver(const Source &detail, const Source &overview);
+bool generalized(const Feature &);
+bool assessedSurvey(const Feature &);
+bool chartedDepthArea(const Feature &, const Source &);
+bool provisionalWater(const Feature &, const RoutingProfile &, const PassageConditions *);
+bool samePassage(const Feature &overview, const Feature &detail);
+// Remove adverse features that a larger scale chart replaces throughout the corridor.
+std::vector<OverviewReplacement> applyDetail(Observations &, ::chart::CorridorSections &, const RoutingProfile &,
+                                             const PassageConditions *, std::stop_token);
+
+// A charted regulation. The status is validatedCandidate if the navigator has
+// to read it but it does not close the water.
+std::optional<RouteIssue> chartedRule(const Feature &);
+// Keep a proposal out of the area if that costs little.
+bool avoidable(const Feature &);
+std::string chartedNote(const Feature &);
+// The first citation in a charted note, such as "33 CFR 165.153".
+std::string regulation(std::string_view note);
+
+// No status, period, text file or note that puts the charted clearance in doubt.
+bool settledStructure(const Feature &);
+// A fixed span charted as a polygon between its supports.
+bool chartedSpan(const Feature &);
+bool fixedBridge(const Feature &);
+// Lowest height that the note on the structure leaves of the charted one.
+std::optional<double> notedHeight(const Feature &, double charted);
+// The part of a span outside its charted opening, as WKB. Empty if none.
+std::optional<std::vector<std::uint8_t>> closedDeck(const Feature &, std::span<const Feature *const> fairways);
+bool deckFairway(const Feature &);
+// A rough course through the charted water between two positions. The region
+// extends beyond them by the margin in metres. No course means that the region
+// cannot be drawn, and an empty one that there is no way through. It says where
+// to search and never replaces a survey.
+std::optional<std::vector<GeoPosition>> roughCourse(Queries &, const RoutingRequest &, double margin, std::stop_token);
 std::optional<RouteIssue> exclusion(const Feature &, const RoutingProfile &, const PassageConditions * = nullptr);
 RoutingResult validate(Queries &, const std::vector<GeoPosition> &, const RoutingProfile &, std::stop_token,
                        const RoutingRequest * = nullptr, bool endpoint = false, const StorageOptions *cache = nullptr,

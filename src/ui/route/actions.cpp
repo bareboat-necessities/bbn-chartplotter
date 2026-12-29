@@ -131,6 +131,16 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
         add("Boat", boatIcon(), [this] { chooseBoat(); });
         list.back().value = profile && confirmed ? profileName : "—";
     };
+    // Charted rules and notes along the checked route.
+    auto cautions = [&] {
+        if (!reviewingResult() || result->candidates.at(selected).advisories.empty())
+            return;
+        add("Cautions", "warning-google", [this] {
+            issue = 0;
+            go(Page::cautions);
+        });
+        list.back().value = std::to_string(result->candidates.at(selected).advisories.size());
+    };
     auto undo = [&] {
         add("Undo", "undo-iec", [this] {
             const bool placing = adding;
@@ -148,7 +158,8 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
         add("Cancel", "close-google", [this] { changed(); });
         return list;
     }
-    if (((page == Page::point || page == Page::details) && point >= count) ||
+    if ((page == Page::cautions && (!reviewingResult() || result->candidates.at(selected).advisories.empty())) ||
+        ((page == Page::point || page == Page::details) && point >= count) ||
         (page == Page::leg && segment + 1 >= count) ||
         ((page == Page::saved || page == Page::confirmDelete) && !picked))
         go(Page::edit);
@@ -208,6 +219,8 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
         else
             add("Auto route", "route-planning", [this] { check(true); }, primary);
         add("Check", "check-google", [this] { check(false); });
+        if (accepted)
+            cautions();
         add("Add", "waypoint-add-iec", [this] { place(true); });
         undo();
         list.back().header = true;
@@ -659,6 +672,9 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
         if (result && !result->issues.empty()) {
             auto &i = result->issues[issue];
             detail = tr(i.reason);
+            // Names the position that failed before the reason.
+            if (const auto colon = i.reason.find(": "); colon != i.reason.npos)
+                detail = tr(i.reason.substr(0, colon)) + ": " + tr(i.reason.substr(colon + 2));
             if (i.leg)
                 heading += std::format(" · {} ", *i.leg + 1);
             if (i.feature)
@@ -690,8 +706,26 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
             configure(*profile);
             resume = again;
         };
-        if (!searched)
+        if (result && !result->nearbyWater.empty()) {
+            double farthest = 0;
+            for (const auto &place : result->nearbyWater)
+                farthest = std::max(farthest, place.distanceMeters);
+            add("Move to water", "route-planning", [this] { moveToWater(); }, primary);
+            detail += "  ·  " + isolate(MeasureTool::distanceText(farthest));
+        } else if (!searched)
             add("Auto route", "route-planning", [this] { check(true, 1, previous ? previous->leg : std::nullopt); }, primary);
+        break;
+    }
+    case Page::cautions: {
+        const auto &notes = result->candidates.at(selected).advisories;
+        const auto &note = notes.at(issue % notes.size());
+        heading = std::format("{}/{}  ·  {}", issue % notes.size() + 1, notes.size(), tr(note.reason));
+        if (note.chart)
+            detail = note.chart->cell;
+        if (!note.note.empty())
+            detail = isolate(note.note) + "  ·  " + detail;
+        add("Show", "warning-google", [this, at = note.position] { locate = at; }, when(note.position.has_value()));
+        add("Next", "chevron-right-google", [this] { ++issue; }, when(notes.size() > 1, primary));
         break;
     }
     case Page::proposal: {
@@ -709,6 +743,7 @@ std::vector<RoutePlanner::Item> RoutePlanner::items() {
             detail += "  " + r.sources.front().cell;
         if (r.assumptions)
             detail += "  " + r.assumptions->soundingDatum;
+        cautions();
         if (!repaired && result->candidates.size() == 1)
             add("Compare", "route-planning", [this] { check(true, 3); });
         if (result->candidates.size() > 1)

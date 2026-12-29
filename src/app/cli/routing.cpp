@@ -311,7 +311,7 @@ int routeCommand(int argc, char **argv) {
         json["unverifiedSketchLonLat"].push_back({g.longitude, g.latitude});
     for (auto g : r.gaps)
         json["gapsLonLat"].push_back({g.longitude, g.latitude});
-    for (auto &issue : r.issues) {
+    const auto described = [](const RouteIssue &issue) {
         nlohmann::json diagnostic = {{"reason", issue.reason}, {"status", int(issue.status)}};
         if (!issue.datum.empty())
             diagnostic["datum"] = issue.datum;
@@ -337,8 +337,16 @@ int routeCommand(int argc, char **argv) {
             diagnostic["class"] = issue.feature->type;
             diagnostic["fingerprint"] = issue.feature->fingerprint;
         }
-        json["issues"].push_back(std::move(diagnostic));
-    }
+        if (!issue.note.empty())
+            diagnostic["note"] = issue.note;
+        return diagnostic;
+    };
+    for (auto &issue : r.issues)
+        json["issues"].push_back(described(issue));
+    for (auto &place : r.nearbyWater)
+        json["nearbyWater"].push_back({{"point", place.point},
+                                       {"lonLat", {place.position.longitude, place.position.latitude}},
+                                       {"distanceMeters", place.distanceMeters}});
     for (auto &s : r.sources)
         json["sources"].push_back({{"cell", s.cell},
                                    {"fingerprint", s.fingerprint},
@@ -369,6 +377,8 @@ int routeCommand(int argc, char **argv) {
                          {"feature", id.sourceId},
                          {"detailedCell", decision.detailedChart.cell},
                          {"detailedFingerprint", decision.detailedChart.fingerprint}});
+            for (auto &note : candidate.advisories)
+                item["advisories"].push_back(described(note));
             if (candidate.duration)
                 item["durationSeconds"] = candidate.duration->count();
             if (candidate.estimatedArrival)
