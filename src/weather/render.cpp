@@ -52,9 +52,8 @@ void shade(Art& art, const FieldData& data, double light, const Cancel& cancel) 
 }
 // March on a bounded geographic grid. Keep disjoint segments separate;
 // OverlayPaths places each path in the world copy nearest the camera.
-void contours(Art& art, const FieldData& data, const Cancel& cancel) {
+bool contourGrid(Art& art, const FieldData& data, int w, int h, const Cancel& cancel) {
     auto b = data.meta.bounds;
-    int w = std::clamp(data.meta.width, 80, 720), h = std::clamp(data.meta.height, 60, 360);
     std::vector<double> previous(w + 1), row(w + 1);
     std::map<int, OverlayPaths> paths;
     auto point = [&](double x, double y) {
@@ -88,7 +87,7 @@ void contours(Art& art, const FieldData& data, const Cancel& cancel) {
                     std::swap(hits[0], hits[2]);
                 for (int i = 0; i + 1 < n; i += 2) {
                     if (++segments > 50000)
-                        throw std::runtime_error("Excessive pressure contour complexity");
+                        return false;
                     paths[level].paths.push_back({hits[i], hits[i + 1]});
                 }
             }
@@ -100,6 +99,17 @@ void contours(Art& art, const FieldData& data, const Cancel& cancel) {
         item.style.lineWidthPixels = 1.45;
         item.applicationId = std::to_string(level);
         art.push_back(std::move(item));
+    }
+    return true;
+}
+void contours(Art& art, const FieldData& data, const Cancel& cancel) {
+    // Global high-resolution products can exceed the segment budget. Retry
+    // from the original field on a coarser grid, preserving the 4 hPa levels.
+    // At 16 by 12 even two segments per level per cell fit the bound.
+    int w = std::clamp(data.meta.width, 80, 720), h = std::clamp(data.meta.height, 60, 360);
+    while (!contourGrid(art, data, w, h, cancel)) {
+        w = std::max(16, w / 2);
+        h = std::max(12, h / 2);
     }
 }
 } // namespace

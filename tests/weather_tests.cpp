@@ -133,6 +133,20 @@ void interpolation() {
     auto art = forecast::prepare(frame, WeatherField::pressure, true, true, 1, [] { return false; });
     expect(std::holds_alternative<OverlayRaster>(art.front().geometry), "Missing pressure raster");
     expect(std::ranges::any_of(art, [](auto& item) { return item.applicationId == "1004"; }), "Missing isobar");
+    // A large number of level crossings must not discard a forecast.
+    data.meta.width = data.meta.height = 121;
+    data.grid.dx = -2. / 120;
+    data.grid.dy = 2. / 120;
+    data.a.resize(121 * 121);
+    for (int row = 0; row < 121; ++row)
+        for (int col = 0; col < 121; ++col)
+            data.a[row * 121 + col] = 980 + ((row + col) % 2) * 40 + col * .1;
+    frame[WeatherField::pressure] = std::make_shared<forecast::FieldData>(data);
+    auto dense = forecast::prepare(frame, WeatherField::pressure, true, false, 1, [] { return false; });
+    std::size_t count{};
+    for (const auto& item : dense)
+        count += std::get<OverlayPaths>(item.geometry).paths.size();
+    expect(count > 0 && count <= 50000, "Bounded isobar resolution");
 }
 } // namespace
 int main(int argc, char** argv) try {

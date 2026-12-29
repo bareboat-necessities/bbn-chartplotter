@@ -67,7 +67,7 @@ Weather::inspect scans metadata without replacing a file. Sample with a GeoPosit
 
 The decoder accepts regular longitude/latitude grids and spherical Lambert conformal grids with complete spacing and projection metadata. Unsupported messages have diagnostics in the inventory. Reduced Gaussian grids, rotated grids, other projections and ambiguous vector orientations are excluded. The field registry recognizes selected ecCodes parameter names and units. Multiple products of the same type at one timestamp are not averaged. The first eligible scalar and one matching component pair are selected. Run, grid, level, interval and member must agree within a vector. Model fields on different grids are sampled independently.
 
-Interpolation uses grid centers. Vector components are rotated to earth coordinates before interpolation. Direction-only data uses a circular mean. Missing corners block interpolation. The renderer resamples into Web Mercator strips capped at 1536 by 1024 total texels. Marching squares uses a bounded geographic grid. Very fine structure can be lost at high magnification. Weather paints over chart artwork and below navigation and UI overlays.
+Interpolation uses grid centers. Vector components are rotated to earth coordinates before interpolation. Direction-only data uses a circular mean. Missing corners block interpolation. The renderer resamples into Web Mercator strips capped at 1536 by 1024 total texels. Marching squares retries on a coarser geographic grid if the pressure contours exceed 50,000 segments. Very fine structure can be lost at high magnification. Weather paints over chart artwork and below navigation and UI overlays.
 
 The file and expanded stream limits are 1 GiB each. Compressed input uses temporary disk space. Each physical message is limited to 32 MiB, each grid to three million points and the inventory to fewer than 16,384 fields. A low-priority worker on Linux retains at most three prepared frames with a 96 MiB cache target. The selected field and requested contours get priority within the 40 MiB decoded array budget per frame. Optional readouts can be omitted when the frame fills. The cache counts decoded arrays, texture pixels and estimated contour storage. Decoder dictionaries, scratch buffers, inventory, in-flight work and the renderer's separately budgeted GPU uploads increase process memory. Cancellation is cooperative between library calls.
 
@@ -90,3 +90,7 @@ The file and expanded stream limits are 1 GiB each. Compressed input uses tempor
 | ![Hidden](images/weather/opacity0.jpg) | ![Default](images/weather/opacity0.4.jpg) | ![Opaque](images/weather/opacity1.jpg) |
 
 ![Portrait controls at 360×640](images/weather/portrait.jpg)
+
+The 1024×600 dusk capture below crosses 180° at 30° rotation and 40° tilt. It uses the 0.25° NOAA GFS forecast from the same archive and initialization at +6 hours.
+
+![North Pacific across the antimeridian](images/weather/dateline.jpg)
