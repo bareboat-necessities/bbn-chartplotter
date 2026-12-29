@@ -4,7 +4,7 @@
 
 // Drives the search for objects with a finger, a mouse and keys, without a
 // chart or a graphics device.
-#include "ui/search/object_search.hpp"
+#include "../src/ui/search/object_search.hpp"
 
 #include <SDL.h>
 
