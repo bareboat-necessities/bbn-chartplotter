@@ -97,6 +97,7 @@ inline std::vector<std::filesystem::path> packRoots() {
     return currentPacks()->roots;
 }
 
+// The packs with a features.sqlite. Only these can answer what is charted.
 inline std::vector<std::filesystem::path> vectorPackRoots(std::string_view prefix = {}) {
     auto roots = packRoots();
     std::erase_if(roots, [&](const auto& root) {
@@ -107,6 +108,8 @@ inline std::vector<std::filesystem::path> vectorPackRoots(std::string_view prefi
     return roots;
 }
 
+// Every pack that draws charts, including the scanned sheets of Brazil and
+// Peru. Those have an inventory but no features.sqlite.
 inline std::vector<std::filesystem::path> chartPackRoots() {
     auto roots = packRoots();
     std::erase_if(roots, [](const auto& root) {

@@ -857,7 +857,7 @@ Result<Operation> prepareOutlines(Engine &engine, std::optional<GeoBounds> regio
             paths.push_back(local);
         PackScope scope(mounts);
         const auto generation = packGeneration();
-        const auto roots = chartPackRoots();
+        const auto roots = vectorPackRoots();
         for (const auto &root : roots)
             if (root / "features.sqlite" != local)
                 paths.push_back(root / "features.sqlite");
