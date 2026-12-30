@@ -3,6 +3,7 @@
 */
 
 #include "render/renderer_impl.hpp"
+#include "weather/overlay_ids.hpp"
 
 namespace chart {
 namespace {
@@ -651,7 +652,7 @@ void Renderer::Impl::uploadOverlayImages(VkCommandBuffer commands, const Overlay
 }
 
 std::size_t Renderer::Impl::recordOverlays(VkCommandBuffer commands, const OverlayLayer& layer,
-                                           const OverlayFrame& frame, int width, int height) const {
+                                           const OverlayFrame& frame, int width, int height, int weatherPass) const {
     const auto objects = layer.scene.draws();
     if (objects.empty() || !frame.vertices.buffer || frame.generation != layer.generation) return 0;
     vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_[VertexFormat::general]);
@@ -663,6 +664,7 @@ std::size_t Renderer::Impl::recordOverlays(VkCommandBuffer commands, const Overl
     std::size_t calls{};
     for (std::size_t i = 0; i < objects.size();) {
         const auto& object = objects[i++];
+        if (weatherPass && chart_api::chart::forecast::weatherId(object.id) != (weatherPass > 0)) continue;
         const auto start = overlayVertexStart(frame, object);
         if (!start) continue;
         const auto* texture = symbolTexture_.get();
@@ -682,7 +684,7 @@ std::size_t Renderer::Impl::recordOverlays(VkCommandBuffer commands, const Overl
             vkCmdPushConstants(commands, pipelineLayout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(transform), &transform);
         }
         auto count = object.vertexCount;
-        while (i < objects.size() && objects[i].image == object.image &&
+        while (i < objects.size() && (!weatherPass || chart_api::chart::forecast::weatherId(objects[i].id) == (weatherPass > 0)) && objects[i].image == object.image &&
                objects[i].translation == translation && overlayVertexStart(frame, objects[i]) == *start + count) {
             count += objects[i++].vertexCount;
         }

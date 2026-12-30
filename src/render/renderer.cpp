@@ -35,7 +35,7 @@ Renderer::Impl::~Impl() {
         destroyImages();
         PipelineSet active{{}, {}, {}, renderPass_, pipeline_, rasterPipeline_, reliefFillPipeline_,
                            reliefChartFillPipeline_, terrainPipeline_, terrainShadePipeline_, mooringChainPipeline_,
-                           nightPipeline_};
+                           nightPipeline_, radarPipeline_};
         destroyPipelines(active);
         for (auto& set : pipelineSets_) destroyPipelines(set);
         vkDestroyPipelineLayout(device_, pipelineLayout_, nullptr);
@@ -43,6 +43,9 @@ Renderer::Impl::~Impl() {
         vkDestroyPipelineLayout(device_, terrainLayout_, nullptr);
         vkDestroyPipelineLayout(device_, mooringChainLayout_, nullptr);
         vkDestroyPipelineLayout(device_, nightLayout_, nullptr);
+        vkDestroyPipelineLayout(device_, radarLayout_, nullptr);
+        vkDestroyDescriptorPool(device_, radarPool_, nullptr);
+        vkDestroyDescriptorSetLayout(device_, radarDescriptors_, nullptr);
         symbolTexture_.reset();
         basemapTexture_.reset();
         pendingRaster_.reset();
@@ -61,6 +64,7 @@ Renderer::Impl::~Impl() {
         pages_.clear();
         snapshotBuffer_.reset();
         for (auto& frame : frames_) {
+            for (auto& channel : frame.radar) channel.data.reset();
             frame.staging.reset();
             frame.overlays.vertices.reset();
             frame.ui.vertices.reset();
@@ -383,7 +387,7 @@ std::optional<Raster> Renderer::takeSnapshot() { return impl_->takeSnapshot(); }
 
 void Renderer::setComposition(const chart_api::chart::vulkan::Composition& value) {impl_->composition_=value;}
 void Renderer::setViewport(std::optional<chart_api::chart::Viewport> viewport) {impl_->viewport_=viewport;}
-bool Renderer::draw(View view) { return impl_->draw(view); }
+bool Renderer::draw(View view, std::span<chart_api::chart::detail::RadarImage> radar) { return impl_->draw(view, radar); }
 
 void Renderer::resize() { impl_->resize(); }
 

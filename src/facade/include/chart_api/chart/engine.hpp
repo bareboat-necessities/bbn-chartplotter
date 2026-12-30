@@ -12,6 +12,7 @@
 #include "storage.hpp"
 #include "environment.hpp"
 #include "weather.hpp"
+#include "radar.hpp"
 #endif
 
 namespace chart_api::chart {
@@ -24,7 +25,7 @@ struct Capabilities {
     bool dataOnly;
     unsigned pendingOperations;
     // Services compiled into the engine, independent of loaded data or attached surfaces.
-    bool storage{}, environment{}, weather{}, queries{}, routing{};
+    bool storage{}, environment{}, weather{}, queries{}, routing{}, radar{};
 };
 struct EngineVersion {
     unsigned major, minor, patch, api;
@@ -42,6 +43,7 @@ public:
     Routing& routing() noexcept;
 #endif
 #ifndef CHART_API_CHART_CAMERA_ONLY
+    Radar& radar() noexcept;
     Weather& weather() noexcept;
     Environment& environment() noexcept;
     Storage& storage() noexcept;

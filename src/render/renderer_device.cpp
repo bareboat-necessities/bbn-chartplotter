@@ -16,6 +16,8 @@
 #include "chain_frag_spv.hpp"
 #include "chain_vert_spv.hpp"
 #include "night_frag_spv.hpp"
+#include "radar_vert_spv.hpp"
+#include "radar_frag_spv.hpp"
 #include "night_vert_spv.hpp"
 
 namespace chart {
@@ -312,7 +314,7 @@ void Renderer::Impl::destroyPipelines(PipelineSet& set) const {
     for (const auto* group : {&set.chart, &set.reliefFill, &set.reliefChartFill}) {
         for (auto pipeline : group->formats) vkDestroyPipeline(device_, pipeline, nullptr);
     }
-    for (auto pipeline : {set.raster, set.terrain, set.terrainShade, set.mooringChain, set.night}) {
+    for (auto pipeline : {set.raster, set.terrain, set.terrainShade, set.mooringChain, set.night, set.radar}) {
         vkDestroyPipeline(device_, pipeline, nullptr);
     }
     vkDestroyRenderPass(device_, set.renderPass, nullptr);
@@ -326,7 +328,7 @@ void Renderer::Impl::createPipeline(VkFormat format) {
         pipelineSets_.push_back({pipelineFormat_, pipelineSamples_, pipelineDepth_, renderPass_, pipeline_,
                                  rasterPipeline_, reliefFillPipeline_, reliefChartFillPipeline_,
                                  terrainPipeline_, terrainShadePipeline_, mooringChainPipeline_,
-                                 nightPipeline_});
+                                 nightPipeline_, radarPipeline_});
     }
     pipeline_ = {};
     rasterPipeline_ = {};
@@ -336,6 +338,7 @@ void Renderer::Impl::createPipeline(VkFormat format) {
     terrainShadePipeline_ = {};
     mooringChainPipeline_ = {};
     nightPipeline_ = {};
+    radarPipeline_ = {};
     renderPass_ = {};
     pipelineFormat_ = format;
     pipelineSamples_ = samples_;
@@ -353,6 +356,7 @@ void Renderer::Impl::createPipeline(VkFormat format) {
         terrainShadePipeline_ = cached->terrainShade;
         mooringChainPipeline_ = cached->mooringChain;
         nightPipeline_ = cached->night;
+        radarPipeline_ = cached->radar;
         pipelineSets_.erase(cached);
         if ((pendingRaster_ || activeRaster_) && !rasterPipeline_) {
             createDrawPipeline(format, DrawPass::raster, rasterPipeline_);
@@ -444,14 +448,15 @@ void Renderer::Impl::createDrawPipeline(VkFormat format, DrawPass pass, VkPipeli
     const bool terrainShade = pass == DrawPass::terrainShade;
     const bool terrain = pass == DrawPass::terrain || terrainShade;
     const bool chain = pass == DrawPass::mooringChain;
+    const bool radar = pass == DrawPass::radar;
     const bool night = pass == DrawPass::night;
     const std::array variants{Words(chart_vert_spv), Words(solid_vert_spv), Words(uniform_vert_spv),
                               Words(glyph_vert_spv)};
     const Shader vertex(device_, terrain ? Words(terrain_vert_spv) : chain ? Words(chain_vert_spv) :
-                        night ? Words(night_vert_spv) :
+                        radar ? Words(radar_vert_spv) : night ? Words(night_vert_spv) :
                         rasterOverlay ? Words(raster_vert_spv) : variants[static_cast<unsigned>(vertices)]);
     const Shader fragment(device_, terrain ? Words(terrain_frag_spv) : chain ? Words(chain_frag_spv) :
-                          night ? Words(night_frag_spv) :
+                          radar ? Words(radar_frag_spv) : night ? Words(night_frag_spv) :
                           rasterOverlay ? Words(raster_frag_spv) : Words(chart_frag_spv));
     const VkBool32 srgbTarget = srgbFormat(format);
     const VkSpecializationMapEntry map{0, 0, sizeof(srgbTarget)};
@@ -466,7 +471,7 @@ void Renderer::Impl::createDrawPipeline(VkFormat format, DrawPass pass, VkPipeli
     stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
     stages[0].module = vertex.module;
     stages[0].pName = "main";
-    stages[0].pSpecializationInfo = rasterOverlay || terrain || chain || night ? nullptr : &specialization;
+    stages[0].pSpecializationInfo = rasterOverlay || terrain || chain || radar || night ? nullptr : &specialization;
     stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
     stages[1].module = fragment.module;
@@ -488,7 +493,7 @@ void Renderer::Impl::createDrawPipeline(VkFormat format, DrawPass pass, VkPipeli
     }};
     auto vertexInput = vkInfo<VkPipelineVertexInputStateCreateInfo>(
         VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO);
-    if (!rasterOverlay && !terrain && !chain && !night) {
+    if (!rasterOverlay && !terrain && !chain && !night && !radar) {
         vertexInput.vertexBindingDescriptionCount = 1;
         vertexInput.pVertexBindingDescriptions = &binding;
         vertexInput.vertexAttributeDescriptionCount = 5;
@@ -562,7 +567,7 @@ void Renderer::Impl::createDrawPipeline(VkFormat format, DrawPass pass, VkPipeli
     pipeline.pDepthStencilState = depthFormat_ != VK_FORMAT_UNDEFINED ? &depth : nullptr;
     pipeline.pColorBlendState = &blend;
     pipeline.pDynamicState = &dynamic;
-    pipeline.layout = terrain ? terrainLayout_ : chain ? mooringChainLayout_ : night ? nightLayout_ :
+    pipeline.layout = terrain ? terrainLayout_ : chain ? mooringChainLayout_ : radar ? radarLayout_ : night ? nightLayout_ :
                       rasterOverlay ? rasterLayout_ : pipelineLayout_;
     pipeline.renderPass = renderPass_;
     check(vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pipeline, nullptr, &output),
@@ -848,6 +853,9 @@ void Renderer::Impl::createBuffer(Buffer& target, VkDeviceSize capacity, BufferP
     case BufferPurpose::geometry:
         info.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         break;
+    case BufferPurpose::radar:
+        info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        break;
     case BufferPurpose::overlay:
         info.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
         break;
@@ -874,7 +882,7 @@ void Renderer::Impl::createBuffer(Buffer& target, VkDeviceSize capacity, BufferP
         if (!type) {
             type = memoryType(requirements.memoryTypeBits, host);
         }
-    } else if (purpose == BufferPurpose::overlay || purpose == BufferPurpose::terrainIndex ||
+    } else if (purpose == BufferPurpose::radar || purpose == BufferPurpose::overlay || purpose == BufferPurpose::terrainIndex ||
                purpose == BufferPurpose::uniform) {
         type = memoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | host);
         if (!type) type = memoryType(requirements.memoryTypeBits, host);
@@ -899,6 +907,7 @@ void Renderer::Impl::createBuffer(Buffer& target, VkDeviceSize capacity, BufferP
     switch (purpose) {
     case BufferPurpose::geometry:
     case BufferPurpose::overlay:
+    case BufferPurpose::radar:
     case BufferPurpose::terrainIndex: kind = ResourceKind::gpuGeometry; break;
     case BufferPurpose::upload:
     case BufferPurpose::readback: kind = ResourceKind::gpuStaging; break;

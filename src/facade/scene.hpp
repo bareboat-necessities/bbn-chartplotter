@@ -108,6 +108,7 @@ struct Scene {
     std::unique_ptr<Surface> surface;
 #ifndef CHART_API_CHART_CAMERA_ONLY
     std::atomic_bool weatherGpuLimited{};
+    Radar radar{*this};
     Weather weather{*this};
 #endif
     Scene(Events&, Options&);

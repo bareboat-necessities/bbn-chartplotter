@@ -17,6 +17,7 @@
 #include "util/png_snapshot.hpp"
 #include "viewer_surface.hpp"
 #include "weather/overlay_ids.hpp"
+#include "radar_state.hpp"
 #include <SDL_vulkan.h>
 #include <chart_api/chart/adapters/vulkan.hpp>
 
@@ -405,8 +406,10 @@ struct WindowSurface final : detail::Surface {
         renderer.setViewport(s.customRect ? std::optional{s.rect} : std::nullopt);
         if (capture)
             renderer.requestSnapshot();
-        if (!renderer.draw(s.camera.view()))
+        auto radar = detail::RadarAccess::take(s.radar, std::chrono::steady_clock::now());
+        if (!renderer.draw(s.camera.view(), radar))
             return false;
+        detail::RadarAccess::report(s.radar, radar);
         auto report = renderer.visibilityReport();
         s.stats.activity = renderer.geometryActivity();
         s.stats.limitedOverlays = report.resourceLimitedOverlays;

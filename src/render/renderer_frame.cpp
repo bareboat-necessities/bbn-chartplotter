@@ -145,12 +145,38 @@ std::size_t Renderer::Impl::recordChart(const Frame& frame, std::uint32_t image,
     const auto native = std::span<const VisibleTile>{visible_};
     const auto coastline = native.first(coastlineTileCount_);
     std::size_t draws{};
+    const bool radar = std::ranges::any_of(frame.radar, [](auto& b) { return b.instances != 0; });
+    // Defer the exact annotation spans that would normally have been painted,
+    // preserving their order and the relief path's upright offsets.
+    std::span<const VisibleTile> deferred;
+    bool upright{};
+    auto chartPass = [&](std::span<const VisibleTile> tiles, bool vertical = false, bool labels = false) {
+        if (!radar) return recordNative(commands, view, basis, width, height, tiles, vertical);
+        if (!labels) {
+            deferred = tiles;
+            upright = vertical;
+        }
+        auto annotation = [](const VisibleTile& t) {
+            return t.chartText || t.lightFigure || t.tile->layer == ChartLayer::symbols ||
+                   t.tile->layer == ChartLayer::soundings;
+        };
+        std::size_t calls{};
+        while (!tiles.empty()) {
+            const bool front = annotation(tiles.front());
+            std::size_t count = 1;
+            while (count < tiles.size() && annotation(tiles[count]) == front) ++count;
+            if (labels == front)
+                calls += recordNative(commands, view, basis, width, height, tiles.first(count), vertical);
+            tiles = tiles.subspan(count);
+        }
+        return calls;
+    };
     const bool shaded = shadesChart(view) && showsRelief(view, width, height) && !visibleTerrain_.empty();
     if (showsRelief(view, width, height) && !shadesChart(view)) {
         draws += recordRelief(commands, view, basis, width, height, coastline,
                               native.subspan(coastlineTileCount_, reliefAreaCount_ - coastlineTileCount_));
         draws += recordMooringChains(commands);
-        draws += recordNative(commands, view, basis, width, height, native.subspan(reliefAreaCount_), true);
+        draws += chartPass(native.subspan(reliefAreaCount_), true);
     } else {
         auto chartTiles = native;
         if (!chartRasterDraws_.empty() || !basemapDraws_.empty()) {
@@ -168,7 +194,10 @@ std::size_t Renderer::Impl::recordChart(const Frame& frame, std::uint32_t image,
             if (draws > before) visibilityReport_.visibleLayers |= rasterLayer;
         }
         const auto nativeFills = shaded ? reliefAreaCount_ - (native.size() - chartTiles.size()) : chartTiles.size();
-        draws += recordNative(commands, view, basis, width, height, chartTiles.first(nativeFills));
+        if (shaded)
+            draws += recordNative(commands, view, basis, width, height, chartTiles.first(nativeFills));
+        else
+            draws += chartPass(chartTiles);
         if (activeRaster_ && !display_.inspecting() && !showsWorldOverview(view, width, height)) {
             vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, rasterPipeline_);
             const auto count = recordRaster(commands, *activeRaster_, activeRaster_->bounds, view, basis, width, height);
@@ -177,7 +206,7 @@ std::size_t Renderer::Impl::recordChart(const Frame& frame, std::uint32_t image,
         }
         if (shaded) {
             draws += recordTerrain(commands, view, basis, width, height);
-            if (!activeRaster_) draws += recordNative(commands, view, basis, width, height, chartTiles.subspan(nativeFills));
+            if (!activeRaster_) draws += chartPass(chartTiles.subspan(nativeFills));
         }
     }
     draws += recordNightShadow(commands, view, width, height);
@@ -185,7 +214,12 @@ std::size_t Renderer::Impl::recordChart(const Frame& frame, std::uint32_t image,
     visibilityReport_.graticule = gridDraws != 0;
     visibilityReport_.graticuleFrame = gridDraws && graticule_.scene.framed();
     draws += gridDraws;
-    const auto overlayDraws = recordOverlays(commands, overlays_, frame.overlays, width, height);
+    if (radar) {
+        draws += recordOverlays(commands, overlays_, frame.overlays, width, height, 1);
+        draws += recordRadar(frame, view, width, height);
+        draws += chartPass(deferred, upright, true);
+    }
+    const auto overlayDraws = recordOverlays(commands, overlays_, frame.overlays, width, height, radar ? -1 : 0);
     // The screen layer always finishes the frame, independent of chart z-order.
     const auto uiDraws = recordOverlays(commands, ui_, frame.ui, width, height);
     geometryActivity_.overlayDrawCalls += overlayDraws + uiDraws;
@@ -452,7 +486,7 @@ void Renderer::Impl::printProfile(double idleTime) {
               << " device_idle_on_close_ms=" << idleTime << '\n';
 }
 
-bool Renderer::Impl::draw(View view) {
+bool Renderer::Impl::draw(View view, std::span<chart_api::chart::detail::RadarImage> radar) {
     view = presentationView(view, display_);
     const terrain_trace::Scope frameScope("renderer_frame");
     const auto start = Clock::now();
@@ -504,6 +538,7 @@ bool Renderer::Impl::draw(View view) {
         const terrain_trace::Scope fenceWait("vulkan_frame_fence_wait");
         check(vkWaitForFences(device_, 1, &frame.ready, VK_TRUE, waitForever), "Vulkan frame fence wait");
     }
+    prepareRadar(frame, radar);
     if (options_.profile) readGpuTime(frameIndex_);
     completedSerial_ = std::max(completedSerial_, frame.serial);
     releaseCompletedTextures();

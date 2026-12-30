@@ -412,6 +412,7 @@ jobs:
           cmake --build external --parallel 4
           external/chart-events/chart-events
           external/navigation-feed/navigation-feed
+          external/radar-sample/radar-sample
           external/weather-sample/weather-sample "$fixtures/gfs.grib2" 37.5 -125 | grep -F 'wind '
           external/weather-sample/weather-sample "$fixtures/waves.grib2" 38 -125 | grep -F 'waves '
           external/weather-sample/weather-sample "$fixtures/steps.grib1" 50 5 | grep -F 'temperature '
@@ -420,6 +421,8 @@ jobs:
           export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
           timeout 45s xvfb-run -a external/offscreen-render/offscreen-render
           test -s chart.png
+          timeout 60s xvfb-run -a external/radar-sample/radar-sample --capture
+          test -s radar-37.png && test -s radar-hidden.png
           timeout 45s xvfb-run -a external/custom-ui/custom-ui
 
       - name: Upload SDK components

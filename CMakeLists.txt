@@ -119,7 +119,7 @@ option(CHART_API_CLI_SMOKE_TESTS "Enable the chartplotter CLI smoke test with Py
 
 set(SHADER_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 foreach(SHADER chart.vert solid.vert uniform.vert glyph.vert chart.frag raster.vert raster.frag terrain.vert terrain.frag
-               chain.vert chain.frag night.vert night.frag)
+               chain.vert chain.frag night.vert night.frag radar.vert radar.frag)
     string(REPLACE "." "_" SYMBOL "${SHADER}")
     set(SPV "${SHADER_DIR}/${SHADER}.spv")
     set(HEADER "${SHADER_DIR}/${SYMBOL}_spv.hpp")
@@ -245,10 +245,14 @@ target_link_libraries(chart-sqlite INTERFACE SQLite::SQLite3)
 add_library(chart-geodesics STATIC src/core/geodesics.cpp)
 target_include_directories(chart-geodesics PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>")
 target_link_libraries(chart-geodesics PRIVATE deps::chart-data)
-target_sources(ChartEngine PRIVATE src/facade/measurement.cpp
+target_sources(ChartEngine PRIVATE src/facade/measurement.cpp src/facade/radar.cpp
     src/weather/decoder.cpp src/weather/fields.cpp src/weather/weather.cpp src/weather/render.cpp)
 target_link_libraries(ChartEngine PRIVATE deps::eccodes)
 if(BUILD_TESTING)
+    add_executable(radar-tests tests/radar_tests.cpp)
+    target_include_directories(radar-tests PRIVATE src)
+    target_link_libraries(radar-tests PRIVATE CHART_API::ChartEngine)
+    add_test(NAME facade-radar COMMAND radar-tests)
     add_executable(weather-tests tests/weather_tests.cpp)
     target_include_directories(weather-tests PRIVATE src)
     target_link_libraries(weather-tests PRIVATE CHART_API::ChartEngine)
@@ -416,7 +420,7 @@ add_library(chart-renderer STATIC
     src/render/overlay_scene.cpp src/render/screen_layout.cpp src/render/graticule_scene.cpp
     src/render/renderer.cpp src/render/renderer_device.cpp src/render/renderer_overlays.cpp
     src/render/renderer_terrain.cpp src/render/renderer_annotations.cpp src/render/renderer_geometry.cpp
-    src/render/renderer_rasters.cpp src/render/renderer_picking.cpp src/render/renderer_frame.cpp
+    src/render/renderer_rasters.cpp src/render/renderer_picking.cpp src/render/renderer_frame.cpp src/render/renderer_radar.cpp
     src/render/screen_text.cpp src/render/screen_stroke.cpp ${SHADER_HEADERS})
 target_include_directories(chart-renderer PRIVATE "${SHADER_DIR}")
 target_link_libraries(chart-renderer PUBLIC chart-data Threads::Threads Vulkan::Vulkan deps::sdl

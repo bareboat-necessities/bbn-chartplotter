@@ -5,6 +5,7 @@
 #pragma once
 
 #include "core/raster.hpp"
+#include "facade/radar_state.hpp"
 #include "facade/include/chart_api/chart/presentation.hpp"
 #include "render/graticule_scene.hpp"
 #include "render/overlays.hpp"
@@ -186,7 +187,7 @@ public:
     // Capture the next successfully presented frame on the render thread.
     void requestSnapshot();
     [[nodiscard]] std::optional<Raster> takeSnapshot();
-    bool draw(View view);
+    bool draw(View view, std::span<chart_api::chart::detail::RadarImage> radar = {});
     void resize();
     void setComposition(const chart_api::chart::vulkan::Composition&);
     void setViewport(std::optional<chart_api::chart::Viewport> viewport);
