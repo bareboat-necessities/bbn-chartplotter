@@ -27,6 +27,9 @@ inline constexpr double terrainLodRangeScale = 4.0;
 inline constexpr double terrainLodMorphStart = 0.75;
 inline constexpr double terrainLodRetainScale = 1.10;
 inline constexpr double terrainLodGuardPixels = 24.0;
+// Lowering the observer further asks for triangles smaller than a pixel. An
+// orthographic view does not enlarge the ground below it.
+inline constexpr double terrainLodMaximumTilt = 45.0;
 static_assert(terrainLodRetainScale + std::numbers::sqrt2 / terrainLodRangeScale < 2.0 * terrainLodMorphStart);
 
 // The chart camera is orthographic. Its virtual observer establishes CDLOD
@@ -34,7 +37,7 @@ static_assert(terrainLodRetainScale + std::numbers::sqrt2 / terrainLodRangeScale
 [[nodiscard]] inline TerrainLodCamera terrainLodCamera(View view) {
     const auto requested = static_cast<double>(view.relief.lodErrorPixels);
     const auto pixels = std::isfinite(requested) && requested > 0 ? requested : ReliefStyle{}.lodErrorPixels;
-    const auto angle = view.tilt * std::numbers::pi / 180.0;
+    const auto angle = std::min(view.tilt, terrainLodMaximumTilt) * std::numbers::pi / 180.0;
     const auto right = viewBasis(view).horizontal;
     // Halve the projected knot spacing for continental and world views.
     // Interpolate in log scale so zooming out never moves the camera closer.

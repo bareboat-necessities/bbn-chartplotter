@@ -222,7 +222,7 @@ public:
         if (certificates != certificates_) approximationProjection_.reset();
         certificates_ = certificates;
         if (valid && (active || warmFallback)) {
-            select(view, screen, visibleBudget(screen, drawable), active, result, required, branches, requests);
+            select(view, screen, visibleBudget(), active, result, required, branches, requests);
         }
         if (approximate) {
             simplify(view, screen, drawable, required, branches, result);
@@ -324,20 +324,18 @@ private:
         return found != tileGenerations_.end() ? found->second : generation_;
     }
 
-    std::size_t visibleBudget(Point logical, Point drawable) const {
-        const auto pixels = validScreen(drawable) ? drawable.x * drawable.y : logical.x * logical.y;
-        const auto displayCapacity = std::min(static_cast<double>(options_.maxVisibleTiles), 64.0 + pixels / 30'000.0);
-        auto limit = static_cast<std::size_t>(displayCapacity);
-        if (!options_.resources) return limit;
-
+    // The distance bands already bound the selection. Tiles match their
+    // parents only at the end of a band, so a lower limit makes whole patches
+    // pop in and out as the view moves. Height tiles are small. Limit them
+    // only when other resident data leaves no room.
+    std::size_t visibleBudget() const {
+        if (!options_.resources) return options_.maxVisibleTiles;
         const auto resources = options_.resources->snapshot();
         const auto kind = static_cast<std::size_t>(ResourceKind::relief);
         const auto cpuBudget = resources.budget.cpuBytes - std::min(resources.budget.cpuBytes, resources.budget.temporaryBytes);
         const auto otherCpu = resources.cpuBytes - resources.temporaryBytes - resources.bytes[kind];
         const auto terrainCpu = cpuBudget - std::min(cpuBudget, otherCpu);
-        limit = std::min(limit, terrainCpu / (sizeof(HeightTile) * 2));
-        if (resources.pressured()) limit = std::min(limit, static_cast<std::size_t>(displayCapacity) / 2);
-        return std::max<std::size_t>(1, limit);
+        return std::clamp<std::size_t>(terrainCpu / (sizeof(HeightTile) * 2), 1, options_.maxVisibleTiles);
     }
 
     const TerrainSurfaceApproximation* certificate(TerrainTileId id) const {
