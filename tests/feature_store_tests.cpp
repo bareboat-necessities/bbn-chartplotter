@@ -808,6 +808,31 @@ void testCacheRelocation(const std::filesystem::path& root, unsigned shards) {
             "an index outside the cache lost its inventory");
 }
 
+void testMisplacedObjects(const std::filesystem::path& path) {
+    using namespace chart;
+    const OGRPoint west(-74, 40), east(-73, 41), beyond(-73.5, 95), around(286.5, 40.5);
+    ChartDataset cell;
+    cell.metadata.cell = "MISPLACED";
+    cell.features = {feature("west", "West", &west), feature("latitude", "Too far north", &beyond),
+                     feature("longitude", "Too far east", &around), feature("east", "East", &east)};
+    FeatureStore store(path);
+    store.replace("source", "", "misplaced", cell);
+    const auto candidates = [&](FeatureQueryExtent view) {
+        std::vector<std::string> found;
+        const auto scan = store.visitSpatialCandidates(view, {}, {}, 10, [](const auto&) {}, [&](const auto& item) {
+            require(item.summary.extent.has_value() == (item.summary.sourceId == "west"), "Wrong extent");
+            found.push_back(item.summary.sourceId);
+            return true;
+        });
+        require(!scan.next, "The scan stopped early");
+        std::ranges::sort(found);
+        return found;
+    };
+    require(candidates({-74.01, 39.99, -73.99, 40.01}) == std::vector<std::string>{"latitude", "longitude", "west"},
+            "An object with an impossible position is missing on its chart");
+    require(candidates({-72, 39.99, -71, 40.01}).empty(), "An object with an impossible position left its chart");
+}
+
 void testExactSpatialGeometry(const std::filesystem::path& path) {
     using namespace chart;
     OGRLineString crossing;
@@ -3466,6 +3491,7 @@ int main(int argc, char** argv) {
         testRoundTrip(root / "roundtrip.sqlite");
         testSemanticReads(root / "semantic.sqlite");
         testExactSpatialGeometry(root / "exact.sqlite");
+        testMisplacedObjects(root / "misplaced.sqlite");
         testSharedS57FeatureName(root / "shared-s57-name.sqlite");
         testSchemaRejection(root / "schema");
         testCacheRelocation(root / "relocation", 1);

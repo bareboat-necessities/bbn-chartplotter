@@ -1259,7 +1259,7 @@ void addCoverage(const Geos& geos, std::vector<QueryPart>& parts, const IndexedF
                  NavigationQueryResult& result, ResourceReservation& working, const ResourceManager* resources,
                  std::stop_token stop) {
     LocatedShape shape(geos, candidate.geometry);
-    if (!shape) {
+    if (!shape || !candidate.summary.extent) {
         issue(result, NavigationQueryIssue::uncertainCoverage);
         return;
     }
@@ -2378,7 +2378,8 @@ NavigationQueryResult queryNavigation(const FeatureStore& store, const Navigatio
                                                              "WATLEV", "waterLevelEffect"})) return true;
             }
             LocatedShape shape(geos, candidate.geometry);
-            if (!shape) {
+            // Without an extent, a position of the object is not on the globe.
+            if (!shape || !summary.extent) {
                 issue(result, NavigationQueryIssue::invalidGeometry);
                 return true;
             }

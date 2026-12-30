@@ -9,6 +9,9 @@
 #include "cache/preparation_profile.hpp"
 #include "charts/cached_preparation.hpp"
 
+#include <iostream>
+#include <syncstream>
+
 namespace chart {
 
 using namespace feature_store_detail;
@@ -21,6 +24,11 @@ std::optional<FeatureQueryExtent> extentOf(const ChartFeature& feature) {
     const FeatureQueryExtent extent{bounds.minX, bounds.minY, bounds.maxX, bounds.maxY};
     if (!validExtent(extent) || extent.west > extent.east) return std::nullopt;
     return extent;
+}
+
+// Has a position that is not on the globe. An empty geometry has none at all.
+bool misplaced(const ChartFeature& feature) {
+    return feature.bounds && !(feature.bounds->minX > feature.bounds->maxX) && !extentOf(feature);
 }
 
 struct EncodedRow {
@@ -436,6 +444,19 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
         const Statement insertExtent(db, "INSERT INTO feature_extent VALUES (?1, ?2, ?3, ?4, ?5)", &impl_->statements);
         const Statement insertText(db, "INSERT INTO feature_text(rowid, type, source_type, name, attributes) "
                                        "VALUES (?1, ?2, ?3, ?4, ?5)", &impl_->statements);
+        const auto place = [&](sqlite3_int64 id, const FeatureQueryExtent& extent) {
+            const auto begin = now();
+            insertExtent.bind(1, id);
+            insertExtent.bind(2, extent.west);
+            insertExtent.bind(3, extent.east);
+            insertExtent.bind(4, extent.south);
+            insertExtent.bind(5, extent.north);
+            insertExtent.run();
+            if (profile) impl_->spatialNs += ns(begin);
+        };
+        // A misplaced object can be anywhere on its chart.
+        std::vector<sqlite3_int64> anywhere;
+        std::optional<FeatureQueryExtent> area;
         Xxh64 search;
         sqlite3_int64 parentId = 0, ordinal = 0;
         const auto insert = [&](const ChartFeature& record, feature_model_codec::View payload, const Bytes& geometry,
@@ -471,14 +492,12 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
             parentId = id;
             if (searchable) {
                 if (extent) {
-                    const auto begin = now();
-                    insertExtent.bind(1, id);
-                    insertExtent.bind(2, extent->west);
-                    insertExtent.bind(3, extent->east);
-                    insertExtent.bind(4, extent->south);
-                    insertExtent.bind(5, extent->north);
-                    insertExtent.run();
-                    if (profile) impl_->spatialNs += ns(begin);
+                    place(id, *extent);
+                    if (!area) area = *extent;
+                    area = {std::min(area->west, extent->west), std::min(area->south, extent->south),
+                            std::max(area->east, extent->east), std::max(area->north, extent->north)};
+                } else if (misplaced(record)) {
+                    anywhere.push_back(id);
                 }
                 hashSearchRow(search, id, record.type, record.sourceType, name, payload, workspace);
                 const auto begin = now();
@@ -516,6 +535,11 @@ FeatureStore::StageResult FeatureStore::write(const DatasetVersionRef& version, 
             });
         }
         checkStop(stop);
+        if (area && !anywhere.empty()) {
+            for (const auto id : anywhere) place(id, *area);
+            std::osyncstream(std::cerr) << meta.cell << ": " << anywhere.size()
+                << " object(s) with an impossible position. Routes on this chart can be refused\n";
+        }
         hashPart(encoder.order, extensions.data());
         hashPart(search, extensions.data());
         const Statement count(db, "UPDATE dataset SET record_count=?2, extensions=?3, record_order=?4, "
