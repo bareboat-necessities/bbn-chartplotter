@@ -3,6 +3,10 @@
 Route planning reads the vector features of the installed regions and needs no
 index of its own. Install adjoining regions for routes near a pack boundary.
 
+The `brazil-raster` and `peru-raster` packs hold scanned sheets without vector
+features. Route planning and object search skip them, so they neither supply
+depths for a route nor prevent one in other waters.
+
 Pack v5 regions also carry a `routing.sqlite` with
 [compact routing references](sqlite-storage.md). Earlier versions of the planner
 read it, and they refuse a pack without it. The present version accepts both.

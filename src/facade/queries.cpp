@@ -395,7 +395,7 @@ Result<FoundObjects> Queries::findObjects(const ObjectRequest& request, std::sto
         std::vector<Path> databases;
         if (std::filesystem::is_regular_file(local)) databases.push_back(local);
         else if (!settings.storage.featureDatabase.empty()) return unavailable("Configured feature database is missing");
-        for (const auto& root : native::chartPackRoots()) {
+        for (const auto& root : native::vectorPackRoots()) {
             if (request.radiusMeters) {
                 const double lat = *request.radiusMeters / 110000, narrow = std::cos(latitude * std::numbers::pi / 180);
                 const double lon = lat < 60 * narrow ? lat / narrow * 1.2 : 180;
@@ -482,7 +482,8 @@ Result<FoundObjects> Queries::findObjects(const ObjectRequest& request, std::sto
 namespace {
 using Kind = native::NavigationQueryKind;
 using Subset = native::NavigationSubset;
-// The local database and that of every installed pack, in this order.
+// The local database and that of every installed vector pack, in this order.
+// Raster packs hold scanned sheets, which have no features to plan with.
 struct RoutingStores {
     Path local;
     std::vector<Path> roots;
@@ -493,7 +494,7 @@ struct RoutingStores {
 Result<RoutingStores> routingStores(detail::Scene &scene, RoutingDataPolicy policy) {
     const auto settings = scene.options.snapshot();
     const bool installedOnly = policy == RoutingDataPolicy::installedOnly;
-    RoutingStores out{database(settings), native::chartPackRoots(), false, {}};
+    RoutingStores out{database(settings), native::vectorPackRoots(), false, {}};
     out.hasLocal = !installedOnly && std::filesystem::exists(out.local);
     if (out.hasLocal)
         out.list.push_back(scene.queryState->open(out.local));

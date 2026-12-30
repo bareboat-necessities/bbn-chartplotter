@@ -758,12 +758,17 @@ void testRoutingPacks(const std::filesystem::path& path) {
             CREATE TABLE active(id TEXT PRIMARY KEY,revision TEXT,manifest TEXT);
             CREATE TABLE footprints(n INTEGER PRIMARY KEY,id TEXT);
             CREATE VIRTUAL TABLE extent USING rtree(n,w,e,s,north);
-            INSERT INTO active VALUES('west','v1','{"version":5}'),('east','v1','{"version":5}');
+            INSERT INTO active VALUES('noaa-west','v1','{"version":5}'),('noaa-east','v1','{"version":5}'),
+                ('brazil-raster','v1','{"version":5}'),('peru-raster','v1','{"version":5}');
         )");
     }
+    // Raster packs hold scanned sheets and no features. They must not keep a
+    // route in other waters from being planned.
+    for (auto name:{"brazil-raster","peru-raster"})
+        std::filesystem::create_directories(packs/name/"v1");
     for (bool left:{true,false}) {
         auto name=left?"west":"east";
-        auto root=packs/name/"v1";
+        auto root=packs/(std::string("noaa-")+name)/"v1";
         std::filesystem::create_directories(root);
         FeatureStore writer(root/"features.sqlite");
         auto cell=coarseCell();

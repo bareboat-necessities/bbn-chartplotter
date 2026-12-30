@@ -303,16 +303,19 @@ void testPacks(const std::filesystem::path& path) {
             CREATE TABLE active(id TEXT PRIMARY KEY,revision TEXT,manifest TEXT);
             CREATE TABLE footprints(n INTEGER PRIMARY KEY,id TEXT);
             CREATE VIRTUAL TABLE extent USING rtree(n,w,e,s,north);
-            INSERT INTO active VALUES('west','v1','{"version":5}'),('east','v1','{"version":5}');
+            INSERT INTO active VALUES('noaa-west','v1','{"version":5}'),('noaa-east','v1','{"version":5}'),
+                ('brazil-raster','v1','{"version":5}');
         )");
     }
+    // Scanned sheets have no objects to find. The search is complete without them.
+    std::filesystem::create_directories(packs / "brazil-raster" / "v1");
     const auto light = [](std::string id, std::string name, double x) {
         return feature(std::move(id), "LightAllAround", std::move(name), OGRPoint(x, 0),
                        {{"rhythmOfLight.lightCharacteristic", std::int64_t(2)}, {"colour", std::vector<std::string>{"3"}},
                         {"rhythmOfLight.signalPeriod", 4.}});
     };
     for (const auto& [name, x, shards] : {std::tuple{"west", -.05, 4U}, {"east", .03, 1U}}) {
-        const auto root = packs / name / "v1";
+        const auto root = packs / (std::string("noaa-") + name) / "v1";
         std::filesystem::create_directories(root);
         writePack(root, shards, cell(name, 12000, {light("own", std::string(name) + " light", x), light("both", "Shared light", 0)}));
     }
@@ -369,7 +372,7 @@ void testPacks(const std::filesystem::path& path) {
     require(fails(light5, api::ErrorCode::cancelled, stop.get_token()), "A cancelled search has an answer");
 
     // One damaged pack must not hide the others.
-    std::filesystem::resize_file(packs / "east" / "v1" / "features.sqlite", 100);
+    std::filesystem::resize_file(packs / "noaa-east" / "v1" / "features.sqlite", 100);
     found = value(open()->queries().findObjects(light5), "Search");
     require(found.incomplete && found.objects.size() == 3, "A damaged pack hides the rest");
 
