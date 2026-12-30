@@ -95,6 +95,8 @@ public:
         int reach{16};
         // Find the cells that could hold some water.
         bool hopeful{};
+        // A cell is part of a channel that only touches it.
+        bool generous{};
     };
 
     // Cells of about the given size over a region.

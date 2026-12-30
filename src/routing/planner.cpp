@@ -349,9 +349,11 @@ struct Planner::Exits {
 };
 
 // About how far it is from anywhere to one end of a leg, through every cell of
-// the wide map with some water. The front spreads as far as somebody asks. The
-// one that asks needs its neighbourhood for a good measure of the distance, and
-// follows a perfect guess too closely for that. So stay a little below.
+// the wide map with some water. A wide cell costs no more than any coarse one in
+// it: a channel counts wherever it touches the cell, and rules do not. The front
+// spreads as far as somebody asks. The one that asks needs its neighbourhood for
+// a good measure of the distance, and follows a perfect guess too closely for
+// that. So stay a little below.
 struct Planner::Rest {
     // Cells of the coarse map along one of the wide map.
     static constexpr int ratio = 4;
@@ -374,7 +376,8 @@ struct Planner::Rest {
     Rest(Planner &p, GeoPosition from, GeoPosition to)
         : wide(p.wide), coarse(p.coarse), start(coarse.cell(from)), end(coarse.cell(to)), whole(metres(from, to)),
           trust(1 - std::clamp(20 * coarse.cellMetres() / whole, .01, .05)),
-          front(p.wide, [&p](const auto &l) { return l.open || l.mixed ? 1. + p.extra(l) : 0.; }), back(front.towards(from)),
+          front(p.wide, [&p](const auto &l) { return l.open || l.mixed ? 1. + (l.channel ? 0. : p.outside) : 0.; }),
+          back(front.towards(from)),
           stop(p.stop), limit(p.within(4'000'000)) {
         // The end can lie in narrow water.
         const auto middle = wide.cell(to);
@@ -428,7 +431,8 @@ Planner::Planner(Queries &q, const RoutingRequest &request, Path way, std::stop_
     : stop(stopping), points(unrolled(way)), given(std::move(way)), narrow(straightRadius(request.vessel)),
       size(std::clamp(length(points) / 500, 25., 75.)), budget(16 * request.edgeBudget),
       dijkstra(request.algorithm == RoutingAlgorithm::dijkstra), region(around(points, .5 * length(points) + 30'000)),
-      shapes(q, request, points, region, 128 * size, sketch, stopping), wide(shapes, region, Rest::ratio * size, {32, 2, true}),
+      shapes(q, request, points, region, 128 * size, sketch, stopping),
+      wide(shapes, region, Rest::ratio * size, {32, 2, true, true}),
       coarse(shapes, region, size, {128, 16, true}), fine(shapes, region, fineCell(narrow, size), {128, 16, false}),
       turningRadius(request.vessel.minimumTurningRadiusMeters), comfort((fine.reach() - 1) * fine.cellMetres()),
       corner(2 * fine.cellMetres()) {
@@ -604,12 +608,18 @@ std::optional<Planner::Cell> Planner::opening(GeoPosition p) {
     return best;
 }
 
+// Cells of the fine map from the one in the middle of a coarse cell to the last
+// that can have its centre in there. The two middles are up to half a cell apart.
+int Planner::outermost() const {
+    return int(coarse.cellMetres() / fine.cellMetres() / 2 + .5);
+}
+
 std::optional<Planner::Cell> Planner::anchor(Cell c) {
     const auto [known, fresh] = anchors.try_emplace({c.x, c.y});
     if (!fresh)
         return known->second;
     const auto middle = fine.cell(coarse.centre(c));
-    const int half = int(coarse.cellMetres() / fine.cellMetres() / 2);
+    const int half = outermost();
     int closest = std::numeric_limits<int>::max();
     for (int ring = 0; ring <= half && ring * ring < closest; ++ring)
         for (int y = -ring; y <= ring; ++y)
@@ -659,7 +669,7 @@ std::vector<Planner::Cell> Planner::sever(Front &flood, const GeoBounds &box) {
     enum Water { dry, filled, other };
     std::map<Cell, Water, ByPlace> waters;
     const auto low = coarse.cell({box.south, box.west}), high = coarse.cell({box.north, box.east});
-    const int half = int(coarse.cellMetres() / fine.cellMetres() / 2);
+    const int half = outermost();
     for (int y = low.y; y <= high.y; ++y)
         for (int x = low.x; x <= high.x; ++x) {
             const auto look = coarse.look({x, y});

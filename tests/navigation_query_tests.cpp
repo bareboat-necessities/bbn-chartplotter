@@ -1759,6 +1759,22 @@ void testRoutingModes(const std::filesystem::path &path) {
                 marked.waypoints.size() <= 6, "Preferred channels were left, or followed with needless waypoints");
     // The same request gives the same answer.
     require(plan(preferredChannels).waypoints == marked.waypoints, "A repeated request changed the passage");
+    // A channel can be narrower than the cells that the search looks ahead with.
+    OGRPolygon narrow;
+    OGRLinearRing sides;
+    for (auto [x, y] : {std::pair{-.052, -.0002}, {-.0402, .0402}, {.0402, .0442}, {.052, -.0002}, {.0496, -.0002}, {.0396, .0438},
+                        {-.0396, .0398}, {-.0496, -.0002}})
+        sides.addPoint(x, y);
+    sides.closeRings();
+    narrow.addRing(&sides);
+    chart.features = {open.begin(), open.end() - 1};
+    chart.features.push_back(feature("channel", "Fairway", "FAIRWY", narrow));
+    bench.install(chart);
+    for (const auto algorithm : {chart_api::chart::RoutingAlgorithm::dijkstra, chart_api::chart::RoutingAlgorithm::astar}) {
+        bench.request.algorithm = algorithm;
+        const double distance = plan(preferredChannels).distanceNauticalMiles;
+        require(distance > 9 && distance < 11, "Missed a narrow channel: " + std::to_string(distance) + " NM");
+    }
 }
 
 // Each side of an island is a passage of its own.

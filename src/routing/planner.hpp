@@ -85,6 +85,7 @@ private:
     // Metres to the first obstacle in a direction, or the limit.
     double free(GeoPosition, double east, double north, double limit);
     std::optional<Cell> opening(GeoPosition);
+    int outermost() const;
     // The cell of the fine map with enough room that stands for one of the
     // coarse map, closest to its middle.
     std::optional<Cell> anchor(Cell);

@@ -403,7 +403,10 @@ std::unique_ptr<WaterMap::Block> WaterMap::draw(int column, int row) {
         if (item->kind == Kind::rule) {
             local.fill(item->outline, [&](size_t i) { state[i] |= avoided; });
         } else if (item->kind == Kind::channel) {
-            local.fill(item->outline, [&](size_t i) { state[i] |= channel; });
+            const auto mark = [&](size_t i) { state[i] |= channel; };
+            local.fill(item->outline, mark);
+            if (style.generous)
+                local.trace(item->outline, mark);
         } else if (item->kind != Kind::structure) {
             const auto &ranks = item->kind == Kind::depth ? depthRank : surveyRank;
             const bool depth = item->kind == Kind::depth;
