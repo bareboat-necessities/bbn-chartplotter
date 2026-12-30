@@ -1,6 +1,6 @@
 {
-  "revision": "e0198b7cc76989ef92ff7ca1294b2089a41a7d54",
-  "plotter_sha256": "b98ae3d771954d0749790b33bcbec4b79647da162fac7229ac46013836af5832",
+  "revision": "c3b4b9efbaa8d4cc120acfa707c86eea82d4e41b",
+  "plotter_sha256": "7af38e4c533b09f20de3e3d63825ed277b4ac19ef2fcc71281a6da14edf15742",
   "capture_backend": "BBN Chartplotter native Vulkan framebuffer",
   "native_profile": [
     "--palette",
@@ -46,7 +46,7 @@
           "package_sha256": "7a302d4382602b6a1ccfaf8acd6857f0e9438641dede0373c2fa4cb5621560ac"
         }
       ],
-      "retrieved_utc": "2026-12-30T02:27:00.657452+00:00",
+      "retrieved_utc": "2026-12-30T16:25:32.924101+00:00",
       "native": {
         "path": "usace/allegheny-harmar-native.png",
         "sha256": "46793f728b6637829ff88fd2a7bbe9a3c62251399f055a47e781e241eb4140aa"
@@ -102,7 +102,7 @@
           "package_sha256": "ecf2246699ddaecb9b0d4e7d0a44df6f437c62e47c0c910d3ce6a190ca537cb7"
         }
       ],
-      "retrieved_utc": "2026-12-30T02:27:06.599996+00:00",
+      "retrieved_utc": "2026-12-30T16:25:40.090687+00:00",
       "native": {
         "path": "usace/monongahela-braddock-native.png",
         "sha256": "7a3be484ad236f2f1b134c1be0a4c147c76779819e57421a39fa67a44f13b6c2"
@@ -178,7 +178,7 @@
           "package_sha256": "e440112ec47ecc5306c41b4b1e801dc1277758b6718814d622d0bc47b7bc09e7"
         }
       ],
-      "retrieved_utc": "2026-12-30T02:27:25.158373+00:00",
+      "retrieved_utc": "2026-12-30T16:25:54.756389+00:00",
       "native": {
         "path": "elwis/lahn-lahnstein-native.png",
         "sha256": "4e30db5db763306359b2e514b9e2c2d10aa537fa1a620fc9a91938ab5659c5bf"
@@ -245,7 +245,7 @@
           "package_sha256": "d18bdf9976d348dbe6641f89b592ba40f06d1bbcc6152cda5973a90f692f16f7"
         }
       ],
-      "retrieved_utc": "2026-12-30T02:27:31.579065+00:00",
+      "retrieved_utc": "2026-12-30T16:25:58.940379+00:00",
       "native": {
         "path": "elwis/peene-anklam-native.png",
         "sha256": "d712315d3083b914830d98e531686a7a111515d14f1d249d5c62f9e0dd5d8dd7"
