@@ -19,29 +19,36 @@ Proposed version 1 of the BBN contract. It is independent of the upstream API ve
 | Identity | The host assigns a source ID scoped to server, radar and range channel. Each session has an increasing generation. Reconnect, replay seek, range, grid or legend change starts a new generation. Clear old rows before the first new one. Reject late work from retired generations. |
 | Source description | Angular slots per turn N, maximum samples per spoke, sparse sampling flag, indexed legend and live or replay mode. Carry normal return levels, transparent no-return, approaching, receding, history and target border when available. |
 | Each spoke | Relative slot in [0, N), optional true-bearing slot in the same grid, range to the last sample in metres, actual sample count and owned bytes. Slot zero means bow or true north respectively. Angles increase clockwise. A present zero is valid. |
+| Ordering | Each spoke carries a positive sequence number that increases in capture order within its source generation. The observation time may be absent. |
 | Time and place | Optional observation time in Unix milliseconds, local monotonic receipt time, optional WGS84 antenna position in named latitude and longitude degrees, and provenance for supplied or derived values. The host supplies a monotonic validity deadline bounded by echo and navigation age. Never extend it on repaint. |
 | Display | Per-source visibility, opacity from 0 to 1, palette and order. A published batch owns its data or shares immutable storage through consumption. No reference into a decoder buffer may escape. |
 | Lifecycle | Configure, submit batches, invalidate, clear and release. Report rejection, expired or dropped rows and source state. Bound outstanding bytes and work. A delayed callback must never restore a cleared picture. |
 
+**Ordering.** On an ordered stream the host numbers spokes in message order, then in payload order, before dispatching work. For unordered input require a reliable capture sequence from the source. Reject batches if capture order cannot be established. Use local receipt time only for age and continuity checks.
+
+For each source, generation and true-bearing slot, drop a sequence less than or equal to the highest accepted sequence. Also drop a spoke whose observation time predates the last known observation time for that slot. Keep both checks across expiry. For example, when sequence 12 arrives before 11 for the same slot and neither has a timestamp, retain 12. A new generation starts with empty slots and no ordering history.
+
 **Registration.** Prefer the spoke's true bearing and corrected antenna position independently. Convert a slot to degrees with `360 × slot / N`. Add true heading only to a bow-relative angle. Only the host may fill a missing field, using fresh time-aligned navigation with known clock alignment and a known antenna offset. Rotate the GPS-to-scanner offset once when deriving the origin from a GPS fix. Never treat COG as heading. Never assume the boat centre is the antenna. A chart echo requires a valid origin and true bearing. On loss of registration, invalidate affected chart imagery and show the reason. A clearly labelled relative head-up radar view can still use fresh bow-relative spokes.
 
-**Common acceptance fixtures.** Use identical inputs and expected outcomes on both sides.
+**Common acceptance fixtures.** Run each case independently with a fixed monotonic clock. Start source A in generation 1, visible at full opacity. Use 2,048 slots, a 1,000 m range and 1,024 samples per spoke. Set the first 1,023 bytes to 0 (transparent) and the last to 2 (approaching). Use consecutive sequences starting at 1 for each source generation in the listed order. Receive at t = 0 with no observation timestamp and expire at t = 4 s unless specified otherwise.
 
-| Fixture | Expected outcome |
+Use WGS84 pairs in (latitude, longitude) degrees. Default to antenna (0, 0) and heading 90° true. For supplied true slots, set the relative slot to (true slot − N/4) modulo N unless specified otherwise. Compare bin centres to the geographic references within 1 mm before projection and one framebuffer pixel after projection.
+
+| Input | Expected outcome |
 | --- | --- |
-| N = 2048, true slots 0, 512, 1024, 1536, last sample at 1,000 m | North, east, south, west of the antenna respectively. A 90° vessel heading must leave these true bearings unchanged. |
-| Heading 90° true, relative slot 0, no bearing, scanner 10 m forward of GPS | The computed origin lies 10 m east of GPS. The final echo lies 1,000 m east of that origin. Supplying that corrected origin directly produces the same result. |
-| Two observations of a fixed buoy during a turn and translation | With valid per-spoke poses, both projected observations coincide within the declared sampling and projection tolerance. No whole-sweep rotation around the newest fix. |
-| Sparse 8192-slot sweep, wrap at north, then a long gap | Cover ordinary sparse intervals. Preserve the missing sector. No interpolation across a range change, timeout or discontinuity. |
-| Range drops from 2,000 to 500 m, then an old batch arrives | Old long-range echoes disappear and never move into the new scale. A second source is unaffected. |
-| Heading lost without true bearings, invalid position, frozen feed or disconnect | No stale geographic picture. A relative display ends when its own echoes expire. Recovery requires fresh inputs. |
+| **Cardinals.** Supply true slots 0, 512, 1024 and 1536. | The final samples land at (0.00904369477, 0), (0, 0.00898315284), (-0.00904369477, 0) and (0, -0.00898315284) respectively. Heading must leave these true bearings unchanged. |
+| **Antenna offset.** Supply relative slot 0 without true bearing or antenna. Use live GPS (0, 0), heading 90° and a scanner 10 m forward, 0 m starboard. Set the GPS, heading and spoke timestamps and the wall clock to 100,000 Unix ms. Run again with the corrected antenna supplied directly. | Both runs yield true slot 512, origin (0, 0.0000898315284) and final echo (0, 0.00907298437), 1,000 m east of that origin. Apply the offset once. |
+| **Turn and translation.** Use relative slot 0 for both observations. First supply antenna (-0.00904369477, 0), heading 0° and true slot 0. Then supply antenna (0, -0.00898315284), heading 90° and true slot 512. | Both final samples coincide with the buoy at (0, 0) within the tolerances above. Keep the first pose when the second arrives. |
+| **Sparse sweep.** Set N = 8192 and enable sparse sampling. Supply true slots 8184, 8188, 0, 4 and 800. | Cover the four-slot intervals through north. Count one gap from 4 to 800 and leave slot 400 empty. Never bridge a range change, timeout or discontinuity. |
+| **Range change.** Give A and B one spoke each at true slot 0 and 2,000 m in generation 1. Configure A generation 2 at 500 m and submit slot 0. Resubmit A's generation 1 batch. | Clear A on reconfiguration and reject its late batch. A retains only the 500 m return. B retains its 2,000 m return. |
+| **Loss and recovery.** Start from the derived offset case. In separate runs at t = 1 s withdraw heading, invalidate GPS or disconnect. In a fourth run freeze all input from t = 0. | Remove affected chart echoes by the next frame on withdrawal or disconnect. On silence, derived registration expires at 2 s. Relative echoes expire by 4 s. Restoring navigation alone cannot restore old echoes. Require a new, valid spoke. |
 
 ## Public behavior and resource ownership
 
 | Operation | Required behavior |
 | --- | --- |
 | Configure | Validate positive dimensions, finite geometry, legend bounds and total allocation cost before accepting a generation. Expose supported limits and a reason for rejection. Reconfiguration is atomic. |
-| Submit | Accept immutable batches through a bounded queue. Validate slot bounds, finite positive ranges, coordinates, sample counts and payload lengths. Reject malformed batches before mutation. Handle out-of-order updates without reverting a newer observation. |
+| Submit | Accept immutable batches through a bounded queue. Validate slot bounds, finite positive ranges, coordinates, sample counts and payload lengths. Reject malformed batches before mutation. Reject a missing or zero sequence. Apply the per-slot sequence and observation time checks above before replacing a row. |
 | Update style | Change visibility, opacity, palette or order independently of data. Disabled sources request no repeated frames. Recolour existing indices without decoding a sweep. |
 | Invalidate or clear | Hide invalid data by the next presented frame. Clear queued work and retained rows for that generation. Make repeated clears safe even before attachment or during shutdown. |
 | Inspect | Return per-source age, active generation, last valid sweep, rejected batches, drops, gaps, expired rows, retained bytes and upload statistics. Coalesce status changes via existing events. Avoid one event or scheduler job per spoke. |
