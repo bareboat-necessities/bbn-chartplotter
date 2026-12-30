@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <numbers>
 #include <optional>
 
@@ -177,11 +178,11 @@ private:
     }
 
     // Propose a passage, check it, and avoid what the check finds.
-    std::optional<RoutingResult> around(bool thorough = true) {
+    std::optional<RoutingResult> around(double longest = std::numeric_limits<double>::infinity()) {
         constexpr int rounds = 12;
         for (int round = 0; round < rounds && !stop.stop_requested(); ++round) {
             Path path;
-            if (!planner->propose(path, thorough))
+            if (!planner->propose(path, longest))
                 return {};
             ++stats.regions;
             progress(.1 + .8 * round / rounds);
@@ -264,7 +265,7 @@ private:
                 const auto closure = planner->close(gate);
                 if (!closure)
                     continue;
-                if (auto other = around(false); other && other->preferred().distanceNauticalMiles <= longest)
+                if (auto other = around(longest * 1852); other && other->preferred().distanceNauticalMiles <= longest)
                     include(report, std::move(*other), false);
                 planner->open(*closure);
             }

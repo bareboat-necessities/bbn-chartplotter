@@ -78,14 +78,19 @@ after the other.
 
 | Direction | NM | Points | Lowest charted depth | Spans and cables | Advisories | Time |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Haverstraw to western Sound | 55.2 | 35 | 2.0 m | 12 | 31 | 8.0 s |
-| Return | 55.1 | 34 | 2.0 m | 12 | 31 | 6.7 s |
+| Haverstraw to western Sound | 55.2 | 33 | 2.0 m | 12 | 31 | 10.8 s |
+| Return | 55.3 | 31 | 2.0 m | 12 | 31 | 7.7 s |
 
 Before the scale rule an offline NOAA East pack test in both directions remained
 blocked. US3NY1BE and US2ATLPC generalize land across the departure area, and
 no-discharge zones counted as unresolved restrictions. The search showed only
 an [unchecked sketch](pathfinding.md#when-there-is-no-passage). Chart revisions can change
 these results.
+
+The `haverstraw-westbrook` probe goes on to −72.45,41.24 at the eastern end of
+the Sound. The way through the East River is about 112 NM long and the one
+around Long Island about 190 NM. The pack test below fails if the planner takes
+the ocean.
 
 The independent offline `hudson` fixture uses a synthetic channel and a
 low bridge over the shorter branch. It requires validated detours around
@@ -112,12 +117,19 @@ The default test adds 5 m each for position and chart position uncertainty,
 0.2 m each for depth and height uncertainty, 0.1 m for squat and 0.2 m for
 motion to the margins above. This requires at least 2.3716 m of charted
 water before any larger chart uncertainty. With NOAA East build
-`20261228212255-2c40ec9ffd89` the outbound route measured 55.64 NM with
-38 points and took 3.9 s to calculate in one local run. It crossed 12
-charted spans and cables. The lowest depth was 3.0 m and the lowest
-charted overhead height was 33.5 m. The return measured 55.54 NM with
-45 points and 12 crossings. Both directions crossed the two 42.3 m
-main spans of the Governor Mario M. Cuomo Bridge in US5NYCIH.
+`20261228212255-2c40ec9ffd89` the routes in one local run were
+
+| Passage | NM | Points | Lowest charted depth | Spans and cables | Lowest of them | Time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Western Sound | 55.53 | 42 | 3.0 m | 12 | 33.5 m | 3.9 s |
+| The same, return | 55.56 | 41 | 3.0 m | 12 | 33.5 m | 4.2 s |
+| Westbrook | 112.51 | 41 | 3.0 m | 12 | 33.5 m | 7.2 s |
+| The same, return | 112.42 | 41 | 3.0 m | 12 | 33.5 m | 7.8 s |
+
+All of them crossed the two 42.3 m main spans of the Governor Mario M. Cuomo
+Bridge in US5NYCIH. A separate script compared both routes to and from
+Westbrook with the original NOAA files, where the largest scale at each place
+decides. The whole corridor was charted and deep enough, with no danger in it.
 
 For comparison, 82 original NOAA ZIPs in and around the passage were
 imported into a separate cache. All 346,666 feature records compared

@@ -42,14 +42,16 @@ def main():
     view = bounds(max(.004, abs(lon[1]-lon[0])*.3), max(.002, abs(lat[1]-lat[0])*.3))
     area = {"usace": "-90.2,38.60,-90.16,38.63",
             "haverstraw-sound": "-74.08,40.65,-73.58,41.24",
+            "haverstraw-westbrook": "-74.08,40.65,-72.38,41.32",
             "elwis": "7.58,50.298,7.61,50.32"}.get(args.region, bounds(.065, .045))
-    if args.region == "haverstraw-sound":
+    hudson = args.region.startswith("haverstraw-")
+    if hudson:
         view = area
     source = [binary, "--chart-provider", provider, "--area="+area, "--cache-dir", cache,
               "--prepare-jobs", "2", "--no-relief"]
     if not args.offline:
         subprocess.run([*source, "--prepare-only"], check=True)
-    overhead = "1" if args.region == "haverstraw-sound" else ".5"
+    overhead = "1" if hudson else ".5"
     margins = ["--minimum-ukc", ".5", "--minimum-lateral-clearance", "2",
                "--minimum-overhead-clearance", overhead, "--minimum-turning-radius", "0"]
     with tempfile.TemporaryDirectory() as directory:

@@ -57,7 +57,9 @@ def passage(binary, packs, folder, name, start, end, profile, cross_track=None):
             raise RuntimeError(f"{name} missing chart caution in GPX")
     if name.startswith("icw-") and "recommended track" not in description:
         raise RuntimeError(f"{name} lost the NOAA recommended track note")
-    if name.startswith("haverstraw-sound"):
+    if name.startswith("haverstraw-westbrook") and plan["distanceNM"] > 120:
+        raise RuntimeError(f"{name} leads around Long Island instead of through the East River")
+    if name.startswith("haverstraw-"):
         # Both main spans of the Governor Mario M. Cuomo Bridge in US5NYCIH.
         main = {"0226165C4E2E214E", "02260B2DD83D1C7B"}
         if not profile and not main.issubset({c["feature"] for c in candidate.get("crossings", [])
@@ -121,7 +123,7 @@ def main():
         if args.vessel_profile or args.region:
             parser.error("--icw uses fixed profiles and cases")
         return intracoastal(args.binary.resolve(), args.packs, args.output)
-    regions = {"haverstraw-sound", *(args.region or [])}
+    regions = {"haverstraw-sound", "haverstraw-westbrook", *(args.region or [])}
     with Path(__file__).with_name("routing_regions.csv").open() as cases:
         rows = {r["region"]: r for r in csv.DictReader(cases) if r["provider"] == "noaa"}
     if regions - rows.keys():

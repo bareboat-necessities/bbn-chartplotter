@@ -1733,6 +1733,10 @@ bool addGeometryMetadata(const Geos& geos, const std::vector<QueryPart>& parts, 
             sectionVertices += static_cast<std::size_t>(coordinates);
             const auto aligned = unwrapSpatialGeometry(*geographic, longitude);
             auto retained = aligned ? geos.read(*aligned) : geos.own(nullptr);
+            // Narrow parts can cross themselves after the projection. A union
+            // would fail and leave the whole feature without its metadata.
+            if (retained && GEOSisValid_r(geos, retained.get()) != 1)
+                retained = geos.own(GEOSMakeValid_r(geos, retained.get()));
             if (retained) sections.push_back(std::move(retained));
             else complete = false;
         }

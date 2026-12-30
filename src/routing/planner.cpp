@@ -43,19 +43,32 @@ Path unrolled(Path path) {
     return path;
 }
 
+struct ByPlace {
+    bool operator()(Cell a, Cell b) const { return std::pair{a.y, a.x} < std::pair{b.y, b.x}; }
+};
+bool inside(const GeoBounds &box, GeoPosition p) {
+    return p.longitude >= box.west && p.longitude <= box.east && p.latitude >= box.south && p.latitude <= box.north;
+}
+} // namespace
+
 // The way to each cell of a map, weighted by a price per metre. The front moves
 // at the same speed in every direction, so the grid does not favour its axes.
-class Front {
+class Planner::Front {
 public:
     struct Seed {
         Cell cell;
         double cost{};
     };
     using Price = std::function<double(const WaterMap::Look &)>;
+    // What it costs in all to come to an open cell from others that leave a
+    // doubt, infinite if there is no way.
+    using Proof = std::function<double(Cell)>;
 
-    // Stay within the cells of an optional region.
-    Front(WaterMap &map, Price price, std::function<bool(Cell)> region = {})
-        : map(map), price(std::move(price)), region(std::move(region)), side(map.blockSide()), blocks(map.blockCount()) {}
+    // Stay within the cells of an optional region. Without a proof, partly open
+    // cells are as good as others.
+    Front(WaterMap &map, Price price, std::function<bool(Cell)> region = {}, Proof proof = {})
+        : map(map), price(std::move(price)), region(std::move(region)), proof(std::move(proof)), side(map.blockSide()),
+          blocks(map.blockCount()) {}
 
     // At least this many metres from a cell to a target.
     std::function<double(Cell)> towards(GeoPosition target) const {
@@ -67,22 +80,13 @@ public:
         };
     }
 
-    // Spread from the seeds. `ahead` never overestimates the rest of the way to
-    // the target. `reached` gets each cell when its way is final, and ends the
-    // search with false. False if that did not happen.
+    // Spread from the seeds, or on from where the last run has ended. `ahead`
+    // never overestimates the rest of the way to the target, and may know more
+    // when it is asked again. `reached` gets each cell when its way is final,
+    // and ends the search with false. False if that did not happen.
     bool run(std::span<const Seed> seeds, const std::function<double(Cell)> &ahead, size_t limit, std::stop_token stop,
              const std::function<bool(Cell, double cost, double least)> &reached) {
-        struct Item {
-            float least;
-            Cell cell;
-            bool operator>(const Item &other) const { return least > other.least; }
-        };
-        std::priority_queue<Item, std::vector<Item>, std::greater<>> queue;
-        const double hy = map.cellMetres();
-        const auto push = [&](Cell c, Node &node, double cost) {
-            node.cost = float(cost);
-            queue.push({float(cost + (ahead ? ahead(c) : 0.)), c});
-        };
+        guess = &ahead;
         for (const auto &seed : seeds)
             if (map.contains(seed.cell))
                 if (auto &node = at(seed.cell); seed.cost < node.cost)
@@ -91,9 +95,25 @@ public:
             const auto [least, c] = queue.top();
             queue.pop();
             auto &here = at(c);
-            if (here.done)
+            if (here.done || !(here.cost < unknown))
                 continue;
+            if (const auto now = float(here.cost + (ahead ? ahead(c) : 0.)); now > least + float(map.cellMetres())) {
+                queue.push({now, c});
+                continue;
+            }
+            if (here.claimed) {
+                const double cost = proof(c);
+                if (!(cost < unknown))
+                    continue;
+                const bool later = cost > here.cost + map.cellMetres();
+                here.claimed = false, here.proven = true, here.cost = float(cost);
+                if (later) {
+                    push(c, here, cost);
+                    continue;
+                }
+            }
             here.done = true;
+            spread(c, here);
             if (!reached(c, here.cost, least))
                 return true;
             if (++count >= limit)
@@ -103,62 +123,19 @@ public:
                     return false;
                 std::this_thread::yield();
             }
-            // Most cells and their neighbours lie in one block.
-            const int u = c.x & (side - 1), v = c.y & (side - 1);
-            const bool inside = u > 1 && v > 1 && u < side - 2 && v < side - 2;
-            const auto cost = [&](int x, int y) -> double {
-                if (!inside)
-                    return settled({c.x + x, c.y + y});
-                const auto &node = (&here)[y * side + x];
-                return node.done ? node.cost : unknown;
-            };
-            const double hx = map.east(c.y);
-            bool open[4]{};
-            constexpr Cell axes[]{{1, 0}, {0, 1}, {-1, 0}, {0, -1}};
-            for (int i = 0; i < 4; ++i) {
-                const auto [x, y] = axes[i];
-                const Cell n{c.x + x, c.y + y};
-                if (!inside && !map.contains(n))
-                    continue;
-                auto &node = inside ? (&here)[y * side + x] : at(n);
-                const double weight = value(node, n);
-                if (!(weight > 0))
-                    continue;
-                open[i] = true;
-                if (node.done)
-                    continue;
-                const double a = std::min(cost(x - 1, y), cost(x + 1, y));
-                const double b = std::min(cost(x, y - 1), cost(x, y + 1));
-                double best = std::min(a + hx * weight, b + hy * weight);
-                if (a < unknown && b < unknown) {
-                    // Both neighbours lie on one plane wave.
-                    const double p = 1 / (hx * hx), q = 1 / (hy * hy), sum = p * a + q * b;
-                    const double root = sum * sum - (p + q) * (p * a * a + q * b * b - weight * weight);
-                    if (root >= 0)
-                        if (const double t = (sum + std::sqrt(root)) / (p + q); t >= std::max(a, b))
-                            best = std::min(best, t);
-                }
-                if (float(best) < node.cost)
-                    push(n, node, best);
-            }
-            const double diagonal = std::sqrt(hx * hx + hy * hy);
-            for (int i = 0; i < 4; ++i) {
-                if (!open[i] || !open[(i + 1) % 4])
-                    continue;
-                const int x = axes[i].x + axes[(i + 1) % 4].x, y = axes[i].y + axes[(i + 1) % 4].y;
-                const Cell n{c.x + x, c.y + y};
-                if (!inside && !map.contains(n))
-                    continue;
-                auto &node = inside ? (&here)[y * side + x] : at(n);
-                if (node.done)
-                    continue;
-                const double weight = value(node, n);
-                if (const double best = here.cost + diagonal * weight; weight > 0 && float(best) < node.cost)
-                    push(n, node, best);
-            }
         }
         exhausted = true;
         return false;
+    }
+    // Look at some cells again after a change of the map.
+    void forget(std::span<const Cell> cells) {
+        for (const auto c : cells)
+            at(c) = {};
+        for (const auto c : cells)
+            for (int y = -1; y <= 1; ++y)
+                for (int x = -1; x <= 1; ++x)
+                    if (const Cell n{c.x + x, c.y + y}; settled(n) < unknown)
+                        spread(n, at(n));
     }
 
     // No way leads further.
@@ -170,27 +147,40 @@ public:
         const auto &node = at(c);
         return node.done ? node.cost : unknown;
     }
+    // A cell before this one, if it is not a seed. It is farther away in open
+    // water, where eight directions are too few to follow a slight bend.
+    std::optional<Cell> before(Cell c) {
+        std::optional<Cell> best;
+        double steepest = 0;
+        const auto &here = at(c);
+        const double hx = map.east(c.y), hy = map.cellMetres();
+        const auto consider = [&](Cell n) {
+            const double slope = (here.cost - settled(n)) / std::hypot((n.x - c.x) * hx, (n.y - c.y) * hy);
+            if (slope > steepest)
+                steepest = slope, best = n;
+        };
+        const int far = here.close ? 1 : int((map.look(c).room - 1) / 1.42);
+        for (int i = -far; far > 1 && i < far; ++i)
+            for (const Cell n : {Cell{c.x + i, c.y - far}, {c.x + far, c.y + i}, {c.x - i, c.y + far}, {c.x - far, c.y - i}})
+                consider(n);
+        for (int y = -1; y <= 1; ++y)
+            for (int x = -1; x <= 1; ++x) {
+                const Cell n{c.x + x, c.y + y};
+                if (!(x || y) || !(settled(n) < unknown))
+                    continue;
+                if (x && y && here.corner != corner(x, y) && !(open({n.x, c.y}) && open({c.x, n.y})))
+                    continue;
+                if (const auto &node = at(n); proof && (!(here.claimed || certain(node, here)) || shut(c, here, n, node)))
+                    continue;
+                consider(n);
+            }
+        return best;
+    }
     // From the seed that leads to a settled cell.
     std::vector<Cell> way(Cell c) {
         std::vector<Cell> cells{c};
-        for (auto cost = settled(c); cost < unknown;) {
-            Cell best = c;
-            double steepest = 0;
-            const double hx = map.east(c.y), hy = map.cellMetres();
-            for (int y = -1; y <= 1; ++y)
-                for (int x = -1; x <= 1; ++x) {
-                    const Cell n{c.x + x, c.y + y};
-                    if (!(x || y) || (x && y && !(open({n.x, c.y}) && open({c.x, n.y}))))
-                        continue;
-                    if (const double slope = (cost - settled(n)) / std::hypot(x * hx, y * hy); slope > steepest)
-                        steepest = slope, best = n;
-                }
-            if (!steepest)
-                break;
-            c = best;
-            cost = settled(c);
-            cells.push_back(c);
-        }
+        while (const auto next = before(cells.back()))
+            cells.push_back(*next);
         std::ranges::reverse(cells);
         return cells;
     }
@@ -201,7 +191,20 @@ private:
         // Not known yet if negative.
         float weight{-1};
         bool done{};
+        // Partly open. Touched by something closed, or next to such a cell.
+        bool doubtful{}, touched{}, close{};
+        // The cost relies on doubtful cells, and it has turned out to be right.
+        bool claimed{}, proven{};
+        // The cell before this one touches it only there.
+        std::int8_t corner{};
     };
+    struct Item {
+        float least;
+        Cell cell;
+        bool operator>(const Item &other) const { return least > other.least; }
+    };
+
+    static std::int8_t corner(int x, int y) { return std::int8_t(2 * y + x); }
     Node &at(Cell c) {
         auto &block = blocks[map.blockOf(c)];
         if (!block)
@@ -209,25 +212,117 @@ private:
         return block[map.within(c)];
     }
     double value(Node &node, Cell c) {
-        if (node.weight < 0)
-            node.weight = region && !region(c) ? 0.f : float(price(map.look(c)));
+        if (region && !region(c))
+            return 0;
+        if (node.weight < 0) {
+            const auto look = map.look(c);
+            node.weight = float(price(look));
+            node.doubtful = !look.open, node.touched = look.room < 1, node.close = look.room < 2;
+        }
         return node.weight;
     }
     bool open(Cell c) { return map.contains(c) && value(at(c), c) > 0; }
+    // Whether an open cell can count on the one before it. Something in one of
+    // them can lie between the two.
+    static bool certain(const Node &from, const Node &to) {
+        return to.doubtful || !(from.doubtful || from.touched || to.touched);
+    }
+    bool shut(Cell a, const Node &one, Cell b, const Node &other) const {
+        return one.close && other.close && map.apart(a, b);
+    }
+    void push(Cell c, Node &node, double cost) {
+        node.cost = float(cost);
+        queue.push({float(cost + (*guess ? (*guess)(c) : 0.)), c});
+    }
+    void spread(Cell c, Node &here) {
+        const double hx = map.east(c.y), hy = map.cellMetres();
+        // Most cells and their neighbours lie in one block.
+        const int u = c.x & (side - 1), v = c.y & (side - 1);
+        const bool inside = u > 1 && v > 1 && u < side - 2 && v < side - 2;
+        const auto node = [&](int x, int y) -> Node * {
+            if (inside)
+                return &(&here)[y * side + x];
+            const Cell n{c.x + x, c.y + y};
+            return map.contains(n) ? &at(n) : nullptr;
+        };
+        const auto links = [&](const Node &from, Cell a, const Node &to, Cell b) {
+            return !proof || (certain(from, to) && !shut(a, from, b, to));
+        };
+        const auto arrive = [&](Cell n, Node &to, double cost, std::int8_t corner) {
+            if (!(float(cost) < to.cost))
+                return;
+            to.claimed = false, to.corner = corner;
+            push(n, to, cost);
+        };
+        const auto claim = [&](Cell n, Node &to, double cost) {
+            if (certain(here, to) || to.proven || shut(c, here, n, to) || !(float(cost) < to.cost))
+                return;
+            to.claimed = true;
+            push(n, to, cost);
+        };
+        bool open[4]{};
+        constexpr Cell axes[]{{1, 0}, {0, 1}, {-1, 0}, {0, -1}};
+        for (int i = 0; i < 4; ++i) {
+            const auto [x, y] = axes[i];
+            const Cell n{c.x + x, c.y + y};
+            auto *to = node(x, y);
+            const double weight = to ? value(*to, n) : 0;
+            if (!(weight > 0))
+                continue;
+            open[i] = true;
+            if (to->done)
+                continue;
+            if (!links(here, c, *to, n)) {
+                claim(n, *to, here.cost + (x ? hx : hy) * weight);
+                continue;
+            }
+            const auto cost = [&](int dx, int dy) -> double {
+                const auto *from = node(x + dx, y + dy);
+                return from && from->done && links(*from, {n.x + dx, n.y + dy}, *to, n) ? from->cost : unknown;
+            };
+            const double a = std::min(cost(-1, 0), cost(1, 0)), b = std::min(cost(0, -1), cost(0, 1));
+            double best = std::min(a + hx * weight, b + hy * weight);
+            if (a < unknown && b < unknown) {
+                // Both neighbours lie on one plane wave.
+                const double p = 1 / (hx * hx), q = 1 / (hy * hy), sum = p * a + q * b;
+                const double root = sum * sum - (p + q) * (p * a * a + q * b * b - weight * weight);
+                if (root >= 0)
+                    if (const double t = (sum + std::sqrt(root)) / (p + q); t >= std::max(a, b))
+                        best = std::min(best, t);
+            }
+            arrive(n, *to, best, 0);
+        }
+        const double diagonal = std::sqrt(hx * hx + hy * hy);
+        for (int i = 0; i < 4; ++i) {
+            if (!open[i] || !open[(i + 1) % 4])
+                continue;
+            const int x = axes[i].x + axes[(i + 1) % 4].x, y = axes[i].y + axes[(i + 1) % 4].y;
+            const Cell n{c.x + x, c.y + y};
+            auto *to = node(x, y);
+            if (!to || to->done)
+                continue;
+            const double weight = value(*to, n), best = here.cost + diagonal * weight;
+            if (!(weight > 0))
+                continue;
+            if (!links(here, c, *to, n)) {
+                claim(n, *to, best);
+            } else {
+                arrive(n, *to, best, corner(-x, -y));
+            }
+        }
+    }
 
     WaterMap &map;
     Price price;
     std::function<bool(Cell)> region;
+    Proof proof;
     int side;
     std::vector<std::unique_ptr<Node[]>> blocks;
+    std::priority_queue<Item, std::vector<Item>, std::greater<>> queue;
+    const std::function<double(Cell)> *guess{};
     size_t count{};
     bool exhausted{};
 };
-
-struct ByPlace {
-    bool operator()(Cell a, Cell b) const { return std::pair{a.y, a.x} < std::pair{b.y, b.x}; }
-};
-} // namespace
 
 // Coarse cells that can be reached from a point over the fine map.
 struct Planner::Exits {
@@ -250,24 +345,73 @@ struct Planner::Exits {
     }
 };
 
-// The surroundings of a way in cells of the wide map. Everything if empty.
-struct Planner::Lane {
-    std::set<Cell, ByPlace> cells;
-    // The wide map is too rough for the narrow waters around the ends.
-    std::array<Cell, 2> ends;
-    // Cells that lead nowhere.
-    std::set<Cell, ByPlace> shut;
+// About how far it is from anywhere to one end of a leg, through every cell of
+// the wide map with some water. The front spreads as far as somebody asks. The
+// one that asks needs its neighbourhood for a good measure of the distance, and
+// follows a perfect guess too closely for that. So stay a little below.
+struct Planner::Rest {
+    // Cells of the coarse map along one of the wide map.
+    static constexpr int ratio = 4;
 
-    bool contains(Cell c) const {
-        constexpr int free = 30;
-        const auto close = [c](Cell end) { return std::max(std::abs(c.x - end.x), std::abs(c.y - end.y)) <= free; };
-        return cells.empty() || close(ends[0]) || close(ends[1]) || cells.contains(c);
+    WaterMap &wide, &coarse;
+    // On the coarse map.
+    Cell start, end;
+    double whole;
+    // The share of the straight line to count on. It is exact, so a long leg
+    // can do with a smaller margin.
+    double trust;
+    Front front;
+    std::function<double(Cell)> back;
+    std::vector<Front::Seed> seeds;
+    std::stop_token stop;
+    size_t limit;
+    // No cell that is still missing lies on a shorter way.
+    double known{};
+
+    Rest(Planner &p, GeoPosition from, GeoPosition to)
+        : wide(p.wide), coarse(p.coarse), start(coarse.cell(from)), end(coarse.cell(to)), whole(metres(from, to)),
+          trust(1 - std::clamp(20 * coarse.cellMetres() / whole, .01, .05)),
+          front(p.wide, [&p](const auto &l) { return l.open || l.mixed ? 1. + p.extra(l) : 0.; }), back(front.towards(from)),
+          stop(p.stop), limit(p.within(4'000'000)) {
+        // The end can lie in narrow water.
+        const auto middle = wide.cell(to);
+        for (int y = -1; y <= 1; ++y)
+            for (int x = -1; x <= 1; ++x) {
+                const Cell c{middle.x + x, middle.y + y};
+                seeds.push_back({c, metres(to, wide.centre(c))});
+            }
     }
-    void add(Cell middle) {
-        constexpr int beside = 6;
-        for (int y = -beside; y <= beside; ++y)
-            for (int x = -beside; x <= beside; ++x)
-                cells.insert({middle.x + x, middle.y + y});
+    double operator()(Cell c) {
+        const auto apart = [&, hx = coarse.east(c.y), hy = coarse.cellMetres()](Cell other) {
+            const double x = (c.x - other.x) * hx, y = (c.y - other.y) * hy;
+            return std::sqrt(x * x + y * y);
+        };
+        const double straight = trust * apart(end);
+        const Cell middle{c.x / ratio, c.y / ratio};
+        // The front has passed this cell and those around it.
+        const auto ready = [&] {
+            const double cost = front.settled(middle);
+            return cost < unknown && known > cost + back(middle) + 2 * wide.cellMetres();
+        };
+        if (!front.sealed() && !ready()) {
+            const double enough = known + 5 * wide.cellMetres() + .01 * whole;
+            front.run(seeds, back, front.expanded() + limit, stop, [&](Cell, double, double least) {
+                known = std::max(known, least);
+                return least < enough && !ready();
+            });
+        }
+        // Between the middle of this wide cell and those of the next ones.
+        if (const double here = front.settled(middle); here < unknown) {
+            const double x = (c.x % ratio + .5) / ratio - .5, y = (c.y % ratio + .5) / ratio - .5;
+            const auto cost = [&](int u, int v) {
+                const double there = front.settled({middle.x + u, middle.y + v});
+                return there < unknown ? there : here;
+            };
+            const int u = x < 0 ? -1 : 1, v = y < 0 ? -1 : 1;
+            const double beside = std::lerp(here, cost(u, 0), std::abs(x)), beyond = std::lerp(cost(0, v), cost(u, v), std::abs(x));
+            return std::max(straight, .95 * std::lerp(beside, beyond, std::abs(y)));
+        }
+        return front.sealed() ? straight : std::max(straight, .95 * (known - apart(start)));
     }
 };
 
@@ -279,10 +423,10 @@ static double fineCell(double narrow, double coarse) {
 
 Planner::Planner(Queries &q, const RoutingRequest &request, Path way, std::stop_token stopping, bool sketch)
     : stop(stopping), points(unrolled(way)), given(std::move(way)), narrow(straightRadius(request.vessel)),
-      size(std::clamp(length(points) / 1500, 25., 75.)), budget(16 * request.edgeBudget),
+      size(std::clamp(length(points) / 500, 25., 75.)), budget(16 * request.edgeBudget),
       dijkstra(request.algorithm == RoutingAlgorithm::dijkstra), region(around(points, .5 * length(points) + 30'000)),
-      shapes(q, request, points, region, 256 * size, sketch, stopping), wide(shapes, region, 4 * size, {64, 2, true}),
-      coarse(shapes, region, size, {256, 16, true}), fine(shapes, region, fineCell(narrow, size), {128, 16, false}),
+      shapes(q, request, points, region, 128 * size, sketch, stopping), wide(shapes, region, Rest::ratio * size, {32, 2, true}),
+      coarse(shapes, region, size, {128, 16, true}), fine(shapes, region, fineCell(narrow, size), {128, 16, false}),
       turningRadius(request.vessel.minimumTurningRadiusMeters), comfort((fine.reach() - 1) * fine.cellMetres()),
       corner(2 * fine.cellMetres()) {
     using enum RoutingMode;
@@ -337,10 +481,10 @@ double Planner::finePrice(const WaterMap::Look &l) const {
     const double free = (l.room - .7) * fine.cellMetres();
     return l.open && free >= narrow ? 1 + danger(free) + extra(l) : 0;
 }
-double Planner::coarsePrice(const WaterMap::Look &l, bool hopeful) const {
+double Planner::coarsePrice(const WaterMap::Look &l) const {
     if (!l.open)
-        return hopeful && l.mixed ? 4 : 0;
-    return (l.room < 1 ? 1.8 : l.room < 2 ? 1.3 : 1.) + (clearance ? danger(l.room * size) : 0.) + extra(l);
+        return l.mixed ? 1 + std::max(near, .5) + extra(l) : 0;
+    return 1 + std::max(danger((l.room + .3) * size), l.room < 1 ? .2 : 0.) + extra(l);
 }
 bool Planner::required(GeoPosition p) const {
     return std::ranges::any_of(points, [&](auto end) { return metres(p, end) < 1.5 * narrow + 2 * fine.cellMetres(); });
@@ -457,6 +601,23 @@ std::optional<Planner::Cell> Planner::opening(GeoPosition p) {
     return best;
 }
 
+std::optional<Planner::Cell> Planner::anchor(Cell c) {
+    const auto [known, fresh] = anchors.try_emplace({c.x, c.y});
+    if (!fresh)
+        return known->second;
+    const auto middle = fine.cell(coarse.centre(c));
+    const int half = int(coarse.cellMetres() / fine.cellMetres() / 2);
+    int closest = std::numeric_limits<int>::max();
+    for (int ring = 0; ring <= half && ring * ring < closest; ++ring)
+        for (int y = -ring; y <= ring; ++y)
+            for (int x = -ring; x <= ring; x += std::abs(y) == ring ? 1 : std::max(1, 2 * ring)) {
+                const Cell at{middle.x + x, middle.y + y};
+                if (const int apart = x * x + y * y; apart < closest && finePrice(fine.look(at)) > 0 && coarse.cell(fine.centre(at)) == c)
+                    closest = apart, known->second = at;
+            }
+    return known->second;
+}
+
 Planner::Exits Planner::exits(GeoPosition p, std::optional<GeoPosition> other) {
     Exits result;
     const auto own = coarse.cell(p);
@@ -478,7 +639,7 @@ Planner::Exits Planner::exits(GeoPosition p, std::optional<GeoPosition> other) {
         if (end && c == *end)
             result.other = c;
         const auto door = coarse.cell(fine.centre(c));
-        if (coarse.look(door).open && !result.doors.contains(door)) {
+        if (coarse.look(door).open && anchor(door) == c) {
             result.doors[door] = {c, cost};
             first = std::min(first, cost);
         }
@@ -489,126 +650,156 @@ Planner::Exits Planner::exits(GeoPosition p, std::optional<GeoPosition> other) {
     return result;
 }
 
-// The way around islands and shoals on the wide map, and its cost.
-double Planner::lane(GeoPosition a, GeoPosition b, bool hopeful, Lane &result) {
-    Front front(wide, [&](const auto &l) { return l.open || (hopeful && l.mixed) ? 1. + extra(l) : 0.; },
-                [&](Cell c) { return !result.shut.contains(c); });
-    // Both ends can lie in narrow waters. The coarse map leads out of them.
-    const int near = hopeful ? 1 : 3;
-    std::vector<Front::Seed> seeds;
-    const auto start = wide.cell(a), end = wide.cell(b);
-    for (int y = -near; y <= near; ++y)
-        for (int x = -near; x <= near; ++x)
-            if (const Cell c{start.x + x, start.y + y}; hopeful || wide.look(c).open)
-                seeds.push_back({c, metres(a, wide.centre(c))});
-    double best = unknown;
-    Cell last;
-    front.run(seeds, dijkstra ? nullptr : front.towards(b), within(4'000'000), stop, [&](Cell c, double cost, double least) {
-        if (std::abs(c.x - end.x) <= near && std::abs(c.y - end.y) <= near)
-            if (const double whole = cost + metres(wide.centre(c), b); whole < best)
-                best = whole, last = c;
-        return least < best;
-    });
-    expanded += front.expanded();
-    result.cells.clear();
-    result.ends = {start, end};
-    if (best < unknown)
-        for (auto c : front.way(last))
-            result.add(c);
-    return best;
-}
-
-// The cells of a map around those that a front over smaller cells has reached.
-// They are at most partly open and lead nowhere from this side.
-static std::set<Cell, ByPlace> wall(Front &front, WaterMap &small, GeoPosition from, WaterMap &large,
-                                    const std::function<bool(Cell)> &region) {
-    const int half = int(large.cellMetres() / small.cellMetres() / 2);
-    const auto reached = [&](Cell c) {
-        const auto middle = small.cell(large.centre(c));
-        for (int y = -half; y <= half; ++y)
-            for (int x = -half; x <= half; ++x)
-                if (front.settled({middle.x + x, middle.y + y}) < unknown)
-                    return true;
-        return false;
-    };
-    std::set<Cell, ByPlace> inside, found;
-    std::vector<Cell> queue{large.cell(from)};
-    inside.insert(queue.front());
-    for (size_t n = 0; front.sealed() && n < queue.size(); ++n)
+// Close the coarse map between the water that a front over the fine one has
+// filled and any other in a box. Returns the cells that have changed.
+std::vector<Planner::Cell> Planner::sever(Front &flood, const GeoBounds &box) {
+    enum Water { dry, filled, other };
+    std::map<Cell, Water, ByPlace> waters;
+    const auto low = coarse.cell({box.south, box.west}), high = coarse.cell({box.north, box.east});
+    const int half = int(coarse.cellMetres() / fine.cellMetres() / 2);
+    for (int y = low.y; y <= high.y; ++y)
+        for (int x = low.x; x <= high.x; ++x) {
+            const auto look = coarse.look({x, y});
+            if (!look.open && !look.mixed)
+                continue;
+            auto &water = waters[{x, y}] = dry;
+            if (look.open) {
+                if (const auto at = anchor({x, y}))
+                    water = flood.settled(*at) < unknown ? filled : other;
+                continue;
+            }
+            const auto middle = fine.cell(coarse.centre({x, y}));
+            for (int v = -half; v <= half && water != other; ++v)
+                for (int u = -half; u <= half && water != other; ++u)
+                    if (const Cell c{middle.x + u, middle.y + v}; flood.settled(c) < unknown)
+                        water = filled;
+                    else if (finePrice(fine.look(c)) > 0)
+                        water = other;
+        }
+    std::vector<Cell> changed;
+    for (const auto &[c, water] : waters) {
+        if (water != filled)
+            continue;
+        changed.push_back(c);
         for (int y = -1; y <= 1; ++y)
             for (int x = -1; x <= 1; ++x) {
-                const Cell c{queue[n].x + x, queue[n].y + y};
-                if (inside.contains(c) || found.contains(c) || !region(c))
+                const auto next = waters.find({c.x + x, c.y + y});
+                if (next == waters.end())
                     continue;
-                if (reached(c)) {
-                    inside.insert(c);
-                    queue.push_back(c);
-                } else if (const auto look = large.look(c); look.mixed || (look.open && look.room < 1)) {
-                    found.insert(c);
+                if (next->second == other && !coarse.apart(c, next->first)) {
+                    coarse.bar(c, next->first);
+                } else if (const auto look = coarse.look(next->first); next->second == dry && (look.open || look.mixed)) {
+                    coarse.bar(next->first);
+                    changed.push_back(next->first);
                 }
             }
-    return found;
+    }
+    return changed;
 }
 
-// A way over the coarse map, and over the fine one at both ends. Its cost is
-// infinite if there is none.
-double Planner::rough(GeoPosition a, GeoPosition b, Lane &lane, bool hopeful, Path &path) {
+// Look on the fine map for the way to an open cell that a front over the coarse
+// one has reached only through cells that are partly open. Returns what it costs
+// from the start, or closes the coarse map between the two waters.
+double Planner::prove(Front &front, Cell c) {
+    const auto settled = [&](Cell at) { return front.settled(at) < unknown && coarse.look(at).open; };
+    const auto refuse = [&](std::vector<Cell> changed) {
+        if (std::ranges::find(changed, c) == changed.end()) {
+            coarse.bar(c);
+            changed.push_back(c);
+        }
+        front.forget(changed);
+        return unknown;
+    };
+    const auto from = anchor(c);
+    if (!from)
+        return refuse({});
+    const auto previous = front.before(c);
+    if (previous && settled(*previous))
+        if (const auto at = anchor(*previous))
+            if (const double cost = piece(fine.centre(*at), fine.centre(*from)); cost < unknown)
+                return (gaps[{c.x, c.y}] = {*previous, float(front.settled(*previous) + cost), {}}).cost;
+    Path run{coarse.centre(c)};
+    for (auto last = previous; last; last = front.before(*last)) {
+        run.push_back(coarse.centre(*last));
+        if (coarse.look(*last).open)
+            break;
+    }
+    // The rest of a long run matters only if its last part holds.
+    const double margin = std::max(500., 10 * coarse.cellMetres());
+    size_t part = 1;
+    for (double far = 0; part < run.size() && far < 2 * margin; ++part)
+        far += metres(run[part - 1], run[part]);
+    const auto last = coarse.cell(run[part - 1]);
+    const std::span nearest(run.data(), part);
+    const auto inner = around(nearest, margin - 2 * coarse.cellMetres());
+    auto box = around(nearest, margin);
+
+    Front flood(fine, [this](const auto &look) { return finePrice(look); }, [&](Cell at) { return inside(box, fine.centre(at)); });
+    const Front::Seed seed{*from, 0};
+    std::optional<Gap> gap;
+    flood.run({&seed, 1}, dijkstra ? nullptr : flood.towards(run.back()), within(400'000), stop, [&](Cell at, double cost, double) {
+        const auto large = coarse.cell(fine.centre(at));
+        if (std::abs(large.x - last.x) <= 1 && std::abs(large.y - last.y) <= 1)
+            box = around(run, margin);
+        if (!settled(large) || !(anchor(large) == at))
+            return true;
+        gap = {large, float(front.settled(large) + cost), {}};
+        for (auto c : flood.way(at))
+            gap->way.push_back(fine.centre(c));
+        return false;
+    });
+    expanded += flood.expanded();
+    if (gap)
+        return (gaps[{c.x, c.y}] = std::move(*gap)).cost;
+    return refuse(flood.sealed() ? sever(flood, inner) : std::vector<Cell>{});
+}
+
+// A way over the coarse map, and over the fine one at both ends. False if there
+// is none that costs less than the limit.
+bool Planner::rough(GeoPosition a, GeoPosition b, const std::function<double(Cell)> &ahead, Path &path, double longest) {
     const auto from = exits(a, b);
     if (from.other) {
         path = {a};
         for (auto c : from.front->way(*from.other))
             path.push_back(fine.centre(c));
         path.push_back(b);
-        return from.front->settled(*from.other);
+        return true;
     }
     const auto to = exits(b, a);
     std::vector<Front::Seed> seeds;
     for (const auto &[cell, door] : from.doors)
         seeds.push_back({cell, door.cost});
-    Front front(coarse, [&](const auto &look) { return coarsePrice(look, hopeful); },
-                [&](Cell c) { return lane.contains(wide.cell(coarse.centre(c))); });
-    double best = unknown;
-    Cell last;
-    // A long search over open water rarely finds a gap. The hopeful one does.
-    const size_t most = hopeful || !lane.cells.empty() ? 8'000'000 : thorough ? 2'000'000 : 400'000;
-    front.run(seeds, dijkstra ? nullptr : front.towards(b), within(most), stop, [&](Cell c, double cost, double least) {
+    gaps.clear();
+    Front front(coarse, [&](const auto &look) { return coarsePrice(look); }, {}, [&](Cell c) { return prove(front, c); });
+    double best = longest;
+    std::optional<Cell> found;
+    front.run(seeds, ahead, within(8'000'000), stop, [&](Cell c, double cost, double least) {
         if (const auto door = to.doors.find(c); door != to.doors.end() && cost + door->second.cost < best)
-            best = cost + door->second.cost, last = c;
+            best = cost + door->second.cost, found = c;
         return least < best;
     });
     expanded += front.expanded();
-    if (!(best < unknown)) {
-        if (!lane.cells.empty())
-            lane.shut.merge(wall(front, coarse, a, wide, [&](Cell c) { return lane.contains(c); }));
-        return best;
-    }
-    const auto middle = front.way(last);
-    path = from.way(middle.front(), a, fine);
-    for (auto c : middle)
-        path.push_back(coarse.centre(c));
-    auto rest = to.way(last, b, fine);
-    path.insert(path.end(), rest.rbegin(), rest.rend());
-    return best;
-}
-
-// Whether one of the narrow passages that the wide map cannot show leads to a
-// shorter way.
-bool Planner::shorter(GeoPosition a, GeoPosition b, Lane &result, double limit) {
-    Lane around;
-    for (int tries = 0; tries < 4 && usable() && !stop.stop_requested(); ++tries) {
-        const auto before = around.shut.size();
-        if (!(lane(a, b, true, around) < limit))
-            return false;
-        Path path;
-        if (const double cost = rough(a, b, around, false, path); cost < unknown) {
-            if (cost < limit)
-                result = std::move(around);
-            return cost < limit;
+    if (!found)
+        return false;
+    // Backwards from the end.
+    auto last = *found;
+    path = to.way(last, b, fine);
+    while (true) {
+        const auto at = coarse.look(last).room < 1 ? anchor(last) : std::nullopt;
+        path.push_back(at ? fine.centre(*at) : coarse.centre(last));
+        if (const auto gap = gaps.find({last.x, last.y}); gap != gaps.end() && float(front.settled(last)) == gap->second.cost) {
+            path.insert(path.end(), gap->second.way.begin(), gap->second.way.end());
+            last = gap->second.from;
+        } else if (const auto next = front.before(last)) {
+            last = *next;
+        } else {
+            break;
         }
-        if (around.shut.size() == before)
-            return false;
     }
-    return false;
+    const auto start = from.way(last, a, fine);
+    path.insert(path.end(), start.rbegin(), start.rend());
+    std::ranges::reverse(path);
+    return true;
 }
 
 // Replace the parts that the fine map shows as blocked. Close the coarse map
@@ -642,13 +833,10 @@ bool Planner::refine(Path &path) {
             Path ends(path.begin() + i, path.begin() + j + 1);
             ends.push_back(result.back());
             const auto box = around(ends, 1000 + 10 * coarse.cellMetres());
-            const auto within = [&box](GeoPosition p) {
-                return p.longitude >= box.west && p.longitude <= box.east && p.latitude >= box.south && p.latitude <= box.north;
-            };
             Front front(fine, [this](const auto &look) { return finePrice(look); },
-                        [&](Cell c) { return within(fine.centre(c)); });
+                        [&](Cell c) { return inside(box, fine.centre(c)); });
             const Front::Seed seed{*from, 0};
-            const bool found = front.run({&seed, 1}, dijkstra ? nullptr : front.towards(fine.centre(*to)), this->within(400'000), stop,
+            const bool found = front.run({&seed, 1}, dijkstra ? nullptr : front.towards(fine.centre(*to)), within(400'000), stop,
                                          [&](Cell c, double, double) { return !(c == *to); });
             expanded += front.expanded();
             if (found) {
@@ -658,16 +846,11 @@ bool Planner::refine(Path &path) {
                 i = j;
                 continue;
             }
-            const auto inner = around(ends, 1000 + 8 * coarse.cellMetres());
-            const auto closed = wall(front, fine, fine.centre(*from), coarse, [&](Cell c) {
-                const auto p = coarse.centre(c);
-                return p.longitude >= inner.west && p.longitude <= inner.east && p.latitude >= inner.south &&
-                       p.latitude <= inner.north;
-            });
-            for (auto c : closed)
-                coarse.bar(c);
-            if (!closed.empty())
-                return false;
+            if (const auto bars = coarse.bars(); front.sealed()) {
+                sever(front, around(ends, 1000 + 8 * coarse.cellMetres()));
+                if (coarse.bars() > bars)
+                    return false;
+            }
         }
         for (size_t k = i; k <= j; ++k)
             if (const auto c = coarse.cell(path[k]); !passes(k) || k == i + 1)
@@ -680,13 +863,17 @@ bool Planner::refine(Path &path) {
 
 // The best sequence of straight legs along a way, with each corner in the
 // best place nearby.
-Planner::Path Planner::tighten(const Path &way) {
-    if (way.size() < 3)
-        return way;
-    // Sample the bends more closely than the straight parts.
-    const double total = length(way);
-    std::vector<size_t> kept{0};
+Planner::Path Planner::tighten(const Path &rough) {
+    if (rough.size() < 3)
+        return rough;
+    const double total = length(rough);
     const double spacing = std::max(total / 160, 2 * fine.cellMetres());
+    Path way{rough.front()};
+    for (size_t i = 1; i < rough.size(); ++i)
+        for (int k = 1, parts = int(std::ceil(metres(rough[i - 1], rough[i]) / spacing)); k <= parts; ++k)
+            way.push_back(k < parts ? between(rough[i - 1], rough[i], double(k) / parts) : rough[i]);
+    // Sample the bends more closely than the straight parts.
+    std::vector<size_t> kept{0};
     OGRLineString line;
     for (auto p : way)
         line.addPoint(p.longitude, p.latitude);
@@ -813,7 +1000,7 @@ Planner::Path Planner::tighten(const Path &way) {
     return path;
 }
 
-bool Planner::leg(GeoPosition a, GeoPosition b, Path &path) {
+bool Planner::leg(GeoPosition a, GeoPosition b, Path &path, double longest) {
     const double straight = metres(a, b);
     if (const double price = cost(a, b); price <= 1.02 * straight + corner) {
         path = {a, b};
@@ -821,55 +1008,26 @@ bool Planner::leg(GeoPosition a, GeoPosition b, Path &path) {
     }
     if (exits(a, b).sealed || exits(b, a).sealed)
         return false;
-    // No way is shorter than one through every cell with some water.
-    Lane around;
-    const double least = lane(a, b, true, around);
-    if (!(least < unknown))
-        return false;
-    double known = lane(a, b, false, around);
-    constexpr double detour = 1.1;
-    if (known < unknown && known > detour * least + 1000)
-        shorter(a, b, around, known / detour);
-    auto reach = known < unknown ? Reach::lane : Reach::open;
-    bool open = reach == Reach::open;
-    int tries = 0;
-    while (usable() && !stop.stop_requested()) {
-        Lane everywhere;
-        if (rough(a, b, open ? everywhere : around, reach == Reach::hopeful, path) < unknown) {
-            // Look for another way close to this one, before starting afresh.
-            if (open) {
-                around.cells.clear();
-                for (auto p : path)
-                    around.add(wide.cell(p));
-                open = false;
-            }
-            if (refine(path)) {
-                path = tighten(path);
-                return true;
-            }
-            // The passages that are left are narrow, and none has worked.
-            if (++tries < (reach == Reach::hopeful ? 3 : 40))
-                continue;
+    Rest rest(*this, a, b);
+    const auto ahead = dijkstra ? std::function<double(Cell)>{} : std::ref(rest);
+    for (int tries = 0; tries < 100 && usable() && !stop.stop_requested(); ++tries) {
+        if (!rough(a, b, ahead, path, longest))
             return false;
+        if (refine(path)) {
+            path = tighten(path);
+            return true;
         }
-        if (open || reach == Reach::lane) {
-            if (reach == Reach::hopeful || (reach == Reach::open && !thorough))
-                return false;
-            reach = reach == Reach::lane ? Reach::open : Reach::hopeful;
-        }
-        open = true;
     }
     return false;
 }
 
-bool Planner::propose(Path &path, bool all) {
-    thorough = all;
+bool Planner::propose(Path &path, double longest) {
     path = {given.front()};
     if (!usable())
         return false;
     for (size_t i = 1; i < points.size(); ++i) {
         Path part;
-        if (!leg(points[i - 1], points[i], part))
+        if (!leg(points[i - 1], points[i], part, longest))
             return false;
         std::ranges::transform(part.begin() + 1, part.end(), std::back_inserter(path), [this](auto p) { return world(p); });
     }
@@ -881,7 +1039,7 @@ bool Planner::leaves(GeoPosition p, double distance) {
     std::vector<Front::Seed> seeds;
     for (const auto &[cell, door] : from.doors)
         seeds.push_back({cell, door.cost});
-    Front front(coarse, [this](const auto &look) { return coarsePrice(look, false); });
+    Front front(coarse, [this](const auto &look) { return look.open ? coarsePrice(look) : 0.; });
     bool found = false;
     front.run(seeds, {}, within(400'000), stop, [&](Cell c, double, double) {
         found = metres(coarse.centre(c), p) > distance;
@@ -932,6 +1090,7 @@ Planner::Path Planner::nearby(GeoPosition p, double farthest) {
 }
 
 void Planner::refresh(const ChartShapes::Shape &shape) {
+    anchors.clear();
     for (auto *map : {&wide, &coarse, &fine})
         map->refresh(shape.outline.box, shape.around);
 }

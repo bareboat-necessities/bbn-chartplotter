@@ -341,11 +341,11 @@ public:
     bool visitVersionSpatialRecords(const DatasetVersionRef& version, FeatureQueryExtent extent,
         std::span<const std::string_view> types,
         const std::function<void(std::size_t, const ChartFeature&)>& visitor, std::stop_token stop = {}) const;
-    // Proposal-only bounding-box scan of normalized classes in an unwrapped
-    // window. Skips associations. A false return discards the entire proposal.
-    // Several workers read the shards at the same time and call the visitor
-    // concurrently. A filter can leave out records by store and row before
-    // they are read.
+    // Proposal-only bounding-box scan of classes in an unwrapped window, by
+    // normalized name or by that of the source. Skips associations. A false
+    // return discards the entire proposal. Several workers read the shards at
+    // the same time and call the visitor concurrently. A filter can leave out
+    // records by store and row before they are read.
     using RecordFilter = std::function<bool(const FeatureStore&, std::int64_t row)>;
     bool visitPlanningFeatures(FeatureQueryExtent extent, std::span<const std::string_view> types,
         std::size_t limit, const std::function<bool(const StoredDatasetMetadata&, const ChartFeature&)>& visitor,

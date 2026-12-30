@@ -290,7 +290,7 @@ When a rule requires confirmation, the viewer shows **Check first** and identifi
 
 ### Haverstraw to western Long Island Sound
 
-On overlapping NOAA cells the regional planner tries a course using detailed chart coverage first. It can fall back to the grid search. In balanced mode the first regional proposal favors a higher adjacent fixed span of the same bridge when it is at least as wide. The planner also checks for this option on direct trips up to 10 NM. A lower opening may still qualify if the higher one is unreachable. Checking an existing GPX preserves its coordinates.
+In balanced mode the planner favors a higher adjacent span of the same bridge, also where a direct leg would pass under a lower one. A lower opening may still qualify if the higher one is unreachable. Checking an existing GPX preserves its coordinates.
 
 The [offline pack test](routing/regional-validation.md#installed-noaa-east-pack-with-the-boat-form-allowances) checks the main Cuomo Bridge spans, the detour around the Battery and a GPX round trip with the boat form allowances. Depth and required depth are in metres. The distance beside **Move to water** is the horizontal distance to a suggested position.
 
@@ -321,7 +321,7 @@ chartplotter --route-from -73.960,41.217 --route-to -72.466,41.253 \
   --cache-dir cache --offline --route-export sound.gpx --route-report sound.json
 ```
 
-With the NOAA cells of December 2026 the engine found and validated a passage of 116 NM under 12 charted bridge spans and cables, in 45 s on a 4-core x86-64 virtual machine. The lowest charted depth was 3.0 m. A separate script compared the track with the original cells, always with the largest scale at each place. It found sufficiently deep charted water over the whole corridor, no isolated danger in it and no bridge below the mast. This is a software check and no passage guidance.
+With the NOAA cells of December 2026 the engine found and validated a passage of 114 NM under 12 charted bridge spans and cables, in 18 s on a 4-core x86-64 virtual machine. The way around Long Island is about 190 NM. The lowest charted depth was 3.0 m. A separate script compared the track with the original cells, always with the largest scale at each place. It found sufficiently deep charted water over the whole corridor, no isolated danger in it and no bridge below the mast. This is a software check and no passage guidance.
 
 ### Reproduce the Lake Michigan check
 

@@ -22,9 +22,9 @@ public:
     bool direct();
     // Whether that is the case for one of them.
     bool underLowerSpan() const;
-    // The next proposal through all points, if there is one. A thorough search
-    // also tries narrow water that the maps do not resolve.
-    bool propose(Path &, bool thorough = true);
+    // The next proposal through all points, if there is one. No leg is much
+    // longer than the limit in metres.
+    bool propose(Path &, double longest = std::numeric_limits<double>::infinity());
     // Keep clear of what a check of the last proposal has found. False if
     // that cannot lead to another proposal.
     bool learn(std::span<const Conflict>);
@@ -52,11 +52,16 @@ public:
 
 private:
     using Cell = WaterMap::Cell;
+    class Front;
     struct Exits;
-    struct Lane;
-    // How to look for the way over the coarse map: along open water that the
-    // wide map shows, anywhere, or also through cells that are partly open.
-    enum class Reach { lane, open, hopeful };
+    struct Rest;
+    // A way over the fine map between two open cells of the coarse one, and what
+    // it costs from the start of the leg to its end.
+    struct Gap {
+        Cell from;
+        float cost{};
+        Path way;
+    };
 
     // Between the longitudes of the charts and those of the maps, which go on
     // beyond 180 degrees.
@@ -71,7 +76,7 @@ private:
     // How much a current slows down a leg, at least one.
     double current(GeoPosition, GeoPosition) const;
     double finePrice(const WaterMap::Look &) const;
-    double coarsePrice(const WaterMap::Look &, bool hopeful) const;
+    double coarsePrice(const WaterMap::Look &) const;
     bool required(GeoPosition) const;
     // Neither finishes a sum that exceeds the limit.
     double piece(GeoPosition, GeoPosition, double limit = std::numeric_limits<double>::infinity());
@@ -80,13 +85,16 @@ private:
     // Metres to the first obstacle in a direction, or the limit.
     double free(GeoPosition, double east, double north, double limit);
     std::optional<Cell> opening(GeoPosition);
+    // The cell of the fine map with enough room that stands for one of the
+    // coarse map, closest to its middle.
+    std::optional<Cell> anchor(Cell);
     Exits exits(GeoPosition, std::optional<GeoPosition> other = {});
     // Whether a way over the maps leads this far from a position.
     bool leaves(GeoPosition, double distance);
-    bool leg(GeoPosition, GeoPosition, Path &);
-    double lane(GeoPosition, GeoPosition, bool hopeful, Lane &);
-    double rough(GeoPosition, GeoPosition, Lane &, bool hopeful, Path &);
-    bool shorter(GeoPosition, GeoPosition, Lane &, double limit);
+    bool leg(GeoPosition, GeoPosition, Path &, double longest);
+    bool rough(GeoPosition, GeoPosition, const std::function<double(Cell)> &ahead, Path &, double longest);
+    double prove(Front &, Cell);
+    std::vector<Cell> sever(Front &, const GeoBounds &);
     bool refine(Path &);
     Path tighten(const Path &);
 
@@ -102,11 +110,10 @@ private:
     size_t within(size_t limit) const { return std::min(limit, budget); }
     // Search without a guess of the distance ahead.
     bool dijkstra{};
-    bool thorough{true};
     GeoBounds region;
     ChartShapes shapes;
-    // The first shows the way around whole islands. The next follows it closely
-    // and the last one looks at narrow parts.
+    // The first tells about how far the rest of a way is. The next one finds the
+    // way, and the last one looks at narrow parts.
     WaterMap wide, coarse, fine;
     double turningRadius{}, comfort{};
     // What a waypoint costs in metres, and the extra price of a metre close to a
@@ -118,5 +125,8 @@ private:
     std::array<double, 2> stream{};
     size_t expanded{}, priced{};
     std::map<std::string, int> seen;
+    // By the cells to which they lead.
+    std::map<std::pair<int, int>, Gap> gaps;
+    std::map<std::pair<int, int>, std::optional<Cell>> anchors;
 };
 } // namespace chart_api::chart::routing
