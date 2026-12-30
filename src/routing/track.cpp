@@ -57,12 +57,14 @@ ChartTrack recommendedTrack(Queries &q, const RoutingRequest &request, std::stop
             edges[v].emplace_back(length, u);
             // Only the actual requested endpoints can join a track between
             // vertices. Every connecting chord still needs a corridor check.
+            unsigned ends = 0;
             for (auto p : {from, to}) {
                 const auto x = (p.first-u.first)*scale, y = (p.second-u.second)*111320;
                 const auto t = std::clamp((x*dx + y*dy)/(length*length), 0., 1.);
                 if (std::hypot(x-t*dx, y-t*dy) > 30.)
                     continue;
                 edges.try_emplace(p);
+                ++ends;
                 for (auto endpoint : {u,v}) {
                     if (p == endpoint)
                         continue;
@@ -70,6 +72,8 @@ ChartTrack recommendedTrack(Queries &q, const RoutingRequest &request, std::stop
                     edges[p == from ? p : endpoint].emplace_back(cost, p == from ? endpoint : p);
                 }
             }
+            if (ends == 2)
+                edges[from].emplace_back(std::hypot((to.first-from.first)*scale, (to.second-from.second)*111320), to);
         }
         return !stop.stop_requested();
     };

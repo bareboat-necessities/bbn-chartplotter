@@ -271,12 +271,18 @@ struct Planner::Lane {
     }
 };
 
+// Several cells to each side of the vessel, but no more than half of those to
+// which a map knows the distance to a danger.
+static double fineCell(double narrow, double coarse) {
+    return std::clamp(narrow / 4, 3., std::max(coarse / 2, narrow / 8));
+}
+
 Planner::Planner(Queries &q, const RoutingRequest &request, Path way, std::stop_token stopping, bool sketch)
     : stop(stopping), points(unrolled(way)), given(std::move(way)), narrow(straightRadius(request.vessel)),
       size(std::clamp(length(points) / 1500, 25., 75.)), budget(16 * request.edgeBudget),
       dijkstra(request.algorithm == RoutingAlgorithm::dijkstra), region(around(points, .5 * length(points) + 30'000)),
       shapes(q, request, points, region, 256 * size, sketch, stopping), wide(shapes, region, 4 * size, {64, 2, true}),
-      coarse(shapes, region, size, {256, 16, true}), fine(shapes, region, std::clamp(narrow / 4, 3., size / 2), {128, 16, false}),
+      coarse(shapes, region, size, {256, 16, true}), fine(shapes, region, fineCell(narrow, size), {128, 16, false}),
       turningRadius(request.vessel.minimumTurningRadiusMeters), comfort((fine.reach() - 1) * fine.cellMetres()),
       corner(2 * fine.cellMetres()) {
     using enum RoutingMode;

@@ -687,11 +687,15 @@ Result<routing::Outlines> routing::Outlines::open(Queries &q, RoutingDataPolicy 
 Result<void> routing::Outlines::visit(const GeoBounds &b, const std::function<void(const Feature &)> &visitor,
                                       std::stop_token stop) {
     std::mutex mutex;
+    std::vector<decltype(seen)::iterator> added;
     const auto wanted = [&](const native::FeatureStore &store, std::int64_t row) {
         const std::lock_guard lock(mutex);
-        return seen.emplace(&store, row).second;
+        const auto [at, fresh] = seen.emplace(&store, row);
+        if (fresh)
+            added.push_back(at);
+        return fresh;
     };
-    return guard<void>([&]() -> Result<void> {
+    auto result = guard<void>([&]() -> Result<void> {
         for (const auto &store : stores)
             if (!native::visitOutlines(*store, {b.west, b.south, b.east, b.north}, [&](const native::NavigationMatch &match) {
                     auto entry = featureInfo(match.record, match.dataset, id(match.feature));
@@ -701,6 +705,10 @@ Result<void> routing::Outlines::visit(const GeoBounds &b, const std::function<vo
                 return stop.stop_requested() ? cancelled() : unavailable();
         return {};
     });
+    if (!result)
+        for (const auto &at : added)
+            seen.erase(at);
+    return result;
 }
 Result<Observations> Queries::depthAt(GeoPosition p, double r, std::stop_token t) const {
     return survey(scene, r ? Kind::nearest : Kind::point, {&p, 1}, r, t, Subset::full, true);

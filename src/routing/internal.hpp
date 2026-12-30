@@ -17,7 +17,7 @@ class Outlines {
 public:
     static Result<Outlines> open(Queries &, RoutingDataPolicy);
     // Calls the visitor from several threads, and only once for each feature
-    // in the lifetime of this object.
+    // in the lifetime of this object, unless the visit has failed.
     Result<void> visit(const GeoBounds &, const std::function<void(const Feature &)> &, std::stop_token);
 
 private:

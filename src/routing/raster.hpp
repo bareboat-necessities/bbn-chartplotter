@@ -28,6 +28,8 @@ struct Outline {
     struct Run {
         size_t first{}, last{};
         OGREnvelope box;
+        // Number of its polygon, or zero for a point or a line.
+        size_t area{};
     };
     std::vector<Point> points;
     std::vector<Run> runs;
@@ -53,23 +55,27 @@ struct Outline {
     bool meets(const OGREnvelope &window) const { return !runs.empty() && box.Intersects(window); }
 
 private:
-    void add(const OGRSimpleCurve &line) {
+    size_t areas{};
+
+    double previous(const OGRSimpleCurve &line) const { return points.empty() ? line.getX(0) : points.back().x; }
+    // Continue from a longitude close to the line.
+    void add(const OGRSimpleCurve &line, double from, size_t area = 0) {
         constexpr size_t length = 64;
         const size_t start = points.size(), count = line.getNumPoints();
         double turns = 0;
         for (size_t i = 0; i < count; ++i) {
             const double x = line.getX(int(i));
             // An edge around the whole world is meant like that.
-            if (const double step = points.empty() ? 0 : points.back().x - x - turns; std::abs(step) > 180 && std::abs(step) < 360)
+            if (const double step = from - x - turns; std::abs(step) > 180 && std::abs(step) < 360)
                 turns += std::copysign(360, step);
-            points.push_back({x + turns, line.getY(int(i))});
+            points.push_back({from = x + turns, line.getY(int(i))});
         }
         // Neighbouring runs share a vertex.
         for (size_t i = 0; i + 1 < count; i += length)
-            close(start + i, start + std::min(i + length, count - 1));
+            close(start + i, start + std::min(i + length, count - 1), area);
     }
-    void close(size_t first, size_t last) {
-        Run run{first, last, {}};
+    void close(size_t first, size_t last, size_t area = 0) {
+        Run run{first, last, {}, area};
         for (size_t i = first; i <= last; ++i)
             run.box.Merge(points[i].x, points[i].y);
         runs.push_back(run);
@@ -82,10 +88,20 @@ private:
             points.push_back({shape.toPoint()->getX(), shape.toPoint()->getY()});
             close(points.size() - 1, points.size() - 1);
         } else if (type == wkbLineString) {
-            add(static_cast<const OGRSimpleCurve &>(*shape.toLineString()));
+            if (!shape.IsEmpty())
+                add(*shape.toLineString(), previous(*shape.toLineString()));
         } else if (type == wkbPolygon) {
-            for (const auto *ring : *shape.toPolygon())
-                add(static_cast<const OGRSimpleCurve &>(*ring));
+            if (shape.IsEmpty())
+                return;
+            const auto &polygon = *shape.toPolygon();
+            const size_t first = runs.size(), area = ++areas;
+            add(*polygon.getExteriorRing(), previous(*polygon.getExteriorRing()), area);
+            // The holes lie within it, however far from each other.
+            OGREnvelope shore;
+            for (size_t i = first; i < runs.size(); ++i)
+                shore.Merge(runs[i].box);
+            for (int i = 0; i < polygon.getNumInteriorRings(); ++i)
+                add(*polygon.getInteriorRing(i), (shore.MinX + shore.MaxX) / 2, area);
         } else if (OGR_GT_IsSubClassOf(type, wkbGeometryCollection)) {
             for (const auto *part : *shape.toGeometryCollection())
                 add(*part);
@@ -107,15 +123,20 @@ struct Raster {
     }
 
     // Call fn for every cell with its centre inside an area, or for the first
-    // and one past the last cell of every row of them if it takes two.
+    // and one past the last cell of every row of them if it takes two. Those
+    // where parts of the shape overlap come more than once.
     template <class Fn> void fill(const Outline &shape, const Fn &fn) const {
         if (shape.dimension != 2)
             return;
         Crossings crossings{{}, std::vector<char>(rows)};
         const auto window = box();
+        size_t area = 0;
         for (const auto &run : shape.runs) {
-            if (run.box.MinY > window.MaxY || run.box.MaxY < window.MinY || run.box.MinX > window.MaxX)
+            if (!run.area || run.box.MinY > window.MaxY || run.box.MaxY < window.MinY || run.box.MinX > window.MaxX)
                 continue;
+            if (area && run.area != area)
+                spans(crossings, fn);
+            area = run.area;
             // Before the first column only the number of crossings counts. It
             // is even or odd like that of a straight line.
             if (run.box.MaxX < window.MinX)
@@ -124,7 +145,8 @@ struct Raster {
                 for (size_t i = run.first; i < run.last; ++i)
                     cross(crossings, shape.points[i], shape.points[i + 1]);
         }
-        spans(crossings, fn);
+        if (area)
+            spans(crossings, fn);
     }
     // Call fn for every cell that a point, a line or a boundary touches. A
     // path between neighbouring cells cannot slip through diagonally.
@@ -188,6 +210,8 @@ private:
             while (next != inside.end() && next->first == y)
                 ++next;
         }
+        inside.clear();
+        std::ranges::fill(crossings.before, 0);
     }
     template <class Fn> void walk(Point a, Point b, const Fn &fn) const {
         double x0 = column(a.x), y0 = row(a.y), x1 = column(b.x), y1 = row(b.y);

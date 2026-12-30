@@ -16,7 +16,7 @@ the vessel decides whether the cell is open. Three maps cover the same region:
 | --- | --- | --- |
 | Wide | Four coarse cells | Finds the way around whole islands |
 | Coarse | 25–75 m depending on the distance | Follows that way closely |
-| Fine | A quarter of half the corridor width, at least 3 m | Decides at narrow parts |
+| Fine | An eighth to a quarter of half the corridor width, at least 3 m | Decides at narrow parts |
 
 The region extends beyond the points by half the distance plus 30 km. It is
 drawn in blocks when the search first reaches them, so open water that nobody

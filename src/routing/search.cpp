@@ -103,12 +103,12 @@ public:
     RoutingResult run() {
         auto report = passage();
         if (report.hasValidatedRoute() && planner) {
-            if (avoidsScheduled(request.mode))
+            // There are no maps near a pole.
+            if (planner->usable() && avoidsScheduled(request.mode))
                 bypass(report);
-            if (request.alternatives > 1)
+            if (planner->usable() && request.alternatives > 1)
                 vary(report);
-            if (planner)
-                rank(report);
+            rank(report);
         }
         if (planner) {
             stats.searchExpansions += planner->expansions();

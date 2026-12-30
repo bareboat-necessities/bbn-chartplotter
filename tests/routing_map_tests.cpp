@@ -11,6 +11,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -109,6 +110,39 @@ void testDateLine() {
     add(whole, {{-180, -80}, {180, -80}, {180, 80}, {-180, 80}});
     const Outline world(whole);
     require(world.box.MinX == -180 && world.box.MaxX == 180, "An area around the world lost its width");
+    // Two holes on the date line, whichever comes first.
+    const Points holes[]{{{-179.75, 1.1}, {-179.6, 1.1}, {-179.6, 1.3}, {-179.75, 1.3}},
+                         {{-179.9, 1.6}, {-179.8, 1.6}, {-179.8, 1.8}, {-179.9, 1.8}}};
+    for (const bool first : {true, false}) {
+        OGRPolygon shore;
+        add(shore, {{179.5, 1}, {-179.5, 1}, {-179.5, 2}, {179.5, 2}});
+        add(shore, holes[first ? 0 : 1]);
+        add(shore, holes[first ? 1 : 0]);
+        const Outline land(shore);
+        for (const auto &[x, y, expected] : {std::tuple{180.15, 1.7, 0}, {180.3, 1.2, 0}, {180.15, 1.2, 1}, {179.6, 1.5, 1}}) {
+            int filled = 0;
+            chart_api::chart::routing::Raster{x - .01, y - .01, .02, .02, 1, 1}.fill(land, [&](size_t) { filled = 1; });
+            require(filled == expected, "A hole of an island lies on the wrong side of the date line");
+        }
+    }
+}
+
+// Areas that overlap, and a line among them.
+void testParts() {
+    using namespace chart_api::chart::routing;
+    OGRGeometryCollection parts;
+    for (const auto &[west, east] : {std::pair{0., 4.}, {2., 6.}}) {
+        OGRPolygon area;
+        add(area, {{west, 0}, {east, 0}, {east, 1}, {west, 1}});
+        parts.addGeometry(&area);
+    }
+    OGRLineString line;
+    line.addPoint(3.2, -1);
+    line.addPoint(3.2, 2);
+    parts.addGeometry(&line);
+    std::string cells(8, '0');
+    Raster{0, 0, 1, 1, 8, 1}.fill(Outline(parts), [&](size_t i) { cells[i] = '1'; });
+    require(cells == "11111100", "Parts of a shape cancel each other: " + cells);
 }
 
 // Most sections of a corridor lie well inside or outside a large area. Compare
@@ -196,6 +230,7 @@ void testCoverage() {
 int main() try {
     testFill();
     testDateLine();
+    testParts();
     testSections();
     testCoverage();
     return 0;

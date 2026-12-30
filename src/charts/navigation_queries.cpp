@@ -655,6 +655,7 @@ struct LocatedShape {
         if (!part.preparedStrip || !(extent.west > -180 && extent.east < 180 && extent.east - extent.west <= 180)) return {};
         if (!geometry()) return {};
         const auto where = place(part.box);
+        if (where == Place::irregular) return {};
         if (where == Place::outside) return std::make_unique<OGRGeometryCollection>();
         if (where == Place::inside && known->valid) return outline(part.box);
         if (!read) {
@@ -684,20 +685,24 @@ struct LocatedShape {
     }
 
 private:
-    enum class Place { outside, inside, crossing };
+    enum class Place { outside, inside, crossing, irregular };
 
     // One pass over the vertices finds the many shapes with no edge near a
-    // section. The rest need their topology.
+    // section. The rest need their topology. An irregular area covers the
+    // section twice, or has a hole there and nothing around it.
     Place place(const TurnedBox& box) const {
-        bool crossing = false, inside = false, known = true;
+        bool crossing = false, irregular = false, known = true;
+        int covered = 0;
         const double x = std::midpoint(box.left, box.right), y = std::midpoint(box.bottom, box.top);
         const auto side = [&](Point at) {
             return (at.x < box.left ? 1 : 0) | (at.x > box.right ? 2 : 0) | (at.y < box.bottom ? 4 : 0) | (at.y > box.top ? 8 : 0);
         };
-        const auto curve = [&](const OGRSimpleCurve& line) {
+        // How many times the line runs around the section.
+        const auto turns = [&](const OGRSimpleCurve& line) {
             const int count = line.getNumPoints();
+            int result = 0;
             if (count < 2) crossing |= count == 1;
-            if (crossing || count < 2) return;
+            if (crossing || count < 2) return 0;
             auto from = box.turn(line.getX(0), line.getY(0));
             auto before = side(from);
             for (int i = 1; i < count; ++i) {
@@ -705,29 +710,37 @@ private:
                 const auto after = side(to);
                 if (!(before & after)) {
                     crossing = true;
-                    return;
+                    return 0;
                 }
                 if ((from.y > y) != (to.y > y) && x < from.x + (y - from.y) / (to.y - from.y) * (to.x - from.x))
-                    inside = !inside;
+                    result += to.y > from.y ? 1 : -1;
                 from = to, before = after;
             }
+            return std::abs(result);
+        };
+        const auto area = [&](const OGRPolygon& polygon) {
+            int around = 0, holes = 0;
+            for (const auto* ring : polygon) {
+                irregular |= ring->getNumPoints() < 4 || !ring->get_IsClosed();
+                (ring == polygon.getExteriorRing() ? around : holes) += turns(*ring);
+            }
+            irregular |= around > 1 || holes > around;
+            covered += around - holes;
         };
         switch (wkbFlatten(shape->getGeometryType())) {
-        case wkbLineString: curve(*shape->toLineString()); break;
+        case wkbLineString: turns(*shape->toLineString()); break;
         case wkbMultiLineString:
-            for (const auto* line : *shape->toMultiLineString()) curve(*line);
+            for (const auto* line : *shape->toMultiLineString()) turns(*line);
             break;
-        case wkbPolygon:
-            for (const auto* ring : *shape->toPolygon()) curve(*ring);
-            break;
+        case wkbPolygon: area(*shape->toPolygon()); break;
         case wkbMultiPolygon:
-            for (const auto* polygon : *shape->toMultiPolygon())
-                for (const auto* ring : *polygon) curve(*ring);
+            for (const auto* polygon : *shape->toMultiPolygon()) area(*polygon);
             break;
         default: known = false;
         }
         if (crossing || !known) return Place::crossing;
-        return inside && dimension() == 2 ? Place::inside : Place::outside;
+        if (irregular || covered > 1) return Place::irregular;
+        return covered ? Place::inside : Place::outside;
     }
 
     static Shape outline(const TurnedBox& box) {
@@ -1293,22 +1306,21 @@ void addCoverage(const Geos& geos, std::vector<QueryPart>& parts, const IndexedF
                 CoverageGeometry{geos.own(nullptr), geos.own(nullptr)});
             auto& selected = exclusion ? it->second.negative : it->second.positive;
             if (contains(geos, selected.get(), part.predicate.get())) continue;
-            if (contains(geos, polygon.get(), part.predicate.get())) {
-                selected = geos.own(GEOSGeom_clone_r(geos, part.predicate.get()));
+            const bool whole = contains(geos, polygon.get(), part.predicate.get());
+            auto clipped = geos.own(whole ? GEOSGeom_clone_r(geos, part.predicate.get())
+                                          : GEOSIntersection_r(geos, part.predicate.get(), polygon.get()));
+            if (!clipped) {
+                issue(result, NavigationQueryIssue::uncertainCoverage);
                 continue;
             }
-            auto clipped = geos.own(GEOSIntersection_r(geos, part.predicate.get(), polygon.get()));
-            if (clipped) {
-                const auto coordinates = GEOSGetNumCoordinates_r(geos, clipped.get());
-                if (coordinates >= 0 && working.tryGrow(static_cast<std::size_t>(coordinates) * 96 + 512, Priority::visibleChart)) {
-                    selected = combine(geos, std::move(selected), clipped.get());
-                } else {
-                    issue(result, NavigationQueryIssue::resourcePressure);
-                    issue(result, NavigationQueryIssue::uncertainCoverage);
-                    continue;
-                }
+            const auto coordinates = GEOSGetNumCoordinates_r(geos, clipped.get());
+            if (coordinates < 0 || !working.tryGrow(static_cast<std::size_t>(coordinates) * 96 + 512, Priority::visibleChart)) {
+                issue(result, NavigationQueryIssue::resourcePressure);
+                issue(result, NavigationQueryIssue::uncertainCoverage);
+                continue;
             }
-            if (!clipped || !selected) issue(result, NavigationQueryIssue::uncertainCoverage);
+            selected = whole ? std::move(clipped) : combine(geos, std::move(selected), clipped.get());
+            if (!selected) issue(result, NavigationQueryIssue::uncertainCoverage);
         }
     }
 }
