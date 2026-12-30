@@ -7,7 +7,7 @@ struct RadarImage {
     RadarStyle style;
     std::vector<std::shared_ptr<const RadarSpoke>> rows;
     std::uint64_t bytes{}, uploads{};
-    bool limited{};
+    std::optional<bool> limited; // No report if drawing stopped before GPU preparation.
 };
 struct RadarAccess {
     static std::vector<RadarImage> take(Radar &, RadarTime);

@@ -495,7 +495,7 @@ struct RadarBuffer {
 };
 struct RadarTransform {
     float x, y, rightX, rightY, downX, downY;
-    unsigned stride, segments;
+    unsigned stride, segments, slices;
 };
 struct Frame {
     std::array<RadarBuffer, chart_api::chart::Radar::maxSources> radar;

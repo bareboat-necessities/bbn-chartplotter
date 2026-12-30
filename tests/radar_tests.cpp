@@ -35,6 +35,22 @@ int main() {
     auto take = [&](RadarTime t) { return detail::RadarAccess::take(r, t); };
     auto picture = take(now);
     CHECK(picture.size() == 1 && picture[0].rows.front()->samples.back() == 2);
+    e->processEvents();
+    unsigned changes{}, redraws{};
+    auto listener = e->events().subscribe<RadarChanged>([&](const auto &) { ++changes; });
+    auto redraw = e->events().subscribe<RedrawRequested>([&](const auto &) { ++redraws; });
+    auto report = [&](std::optional<bool> limited) {
+        picture[0].limited = limited;
+        detail::RadarAccess::report(r, picture);
+        e->processEvents();
+    };
+    report(true);
+    CHECK(r.status("A").limited && changes == 1);
+    report(true);
+    report(std::nullopt); // Skipped before preparation.
+    CHECK(r.status("A").limited && changes == 1);
+    report(false);
+    CHECK(!r.status("A").limited && changes == 2 && !redraws);
     for (unsigned i = 0; i < 4; ++i) {
         auto &row = *picture[0].rows[512 * i];
         auto end = geodesicDirect({}, *row.bearing * 360. / 2048, row.rangeMeters);
@@ -103,6 +119,10 @@ int main() {
         CHECK(!r.submit({"A", i - 1, {row}}));
         CHECK(r.status("A").retainedBytes == 1024 && r.status("B").rows == 5);
     }
+    picture[0].bytes = 8;
+    picture[0].uploads = 1;
+    report(true); // A late report must not affect the replacement generation.
+    CHECK(!r.status("A").limited && !r.status("A").uploadedRows && !r.status("A").uploadedBytes);
     r.invalidate("A", 100, "Heading lost");
     r.clear("A", 100);
     CHECK(!r.submit({"A", 100, {newer}}) && r.status("A").reason == "Heading lost");

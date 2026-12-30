@@ -407,9 +407,19 @@ struct WindowSurface final : detail::Surface {
         if (capture)
             renderer.requestSnapshot();
         auto radar = detail::RadarAccess::take(s.radar, std::chrono::steady_clock::now());
-        if (!renderer.draw(s.camera.view(), radar))
-            return false;
+        // Taking the mailbox consumes the expiry deadline. A failed frame
+        // still owes a redraw, but completed mapped writes are never retried.
+        bool drawn;
+        try {
+            drawn = renderer.draw(s.camera.view(), radar);
+        } catch (...) {
+            s.invalidate();
+            detail::RadarAccess::report(s.radar, radar);
+            throw;
+        }
+        if (!drawn) s.invalidate();
         detail::RadarAccess::report(s.radar, radar);
+        if (!drawn) return false;
         auto report = renderer.visibilityReport();
         s.stats.activity = renderer.geometryActivity();
         s.stats.limitedOverlays = report.resourceLimitedOverlays;

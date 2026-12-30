@@ -261,12 +261,21 @@ std::vector<detail::RadarImage> detail::RadarAccess::take(Radar &radar, RadarTim
     return result;
 }
 void detail::RadarAccess::report(Radar &radar, const std::vector<RadarImage> &images) {
-    std::lock_guard lock(radar.impl->mutex);
-    for (const auto &image : images) {
-        auto &state = radar.impl->channels.at(image.source.id).state;
-        state.uploadedBytes += image.bytes;
-        state.uploadedRows += image.uploads;
-        state.limited = image.limited;
+    bool changed = false;
+    {
+        std::lock_guard lock(radar.impl->mutex);
+        for (const auto &image : images) {
+            auto it = radar.impl->channels.find(image.source.id);
+            if (it == radar.impl->channels.end() || it->second.state.generation != image.source.generation) continue;
+            auto &state = it->second.state;
+            state.uploadedBytes += image.bytes;
+            state.uploadedRows += image.uploads;
+            if (image.limited && state.limited != *image.limited) {
+                state.limited = *image.limited;
+                changed = true;
+            }
+        }
     }
+    if (changed) radar.impl->notify(false);
 }
 } // namespace chart_api::chart

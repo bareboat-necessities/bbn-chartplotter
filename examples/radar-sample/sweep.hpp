@@ -30,7 +30,7 @@ inline RadarSpoke spoke(const RadarSource &source, unsigned slot, std::uint64_t 
     return row;
 }
 inline void feed(Radar &radar, const RadarSource &source, GeoPosition antenna, std::uint64_t &sequence,
-                 unsigned count, RadarTime now) {
+                 unsigned count, RadarTime now, std::chrono::seconds lifetime = 4s) {
     const unsigned step = source.sparse ? 4 : 1;
     RadarBatch batch{source.id, source.generation, {}};
     for (unsigned j = 0; j < count; ++j) {
@@ -38,6 +38,7 @@ inline void feed(Radar &radar, const RadarSource &source, GeoPosition antenna, s
         ++sequence;
         if (source.sparse && i > 2048 && i < 4096) continue;
         auto row = spoke(source, i, sequence, now, antenna);
+        row.deadline = now + lifetime;
         auto peak = unsigned(600 + 80 * std::sin(i * 6.28318530718 / source.slots * 5));
         for (unsigned k = 0; k < 32; ++k) row.samples[peak + k] = 1;
         if (i % (source.slots / 4) < step * 10 || i % (source.slots / 4) > source.slots / 4 - step * 10)

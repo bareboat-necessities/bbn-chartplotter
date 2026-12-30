@@ -42,8 +42,11 @@ void updateRows(RadarBuffer &buffer, RadarImage &image) {
         const auto &row = image.rows[i];
         auto dest = words + 256 + i * buffer.stride;
         if (!row) {
-            if (serial) dest[0] = 0;
-            serial = 0;
+            if (serial) {
+                dest[0] = 0;
+                image.bytes += sizeof(*dest);
+                serial = 0;
+            }
             continue;
         }
         if (s.sparse || serial != row->sequence) {
@@ -54,12 +57,10 @@ void updateRows(RadarBuffer &buffer, RadarImage &image) {
         if (serial == row->sequence) continue;
         serial = row->sequence;
         const GeoPoint origin{row->antenna->longitude, row->antenna->latitude};
-        dest[0] = static_cast<unsigned>(row->samples.size());
         const auto bearing = 360.0 * i / s.slots;
         for (unsigned j = 0; j <= buffer.segments; ++j) {
             const auto geo = j ? geodesicDirect(origin, bearing, row->rangeMeters * j / buffer.segments) : origin;
             if (std::abs(geo.latitude) > 85.05112878) {
-                dest[0] = 0;
                 image.limited = true;
                 serial = 0;
                 break;
@@ -67,10 +68,14 @@ void updateRows(RadarBuffer &buffer, RadarImage &image) {
             const auto p = nearestWorldCopy(toProjected(geo), buffer.anchor.x);
             dest[3 + 2 * j] = std::bit_cast<unsigned>(float(p.x - buffer.anchor.x));
             dest[4 + 2 * j] = std::bit_cast<unsigned>(float(p.y - buffer.anchor.y));
+            image.bytes += 2 * sizeof(*dest);
         }
+        dest[0] = serial ? static_cast<unsigned>(row->samples.size()) : 0;
+        image.bytes += sizeof(*dest);
+        if (!serial) continue;
         const auto offset = 5 + 2 * buffer.segments;
         std::memcpy(dest + offset, row->samples.data(), row->samples.size());
-        image.bytes += 4 * (offset - 2) + row->samples.size();
+        image.bytes += row->samples.size();
         ++image.uploads;
     }
     buffer.instances = s.slots;
@@ -117,6 +122,7 @@ void Renderer::Impl::prepareRadar(Frame &frame, std::span<RadarImage> images) {
             continue;
         }
         auto &image = images[i];
+        image.limited = false;
         const auto &s = image.source;
         try {
             initRadar();
@@ -177,13 +183,14 @@ unsigned Renderer::Impl::recordRadar(const Frame &frame, View view, int width, i
                                  float(dy * basis.vertical.x),
                                  float(dy * basis.vertical.y),
                                  b.stride,
-                                 b.segments};
+                                 b.segments,
+                                 (256u + b.instances - 1) / b.instances};
         vkCmdBindPipeline(frame.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, radarPipeline_);
         vkCmdBindDescriptorSets(frame.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, radarLayout_, 0, 1, &b.set, 0,
                                 nullptr);
         vkCmdPushConstants(frame.commands, radarLayout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(transform),
                            &transform);
-        vkCmdDraw(frame.commands, b.segments * 6, b.instances, 0, 0);
+        vkCmdDraw(frame.commands, b.segments * 6 * transform.slices, b.instances, 0, 0);
         ++draws;
     }
     return draws;

@@ -10,6 +10,63 @@
 using namespace sample;
 using Clock = std::chrono::steady_clock;
 #ifdef RADAR_SDL
+bool hasEcho(Rendering &render, const Image &image, GeoPosition origin, double bearing, double metres) {
+    auto target = geodesicDirect({origin.longitude, origin.latitude}, bearing, metres);
+    auto pt = render.geoToScreen({target.latitude, target.longitude}, PixelSpace::framebuffer);
+    if (!(pt.x >= 1 && pt.y >= 1 && pt.x < image.width - 1 && pt.y < image.height - 1))
+        throw std::runtime_error("Expected test location inside capture");
+    for (int y = int(pt.y) - 1; y <= int(pt.y) + 1; ++y)
+        for (int x = int(pt.x) - 1; x <= int(pt.x) + 1; ++x) {
+            const auto i = (y * image.width + x) * 4;
+            if (image.rgba[i] > 220 && image.rgba[i + 1] < 60 && image.rgba[i + 2] > 220) return true;
+        }
+    return false;
+}
+
+void checkCardinals(Rendering &render, GeoPosition origin, bool visible) {
+    auto image = render.capture().value();
+    for (unsigned cardinal = 0; cardinal < 4; ++cardinal)
+        if (hasEcho(render, image, origin, 90 * cardinal, 900000. / 1023) != visible)
+            throw std::runtime_error(visible ? "Missing projected cardinal echo" : "Stale projected cardinal echo");
+}
+
+void checkCoarseGrid(Engine &engine) {
+    auto &render = engine.rendering();
+    auto &radar = engine.radar();
+    auto &actions = engine.actions();
+    actions.centerOn({0, 0}).value();
+    auto view = actions.view();
+    view.metersPerPixel = 6;
+    view.rotation = view.tilt = 0;
+    actions.restore(view, actions.viewport());
+    auto coarse = scanner("A", 2);
+    coarse.slots = 4;
+    radar.configure(coarse, {true, 1}).value();
+    RadarBatch sweep{coarse.id, coarse.generation, {}};
+    for (unsigned i = 0; i < 4; ++i) {
+        auto row = spoke(coarse, i, i + 1, Clock::now());
+        std::ranges::fill(row.samples, 2);
+        sweep.spokes.push_back(std::move(row));
+    }
+    radar.submit(sweep).value();
+    engine.processEvents();
+    render.update().value();
+    auto image = render.capture().value();
+    for (unsigned angle = 0; angle < 360; angle += 5)
+        if (!hasEcho(render, image, {}, angle, 950) || hasEcho(render, image, {}, angle, 1050))
+            throw std::runtime_error("Incorrect four-slot radar extent");
+
+    // The first node is valid. The very next node crosses the Mercator limit.
+    ++coarse.generation;
+    radar.configure(coarse).value();
+    radar.submit({"A", coarse.generation, {spoke(coarse, 0, 1, Clock::now(), {85.051, 0})}}).value();
+    render.capture().value();
+    const auto status = radar.status("A");
+    // Three palette entries, two angles, one projected point and a zero count.
+    if (!status.limited || status.uploadedRows || status.uploadedBytes != 12 + 8 + 8 + 4)
+        throw std::runtime_error("Incorrect partial radar upload accounting");
+}
+
 void render(Engine &engine, bool bench, int frames) {
     auto &render = engine.rendering();
     auto &radar = engine.radar();
@@ -47,33 +104,26 @@ void render(Engine &engine, bool bench, int frames) {
                 view.rotation = degrees;
                 view.tilt = degrees == 37 ? 45 : 0;
                 actions.restore(view, actions.viewport());
-                feed(radar, a, origin, seq, 2048, Clock::now());
+                feed(radar, a, origin, seq, 2048, Clock::now(), 60s);
                 frame();
-                auto image = render.capture().value();
-                for (unsigned cardinal = 0; cardinal < 4; ++cardinal) {
-                    auto target =
-                        geodesicDirect({origin.longitude, origin.latitude}, 90 * cardinal, 900000. / 1023);
-                    auto pt = render.geoToScreen({target.latitude, target.longitude}, PixelSpace::framebuffer);
-                    bool found = false;
-                    for (int y = int(pt.y) - 1; y <= int(pt.y) + 1; ++y)
-                        for (int x = int(pt.x) - 1; x <= int(pt.x) + 1; ++x) {
-                            if (x < 0 || y < 0 || x >= int(image.width) || y >= int(image.height)) continue;
-                            auto i = (y * image.width + x) * 4;
-                            found |= image.rgba[i] > 220 && image.rgba[i + 1] < 60 && image.rgba[i + 2] > 220;
-                        }
-                    if (!found) throw std::runtime_error("Missing projected cardinal echo");
-                }
+                checkCardinals(render, origin, true);
                 render.snapshot("radar-" + std::to_string(int(degrees)) + ".png").value();
             }
             radar.style("A", {false}).value();
             frame();
+            checkCardinals(render, origin, false);
             render.snapshot("radar-hidden.png").value();
             render.detach();
             render.attach(sdl::offscreenTarget(800, 480)).value();
-            radar.style("A", {}).value();
+            render.setViewport({80, 40, 640, 400}).value();
+            actions.restore(view, actions.viewport());
+            radar.style("A", {true, 1}).value();
             frame();
+            checkCardinals(render, origin, true);
             radar.clear("A", 1);
             frame();
+            checkCardinals(render, origin, false);
+            checkCoarseGrid(engine);
             render.detach();
             return;
         }

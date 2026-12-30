@@ -194,11 +194,14 @@ std::size_t Renderer::Impl::recordChart(const Frame& frame, std::uint32_t image,
             if (draws > before) visibilityReport_.visibleLayers |= rasterLayer;
         }
         const auto nativeFills = shaded ? reliefAreaCount_ - (native.size() - chartTiles.size()) : chartTiles.size();
-        if (shaded)
+        // A NOAA raster overlays the entire native chart, including its
+        // annotations. Enabling radar must not lift those above the raster.
+        const bool rasterOverChart = activeRaster_ && !display_.inspecting() && !showsWorldOverview(view, width, height);
+        if (shaded || rasterOverChart)
             draws += recordNative(commands, view, basis, width, height, chartTiles.first(nativeFills));
         else
             draws += chartPass(chartTiles);
-        if (activeRaster_ && !display_.inspecting() && !showsWorldOverview(view, width, height)) {
+        if (rasterOverChart) {
             vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, rasterPipeline_);
             const auto count = recordRaster(commands, *activeRaster_, activeRaster_->bounds, view, basis, width, height);
             if (count) visibilityReport_.visibleLayers |= rasterLayer;
@@ -214,15 +217,17 @@ std::size_t Renderer::Impl::recordChart(const Frame& frame, std::uint32_t image,
     visibilityReport_.graticule = gridDraws != 0;
     visibilityReport_.graticuleFrame = gridDraws && graticule_.scene.framed();
     draws += gridDraws;
+    std::size_t weatherDraws{};
     if (radar) {
-        draws += recordOverlays(commands, overlays_, frame.overlays, width, height, 1);
+        weatherDraws = recordOverlays(commands, overlays_, frame.overlays, width, height, 1);
+        draws += weatherDraws;
         draws += recordRadar(frame, view, width, height);
         draws += chartPass(deferred, upright, true);
     }
     const auto overlayDraws = recordOverlays(commands, overlays_, frame.overlays, width, height, radar ? -1 : 0);
     // The screen layer always finishes the frame, independent of chart z-order.
     const auto uiDraws = recordOverlays(commands, ui_, frame.ui, width, height);
-    geometryActivity_.overlayDrawCalls += overlayDraws + uiDraws;
+    geometryActivity_.overlayDrawCalls += weatherDraws + overlayDraws + uiDraws;
     draws += overlayDraws + uiDraws;
     if (composition_.draw) composition_.draw(composition_.context,host);
     vkCmdEndRenderPass(commands);
