@@ -89,6 +89,14 @@ struct ObjectKind {
     std::string objectClass, attribute{};
     std::vector<std::string> values{};
 };
+// The same class and attribute filters used by the viewer. Combine or customize
+// the returned kinds before submitting a search.
+enum class ObjectCategory {
+    marinas, anchorages, moorings, fuel, services, slipways,
+    locks, bridges, lights, buoys, hazards, rescue
+};
+[[nodiscard]] std::vector<ObjectKind> objectKinds(ObjectCategory);
+
 // A search for a person: the words of a name in any order and possibly not yet
 // complete, any of these classes, or both.
 struct ObjectRequest {
@@ -203,6 +211,7 @@ public:
     // of the name comes first, then the nearest object. An object that several
     // charts show is listed once.
     Result<FoundObjects> findObjects(const ObjectRequest&, std::stop_token = {}) const;
+    Result<QueryTask<FoundObjects>> findObjectsAsync(ObjectRequest);
     Result<Observations> depthAt(GeoPosition, double radiusMeters = 0, std::stop_token = {}) const;
     Result<Observations> coverageAt(GeoPosition, std::stop_token = {}) const;
     Result<Land> nearestLand(GeoPosition, std::stop_token = {}) const;

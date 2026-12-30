@@ -114,12 +114,8 @@ void WeatherOptions::apply(api::Engine& engine) const {
     require(w.setPlaybackSpeed(speed));
     w.setLoop(loop);
     require(engine.layers().show(api::Layer::weather));
-    if (fit) {
-        auto bounds = w.state().bounds;
-        if (bounds.east > 180)
-            bounds.east -= 360;
-        require(engine.actions().fitBounds(bounds));
-    }
+    if (fit)
+        require(engine.actions().fitWeather());
     if (play)
         w.play();
 }

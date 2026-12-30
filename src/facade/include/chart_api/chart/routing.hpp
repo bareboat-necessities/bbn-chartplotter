@@ -271,6 +271,8 @@ public:
             operation.value().cancel();
     }
     const Result<Operation> &handle() const { return operation; }
+    // Nonblocking. An accepted operation returns invalidState while pending.
+    Result<std::shared_ptr<const RoutingResult>> result() const;
     Result<std::shared_ptr<const RoutingResult>> waitForResult() const;
 
 private:
@@ -397,6 +399,8 @@ public:
     Result<RouteLeg> inspectSegment(RouteId, std::size_t segment) const;
     Result<std::vector<RouteIssue>> explainFailure(OperationId) const;
     Result<Operation> prepare(GeoBounds) const;
+    // Prepare the bounding box of a radius up to 500 NM, centered within 85° of the equator.
+    Result<Operation> prepareRadius(GeoPosition center, double nauticalMiles) const;
     Result<Operation> prepareCached() const;
     Result<RoutingIndexStatus> indexStatus(bool verify = false) const;
     Result<void> setActiveProfile(std::string_view) const;

@@ -32,6 +32,7 @@ enum class Layer {
     rangeRings,
     userOverlays,
     weather,
+    graticuleFrame,
     count
 };
 enum class VisibilityReason {

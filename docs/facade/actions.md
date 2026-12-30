@@ -6,6 +6,8 @@ rememberHome records the current view. goHome restores it, while resetView fits 
 
 Use registry for the built-in commands. state reports availability and enabled, checked and busy status. execute rejects a disabled command. Parameter identifies the required argument. For example, execute(ActionId::centerOn, GeoPosition{42, -70}) uses the same validation as centerOn. A type mismatch returns invalidArgument. openChart adds a local path and requests a reload. The next update applies pending source changes.
 
+Call `fitWeather()` or execute `ActionId::fitWeather` to fit the last committed forecast, including one crossing the antimeridian. The registry disables this action until a forecast loads. Camera-only builds report the action as unavailable. Fitting leaves playback and layer visibility unchanged.
+
 For measurement in a build with PROJ, use measure with a span of geographic vertices. The result contains the total ellipsoidal distance in metres, individual leg distances, initial and arrival true bearings in degrees, and the distance along a constant heading. Use destination for a direct WGS84 calculation. The viewer updates just the legs adjacent to a dragged point with measureLeg.
 
 ## Vector PDF

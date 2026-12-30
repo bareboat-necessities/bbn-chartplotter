@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.25)
+project(object-search LANGUAGES CXX)
+if(NOT TARGET CHART_API::ChartEngine)
+    find_package(chart_api CONFIG REQUIRED)
+endif()
+add_executable(object-search main.cpp)
+target_link_libraries(object-search PRIVATE CHART_API::ChartEngine)

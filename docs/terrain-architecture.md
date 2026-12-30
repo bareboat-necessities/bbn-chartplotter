@@ -88,9 +88,10 @@ CDLOD starts with a coarse world tile. The quadtree selects a child if its
 visible bounds enter its distance band and the source supports finer sampling.
 Each finer band's outer radius halves. The virtual observer for the
 orthographic chart camera uses the view center, tilt, rotation, and target
-on-screen grid spacing. Selection measures distance above the chart reference
-plane so different datums and exaggeration settings share a consistent LOD
-function.
+on-screen grid spacing. The observer leans at most 45°, because an orthographic
+view does not enlarge the ground below a lower one. Selection measures distance
+above the chart reference plane so different datums and exaggeration settings
+share a consistent LOD function.
 
 The vertex shader moves odd grid positions toward even parent-grid positions
 over the outer quarter of the band. It samples the resident parent elevation
@@ -107,9 +108,12 @@ earlier Vulkan submissions remain alive until the owning frame completes.
 Hysteresis retains a tile briefly past its outer radius so it can complete
 the distance morph before coarsening. An available ancestor fills every
 quadrant with a missing child. The engine cancels obsolete jobs and prioritizes
-coarse coverage ahead of refinement. The engine uses drawable extent, source
-spacing, surface roughness and shared resource pressure to bound visible
-selection. Visible tiles and covering ancestors remain eligible for
+coarse coverage ahead of refinement. The distance bands, source spacing and
+surface roughness bound the visible selection. A tile matches its parent only
+at the end of its band, so a lower limit would make patches pop in and out
+during a pan. Chart preparation and full chart caches therefore leave the
+visible tiles alone. Resident memory limits them only when it runs out. Visible
+tiles and covering ancestors remain eligible for
 presentation while distant residency is reclaimed. The renderer uses reusable
 indexes and RGBA8 sampled images. The first two channels carry integer
 metres, the third carries surface class and the fourth carries the signed

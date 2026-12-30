@@ -60,6 +60,13 @@ Result<std::vector<RouteIssue>> Routing::explainFailure(OperationId id) const {
         }
     return Error{ErrorCode::unavailable, "Expired or unknown routing operation"};
 }
+Result<std::shared_ptr<const RoutingResult>> RoutingTask::result() const {
+    if (!operation)
+        return operation.error();
+    if (auto done = operation.value().result(); !done)
+        return done.error();
+    return std::shared_ptr<const RoutingResult>(output);
+}
 Result<std::shared_ptr<const RoutingResult>> RoutingTask::waitForResult() const {
     if (!operation)
         return operation.error();

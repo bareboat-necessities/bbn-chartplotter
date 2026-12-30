@@ -10,6 +10,8 @@ Use CMake targets and public headers. Remove source tree include paths and rende
 | Layer menu and chart piano | Layers and ChartStackEntry, or MapSession panel snapshots for the reference controls |
 | Portrayal and status | EngineOptions, LayerStatus, rendering statistics and UiFrame |
 | Overlay demo, vessel and tracks | Navigation, Overlays and OverlayBatch |
+| Chart object search | objectKinds, Queries::findObjectsAsync and Queries::feature |
+| Forecast display and time selection | Weather, Layer::weather and Actions::fitWeather |
 | Pointer inspection | Queries::pick or Inspector with the current Presentation |
 | Desktop station and context panels | Environment observers, Queries and Navigation::context |
 | Passage planning and guidance | Routing for profiles, drafts, validation and guidance, NavigationSnapshot::route for tracking |

@@ -98,6 +98,8 @@ struct ObjectMatch {
     unsigned compilationScale{};
     // The attributes keep the units of the chart. Empty if they are unknown.
     std::optional<double> clearanceMetres, depthMetres, heightMetres;
+    // Origin assigned by a multi-store caller, retained when duplicates are merged.
+    std::size_t storeIndex{};
 };
 
 // The same object on several charts, or in several parts, counts once. `more`

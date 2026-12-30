@@ -19,8 +19,10 @@ For the optional [UI Widgets Depot](https://github.com/bareboat-necessities/ui-w
 | moving-targets | Batch position updates. |
 | chart-inspector | Supply a prepared feature database and a name. |
 | layer-controls | Discover providers and compare requested and effective layers. |
+| [weather-sample](../../examples/weather-sample/main.cpp) | Sample a local GRIB forecast at a latitude and longitude. |
 | offline-packs | Inspect installed revisions with networking disabled. |
 | headless-query | Supply a database path, latitude and longitude. |
+| [object-search](../../examples/object-search/main.cpp) | Find lights near a position and inspect their source records in local charts and vector packs. |
 | offscreen-render | Capture chart.png using a hidden SDL surface. |
 | custom-ui | Combine navigation, action buttons, picking and overlays. |
 

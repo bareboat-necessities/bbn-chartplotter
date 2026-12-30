@@ -195,6 +195,20 @@ Result<void> Actions::fitBounds(GeoBounds b) {
     fit({lo.x, lo.y, hi.x, hi.y}, viewport(), 1, view().rotation, view().tilt);
     return {};
 }
+Result<void> Actions::fitWeather() {
+    if (scene.closed)
+        return Error{ErrorCode::invalidState, "Engine stopped"};
+#ifdef CHART_API_CHART_CAMERA_ONLY
+    return Error{ErrorCode::unsupported, "Weather unavailable in this build"};
+#else
+    auto weather = scene.weather.state();
+    if (!weather.inventory)
+        return Error{ErrorCode::unavailable, "No forecast loaded"};
+    if (weather.bounds.east > 180)
+        weather.bounds.east -= 360;
+    return fitBounds(weather.bounds);
+#endif
+}
 Result<void> Actions::fitChart(const std::string& id) {
     auto item = std::ranges::find(scene.stack, id, &ChartEntry::id);
     if (item == scene.stack.end() || !item->coverage.valid())
@@ -275,18 +289,26 @@ ActionState Actions::state(ActionId id) const {
     static constexpr std::array names{
         "zoomIn",      "zoomOut",          "goHome",    "previousView", "nextView", "northUp",     "toggleRelief",
         "refresh",     "cancelTransition", "resetView", "centerOn",     "setScale", "setRotation", "setTilt",
-        "panByPixels", "fitBounds",        "fitChart",  "openChart",    "snapshot", "zoomAt",      "openCell"};
+        "panByPixels", "fitBounds",        "fitChart",  "openChart",    "snapshot", "zoomAt",      "openCell",
+        "fitWeather"};
     using P = Parameter;
     static constexpr std::array parameters{P::none,    P::none,       P::none,   P::none,   P::none,     P::none,
                                            P::none,    P::none,       P::none,   P::none,   P::position, P::denominator,
                                            P::degrees, P::degrees,    P::pixels, P::bounds, P::chartId,  P::path,
-                                           P::path,    P::zoomAnchor, P::cell};
-    static_assert(names.size() == parameters.size());
+                                           P::path,    P::zoomAnchor, P::cell,   P::none};
+    static_assert(names.size() == parameters.size() && names.size() == unsigned(ActionId::count));
     auto index = static_cast<size_t>(id);
     if (index >= names.size())
         return {id, "", false, false, false, false, "Unknown action"};
     bool available = id != ActionId::snapshot || (scene.surface && scene.running);
     bool enabled = !scene.closed && available;
+    if (id == ActionId::fitWeather) {
+#ifdef CHART_API_CHART_CAMERA_ONLY
+        available = enabled = false;
+#else
+        enabled &= bool(scene.weather.state().inventory);
+#endif
+    }
     if (id == ActionId::previousView)
         enabled &= !scene.past.empty();
     if (id == ActionId::nextView)
@@ -306,7 +328,7 @@ ActionState Actions::state(ActionId id) const {
 }
 std::vector<ActionState> Actions::registry() const {
     std::vector<ActionState> out;
-    for (unsigned i = 0; i <= unsigned(ActionId::openCell); ++i)
+    for (unsigned i = 0; i < unsigned(ActionId::count); ++i)
         out.push_back(state(ActionId(i)));
     return out;
 }
@@ -357,6 +379,10 @@ Result<void> Actions::execute(ActionId id, const Argument& arg) {
         if (auto p = std::get_if<GeoBounds>(&arg))
             return fitBounds(*p);
         return invalid();
+    case ActionId::count:
+        return invalid();
+    case ActionId::fitWeather:
+        return fitWeather();
     case ActionId::fitChart:
         if (auto p = std::get_if<std::string>(&arg))
             return fitChart(*p);

@@ -50,6 +50,7 @@ class GraticuleScene {
 public:
     void setStyle(std::optional<GraticuleStyle> style);
     [[nodiscard]] bool visible() const { return style_.has_value(); }
+    [[nodiscard]] bool framed() const { return style_ && style_->framed; }
     // Labels keep clear of the obstacles. Returns true when the mesh changed.
     bool project(View view, Point logical, Point drawable, std::span<const Bounds> obstacles);
     [[nodiscard]] std::span<const Vertex> vertices() const { return vertices_; }

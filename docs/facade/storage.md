@@ -17,6 +17,12 @@ auto submitted = engine->storage().packs(request);
 
 Review downloadBytes, temporaryBytes, installationBytes and availableBytes. Present noaaAgreement() when required and record explicit consent via acceptNoaaAgreement. Retain the available report’s `catalogue` in the preview and installation requests to pin the reviewed revisions. Submit the confirmed selection with `preview` cleared. For USB media choose installMedia and supply manifest or directory paths in media. The native installer validates volumes and activates revisions using the same recovery process as the CLI. Provide any required catalogue alongside the media. Verify with verifyPack(id), update with updatePack(id) and remove with removePack(id). PackAction::update with allInstalled updates everything that the publisher still offers and leaves the rest. Set `pruneReplaced` to delete each replaced revision after activation. A revision with a reader stays until PackAction::prune. Offline policy prohibits network acquisition. See the [pack guide](../packs.md) for selection and provider limitations.
 
+## Updates
+
+For each `PackInfo` from `availablePacks()`, use `packCurrent` to check the installed revision, `packAvailable` to exclude withdrawn or expired offers, and `packUpdate` to decide whether to offer an update. `transferBytes` estimates the remaining transfer, accounting for partial downloads. Use the preview report for storage checks.
+
+`updatePacks()` updates all eligible installed packs using the current catalogue. `verifyPacks()` checks all installed packs locally. `prunePacks()` removes unused revisions. These shortcuts use the normal task, event and consent rules. For a preview, explicit consent, detailed progress or pruning on replacement, submit a `PackRequest` instead. `PackUpdateAvailable` excludes expired offers even when the check report includes an expired installation.
+
 ## Maintenance and progress
 
 cacheStatus reports disposable bytes and available space. run with Maintenance::trimCache enforces the configured budget. pruneCache removes obsolete entries. prepareCatalogue, prepareCachedCharts and prepareCachedRelief return CacheTask handles. Use StorageRequest for targeted preparation or provider and radius downloads. Use submit(BatchOptions) for basemaps, local imports, global or regional relief, station preparation and the other [mapped jobs](cli-api-mapping.md). This path retains terminal diagnostics. Display-only requests need the SDL runner. processPacks is synchronous for applications supplying their own worker and log sink.

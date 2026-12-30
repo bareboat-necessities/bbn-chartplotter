@@ -14,10 +14,13 @@
 #include <cmath>
 #include <condition_variable>
 #include <iostream>
+#include <iterator>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -832,6 +835,84 @@ void testVisibleTerrainWithResidentCharts() {
            "Visible terrain exceeded the physical memory shared with Vulkan");
 }
 
+std::shared_ptr<HeightTile> roughTile(TerrainTileId id) {
+    auto result = tile(id);
+    result->maximumError = 1000;
+    return result;
+}
+
+void testTiltedPanKeepsVisibleTiles() {
+    constexpr Point window{1920, 1080};
+    WorkerPool workers(4, {}, WorkerPool::CountPolicy::headless);
+    TerrainEngine engine(workers, {
+        .load = [](TerrainTileId id, std::stop_token) { return roughTile(id); },
+        .wake = {}, .resources = {}, .maxZoom = 18, .maxPending = 16,
+    });
+    View view{.center = {-8'200'000, 4'900'000}, .metersPerPixel = 100.0, .tilt = 70.0};
+    view.relief.mode = ReliefPresentation::exploration;
+    std::set<TerrainTileId> previous;
+    for (int step = 0; step < 60; ++step) {
+        view.center.x += 6 * view.metersPerPixel;
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        auto frame = engine.frame(view, window, true);
+        while (frame.pending) {
+            expect(std::chrono::steady_clock::now() < deadline, "Timed out waiting for a tilted view");
+            std::this_thread::sleep_for(100us);
+            frame = engine.frame(view, window, true);
+        }
+        std::set<TerrainTileId> current;
+        for (const auto& entry : frame.tiles) current.insert(entry->id);
+        std::vector<TerrainTileId> changed;
+        std::ranges::set_symmetric_difference(previous, current, std::back_inserter(changed));
+        // A tile may come or go only off screen, or where it has blended into its parent.
+        const auto shown = viewportBounds(view, displayedSize(view, window));
+        for (const auto id : step ? changed : std::vector<TerrainTileId>{}) {
+            const auto bounds = terrainTileBounds(id);
+            if (!bounds.intersects(shown)) continue;
+            const Bounds visible{std::max(bounds.west, shown.west), std::max(bounds.south, shown.south),
+                                 std::min(bounds.east, shown.east), std::min(bounds.north, shown.north)};
+            expect(terrainLodMorphFactor(terrainLodDistance(terrainLodCamera(view), visible), id.zoom) > 0.95,
+                   "A tilted pan popped a visible terrain tile");
+        }
+        previous = std::move(current);
+    }
+}
+
+void testVisibleDetailUnderPressure() {
+    constexpr std::size_t mib = 1024 * 1024;
+    auto resources = std::make_shared<ResourceManager>(ResourceBudgets{
+        .cpuBytes = 200 * mib, .temporaryBytes = 100 * mib, .gpuBytes = 100 * mib});
+    WorkerPool workers(4, resources, WorkerPool::CountPolicy::headless);
+    Wake wake;
+    std::atomic<unsigned> loads{};
+    TerrainEngine engine(workers, {
+        .load = [&](TerrainTileId id, std::stop_token) { ++loads; return roughTile(id); },
+        .wake = [&] { wake.signal(); }, .resources = resources, .maxZoom = 18,
+    });
+    const View view{.center = {-8'200'000, 4'900'000}, .metersPerPixel = 100.0, .tilt = 65.0};
+    const auto settled = wake.until(engine, view, [](const auto& frame) { return !frame.pending; });
+    const auto calls = loads.load();
+    const auto expectUnchanged = [&](const char* reason) {
+        const auto frame = engine.frame(view, screen, true);
+        expect(!frame.changed && !frame.pending && frame.tiles == settled.tiles && loads == calls, reason);
+    };
+
+    // Chart preparation fills its working memory, then another job waits for it.
+    auto scratch = resources->tryReserve(ResourceKind::preparation, 90 * mib, Priority::visibleChart);
+    expect(scratch && resources->snapshot().pressured(), "Could not simulate chart preparation");
+    expectUnchanged("Working memory for a chart coarsened the visible terrain");
+    std::jthread waiting([&](std::stop_token stop) {
+        (void)resources->reserve(ResourceKind::preparation, 50 * mib, stop, Priority::visibleChart);
+    });
+    while (!resources->snapshot().pending) std::this_thread::yield();
+    expectUnchanged("A job waiting for memory coarsened the visible terrain");
+    scratch.reset();
+    waiting.join();
+    const auto cache = resources->tryReserve(ResourceKind::gpuGeometry, 85 * mib, Priority::visibleChart);
+    expect(cache && resources->snapshot().pressured(), "Could not simulate a full chart cache");
+    expectUnchanged("A full chart cache coarsened the visible terrain");
+}
+
 void testVisibleTerrainNearResidentLimit() {
     constexpr std::size_t mib = 1024 * 1024;
     ResourceManager resources({.cpuBytes = 128 * mib, .temporaryBytes = 32 * mib});
@@ -927,6 +1008,8 @@ int main() {
         testRegionalDetailDecodesWhileParentLoads();
         testDeferredAdmission();
         testVisibleTerrainWithResidentCharts();
+        testTiltedPanKeepsVisibleTiles();
+        testVisibleDetailUnderPressure();
         testVisibleTerrainNearResidentLimit();
         testSharedResourceRetry();
         testWarmFallbackOnlyLoadsRoot();
