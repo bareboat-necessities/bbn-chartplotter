@@ -51,8 +51,9 @@ All 83 together took 444 s before and 63 s now. The passages that both found hav
 shorter and 3.3% longer. A longer one saves a turn or keeps more distance from a
 danger.
 
-Three alternatives for each of these passages except Westbrook took 57 s in total
-instead of 201 s, a median factor of 3.6, and gave 41 routes instead of 23. The
+Three alternatives for each of these passages except Westbrook gave 41 routes
+instead of 23, with a median factor of 3.6. They took 90 s in total instead of
+346 s, both on a machine that was slower than the one for the table. The
 previous version counted small shifts in the East River as routes of their own.
 
 The full check takes about a third of the time. When it rejects a proposal, the next

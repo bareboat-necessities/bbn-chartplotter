@@ -1792,6 +1792,20 @@ void testAlternatives(const std::filesystem::path &path) {
     }
     require(std::abs(sides[0]) < .005 && sides[1] > .02 && sides[1] < .03 && sides[2] < -.03 && sides[2] > -.04,
             "Alternatives follow the same water, or make a detour");
+    // The other way is twice as long and costs double outside the fairway. That
+    // is still within three times the distance.
+    chart.features = {coverage("included", box), RouteBench::depth("water", box, 20, 30), RouteBench::survey("quality", box, 3),
+                      feature("west", "LandArea", "LNDARE", rectangle(-.2, -.005, -.005, .005)),
+                      feature("east", "LandArea", "LNDARE", rectangle(.005, -.005, .09, .005)),
+                      feature("channel", "Fairway", "FAIRWY", rectangle(-.003, -.06, .003, .06))};
+    bench.install(chart);
+    bench.request.mode = chart_api::chart::RoutingMode::preferredChannels;
+    bench.request.alternatives = 2;
+    const auto channel = bench.calculate();
+    require(channel->hasValidatedRoute() && channel->candidates.size() == 2 &&
+                channel->candidates[1].distanceNauticalMiles > 2 * channel->preferred().distanceNauticalMiles &&
+                channel->candidates[1].distanceNauticalMiles < 2.2 * channel->preferred().distanceNauticalMiles,
+            "Lost an alternative because it is outside the fairway");
 }
 
 // An overview draws a bridge without its height. A larger scale chart has it.

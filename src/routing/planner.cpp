@@ -103,8 +103,11 @@ public:
             }
             if (here.claimed) {
                 const double cost = proof(c);
-                if (!(cost < unknown))
+                if (!(cost < unknown)) {
+                    if (stop.stop_requested())
+                        return false;
                     continue;
+                }
                 const bool later = cost > here.cost + map.cellMetres();
                 here.claimed = false, here.proven = true, here.cost = float(cost);
                 if (later) {
@@ -755,7 +758,7 @@ double Planner::prove(Front &front, Cell c) {
 }
 
 // A way over the coarse map, and over the fine one at both ends. False if there
-// is none that costs less than the limit.
+// is none within the limit in metres.
 bool Planner::rough(GeoPosition a, GeoPosition b, const std::function<double(Cell)> &ahead, Path &path, double longest) {
     const auto from = exits(a, b);
     if (from.other) {
@@ -771,7 +774,8 @@ bool Planner::rough(GeoPosition a, GeoPosition b, const std::function<double(Cel
         seeds.push_back({cell, door.cost});
     gaps.clear();
     Front front(coarse, [&](const auto &look) { return coarsePrice(look); }, {}, [&](Cell c) { return prove(front, c); });
-    double best = longest;
+    // A way within the limit costs less than this even at the highest price.
+    double best = longest * (1 + std::max(clearance ? 1. : near, .5) + regulated + outside);
     std::optional<Cell> found;
     front.run(seeds, ahead, within(8'000'000), stop, [&](Cell c, double cost, double least) {
         if (const auto door = to.doors.find(c); door != to.doors.end() && cost + door->second.cost < best)

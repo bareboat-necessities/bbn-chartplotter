@@ -22,8 +22,8 @@ public:
     bool direct();
     // Whether that is the case for one of them.
     bool underLowerSpan() const;
-    // The next proposal through all points, if there is one. No leg is much
-    // longer than the limit in metres.
+    // The next proposal through all points, if there is one. The search gives up
+    // where it could only find legs that are longer than a limit in metres.
     bool propose(Path &, double longest = std::numeric_limits<double>::infinity());
     // Keep clear of what a check of the last proposal has found. False if
     // that cannot lead to another proposal.

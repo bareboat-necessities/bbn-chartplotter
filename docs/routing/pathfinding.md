@@ -54,7 +54,8 @@ lines break, the search on the maps continues and may leave the ICW. When no pat
 passes, the gap in the track is reported apart from the hazards on the direct
 line.
 
-`edgeBudget` limits each search to 16 cells per unit. In the report `regions`
+`edgeBudget` limits each search to 16 cells per unit. A look at a narrow part on
+the fine map is a search of its own. In the report `regions`
 counts proposals, `searchExpansions` cells and `visibilityTests` the legs that
 were tested on the maps. `--routing-algorithm dijkstra` searches without an
 estimate of the distance ahead. It takes longer and finds the same way.
