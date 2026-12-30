@@ -122,7 +122,7 @@ def fetch(url, path, log, read, pauses=(5, 20, 60)):
         download(url, path, log)
         try:
             return read(path)
-        except (KeyError, OSError, RuntimeError, ValueError) as error:
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError) as error:
             problem = f"{path.name} is not usable ({error!r}): {path.read_bytes()[:300]!r}"
             if pause is None:
                 raise RuntimeError(problem) from error
