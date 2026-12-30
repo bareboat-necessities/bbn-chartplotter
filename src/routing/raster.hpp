@@ -61,18 +61,21 @@ private:
     // Continue from a longitude close to the line.
     void add(const OGRSimpleCurve &line, double from, size_t area = 0) {
         constexpr size_t length = 64;
-        const size_t start = points.size(), count = line.getNumPoints();
+        const size_t start = points.size();
         double turns = 0;
-        for (size_t i = 0; i < count; ++i) {
-            const double x = line.getX(int(i));
+        for (int i = 0; i < line.getNumPoints(); ++i) {
+            const double x = line.getX(i), y = line.getY(i);
+            // Left out here. The check of a route rejects the geometry.
+            if (!std::isfinite(x) || !std::isfinite(y))
+                continue;
             // An edge around the whole world is meant like that.
             if (const double step = from - x - turns; std::abs(step) > 180 && std::abs(step) < 360)
                 turns += std::copysign(360, step);
-            points.push_back({from = x + turns, line.getY(int(i))});
+            points.push_back({from = x + turns, y});
         }
         // Neighbouring runs share a vertex.
-        for (size_t i = 0; i + 1 < count; i += length)
-            close(start + i, start + std::min(i + length, count - 1), area);
+        for (size_t i = start; i + 1 < points.size(); i += length)
+            close(i, std::min(i + length, points.size() - 1), area);
     }
     void close(size_t first, size_t last, size_t area = 0) {
         Run run{first, last, {}, area};
@@ -83,9 +86,10 @@ private:
     void add(const OGRGeometry &shape) {
         const auto type = wkbFlatten(shape.getGeometryType());
         if (type == wkbPoint) {
-            if (shape.IsEmpty())
+            const auto &point = *shape.toPoint();
+            if (shape.IsEmpty() || !std::isfinite(point.getX()) || !std::isfinite(point.getY()))
                 return;
-            points.push_back({shape.toPoint()->getX(), shape.toPoint()->getY()});
+            points.push_back({point.getX(), point.getY()});
             close(points.size() - 1, points.size() - 1);
         } else if (type == wkbLineString) {
             if (!shape.IsEmpty())

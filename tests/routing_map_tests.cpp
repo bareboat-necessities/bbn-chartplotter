@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <numbers>
 #include <random>
 #include <stdexcept>
@@ -145,6 +146,25 @@ void testParts() {
     require(cells == "11111100", "Parts of a shape cancel each other: " + cells);
 }
 
+// A damaged vertex has no place on a map.
+void testDamagedVertices() {
+    using namespace chart_api::chart::routing;
+    const Raster grid{-4, -4, .25, .25, 32, 32};
+    for (const double bad : {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()})
+        for (int damaged = 0; damaged < 4; ++damaged)
+            for (const bool east : {false, true}) {
+                Points corners{{-2, -2}, {2, -2}, {2, 2}, {-2, 2}};
+                (east ? corners[size_t(damaged)].x : corners[size_t(damaged)].y) = bad;
+                OGRPolygon area;
+                add(area, corners);
+                size_t cells = 0;
+                const Outline outline(area);
+                grid.fill(outline, [&](size_t i) { cells += i < grid.count(); });
+                grid.trace(outline, [&](size_t i) { cells += i < grid.count(); });
+                require(cells > 100 && cells < 300, "A damaged vertex spreads over the map");
+            }
+}
+
 // Most sections of a corridor lie well inside or outside a large area. Compare
 // every way to find out with plane geometry, except within the tolerance of it.
 void testSections() {
@@ -231,6 +251,7 @@ int main() try {
     testFill();
     testDateLine();
     testParts();
+    testDamagedVertices();
     testSections();
     testCoverage();
     return 0;
