@@ -259,7 +259,7 @@ struct ObjectSearch::Panel : setup::PackControls {
     void ask() {
         api::ObjectRequest request;
         request.name = std::string(trimmed(field.text));
-        if (category) request.kinds = category->kinds;
+        if (category) request.kinds = api::objectKinds(category->category);
         // One letter fits half of the chart. Other scripts say more with one.
         if (request.name.size() < 2) request.name.clear();
         failure.reset();

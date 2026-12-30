@@ -6,6 +6,7 @@
 #include "charts/pack_roots.hpp"
 #include "sqlite/sqlite.hpp"
 #include "util/xxhash64.hpp"
+#include <chart_api/chart/radius.hpp>
 #include <ogr_geometry.h>
 #include <cstdlib>
 #include <set>
@@ -955,6 +956,13 @@ Result<Operation> prepareOutlines(Engine &engine, std::optional<GeoBounds> regio
 } // namespace
 
 Result<Operation> Routing::prepare(GeoBounds bounds) const { return prepareOutlines(engine, bounds); }
+
+Result<Operation> Routing::prepareRadius(GeoPosition center, double nauticalMiles) const try {
+    const auto b = ::chart::app::radiusSelectionFor(center.longitude, center.latitude, nauticalMiles, "Routing").bounds;
+    return prepare({b.west, b.south, b.east, b.north});
+} catch (const std::invalid_argument &e) {
+    return Error{ErrorCode::invalidArgument, e.what()};
+}
 
 Result<Operation> Routing::prepareCached() const { return prepareOutlines(engine, std::nullopt); }
 

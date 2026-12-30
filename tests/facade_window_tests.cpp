@@ -166,6 +166,11 @@ int main(int argc, char** argv) {
     CHECK(overlays.setVisible(ships, false));
     CHECK(r.update() && r.capture());
     CHECK(overlays.pick(marker).value().empty());
+    CHECK(layers.status(Layer::graticuleFrame).effective);
+    CHECK(layers.hide(Layer::graticuleFrame));
+    CHECK(r.update() && r.renderFrame());
+    CHECK(layers.status(Layer::graticule).effective && !layers.status(Layer::graticuleFrame).effective);
+    CHECK(layers.show(Layer::graticuleFrame));
     CHECK(layers.hide(Layer::graticule));
     CHECK(r.needsFrame());
     CHECK(r.update() && r.renderFrame());

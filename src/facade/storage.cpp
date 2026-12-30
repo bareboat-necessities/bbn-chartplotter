@@ -136,6 +136,23 @@ Result<PackTask> Storage::installedPacks() {
 Result<PackTask> Storage::checkForUpdates() {
     return packs({PackAction::check});
 }
+Result<PackTask> Storage::updatePacks() {
+    PackRequest request;
+    request.action = PackAction::update;
+    request.allInstalled = true;
+    return packs(std::move(request));
+}
+Result<PackTask> Storage::verifyPacks() {
+    PackRequest request;
+    request.action = PackAction::verify;
+    request.allInstalled = true;
+    return packs(std::move(request));
+}
+Result<PackTask> Storage::prunePacks() {
+    PackRequest request;
+    request.action = PackAction::prune;
+    return packs(std::move(request));
+}
 Result<PackTask> Storage::packInfo(std::string id) {
     return packs({PackAction::info, {std::move(id)}});
 }

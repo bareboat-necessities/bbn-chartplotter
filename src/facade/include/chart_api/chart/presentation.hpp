@@ -42,6 +42,7 @@ struct VisibilityReport {
     std::size_t visibleBasemapPages{};
     std::size_t resourceLimitedBasemapPages{};
     std::size_t basemapGpuBytes{};
+    bool graticule{}, graticuleFrame{};
 };
 
 // Non-geographic UI planes draw after all map layers. Their owners keep a

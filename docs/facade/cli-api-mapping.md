@@ -41,13 +41,22 @@ The [routing CLI](../../src/app/cli/routing.cpp) has a separate parser in builds
 
 | Command | Engine operation |
 | --- | --- |
-| `--route-from LON,LAT` with `--route-to LON,LAT` | `Routing::calculate` with an optional ordered list of via points |
-| `--validate-route FILE` | Read GPX points and call `Routing::validatePassage` |
-| `--prepare-routing WEST,SOUTH,EAST,NORTH` or `--prepare-routing-radius LON,LAT,NM` | `Routing::prepare` for a bounding box |
-| `--prepare-routing-cached [options]` or `--prepare-routing [options]` without bounds | `Routing::prepareCached` |
-| `--routing-status [options]` or `--verify-routing [options]` | `Routing::indexStatus` with verification disabled or enabled |
+| `--route-from` `--route-to` `--route-via` | Routing::calculate with RoutingRequest.start, destination and ordered via points. CLI pairs are longitude,latitude. GeoPosition takes latitude first. |
+| `--validate-route` `--route-export` `--route-report` | readRouteGpx and Routing::validatePassage, writeRouteGpx, application JSON from RoutingResult |
+| `--routing-mode` `--routing-data` `--routing-algorithm` `--routing-edge-budget` `--route-alternatives` | RoutingRequest.mode, dataPolicy, algorithm, edgeBudget, alternatives |
+| `--prepare-routing` `--prepare-routing-radius` | Routing::prepare with west,south,east,north or Routing::prepareRadius with a center and nautical miles |
+| `--prepare-routing-cached` or `--prepare-routing` without bounds | Routing::prepareCached |
+| `--routing-status` `--verify-routing` | Routing::indexStatus with verification disabled or enabled |
+| `--vessel-profile` `--save-vessel-profile` `--activate-vessel-profile` | Routing::profile, saveProfile, setActiveProfile |
+| `--vessel-draft` `--vessel-air-draft` `--vessel-length` `--vessel-beam` `--cruising-speed` | RoutingProfile.draftMeters, airDraftMeters, lengthMeters, beamMeters, cruisingSpeedKnots |
+| `--minimum-ukc` `--minimum-overhead-clearance` `--minimum-lateral-clearance` `--minimum-turning-radius` | minimumUnderKeelClearanceMeters, minimumOverheadClearanceMeters, minimumLateralClearanceMeters, minimumTurningRadiusMeters |
+| `--position-uncertainty` `--chart-position-uncertainty` `--depth-uncertainty` `--height-uncertainty` | horizontalPositionUncertaintyMeters, chartPositionUncertaintyMeters, depthUncertaintyMeters, heightUncertaintyMeters |
+| `--squat-allowance` `--motion-allowance` `--cross-track-limit` | squatAllowanceMeters, motionAllowanceMeters, crossTrackLimitMeters |
+| `--departure-utc` `--conditions-until-utc` | RoutingRequest.departure and PassageConditions.from, until in UTC |
+| `--sounding-datum` `--clearance-datum` `--minimum-water-level` `--maximum-crossing-level` | PassageConditions.soundingDatum, clearanceDatum, minimumWaterLevelMeters, maximumLevelAtCrossingsMeters. Set accountForTides for water levels. |
+| `--current-east` `--current-north` | eastCurrentMetersPerSecond, northCurrentMetersPerSecond with accountForCurrents |
 
-The standalone viewer handles [GPX snapshot previews](../user-guide.md#preview-a-gpx-route) separately. It revalidates the supplied points against local data using the selected routing profile.
+The standalone viewer handles `--snapshot-route` for [GPX snapshot previews](../user-guide.md#preview-a-gpx-route) separately. It revalidates the supplied points against local data using the selected routing profile.
 
 ## Action and job fields
 
@@ -64,7 +73,7 @@ The standalone viewer handles [GPX snapshot previews](../user-guide.md#preview-a
 | Basemap | basemapInstall, prepareBasemap, basemapImport, wrapBasemapAntimeridian, basemapStatus |
 | Pack listing and status | PackAction::available, installed, regions, info, check |
 | Published packs | PackAction::install with ids, regions, collections, bounds, radii, matchingTerrain, shapes, tidesCurrents |
-| USB, updates and maintenance | installMedia with media, verify, remove, update, prune, allInstalled, preview, acceptNoaaAgreement |
+| USB, updates and maintenance | installMedia with media, verify, remove, update, prune, allInstalled, preview, acceptNoaaAgreement. Storage::verifyPacks, updatePacks and prunePacks cover the batch commands. |
 
 The separate chart-pdf tool uses the same exporter as exportPdf. PdfRequest selects the source, panel, local archive, layout, output, scale, grid, magnetic point and supplementary tables. EngineOptions supplies the cache, catalogue, offline, refresh, palette and safety settings. The independent chart-query utility remains a terminal inspection tool. The engine supports in-process queries through Queries.
 
@@ -75,4 +84,4 @@ The separate chart-pdf tool uses the same exporter as exportPdf. PdfRequest sele
 | `--grib`, `--grib-info` | Weather::open and Weather::inspect |
 | `--grib-field`, `--grib-opacity`, `--grib-arrows`, `--grib-isobars` | setField, setOpacity, setWindArrows, setIsobars |
 | `--grib-time`, `--grib-play`, `--grib-speed`, `--grib-loop` | seek, first, last, play, setPlaybackSpeed, setLoop |
-| `--grib-fit` | Copy WeatherState::bounds. If east exceeds 180°, subtract 360° from east before Actions::fitBounds (190° becomes −170°) |
+| `--grib-fit` | Actions::fitWeather |

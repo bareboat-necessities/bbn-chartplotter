@@ -23,6 +23,8 @@ struct EngineStarted {};
 struct Capabilities {
     bool dataOnly;
     unsigned pendingOperations;
+    // Services compiled into the engine, independent of loaded data or attached surfaces.
+    bool storage{}, environment{}, weather{}, queries{}, routing{};
 };
 struct EngineVersion {
     unsigned major, minor, patch, api;

@@ -29,7 +29,9 @@ enum class ActionId {
     openChart,
     snapshot,
     zoomAt,
-    openCell
+    openCell,
+    fitWeather,
+    count
 };
 struct ZoomAnchor {
     Pixel pixel;
@@ -72,6 +74,8 @@ public:
     Result<void> openCell(std::string id);
     Result<void> setScale(double denominator);
     Result<void> fitBounds(GeoBounds);
+    // Fit the committed forecast, including coverage across the date line.
+    Result<void> fitWeather();
     Result<void> fitChart(const std::string&);
     void setRotation(double degrees);
     void rotateBy(double degrees);

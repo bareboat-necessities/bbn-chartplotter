@@ -45,7 +45,9 @@ flags = set(re.findall(r'\bargument == "(-{1,2}[^"]+)"',
 flags.update(re.findall(r'\barg\s*==\s*"(--[a-z0-9-]+)"',
                         (src / 'packs/manager.cpp').read_text(encoding='utf-8')))
 flags.update(re.findall(r'"(--grib(?:-[a-z]+)?)"', (src / "app/cli/weather.cpp").read_text(encoding="utf-8")))
-flags.update({'--packs-dir', '--setup', '--skip-setup', '--config', '--online'})
+for parser in ('app/cli/routing.cpp', 'app/main.cpp'):
+    flags.update(re.findall(r'\b(?:arg|action|input)\s*==\s*"(--[a-z0-9-]+)"',
+                            (src / parser).read_text(encoding='utf-8')))
 mapping = (src.parent / 'docs/facade/cli-api-mapping.md').read_text(encoding='utf-8')
 documented = set(re.findall(r'`(-{1,2}[a-z0-9-]*)`', mapping))
 if flags != documented:

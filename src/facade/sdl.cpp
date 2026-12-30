@@ -196,7 +196,7 @@ struct Session : native::app::ChartRuntime {
         renderer.setBasemapPalette(palette);
         renderer.setGraticule(
             s.requested[unsigned(Layer::graticule)]
-                ? std::optional{native::GraticuleStyle{.palette = palette, .framed = s.settings.display.graticuleFrame}}
+                ? std::optional{native::GraticuleStyle{.palette = palette, .framed = s.requested[unsigned(Layer::graticuleFrame)]}}
                 : std::nullopt);
         renderer.setNightShadow(s.requested[unsigned(Layer::nightShadow)]
                                     ? std::optional{native::subsolarPoint(native::utcNow())}
@@ -429,7 +429,8 @@ struct WindowSurface final : detail::Surface {
         a[unsigned(Layer::terrain)] = report.submittedTerrainTriangles != 0;
         for (unsigned i = 0; i < unsigned(Layer::terrain); ++i)
             a[i] = (report.visibleLayers & (1u << i)) != 0;
-        a[unsigned(Layer::graticule)] = true;
+        a[unsigned(Layer::graticule)] = report.graticule;
+        a[unsigned(Layer::graticuleFrame)] = report.graticuleFrame;
         a[unsigned(Layer::nightShadow)] = native::usesWorldOverview(s.camera.view(), s.camera.viewport());
         a[unsigned(Layer::basemap)] = report.visibleBasemapPages != 0;
         a[unsigned(Layer::rasterCharts)] = (report.visibleLayers & (1u << unsigned(Layer::rasterCharts))) != 0;

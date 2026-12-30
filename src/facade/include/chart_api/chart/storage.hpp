@@ -110,6 +110,9 @@ public:
     Result<PackTask> updatePack(std::string);
     Result<PackTask> removePack(std::string);
     Result<PackTask> checkForUpdates();
+    Result<PackTask> updatePacks();
+    Result<PackTask> verifyPacks();
+    Result<PackTask> prunePacks();
     Result<CacheTask> run(StorageRequest);
     Result<CacheTask> prepareCachedCharts();
     Result<CacheTask> prepareCachedRelief();

@@ -810,7 +810,12 @@ void testRoutingPacks(const std::filesystem::path& path) {
     require(!empty && empty.error().code == api::ErrorCode::noCoverage,"Empty pack region prepared");
     auto invalid = engine->routing().prepare({-1,1,1,0}).value().wait();
     require(!invalid && invalid.error().code == api::ErrorCode::invalidArgument,"Invalid region prepared");
-    auto route=engine->routing().calculate(request).waitForResult().value();
+    engine->routing().prepareRadius({0, 0}, 1).value().wait().value();
+    auto badRadius = engine->routing().prepareRadius({0, 0}, 0);
+    require(!badRadius && badRadius.error().code == api::ErrorCode::invalidArgument, "Invalid routing radius");
+    auto task = engine->routing().calculate(request);
+    auto route = task.waitForResult().value();
+    require(task.result().value() == route, "Routing task lost its completed result");
     require(route->hasValidatedRoute() && route->sources.size()==2,"Cross-pack validation failed");
     {
         // Each pack only has the water on one side.

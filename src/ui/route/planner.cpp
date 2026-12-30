@@ -820,7 +820,7 @@ bool RoutePlanner::finish(api::Engine &e) {
         if (state == queued || state == running || state == paused)
             return false;
     }
-    auto done = task->waitForResult();
+    auto done = task->result();
     task.reset();
     if (!done) {
         changed();

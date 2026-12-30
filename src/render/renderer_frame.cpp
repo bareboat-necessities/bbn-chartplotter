@@ -181,7 +181,10 @@ std::size_t Renderer::Impl::recordChart(const Frame& frame, std::uint32_t image,
         }
     }
     draws += recordNightShadow(commands, view, width, height);
-    draws += recordGraticule(commands, frame.graticule, width, height);
+    const auto gridDraws = recordGraticule(commands, frame.graticule, width, height);
+    visibilityReport_.graticule = gridDraws != 0;
+    visibilityReport_.graticuleFrame = gridDraws && graticule_.scene.framed();
+    draws += gridDraws;
     const auto overlayDraws = recordOverlays(commands, overlays_, frame.overlays, width, height);
     // The screen layer always finishes the frame, independent of chart z-order.
     const auto uiDraws = recordOverlays(commands, ui_, frame.ui, width, height);

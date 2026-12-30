@@ -289,7 +289,14 @@ EngineState Engine::state() const noexcept {
     return impl->state;
 }
 Capabilities Engine::capabilities() const noexcept {
-    return {true, Events::Bus::capacity};
+    Capabilities capabilities{true, Events::Bus::capacity};
+#ifndef CHART_API_CHART_CAMERA_ONLY
+    capabilities.storage = capabilities.environment = capabilities.weather = true;
+#endif
+#ifdef CHART_API_CHART_QUERIES
+    capabilities.queries = capabilities.routing = true;
+#endif
+    return capabilities;
 }
 EngineVersion Engine::version() const noexcept {
     return {CHART_API_ENGINE_VERSION, 1};
@@ -399,7 +406,8 @@ void Engine::processEvents() {
                                     deliver(PackRemoved{op, id});
                                 if (job->action == PackAction::check)
                                     for (auto& p : report->packs)
-                                        deliver(PackUpdateAvailable{op, p.id});
+                                        if (packUpdate(p))
+                                            deliver(PackUpdateAvailable{op, p.id});
                                 if (job->action == PackAction::verify)
                                     deliver(PackVerificationCompleted{op});
                             }

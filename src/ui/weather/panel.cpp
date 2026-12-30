@@ -280,11 +280,7 @@ void WeatherPanel::draw(api::Presentation& renderer, const UiFrame& frame, Bound
             label(cell(1, 0, 1), errorText.empty() ? s.loading ? tr("Loading") : tr("Open local GRIB") : errorText,
                   accent);
         else {
-            key(0, 1, 4, tr("Fit"), [this, b = s.bounds]() mutable {
-                if (b.east > 180)
-                    b.east -= 360;
-                (void)engine->actions().fitBounds(b);
-            });
+            key(0, 1, 4, tr("Fit"), [this] { (void)engine->actions().fitWeather(); });
             key(0, 2, 4, tr("Close"), [this] {
                 engine->weather().close();
                 expanded = false;

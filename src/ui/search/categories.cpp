@@ -18,20 +18,10 @@ namespace chart::app::search {
 namespace {
 using ui::tr;
 using chart_api::chart::FoundObject;
-using chart_api::chart::ObjectKind;
+using chart_api::chart::ObjectCategory;
 
 constexpr std::string_view facility = "categoryOfSmallCraftFacility", harbour = "categoryOfHarbourFacility",
                            service = "osea:service";
-
-std::vector<ObjectKind> all(std::initializer_list<const char*> classes) {
-    std::vector<ObjectKind> kinds;
-    for (const auto* name : classes) kinds.push_back({name});
-    return kinds;
-}
-
-ObjectKind some(std::string_view name, std::string_view attribute, std::vector<std::string> values) {
-    return {std::string(name), std::string(attribute), std::move(values)};
-}
 
 // Classes that share a word and a picture.
 struct Kind {
@@ -189,26 +179,18 @@ std::string colors(std::string_view list) {
 
 std::span<const Category> categories() {
     static const std::vector<Category> list{
-        {"Marinas", "marina", Tint::sky,
-         {some("HarbourFacility", harbour, {"4", "5", "14"}), some("SmallCraftFacility", facility, {"1", "2", "26"})}},
-        {"Anchorages", "anchor", Tint::sky, all({"AnchorageArea", "AnchorBerth"})},
-        {"Moorings", "mooring", Tint::accent, all({"MooringBuoy", "MooringArea", "InstallationBuoy", "osea:Mooring"})},
-        {"Fuel", "fuel", Tint::coral, {some("SmallCraftFacility", facility, {"13"}), {"osea:FuelLocation"}}},
-        {"Services", "service", Tint::amber,
-         {{"SmallCraftFacility"}, some("HarbourFacility", harbour, {"9", "14"}), {"osea:CrewService"}}},
-        {"Slipways", "slipway", Tint::accent,
-         {some("SmallCraftFacility", facility, {"28"}), some("ShorelineConstruction", "categoryOfShorelineConstruction", {"12", "13"})}},
-        {"Locks", "lock", Tint::sky, {{"LockBasin"}, {"LockBasinPart"}, some("Gate", "categoryOfGate", {"4"})}},
-        {"Bridges", "bridge", Tint::violet, {{"Bridge"}, {"SpanFixed"}, {"SpanOpening"}, some("Landmark", "categoryOfLandmark", {"26"})}},
-        {"Lights", "lighthouse", Tint::amber,
-         all({"LightAllAround", "LightSectored", "LightAirObstruction", "LightFogDetector", "LightVessel", "LightFloat"})},
-        {"Buoys", "buoy", Tint::accent,
-         all({"LateralBuoy", "CardinalBuoy", "IsolatedDangerBuoy", "SafeWaterBuoy", "SpecialPurposeGeneralBuoy",
-              "EmergencyWreckMarkingBuoy", "LateralBeacon", "CardinalBeacon", "IsolatedDangerBeacon", "SafeWaterBeacon",
-              "SpecialPurposeGeneralBeacon"})},
-        {"Hazards", "wreck", Tint::coral,
-         all({"Wreck", "UnderwaterAwashRock", "Obstruction", "FoulGround", "osea:CoastalRock", "osea:Shoal"})},
-        {"Rescue", "lifebuoy", Tint::coral, all({"RescueStation", "CoastGuardStation", "osea:SafetyEquipment"})},
+        {"Marinas", "marina", Tint::sky, ObjectCategory::marinas},
+        {"Anchorages", "anchor", Tint::sky, ObjectCategory::anchorages},
+        {"Moorings", "mooring", Tint::accent, ObjectCategory::moorings},
+        {"Fuel", "fuel", Tint::coral, ObjectCategory::fuel},
+        {"Services", "service", Tint::amber, ObjectCategory::services},
+        {"Slipways", "slipway", Tint::accent, ObjectCategory::slipways},
+        {"Locks", "lock", Tint::sky, ObjectCategory::locks},
+        {"Bridges", "bridge", Tint::violet, ObjectCategory::bridges},
+        {"Lights", "lighthouse", Tint::amber, ObjectCategory::lights},
+        {"Buoys", "buoy", Tint::accent, ObjectCategory::buoys},
+        {"Hazards", "wreck", Tint::coral, ObjectCategory::hazards},
+        {"Rescue", "lifebuoy", Tint::coral, ObjectCategory::rescue},
     };
     return list;
 }
