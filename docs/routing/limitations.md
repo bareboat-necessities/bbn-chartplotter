@@ -21,6 +21,9 @@ operations, local rules and traffic before use. No route drives an autopilot.
 * Bounded search may lack a sufficiently large planning area or a feasible
   proposal for the exact turn geometry. A failed search
   is inconclusive. No global shortest path or best departure is guaranteed.
+* Two waters without a connection can share a cell of the coarse map. When the
+  search closes the way from one of them, the other can lose its way through
+  the same cell too.
 * Geographic forecasts use externally certified envelopes. The geographic
   search does not infer waits, transfer levels across dams or recover missing
   local datum transformations. Current components are constant within each

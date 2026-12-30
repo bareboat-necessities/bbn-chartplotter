@@ -5,7 +5,7 @@ on:
       region:
         description: One geographic case from tests/routing_regions.csv
         type: choice
-        options: [elwis, usace, lower-bay, new-york-harbor, east-river, hudson, haverstraw-sound, long-island-sound, boston, chesapeake, intracoastal, florida-keys, miami, san-francisco, puget-sound, great-lakes]
+        options: [elwis, usace, lower-bay, new-york-harbor, east-river, hudson, haverstraw-sound, haverstraw-westbrook, long-island-sound, boston, chesapeake, intracoastal, florida-keys, miami, san-francisco, puget-sound, great-lakes]
         required: true
       accept_noaa:
         description: I accept https://charts.noaa.gov/ENCs/Agreement.shtml for this NOAA run

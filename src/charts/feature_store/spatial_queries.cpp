@@ -459,7 +459,7 @@ bool FeatureStore::visitPlanningFeatures(FeatureQueryExtent extent, std::span<co
         if (!wanted || wanted(*this, boxes.integer(0))) rows.push_back(boxes.integer(0));
     std::ranges::sort(rows);
     const std::unordered_set<std::string_view> classes(types.begin(), types.end());
-    const Statement row(db, "SELECT dataset_id, ordinal, type FROM dataset_record WHERE id = ?1 AND name IS NOT NULL",
+    const Statement row(db, "SELECT dataset_id, ordinal, type, source_type FROM dataset_record WHERE id = ?1 AND name IS NOT NULL",
         &impl_->statements);
     const Statement dataset(db, "SELECT d.source, d.member, d.fingerprint FROM dataset d "
         "JOIN visible_dataset v ON v.id = d.id WHERE d.id = ?1", &impl_->statements);
@@ -469,7 +469,7 @@ bool FeatureStore::visitPlanningFeatures(FeatureQueryExtent extent, std::span<co
         const auto read = [&] {
             row.reset();
             row.bind(1, rows[i++]);
-            return row.row() && classes.contains(row.symbolView(2));
+            return row.row() && (classes.contains(row.symbolView(2)) || classes.contains(row.symbolView(3)));
         };
         if (stop.stop_requested()) return false;
         if (!read()) continue;

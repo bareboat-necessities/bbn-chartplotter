@@ -1,6 +1,8 @@
 #include "water.hpp"
+#include <algorithm>
 #include <bit>
 #include <cmath>
+#include <functional>
 #include <mutex>
 #include <numbers>
 
@@ -13,7 +15,8 @@ Geometry parse(std::span<const std::uint8_t> wkb) {
                ? Geometry(raw) : Geometry{};
 }
 constexpr double degree = 111'320;
-constexpr std::uint8_t water = 1, assessed = 2, closed = 4, touched = 8, avoided = 16, mixed = 32, channel = 64;
+constexpr std::uint8_t water = 1, assessed = 2, closed = 4, touched = 8, avoided = 16, mixed = 32, channel = 64,
+    beneath = 128;
 
 Outline moved(Outline shape, double shift) {
     shape.shift(shift);
@@ -313,8 +316,17 @@ WaterMap::Look WaterMap::look(Cell c) {
             here->room[i] / float(third)};
 }
 
-void WaterMap::bar(Cell c) {
-    barred.push_back(c);
+static std::array<int, 4> step(WaterMap::Cell a, WaterMap::Cell b) {
+    return std::pair{a.x, a.y} < std::pair{b.x, b.y} ? std::array{a.x, a.y, b.x, b.y} : std::array{b.x, b.y, a.x, a.y};
+}
+bool WaterMap::apart(Cell a, Cell b) const { return !steps.empty() && steps.contains(step(a, b)); }
+
+void WaterMap::bar(Cell c, Cell other) {
+    barred.emplace_back(c, other);
+    if (!(c == other)) {
+        steps.insert(step(c, other));
+        return;
+    }
     // Blocks drawn before lose their room around it.
     for (int y = c.y - style.reach; y <= c.y + style.reach; ++y)
         for (int x = c.x - style.reach; x <= c.x + style.reach; ++x) {
@@ -332,9 +344,13 @@ void WaterMap::bar(Cell c) {
 }
 
 void WaterMap::unbar(size_t kept) {
-    const std::vector<Cell> open(barred.begin() + std::ptrdiff_t(kept), barred.end());
+    const std::vector<std::pair<Cell, Cell>> open(barred.begin() + std::ptrdiff_t(kept), barred.end());
     barred.resize(kept);
-    for (const auto c : open) {
+    for (const auto &[c, other] : open) {
+        if (!(c == other)) {
+            steps.erase(step(c, other));
+            continue;
+        }
         const auto at = centre(c);
         OGREnvelope box;
         box.Merge(at.longitude, at.latitude);
@@ -363,7 +379,7 @@ std::unique_ptr<WaterMap::Block> WaterMap::draw(int column, int row) {
     // A single rock does not close a cell much wider than the passage.
     const bool loose = size > 2 * radius(shapes.profile());
     std::vector<std::uint8_t> depthRank(cells, ChartShapes::uncharted), surveyRank(cells, ChartShapes::uncharted),
-        state(cells, assessed);
+        state(cells, assessed), edges(style.hopeful ? cells : 0), whole(style.generous ? cells : 0);
     for (const auto *item : *drawings) {
         if (item->kind != Kind::depth && item->kind != Kind::survey)
             continue;
@@ -372,28 +388,45 @@ std::unique_ptr<WaterMap::Block> WaterMap::draw(int column, int row) {
         // Shoals win over water of the same scale. No branches, for speed.
         const auto keep = std::uint8_t(~bit), set = std::uint8_t(item->passable ? bit : 0), scale = item->scale;
         const auto least = std::uint8_t(scale + (item->passable ? 1 : 0));
+        const bool below = style.hopeful && item->passable && item->kind == Kind::depth;
         local.fill(item->outline, [&, rank = ranks.data(), state = state.data()](size_t first, size_t last) {
             for (size_t i = first; i < last; ++i) {
                 const auto wins = std::uint8_t(rank[i] >= least ? 0xff : 0);
                 state[i] = std::uint8_t((wins & ((state[i] & keep) | set)) | (~wins & state[i]));
                 rank[i] = std::uint8_t((wins & scale) | (~wins & rank[i]));
             }
+            for (size_t i = first; below && i < last; ++i)
+                edges[i] |= beneath;
         });
     }
     // Mark everything that something closed touches. A structure or a shoal of
     // a smaller scale chart yields to the water of a larger one.
     for (const auto *item : *drawings) {
-        if (item->kind == Kind::rule) {
+        if (item->kind == Kind::rule && style.generous) {
+            // Each area on its own, as the drawings come in any order.
+            std::ranges::fill(whole, std::uint8_t{});
+            local.fill(item->outline, [&](size_t i) { whole[i] = avoided; });
+            local.trace(item->outline, [&](size_t i) { whole[i] = 0; });
+            std::ranges::transform(state, whole, state.begin(), std::bit_or{});
+        } else if (item->kind == Kind::rule) {
             local.fill(item->outline, [&](size_t i) { state[i] |= avoided; });
         } else if (item->kind == Kind::channel) {
-            local.fill(item->outline, [&](size_t i) { state[i] |= channel; });
+            const auto mark = [&](size_t i) { state[i] |= channel; };
+            local.fill(item->outline, mark);
+            if (style.generous)
+                local.trace(item->outline, mark);
         } else if (item->kind != Kind::structure) {
             const auto &ranks = item->kind == Kind::depth ? depthRank : surveyRank;
-            const auto marks = std::uint8_t((item->passable ? 0 : touched) | (style.hopeful ? mixed : 0));
-            if (marks)
+            const bool depth = item->kind == Kind::depth;
+            if (!item->passable || style.hopeful)
                 local.trace(item->outline, [&](size_t i) {
-                    if (item->scale <= ranks[i])
-                        state[i] |= marks;
+                    if (item->scale > ranks[i])
+                        return;
+                    if (!item->passable)
+                        state[i] |= touched;
+                    // Land can lie on top of the water around it.
+                    if (style.hopeful && (item->passable || !depth || (edges[i] & beneath)))
+                        edges[i] |= depth ? water : assessed;
                 });
         } else {
             const std::uint8_t marks = loose && item->outline.dimension == 0 ? touched : closed | touched;
@@ -414,11 +447,17 @@ std::unique_ptr<WaterMap::Block> WaterMap::draw(int column, int row) {
                 local.fill(item->outline, mark);
                 local.trace(item->outline, mark);
                 if (style.hopeful)
-                    local.trace(item->outline, [&](size_t i) { state[i] |= mixed; });
+                    local.trace(item->outline, [&](size_t i) { edges[i] |= closed; });
             }
         }
     }
-    for (const auto c : barred) {
+    // Beside an edge, a cell can have what its middle lacks.
+    for (size_t i = 0; i < edges.size(); ++i)
+        if (((state[i] | edges[i]) & (water | assessed)) == (water | assessed) && (!(state[i] & closed) || edges[i] & closed))
+            state[i] |= mixed;
+    for (const auto &[c, other] : barred) {
+        if (!(c == other))
+            continue;
         const int x = c.x - column * side + border, y = c.y - row * side + border;
         if (x >= 0 && y >= 0 && x < wide && y < wide)
             state[size_t(y) * wide + x] = closed | touched;

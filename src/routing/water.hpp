@@ -95,6 +95,9 @@ public:
         int reach{16};
         // Find the cells that could hold some water.
         bool hopeful{};
+        // A channel counts in every cell that it touches, and a rule only in
+        // those that lie inside its area as a whole.
+        bool generous{};
     };
 
     // Cells of about the given size over a region.
@@ -130,8 +133,11 @@ public:
         float room{};
     };
     Look look(Cell);
-    // Bar cells that turned out to have no way through.
-    void bar(Cell);
+    // Bar cells that turned out to have no way through, or the step between two
+    // neighbours whose waters do not meet.
+    void bar(Cell c) { bar(c, c); }
+    void bar(Cell, Cell);
+    bool apart(Cell, Cell) const;
     size_t bars() const { return barred.size(); }
     // Open all but the first ones again.
     void unbar(size_t kept);
@@ -154,6 +160,8 @@ private:
     bool failed{};
     std::vector<double> widths;
     std::vector<std::unique_ptr<Block>> blocks;
-    std::vector<Cell> barred;
+    // Twice the same for a whole cell.
+    std::vector<std::pair<Cell, Cell>> barred;
+    std::set<std::array<int, 4>> steps;
 };
 } // namespace chart_api::chart::routing

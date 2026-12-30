@@ -14,8 +14,8 @@ the vessel decides whether the cell is open. Three maps cover the same region:
 
 | Map | Cell size | Purpose |
 | --- | --- | --- |
-| Wide | Four coarse cells | Finds the way around whole islands |
-| Coarse | 25–75 m depending on the distance | Follows that way closely |
+| Wide | Four coarse cells | Estimates the distance that is left |
+| Coarse | 25–75 m depending on the distance | Finds the way |
 | Fine | An eighth to a quarter of half the corridor width, at least 3 m | Decides at narrow parts |
 
 The region extends beyond the points by half the distance plus 30 km. It is
@@ -28,20 +28,23 @@ are no maps and only the direct legs are checked.
 
 1. If the maps show open water all along the straight legs, only these are
    checked against the charts.
-2. A front spreads over the wide map from the departure and over the coarse map
-   along what it found. It measures the distance in any direction rather than
-   in eight, which keeps the way over open water straight.
-3. The fine map confirms narrow parts. Cells without a way through are closed
-   and the search repeats.
+2. A front spreads over the coarse map from the departure. It measures the
+   distance in any direction rather than in eight, which keeps the way over open
+   water straight. A second front from the destination over the wide map tells it
+   about how far the rest is.
+3. A strait can be narrower than a coarse cell. The front also enters cells that
+   are only partly open. Where it comes out of them, the fine map has to show a way
+   from one side to the other before the front goes on. Otherwise the step
+   between the two waters is closed and the front continues from elsewhere.
 4. The way is pulled tight. Waypoints stay only where a leg cannot pass, and
    each moves to the place where its legs cost least.
 5. The full check tests the result. Whatever it rejects is closed on the maps for
    the next proposal, up to twelve times.
 
-A cell with an edge through it may still hold a passage. If there is no way over
-open cells the search tries these too, and settles up to three of them on the
-fine map. With via points each leg is searched on its own. The search does not
-move a required position.
+The search therefore compares a narrow passage with the way around it from the
+beginning, such as the East River with the way around Long Island. With via
+points each leg is searched on its own. The search does not move a required
+position.
 
 In balanced and preferred-channel mode a trip without via points can follow
 connected NOAA recommended tracks (`RECTRC`) when the direct leg fails. The
@@ -51,7 +54,8 @@ lines break, the search on the maps continues and may leave the ICW. When no pat
 passes, the gap in the track is reported apart from the hazards on the direct
 line.
 
-`edgeBudget` limits each search to 16 cells per unit. In the report `regions`
+`edgeBudget` limits each search to 16 cells per unit. A look at a narrow part on
+the fine map is a search of its own. In the report `regions`
 counts proposals, `searchExpansions` cells and `visibilityTests` the legs that
 were tested on the maps. `--routing-algorithm dijkstra` searches without an
 estimate of the distance ahead. It takes longer and finds the same way.

@@ -9,7 +9,7 @@ import subprocess
 
 
 def dimensions(region):
-    if region == "haverstraw-sound":
+    if region.startswith("haverstraw-"):
         return ["--vessel-length", "8.5344", "--vessel-beam", "2.7432", "--vessel-draft", "1.3716",
                 "--vessel-air-draft", "12.192", "--cross-track-limit", "10"]
     return ["--vessel-length", "10", "--vessel-beam", "3", "--vessel-draft", "1", "--vessel-air-draft", "3"]
@@ -78,7 +78,7 @@ def probe(args, record, folder):
             execute("verify", ["--verify-routing"], False)
             results["index"] = json.loads((folder / "verify.log").read_text())
         output = folder / (phase + ".gpx")
-        alternatives = "1" if record["region"] == "haverstraw-sound" else "3"
+        alternatives = "1" if record["region"].startswith("haverstraw-") else "3"
         route = execute(phase, ["--route-from", "{},{}".format(*endpoints[0]),
                                 "--route-to", "{},{}".format(*endpoints[1]),
                                 "--route-alternatives", alternatives, "--route-export", output, *vessel])
