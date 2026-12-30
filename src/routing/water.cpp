@@ -1,6 +1,8 @@
 #include "water.hpp"
+#include <algorithm>
 #include <bit>
 #include <cmath>
+#include <functional>
 #include <mutex>
 #include <numbers>
 
@@ -377,7 +379,7 @@ std::unique_ptr<WaterMap::Block> WaterMap::draw(int column, int row) {
     // A single rock does not close a cell much wider than the passage.
     const bool loose = size > 2 * radius(shapes.profile());
     std::vector<std::uint8_t> depthRank(cells, ChartShapes::uncharted), surveyRank(cells, ChartShapes::uncharted),
-        state(cells, assessed), edges(style.hopeful ? cells : 0);
+        state(cells, assessed), edges(style.hopeful ? cells : 0), whole(style.generous ? cells : 0);
     for (const auto *item : *drawings) {
         if (item->kind != Kind::depth && item->kind != Kind::survey)
             continue;
@@ -400,10 +402,14 @@ std::unique_ptr<WaterMap::Block> WaterMap::draw(int column, int row) {
     // Mark everything that something closed touches. A structure or a shoal of
     // a smaller scale chart yields to the water of a larger one.
     for (const auto *item : *drawings) {
-        if (item->kind == Kind::rule) {
+        if (item->kind == Kind::rule && style.generous) {
+            // Each area on its own, as the drawings come in any order.
+            std::ranges::fill(whole, std::uint8_t{});
+            local.fill(item->outline, [&](size_t i) { whole[i] = avoided; });
+            local.trace(item->outline, [&](size_t i) { whole[i] = 0; });
+            std::ranges::transform(state, whole, state.begin(), std::bit_or{});
+        } else if (item->kind == Kind::rule) {
             local.fill(item->outline, [&](size_t i) { state[i] |= avoided; });
-            if (style.generous)
-                local.trace(item->outline, [&](size_t i) { state[i] &= std::uint8_t(~avoided); });
         } else if (item->kind == Kind::channel) {
             const auto mark = [&](size_t i) { state[i] |= channel; };
             local.fill(item->outline, mark);

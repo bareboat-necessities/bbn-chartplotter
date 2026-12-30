@@ -1986,6 +1986,32 @@ void testCanalBetweenLakes(const std::filesystem::path &path) {
     }
 }
 
+// A canal looks like a way through until the search has followed it far inside.
+void testClosedCanal(const std::filesystem::path &path) {
+    RouteBench bench(path);
+    const auto box = rectangle(-.5, -.4, .5, .4);
+    const double side = 25 * metre;
+    // On different rows of the map, so that some have no middle in the water.
+    for (const double middle : {0., 25 * metre, 50 * metre}) {
+        std::unique_ptr<OGRGeometry> land(rectangle(-.03, -.3, .03, .3).clone());
+        for (const auto &water : {rectangle(-.03, middle - side, .0099, middle + side),
+                                  rectangle(.01, middle - side, .03, middle + side)})
+            land.reset(land->Difference(&water));
+        auto chart = RouteBench::noaa("US5TESTB", 12000);
+        chart.features = {coverage("included", box), RouteBench::depth("water", box, 9.1, 20),
+                          RouteBench::survey("quality", box, 3), feature("land", "LandArea", "LNDARE", *land)};
+        bench.install(chart);
+        for (const double from : {-.2, .2}) {
+            bench.request.start = {.05, from};
+            bench.request.destination = {.05, -from};
+            const auto report = bench.calculate();
+            require(report->hasValidatedRoute() && report->preferred().distanceNauticalMiles < 41 &&
+                        report->statistics.searchExpansions < 2'000'000,
+                    "Searched a closed canal again and again");
+        }
+    }
+}
+
 // Chart edges can run across the 180 degree meridian in raw coordinates.
 void testDateLineDetour(const std::filesystem::path &path) {
     RouteBench bench(path);
@@ -3734,6 +3760,7 @@ int main(int argc,char** argv) {
         testMooringsInChannel(std::filesystem::path(directory) / "moorings.sqlite");
         testDistantStrait(std::filesystem::path(directory) / "strait.sqlite");
         testCanalBetweenLakes(std::filesystem::path(directory) / "canal.sqlite");
+        testClosedCanal(std::filesystem::path(directory) / "closed-canal.sqlite");
         testOpenWater(std::filesystem::path(directory) / "open-water.sqlite");
         testRoutingModes(std::filesystem::path(directory) / "routing-modes.sqlite");
         testAlternatives(std::filesystem::path(directory) / "alternatives.sqlite");

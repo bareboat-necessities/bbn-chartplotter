@@ -121,10 +121,10 @@ water before any larger chart uncertainty. With NOAA East build
 
 | Passage | NM | Points | Lowest charted depth | Spans and cables | Lowest of them | Time |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Western Sound | 55.51 | 42 | 3.0 m | 12 | 33.5 m | 5.3 s |
-| The same, return | 55.52 | 42 | 3.0 m | 12 | 33.5 m | 5.5 s |
-| Westbrook | 112.55 | 42 | 3.0 m | 12 | 33.5 m | 10.7 s |
-| The same, return | 112.39 | 41 | 3.0 m | 12 | 33.5 m | 10.5 s |
+| Western Sound | 55.56 | 39 | 3.0 m | 12 | 33.5 m | 5.3 s |
+| The same, return | 55.51 | 43 | 3.0 m | 12 | 33.5 m | 5.5 s |
+| Westbrook | 112.77 | 38 | 3.0 m | 12 | 33.5 m | 9.7 s |
+| The same, return | 112.45 | 41 | 4.0 m | 12 | 33.5 m | 9.6 s |
 
 All of them crossed the two 42.3 m main spans of the Governor Mario M. Cuomo
 Bridge in US5NYCIH. A separate script compared both routes to and from

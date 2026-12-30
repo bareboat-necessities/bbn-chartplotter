@@ -662,7 +662,8 @@ Planner::Exits Planner::exits(GeoPosition p, std::optional<GeoPosition> other) {
 }
 
 // Close the coarse map between the water that a front over the fine one has
-// filled and any other in a box. Returns the cells that have changed.
+// filled and any other in a box. Returns the cells to look at again, none if
+// there is nothing to close.
 std::vector<Planner::Cell> Planner::sever(Front &flood, const GeoBounds &box) {
     enum Water { dry, filled, other };
     std::map<Cell, Water, ByPlace> waters;
@@ -688,6 +689,7 @@ std::vector<Planner::Cell> Planner::sever(Front &flood, const GeoBounds &box) {
                         water = other;
         }
     std::vector<Cell> changed;
+    bool closed = false;
     for (const auto &[c, water] : waters) {
         if (water != filled)
             continue;
@@ -699,13 +701,15 @@ std::vector<Planner::Cell> Planner::sever(Front &flood, const GeoBounds &box) {
                     continue;
                 if (next->second == other && !coarse.apart(c, next->first)) {
                     coarse.bar(c, next->first);
+                    closed = true;
                 } else if (const auto look = coarse.look(next->first); next->second == dry && (look.open || look.mixed)) {
                     coarse.bar(next->first);
                     changed.push_back(next->first);
+                    closed = true;
                 }
             }
     }
-    return changed;
+    return closed ? changed : std::vector<Cell>{};
 }
 
 // Look on the fine map for the way to an open cell that a front over the coarse
@@ -713,6 +717,7 @@ std::vector<Planner::Cell> Planner::sever(Front &flood, const GeoBounds &box) {
 // from the start, or closes the coarse map between the two waters.
 double Planner::prove(Front &front, Cell c) {
     const auto settled = [&](Cell at) { return front.settled(at) < unknown && coarse.look(at).open; };
+    // Something has to change, or the front would come back in the same way.
     const auto refuse = [&](std::vector<Cell> changed) {
         if (std::ranges::find(changed, c) == changed.end()) {
             coarse.bar(c);
@@ -740,29 +745,32 @@ double Planner::prove(Front &front, Cell c) {
     size_t part = 1;
     for (double far = 0; part < run.size() && far < 2 * margin; ++part)
         far += metres(run[part - 1], run[part]);
-    const auto last = coarse.cell(run[part - 1]);
-    const std::span nearest(run.data(), part);
-    const auto inner = around(nearest, margin - 2 * coarse.cellMetres());
-    auto box = around(nearest, margin);
-
-    Front flood(fine, [this](const auto &look) { return finePrice(look); }, [&](Cell at) { return inside(box, fine.centre(at)); });
-    const Front::Seed seed{*from, 0};
-    std::optional<Gap> gap;
-    flood.run({&seed, 1}, dijkstra ? nullptr : flood.towards(run.back()), within(400'000), stop, [&](Cell at, double cost, double) {
-        const auto large = coarse.cell(fine.centre(at));
-        if (std::abs(large.x - last.x) <= 1 && std::abs(large.y - last.y) <= 1)
-            box = around(run, margin);
-        if (!settled(large) || !(anchor(large) == at))
-            return true;
-        gap = {large, float(front.settled(large) + cost), {}};
-        for (auto c : flood.way(at))
-            gap->way.push_back(fine.centre(c));
-        return false;
-    });
-    expanded += flood.expanded();
-    if (gap)
-        return (gaps[{c.x, c.y}] = std::move(*gap)).cost;
-    return refuse(flood.sealed() ? sever(flood, inner) : std::vector<Cell>{});
+    while (true) {
+        const std::span nearest(run.data(), part);
+        const auto last = coarse.cell(nearest.back());
+        const auto box = around(nearest, margin);
+        Front flood(fine, [this](const auto &look) { return finePrice(look); }, [&](Cell at) { return inside(box, fine.centre(at)); });
+        const Front::Seed seed{*from, 0};
+        std::optional<Gap> gap;
+        bool holds = false;
+        flood.run({&seed, 1}, dijkstra ? nullptr : flood.towards(run.back()), within(400'000), stop, [&](Cell at, double cost, double) {
+            const auto large = coarse.cell(fine.centre(at));
+            if (settled(large) && anchor(large) == at) {
+                gap = {large, float(front.settled(large) + cost), {}};
+                for (auto c : flood.way(at))
+                    gap->way.push_back(fine.centre(c));
+                return false;
+            }
+            holds = part < run.size() && std::abs(large.x - last.x) <= 1 && std::abs(large.y - last.y) <= 1;
+            return !holds;
+        });
+        expanded += flood.expanded();
+        if (gap)
+            return (gaps[{c.x, c.y}] = std::move(*gap)).cost;
+        if (!holds)
+            return refuse(flood.sealed() ? sever(flood, around(nearest, margin - 2 * coarse.cellMetres())) : std::vector<Cell>{});
+        part = run.size();
+    }
 }
 
 // A way over the coarse map, and over the fine one at both ends. False if there
@@ -782,7 +790,9 @@ bool Planner::rough(GeoPosition a, GeoPosition b, const std::function<double(Cel
         seeds.push_back({cell, door.cost});
     gaps.clear();
     Front front(coarse, [&](const auto &look) { return coarsePrice(look); }, {}, [&](Cell c) { return prove(front, c); });
-    // A way within the limit costs less than this even at the highest price.
+    // A way within the limit costs less than this even at the highest price. Only
+    // one that leads diagonally through partly open cells nearly all along costs
+    // more, as it advances in steps along two axes there.
     double best = longest * (1 + std::max(clearance ? 1. : near, .5) + regulated + outside);
     std::optional<Cell> found;
     front.run(seeds, ahead, within(8'000'000), stop, [&](Cell c, double cost, double least) {

@@ -56,9 +56,9 @@ instead of 23, with a median factor of 3.6. They took 90 s in total instead of
 346 s, both on a machine that was slower than the one for the table. The
 previous version counted small shifts in the East River as routes of their own.
 
-The numbers above are from before two small corrections to the search. Side by
-side with that version the present one finds the same passages. Their lengths
-differ by no more than 0.5%, and these passages except Westbrook take 7% longer.
+The numbers above are from before a few small corrections to the search. Side by
+side with that version the present one finds the same passages in the same time.
+Their lengths differ by no more than 0.6%.
 
 The full check takes about a third of the time. When it rejects a proposal, the next
 one needs another check. That happens with zero allowances for position, where the
