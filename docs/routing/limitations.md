@@ -15,6 +15,11 @@ operations, local rules and traffic before use. No route drives an autopilot.
   keep every adverse observation, also from an overview.
 * Aggregate bridge lines, free-text operations, unconfirmed openings, unsafe
   cable clearances and deficient pier geometry cannot establish a passage.
+* An object can have a position that is not on the globe, for example at a
+  latitude of 95 degrees. It can be anywhere on its chart, so it blocks every
+  route there when its type matters for navigation. The import names the chart.
+  An older feature index lacks such objects without a warning, also after a new
+  import of the same file. [Rebuild](../feature-storage.md#format-and-rebuild) it.
 * S-57 and supported S-101 depth and crossing objects require resolved
   attributes and coverage. National Inland ENC semantics remain partial.
   Modeled bathymetry cannot fill sounding or coverage gaps.

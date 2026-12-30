@@ -1459,6 +1459,51 @@ void testMooringsInChannel(const std::filesystem::path& path) {
             "Only the check of a route found the moorings on it");
 }
 
+// An object with a position that is not on the globe can be anywhere on its
+// chart. No route there is safe, and all other charts stay as they are.
+void testDamagedPositions(const std::filesystem::path& path) {
+    using chart_api::chart::GeoPosition;
+    constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+    RouteBench bench(path);
+    const auto install = [&](int n, const ChartFeature* damaged) {
+        const auto box = rectangle(-74 + n * .1, 39.95, -73.9 + n * .1, 40.05);
+        auto chart = RouteBench::noaa("US5TEST" + std::to_string(n), 12000);
+        chart.features = {coverage("covered", box), RouteBench::depth("water", box, 9.1, 20),
+                          RouteBench::survey("quality", box, 3)};
+        if (damaged) chart.features.push_back(*damaged);
+        bench.install(chart);
+    };
+    const auto calculate = [&](double from, double to) {
+        bench.request.start = GeoPosition{40, from};
+        bench.request.destination = GeoPosition{40, to};
+        return bench.calculate();
+    };
+    for (int n = 0; n < 4; ++n) install(n, nullptr);
+    require(calculate(-73.98, -73.72)->hasValidatedRoute(), "No way over open water");
+
+    std::vector<ChartFeature> objects;
+    for (const GeoPoint damaged : {GeoPoint{200, 40.01}, {-73.845, 95}, {-73.845, nan}, {400, 95}}) {
+        OGRLinearRing ring;
+        for (const auto& corner : {GeoPoint{-73.855, 39.99}, {-73.845, 39.99}, damaged, {-73.855, 40.01}})
+            ring.addPoint(corner.longitude, corner.latitude);
+        ring.closeRings();
+        OGRPolygon land;
+        land.addRing(&ring);
+        objects.push_back(feature("land", "LandArea", "LNDARE", land));
+        objects.push_back(feature("wreck", "Wreck", "WRECKS", OGRPoint(damaged.longitude, damaged.latitude)));
+    }
+    for (const auto& object : objects) {
+        install(1, &object);
+        const auto along = calculate(-73.88, -73.82), across = calculate(-73.98, -73.72);
+        require(!along->hasValidatedRoute() && !across->hasValidatedRoute(), "A route ignores a misplaced " + object.sourceId);
+        require(across->statistics.validationPasses < 20, "Tried to go around an object without a place");
+        require(calculate(-73.78, -73.72)->hasValidatedRoute(), "A damaged chart closed another one");
+    }
+    const auto house = feature("house", "Building", "BUISGL", OGRPoint(-73.85, 95));
+    install(1, &house);
+    require(calculate(-73.98, -73.72)->hasValidatedRoute(), "A misplaced building closed the water");
+}
+
 // Generate the four-shard cases in docs/routing/benchmarks.md for the CLI.
 void writeRoutingBenchmark(const std::filesystem::path &path, std::string_view scenario) {
     FeatureStore writer(path / "features.sqlite", FeatureStore::Mode::readWrite, {.shards = 4});
@@ -3760,6 +3805,7 @@ int main(int argc,char** argv) {
         testMooringsInChannel(std::filesystem::path(directory) / "moorings.sqlite");
         testDistantStrait(std::filesystem::path(directory) / "strait.sqlite");
         testCanalBetweenLakes(std::filesystem::path(directory) / "canal.sqlite");
+        testDamagedPositions(std::filesystem::path(directory) / "damaged.sqlite");
         testClosedCanal(std::filesystem::path(directory) / "closed-canal.sqlite");
         testOpenWater(std::filesystem::path(directory) / "open-water.sqlite");
         testRoutingModes(std::filesystem::path(directory) / "routing-modes.sqlite");

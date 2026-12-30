@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import time
 import urllib.parse
 import zipfile
 
@@ -115,6 +116,20 @@ def download(url, path, log):
          "--connect-timeout", "15", "--max-time", "45", "--output", path, url], log)
 
 
+def fetch(url, path, log, read, pauses=(5, 20, 60)):
+    """Download until the answer can be read. The NOAA server also sends status 200 with a temporary error."""
+    for pause in (*pauses, None):
+        download(url, path, log)
+        try:
+            return read(path)
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError) as error:
+            problem = f"{path.name} is not usable ({error!r}): {path.read_bytes()[:300]!r}"
+            if pause is None:
+                raise RuntimeError(problem) from error
+        print(f"{problem}\nTrying again in {pause} seconds", flush=True)
+        time.sleep(pause)
+
+
 def read_png(path):
     with Image.open(path) as image:
         if image.format != "PNG" or image.size != SIZE:
@@ -190,16 +205,14 @@ def compare_area(area, viewer, cache, output):
     requested_bbox, lonlat = area.viewport()
     identification = output / "noaa" / f"{area.name}-datasets.json"
     dataset_url = identify_url(requested_bbox)
-    download(dataset_url, identification, output / "logs" / f"{area.name}-datasets.log")
-    cells = visible_noaa_cells(identification)
+    cells = fetch(dataset_url, identification, output / "logs" / f"{area.name}-datasets.log", visible_noaa_cells)
     args = ["--view", coordinate_list(lonlat), *NOAA_COMPARISON_PROFILE]
     for cell in cells:
         args.extend(["--cell", cell])
     native, log = capture(viewer, native_path, output / "logs" / f"{area.name}-vulkan.log", len(cells), args)
     plot_bbox = snapshot_bounds(log, requested_bbox)
     url = getmap_url(plot_bbox)
-    download(url, reference_path, output / "logs" / f"{area.name}-noaa.log")
-    reference = read_png(reference_path)
+    reference = fetch(url, reference_path, output / "logs" / f"{area.name}-noaa.log", read_png)
     if ImageChops.difference(native, reference).getbbox() is None:
         raise RuntimeError(f"{area.title} native and NOAA images are identical")
     compose(area, native, reference, plot_bbox, url, comparison_path)
