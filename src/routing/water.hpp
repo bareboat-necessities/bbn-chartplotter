@@ -95,7 +95,8 @@ public:
         int reach{16};
         // Find the cells that could hold some water.
         bool hopeful{};
-        // A cell is part of a channel that only touches it.
+        // A channel counts in every cell that it touches, and a rule only in
+        // those that lie inside its area as a whole.
         bool generous{};
     };
 

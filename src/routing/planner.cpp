@@ -350,10 +350,9 @@ struct Planner::Exits {
 
 // About how far it is from anywhere to one end of a leg, through every cell of
 // the wide map with some water. A wide cell costs no more than any coarse one in
-// it: a channel counts wherever it touches the cell, and rules do not. The front
-// spreads as far as somebody asks. The one that asks needs its neighbourhood for
-// a good measure of the distance, and follows a perfect guess too closely for
-// that. So stay a little below.
+// it. The front spreads as far as somebody asks. The one that asks needs its
+// neighbourhood for a good measure of the distance, and follows a perfect guess
+// too closely for that. So stay a little below.
 struct Planner::Rest {
     // Cells of the coarse map along one of the wide map.
     static constexpr int ratio = 4;
@@ -376,8 +375,7 @@ struct Planner::Rest {
     Rest(Planner &p, GeoPosition from, GeoPosition to)
         : wide(p.wide), coarse(p.coarse), start(coarse.cell(from)), end(coarse.cell(to)), whole(metres(from, to)),
           trust(1 - std::clamp(20 * coarse.cellMetres() / whole, .01, .05)),
-          front(p.wide, [&p](const auto &l) { return l.open || l.mixed ? 1. + (l.channel ? 0. : p.outside) : 0.; }),
-          back(front.towards(from)),
+          front(p.wide, [&p](const auto &l) { return l.open || l.mixed ? 1. + p.extra(l) : 0.; }), back(front.towards(from)),
           stop(p.stop), limit(p.within(4'000'000)) {
         // The end can lie in narrow water.
         const auto middle = wide.cell(to);

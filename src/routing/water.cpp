@@ -402,6 +402,8 @@ std::unique_ptr<WaterMap::Block> WaterMap::draw(int column, int row) {
     for (const auto *item : *drawings) {
         if (item->kind == Kind::rule) {
             local.fill(item->outline, [&](size_t i) { state[i] |= avoided; });
+            if (style.generous)
+                local.trace(item->outline, [&](size_t i) { state[i] &= std::uint8_t(~avoided); });
         } else if (item->kind == Kind::channel) {
             const auto mark = [&](size_t i) { state[i] |= channel; };
             local.fill(item->outline, mark);
