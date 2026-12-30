@@ -217,10 +217,6 @@ struct detail::EvidenceRevision {
     std::weak_ptr<native::FeatureStore> connection;
     std::optional<native::FeatureStore::Revision> revision;
 };
-std::span<const std::filesystem::path> routing::observedPacks(const Observations &data) {
-    if (!data.revision) return {};
-    return data.revision->packs;
-}
 bool Queries::current(const std::shared_ptr<const detail::EvidenceRevision>& token) const try {
     if (!token || token->registry.lock()!=scene.mounts) return false;
     native::PackScope scope(scene.mounts);
@@ -541,7 +537,7 @@ namespace {
 Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const GeoPosition> pts, double radius,
                             std::stop_token stop, Subset subset = Subset::full, bool onlyDepth = false,
                             bool routing = false, RoutingDataPolicy policy = RoutingDataPolicy::allAvailable,
-                            std::span<const double> segmentRadii = {}, bool provisional = false) {
+                            std::span<const double> segmentRadii = {}) {
     if (!(radius >= 0 && radius <= 100000) || pts.empty() || pts.size() > 100000)
         return invalid();
     return guard<Observations>([&]() -> Result<Observations> {
@@ -553,7 +549,7 @@ Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const Geo
         request.segmentRadii.assign(segmentRadii.begin(), segmentRadii.end());
         request.subset = subset;
         if (routing)
-            request.metadata = provisional ? native::NavigationMetadata::defaults : native::NavigationMetadata::values;
+            request.metadata = native::NavigationMetadata::values;
         for (auto p : pts)
             request.points.push_back(point(p));
         native::PackScope packScope(scene.mounts);
@@ -634,7 +630,7 @@ Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const Geo
                     const bool caution = entry.restricted || entry.id.type == "PRCARE" ||
                                          entry.objectClass == "PrecautionaryArea" || entry.id.type == "RECTRC" ||
                                          entry.id.type == "DRGARE";
-                    if (routing && !provisional && caution && native::hasSupportingTextReferences(match.record) &&
+                    if (routing && caution && native::hasSupportingTextReferences(match.record) &&
                         native::datasetGenerationFingerprint(match.dataset.version.fingerprint)) {
                         const auto pack = packedAt.find(db.get());
                         const bool packed = pack != packedAt.end();
@@ -680,6 +676,40 @@ Result<Observations> survey(detail::Scene &scene, Kind kind, std::span<const Geo
 }
 Land land(const nav::Land &l) { return {geo(l.point), l.metres, l.bearingTrue, l.inside, source(l.source)}; }
 } // namespace
+Result<routing::Outlines> routing::Outlines::open(Queries &q, RoutingDataPolicy policy) {
+    auto stores = planningStores(q, policy);
+    if (!stores)
+        return stores.error();
+    Outlines result;
+    result.stores = std::move(stores.value());
+    return result;
+}
+Result<void> routing::Outlines::visit(const GeoBounds &b, const std::function<void(const Feature &)> &visitor,
+                                      std::stop_token stop) {
+    std::mutex mutex;
+    std::vector<decltype(seen)::iterator> added;
+    const auto wanted = [&](const native::FeatureStore &store, std::int64_t row) {
+        const std::lock_guard lock(mutex);
+        const auto [at, fresh] = seen.emplace(&store, row);
+        if (fresh)
+            added.push_back(at);
+        return fresh;
+    };
+    auto result = guard<void>([&]() -> Result<void> {
+        for (const auto &store : stores)
+            if (!native::visitOutlines(*store, {b.west, b.south, b.east, b.north}, [&](const native::NavigationMatch &match) {
+                    auto entry = featureInfo(match.record, match.dataset, id(match.feature));
+                    addRoles(entry, match);
+                    visitor(entry);
+                }, stop, native::defaultWorkerCount(), wanted))
+                return stop.stop_requested() ? cancelled() : unavailable();
+        return {};
+    });
+    if (!result)
+        for (const auto &at : added)
+            seen.erase(at);
+    return result;
+}
 Result<Observations> Queries::depthAt(GeoPosition p, double r, std::stop_token t) const {
     return survey(scene, r ? Kind::nearest : Kind::point, {&p, 1}, r, t, Subset::full, true);
 }
@@ -712,29 +742,6 @@ Result<Observations> Queries::routingEvidence(GeoBounds b, std::stop_token t) co
 Result<Observations> Queries::routingEvidence(std::span<const GeoPosition> p, double r, std::stop_token t, RoutingDataPolicy policy,
                                                std::span<const double> radii) const {
     return survey(scene, Kind::corridor, p, r, t, Subset::full, false, true, policy, radii);
-}
-Result<Observations> Queries::provisionalEvidence(std::span<const GeoPosition> p, double r, std::stop_token t,
-                                                   RoutingDataPolicy policy) const {
-    return survey(scene, Kind::corridor, p, r, t, Subset::full, false, true, policy, {}, true);
-}
-Result<void> Queries::visitOutlines(GeoBounds b, const std::function<void(const Feature &)> &visitor,
-                                    std::stop_token stop, RoutingDataPolicy policy) const {
-    if (!(b.north > b.south) || b.east == b.west)
-        return invalid();
-    return guard<void>([&]() -> Result<void> {
-        native::PackScope packScope(scene.mounts);
-        const auto stores = routingStores(scene, policy);
-        if (!stores)
-            return stores.error();
-        for (const auto &store : stores.value().list)
-            if (!native::visitOutlines(*store, {b.west, b.south, b.east, b.north}, [&](const native::NavigationMatch &match) {
-                    auto entry = featureInfo(match.record, match.dataset, id(match.feature));
-                    addRoles(entry, match);
-                    visitor(entry);
-                }, stop))
-                return stop.stop_requested() ? cancelled() : unavailable();
-        return {};
-    });
 }
 Result<Observations> Queries::featuresAlongRoute(std::span<const GeoPosition> p, double r, std::stop_token t) const {
     return survey(scene, r ? Kind::corridor : Kind::polyline, p, r, t);

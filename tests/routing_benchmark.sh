@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: bash tests/routing_benchmark.sh build new-output-directory
-# Linux, GNU time. The reports include engine timing, graph sizes and evidence.
+# Linux, GNU time. The reports include engine timing, search effort and evidence.
 set -euo pipefail
 build=${1:?supply a build directory}
 output=${2:?supply a new output directory}
@@ -20,7 +20,7 @@ timed island --route-from -.01,0 --route-to .01,0 "${profile[@]}" --route-altern
     --cache-dir "$output/island" --route-report "$output/island.json" --route-export "$output/route.gpx"
 timed revalidate --validate-route "$output/route.gpx" "${profile[@]}" --cache-dir "$output/island" \
     --route-report "$output/check.json"
-# Equatorial WGS84 geodesics in a single depth area, no obstacles or graph search.
+# Equatorial WGS84 geodesics in a single depth area, no obstacles and no search.
 for pair in 5:0.041591999654 20:0.166367998616 100:0.83183999308 300:2.49551997924; do
     d=${pair%:*}
     x=${pair#*:}

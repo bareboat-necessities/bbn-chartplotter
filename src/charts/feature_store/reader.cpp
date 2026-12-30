@@ -4,6 +4,7 @@
 
 #include "charts/feature_store/impl.hpp"
 #include "charts/feature_store/query.hpp"
+#include <charconv>
 #include <map>
 #include <numeric>
 #include <tuple>
@@ -43,26 +44,52 @@ std::string phrase(std::string_view text) {
     return result + '"';
 }
 
+std::string windowList(std::span<const FeatureQueryExtent> boxes) {
+    std::string list;
+    const auto add = [&](double south, double north, double west, double east) {
+        char separator = '[';
+        list += list.empty() ? '[' : ',';
+        for (const double value : {south, north, west, east}) {
+            std::array<char, 32> text;
+            list += separator;
+            list.append(text.data(), std::to_chars(text.data(), text.data() + text.size(), value).ptr);
+            separator = ',';
+        }
+        list += ']';
+    };
+    for (const auto& box : boxes) {
+        if (box.west <= box.east) {
+            add(box.south, box.north, box.west, box.east);
+        } else {
+            add(box.south, box.north, box.west, 180);
+            add(box.south, box.north, -180, box.east);
+        }
+    }
+    if (!list.empty()) list += ']';
+    return list;
+}
+
 // Parameters are numbered the same way across optional clauses. SQLite allows
 // a numbered parameter to follow an unused position.
 std::string matching(const FeatureSearch& query, std::string_view additionalJoin, bool active,
-                     bool wrappedGeometry) {
+                     bool wrappedGeometry, bool windows) {
     // Navigation only. On wider or wrapped windows the second scan can
     // cost more than it saves. See tools/storage/spatial_probes.py.
-    const bool local = active && wrappedGeometry && query.extent &&
+    const bool local = active && wrappedGeometry && query.extent && !windows &&
         query.extent->west <= query.extent->east && query.extent->east <= query.extent->west + 0.02 + 1e-12;
-    std::string result = local
-        ? " FROM (" + std::string(localBoxes) + ") e CROSS JOIN dataset_record f ON f.id=e.id"
+    const bool joined = local || windows;
+    std::string result = joined
+        ? " FROM (" + std::string(windows ? windowBoxes : localBoxes) + ") e CROSS JOIN dataset_record f ON f.id=e.id"
           " JOIN dataset d ON d.id=f.dataset_id "
         : std::string(features);
     result += additionalJoin;
-    if (query.extent && !local) result += " JOIN feature_extent e ON e.id = f.id";
+    if (query.extent && !joined) result += " JOIN feature_extent e ON e.id = f.id";
     if (!query.text.empty()) result += " JOIN feature_text t ON t.rowid = f.id";
     result += " WHERE f.name IS NOT NULL";
     // Evaluate visibility once per dataset. Unary + disqualifies the
     // dataset_id index here so a small viewport still starts at the R-tree.
     if (active) result += " AND +f.dataset_id IN (SELECT id FROM visible_dataset)";
-    if (query.extent && !local) {
+    if (query.extent && !joined) {
         result += " AND e.north >= ?1 AND e.south <= ?2";
         result += query.extent->west <= query.extent->east
             ? (wrappedGeometry ? " AND ((e.east >= ?3 AND e.west <= ?4) OR e.east - e.west > 180)"
@@ -91,7 +118,7 @@ void bindQuery(const Statement& rows, const FeatureSearch& query) {
 }
 
 ChartFeature readRecord(const Statement& row, const ExtensionView& extensions, StoredForms& forms,
-                        bool attributes) {
+                        bool attributes, bool geometry) {
     ChartFeature record;
     record.kind = recordKind(row.integer(1));
     record.sourceId = row.identifier(2);
@@ -99,7 +126,7 @@ ChartFeature readRecord(const Statement& row, const ExtensionView& extensions, S
     record.type = row.name(4);
     record.conversion = row.symbolView(5);
     if (attributes) decodeFields(record, row.bytes(6), extensions, row.integer(14), forms);
-    record.geometry = forms.geometry(row, 7, 15, 16, 17, 0);
+    if (geometry) record.geometry = forms.geometry(row, 7, 15, 16, 17, 0);
     if (!row.null(8)) record.bounds = FeatureBounds{row.exact(8), row.exact(9), row.exact(10), row.exact(11)};
     record.scaleMinimum = row.exact(12);
     record.scaleMaximum = row.exact(13);

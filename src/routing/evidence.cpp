@@ -167,24 +167,6 @@ bool chartedDepthArea(const Feature &f, const Source &s) {
     const auto &d = f.depths.front();
     return d.kind == DepthKind::area && d.datum == s.datum && metres(d);
 }
-// A search window can hold several surveys, and then the quality or the
-// reference of a large depth area is not the same everywhere. Its charted
-// depth can still guide a proposal. Validation resolves it along the track.
-bool provisionalWater(const Feature &f, const RoutingProfile &p, const PassageConditions *water) {
-    if (!type(f, {"DEPARE", "DepthArea", "DRGARE", "DredgedArea"}) || f.modeled || f.depths.size() != 1)
-        return false;
-    auto assumed = f;
-    auto &d = assumed.depths.front();
-    if (d.kind != DepthKind::area || d.localOrigin || !d.value)
-        return false;
-    assumed.incomplete = d.uncertain = false;
-    d.horizontalAccuracyMeters.reset();
-    if (d.datum.empty())
-        d.datum = f.chart.datum;
-    if (d.units.empty())
-        d.units = f.chart.units;
-    return !exclusion(assumed, p, water);
-}
 // The overview puts a bridge or cable where its scale allows. The detailed
 // chart must have one there as well before it can take over.
 bool samePassage(const Feature &overview, const Feature &detail) {
@@ -645,6 +627,33 @@ std::optional<std::vector<std::uint8_t>> closedDeck(const Feature &f, std::span<
     if (closed->exportToWkb(wkbNDR, wkb.data(), wkbVariantIso) != OGRERR_NONE)
         return {};
     return wkb;
+}
+// Compare adjacent openings of one fixed bridge in one survey. A taller
+// opening must be at least as wide and have a usable charted clearance.
+bool hasHigherSpan(const Feature &deck, std::span<const Feature *const> spans) {
+    const auto name = chartedName(deck);
+    const auto width = number(deck, "HORCLR");
+    const auto &d = deck.depths.front();
+    const auto h = metres(d);
+    const auto height = h ? notedHeight(deck, *h) : std::nullopt;
+    if (name.empty() || !width || !height || !scaledChart(deck.chart))
+        return false;
+    for (const auto *other : spans) {
+        if (other == &deck || deck.id.fingerprint != other->id.fingerprint ||
+            other->depths.front().datum != d.datum || number(*other, "HORCLR").value_or(0) < *width ||
+            chartedName(*other) != name)
+            continue;
+        const auto limit = metres(other->depths.front());
+        if (!limit || notedHeight(*other, *limit).value_or(0) <= *height)
+            continue;
+        const auto gap = ::chart::separation(deck.geometryWkb, other->geometryWkb);
+        if (gap && *gap <= 1.)
+            return true;
+    }
+    return false;
+}
+bool sameFeature(const FeatureId &a, const FeatureId &b) {
+    return a.source == b.source && a.member == b.member && a.type == b.type && a.sourceId == b.sourceId;
 }
 bool deckFairway(const Feature &f) { return type(f, {"FAIRWY", "Fairway"}) && !f.modeled; }
 } // namespace chart_api::chart::routing

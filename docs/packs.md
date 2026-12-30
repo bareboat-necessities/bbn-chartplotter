@@ -27,10 +27,10 @@ The [installer](../src/packs/manager.cpp) checks Pack v5 manifests for `bbn-cach
 | `chart-inventory.sqlite` | Schema 5 | Selects active chart generations |
 | `features.sqlite` and parts 0–3 | Schema 11 | Stores original vector features and geometry |
 | Prepared meshes | `enc-pages-18` | Draws the standard portrayal |
-| `routing.sqlite` | Schema 5 | Supplies [routing geometry references](routing/sqlite-storage.md) |
+| `routing.sqlite` | Schema 5, optional | [Routing geometry references](routing/sqlite-storage.md) for earlier versions |
 | `depths.sqlite` | Schema 5 | Locates [chart depths for regional relief](terrain-architecture.md#regional-chart-depths-in-pack-v5) |
 
-Keep these files together. Both indexes refer back to chart features. The chart works without a 3D pack, and installing relief alone cannot supply routing evidence. The [writable feature cache](feature-storage.md#format-and-rebuild) has separate compatibility rules.
+Keep these files together. The indexes refer back to chart features. The chart works without a 3D pack, and installing relief alone cannot supply routing evidence. The [writable feature cache](feature-storage.md#format-and-rebuild) has separate compatibility rules.
 
 ## NOAA agreement
 

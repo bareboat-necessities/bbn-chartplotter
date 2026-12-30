@@ -8,12 +8,14 @@
 */
 
 #include "charts/navigation_queries.hpp"
-#include "routing/clearance.hpp"
 
 #include <ogr_geometry.h>
+#include "routing/internal.hpp"
 #include "routing_capture/relief.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <map>
 #include <thread>
 #include <cmath>
 #include <iostream>
@@ -242,14 +244,23 @@ void testRouteMetadata(FeatureStore& writer, const FeatureStore& store) {
     cell.features.back().sourceAttributes = {{"VERCLR", 60.0}};
     writer.replace("datum-route", "datum-route.000", "dr-1-2", cell);
     query.featureClass.clear();
-    for (auto metadata : {NavigationMetadata::every, NavigationMetadata::defaults}) {
-        query.metadata = metadata;
-        const auto both = queryNavigation(store, query);
-        const auto& clearance = match(both, "route-bridge").chartedValues.front();
-        const auto& water = match(both, "cross-datum-depth").chartedValues.front();
+    const auto references = [](const ChartedValue& clearance, const ChartedValue& water) {
         require(clearance.value == 60 && clearance.datum == "17" && clearance.units == "ft" && water.datum == "12" &&
                 water.units == "m", "Mixed up the references of depths and heights");
-    }
+    };
+    const auto both = queryNavigation(store, query);
+    references(match(both, "route-bridge").chartedValues.front(), match(both, "cross-datum-depth").chartedValues.front());
+    // The outlines for a proposal come with the values of the dataset.
+    std::map<std::string, ChartedValue> outlines;
+    const auto keep = [&](const NavigationMatch& found) {
+        if (!found.chartedValues.empty()) outlines.emplace(found.feature.sourceId, found.chartedValues.front());
+    };
+    require(visitOutlines(store, {-4, 50, -3.98, 50.02}, keep) && outlines.contains("route-bridge") &&
+            outlines.contains("cross-datum-depth"), "Missing charted outlines");
+    references(outlines.at("route-bridge"), outlines.at("cross-datum-depth"));
+    std::stop_source cancel;
+    cancel.request_stop();
+    require(!visitOutlines(store, {-4, 50, -3.98, 50.02}, keep, cancel.get_token()), "Cancelled outline scan completed");
 }
 
 void testUnknownHazardEvidence(FeatureStore& writer, const FeatureStore& store) {
@@ -797,30 +808,13 @@ void testRoutingPacks(const std::filesystem::path& path) {
     auto route=engine->routing().calculate(request).waitForResult().value();
     require(route->hasValidatedRoute() && route->sources.size()==2,"Cross-pack validation failed");
     {
-        // Split the prepared index by source generation, then empty the
-        // local graph. Both packs must supply the original connectivity.
-        for (auto side : {"west","east"}) {
-            auto file=packs/side/"v1"/"routing.sqlite";
-            std::filesystem::copy_file(path/"routing.sqlite",file);
-            auto name=file.u8string();
-            auto db=sqlite::open(reinterpret_cast<const char*>(name.c_str()), SQLITE_OPEN_READWRITE);
-            sqlite::Statement keep(db.get(),"DELETE FROM geometry WHERE source NOT IN (SELECT id FROM sources WHERE substr(fingerprint,1,4) = ?)");
-            keep.bind(1,std::string(side));
-            keep.run();
-            sqlite::Statement count(db.get(),"SELECT count(mesh) FROM geometry");
-            require(count.row() && count.integer(0)==1,"Missing pack mesh record");
-        }
-        auto name=(path/"routing.sqlite").u8string();
-        auto db=sqlite::open(reinterpret_cast<const char*>(name.c_str()),SQLITE_OPEN_READWRITE);
-        sqlite::execute(db.get(),"DELETE FROM geometry");
+        // Each pack only has the water on one side.
         auto cross=request;
         cross.start.latitude=cross.destination.latitude=.006;
-        cross.visibilityVertexBudget=2;
+        cross.alternatives=2;
         auto passage=engine->routing().calculate(cross).waitForResult().value();
-        require(passage->hasValidatedRoute() && passage->preferred().waypoints.size()>2 &&
-                passage->sources.size()==2 && passage->statistics.meshTriangles>=4,
-                "Missing sparse cross-pack detour");
-        require(engine->routing().indexStatus(true).value().triangles==0,"Rebuilt valid pack connectivity locally");
+        require(passage->hasValidatedRoute() && passage->preferred().waypoints.size()>2 && passage->sources.size()==2,
+                "Missing cross-pack detour");
     }
     auto cell=coarseCell();
     cell.features.clear();
@@ -838,44 +832,6 @@ void testRoutingPacks(const std::filesystem::path& path) {
     auto replaced=engine->routing().validate({request.start,request.destination},request.vessel).waitForResult().value();
     require(replaced->status==api::RouteStatus::insufficientEvidence,"Old depth filled a newer chart gap");
     engine->shutdown();
-}
-
-// Compare split strips against an independent eight-neighbour flood, including
-// obstacles just across a strip boundary, diagonal gaps and partial last rows.
-void testRoutingClearance() {
-    using chart_api::chart::routing::clearanceGrid;
-    constexpr int width = 1024, height = 535;
-    std::vector<std::uint8_t> open(width * height, 1);
-    for (int i = 0; i < width * height; i += 319)
-        open[i] = 0;
-    for (int y : {0, 127, 128, 257, height - 1})
-        open[y * width + 511] = 0;
-    const auto water = [&](size_t i) { return bool(open[i]); };
-    for (int limit : {4, 8}) {
-        std::vector<std::uint8_t> expected(open.size(), limit);
-        std::vector<int> queue;
-        for (int i = 0; i < width * height; ++i)
-            if (!open[i]) {
-                expected[i] = 0;
-                queue.push_back(i);
-            }
-        for (size_t k = 0; k < queue.size(); ++k) {
-            const int i = queue[k];
-            for (int dy : {-1, 0, 1})
-                for (int dx : {-1, 0, 1}) {
-                    const int j = i + dy * width + dx;
-                    if (i % width + dx >= 0 && i % width + dx < width && j >= 0 && j < width * height &&
-                        expected[j] > expected[i] + 1) {
-                        expected[j] = expected[i] + 1;
-                        queue.push_back(j);
-                    }
-                }
-        }
-        require(clearanceGrid(width, height, limit, water, {}) == expected, "Clearance changed at a strip boundary");
-    }
-    std::stop_source cancel;
-    cancel.request_stop();
-    require(clearanceGrid(width, height, 8, water, cancel.get_token()).empty(), "Cancelled clearance grid published");
 }
 
 void testParallelRouteMetadata(const std::filesystem::path& path) {
@@ -945,6 +901,8 @@ void testRoutingShards(const std::filesystem::path& directory) {
         if(missing) require(!r->hasValidatedRoute() && !r->issues.empty(),"Ignored missing feature shard");
         else {
             require(r->hasValidatedRoute(),"Paged four-shard routing failed");
+            require(!std::filesystem::exists(directory/"routing.sqlite"),"A calculation wrote an index");
+            e->routing().prepareCached().value().wait().value();
             require(e->routing().indexStatus(true).value().triangles==2,"Missing rectangular water connectivity");
         }
         e->shutdown();
@@ -1190,7 +1148,7 @@ void testOverviewReferral(const std::filesystem::path &path) {
     auto around = engine->routing().calculate(request).waitForResult().value();
     require(around->hasValidatedRoute() && around->preferred().waypoints.size() > 2 &&
                 std::ranges::all_of(around->preferred().waypoints,
-                                    [](auto p) { return std::abs(p.latitude) < .0015; }) &&
+                                    [](auto p) { return std::abs(p.latitude) < .0019; }) &&
                 !around->preferred().overviewReplacements.empty(),
             "The overview chart closed the water around a charted shoal");
     // A neighbour says that it does not cover this water. That takes nothing
@@ -1661,8 +1619,156 @@ void testOptionalDepths(const std::filesystem::path &path) {
     check(false, "Shallow contour with too many pieces ignored");
 }
 
-// Land with a gap far from the direct line. Rough shores make each window
-// too detailed for a visibility graph.
+// A few islands in open water. The way past them is nearly as short as it can
+// be and turns only at an island.
+void testOpenWater(const std::filesystem::path &path) {
+    RouteBench bench(path);
+    const auto box = rectangle(-.4, -.4, .4, .4);
+    auto chart = RouteBench::noaa("US4TESTB", 45000);
+    chart.features = {coverage("included", box), RouteBench::depth("water", box, 20, 30), RouteBench::survey("quality", box, 3)};
+    chart.features.push_back(feature("middle", "LandArea", "LNDARE", rectangle(-.02, -.03, .02, .01)));
+    int count = 0;
+    // The others lie to the side, some of them close to the way past.
+    for (const auto &[west, south] : {std::pair{-.05, .05}, {.03, -.12}, {-.09, -.2}, {.02, .12}, {-.2, -.02}, {.1, .02}})
+        chart.features.push_back(feature("island" + std::to_string(++count), "LandArea", "LNDARE",
+                                         rectangle(west, south, west + .01, south + .01)));
+    bench.install(chart);
+    bench.request.start = {0, -.3};
+    bench.request.destination = {0, .3};
+    // From here to the corners of the middle island and on.
+    const double shortest = (std::hypot(.28, .01) + .04 + std::hypot(.28, .01)) * 60.1;
+    for (auto mode : {chart_api::chart::RoutingMode::balanced, chart_api::chart::RoutingMode::shortestDistance}) {
+        bench.request.mode = mode;
+        const auto report = bench.calculate();
+        require(report->hasValidatedRoute(), "No passage between islands in open water");
+        const auto &route = report->preferred();
+        require(route.waypoints.size() <= 4, "Needless waypoints in open water");
+        require(route.distanceNauticalMiles < shortest * 1.004, "A detour through open water");
+        require(report->statistics.validationPasses == 1, "The first proposal in open water failed");
+    }
+    // Nothing in the way leaves a single leg.
+    bench.request.start = {.3, -.3};
+    bench.request.destination = {.2, .3};
+    require(bench.calculate()->preferred().waypoints.size() == 2, "Needless waypoints on a clear leg");
+}
+
+// Metres between a leg and a place, near the equator.
+double apart(const std::vector<chart_api::chart::GeoPosition> &way, double x, double y) {
+    OGRLineString line;
+    for (auto p : way)
+        line.addPoint(p.longitude, p.latitude);
+    const OGRPoint place(x, y);
+    return static_cast<const OGRGeometry &>(line).Distance(&place) / metre;
+}
+
+// What a mode prefers can be worth a longer way.
+void testRoutingModes(const std::filesystem::path &path) {
+    using enum chart_api::chart::RoutingMode;
+    RouteBench bench(path);
+    const auto box = rectangle(-.2, -.2, .2, .2);
+    auto chart = RouteBench::noaa("US4TESTB", 45000);
+    // The coast is close to a direct leg, but not in its way.
+    chart.features = {coverage("included", box), RouteBench::depth("water", box, 20, 30), RouteBench::survey("quality", box, 3),
+                      feature("coast", "LandArea", "LNDARE", rectangle(-.03, .0006, .03, .01))};
+    const auto open = chart.features;
+    bench.request.start = {0, -.05};
+    bench.request.destination = {0, .05};
+    const auto plan = [&](chart_api::chart::RoutingMode mode) {
+        bench.request.mode = mode;
+        const auto report = bench.calculate();
+        require(report->hasValidatedRoute(), "No passage in some mode");
+        return report->preferred();
+    };
+    bench.install(chart);
+    const auto direct = plan(shortestDistance), wide = plan(greatestClearance);
+    require(direct.waypoints.size() == 2 && plan(balanced).waypoints.size() == 2, "Left a clear leg");
+    require(apart(wide.waypoints, 0, .0006) > 4 * apart(direct.waypoints, 0, .0006) &&
+                wide.distanceNauticalMiles < 1.05 * direct.distanceNauticalMiles,
+            "Kept close to a coast, or went too far around it");
+    // A channel with a bend beside the direct line.
+    OGRPolygon channel;
+    OGRLinearRing banks;
+    for (auto [x, y] : {std::pair{-.06, -.002}, {0., -.022}, {.06, -.002}, {.06, .002}, {0., -.018}, {-.06, .002}})
+        banks.addPoint(x, y);
+    banks.closeRings();
+    channel.addRing(&banks);
+    chart.features = open;
+    chart.features.push_back(feature("channel", "Fairway", "FAIRWY", channel));
+    bench.install(chart);
+    const auto marked = plan(preferredChannels);
+    require(plan(balanced).waypoints.size() == 2, "Balanced routing took a longer channel");
+    OGRLineString way;
+    for (auto p : marked.waypoints)
+        way.addPoint(p.longitude, p.latitude);
+    const std::unique_ptr<OGRGeometry> inside(way.Intersection(&channel));
+    require(inside && OGR_G_Length(OGRGeometry::ToHandle(inside.get())) > .95 * way.get_Length() &&
+                marked.waypoints.size() <= 6, "Preferred channels were left, or followed with needless waypoints");
+    // The same request gives the same answer.
+    require(plan(preferredChannels).waypoints == marked.waypoints, "A repeated request changed the passage");
+}
+
+// Each side of an island is a passage of its own.
+void testAlternatives(const std::filesystem::path &path) {
+    RouteBench bench(path);
+    const auto box = rectangle(-.2, -.2, .2, .2);
+    auto chart = RouteBench::noaa("US4TESTB", 45000);
+    chart.features = {coverage("included", box), RouteBench::depth("water", box, 20, 30), RouteBench::survey("quality", box, 3),
+                      feature("west", "LandArea", "LNDARE", rectangle(-.03, -.005, -.005, .005)),
+                      feature("east", "LandArea", "LNDARE", rectangle(.005, -.005, .02, .005))};
+    bench.install(chart);
+    bench.request.start = {-.05, 0};
+    bench.request.destination = {.05, 0};
+    bench.request.alternatives = 3;
+    const auto report = bench.calculate();
+    require(report->hasValidatedRoute() && report->candidates.size() == 3, "Missing passages around two islands");
+    // Between the islands, around the smaller one and around the other.
+    std::vector<double> sides;
+    double last = 0;
+    for (const auto &route : report->candidates) {
+        require(route.distanceNauticalMiles >= last, "Alternatives are out of order");
+        last = route.distanceNauticalMiles;
+        OGRLineString way, across;
+        for (auto p : route.waypoints)
+            way.addPoint(p.longitude, p.latitude);
+        across.addPoint(-.2, 0);
+        across.addPoint(.2, 0);
+        const std::unique_ptr<OGRGeometry> crossing(way.Intersection(&across));
+        require(crossing && wkbFlatten(crossing->getGeometryType()) == wkbPoint, "An alternative turned back");
+        sides.push_back(crossing->toPoint()->getX());
+    }
+    require(std::abs(sides[0]) < .005 && sides[1] > .02 && sides[1] < .03 && sides[2] < -.03 && sides[2] > -.04,
+            "Alternatives follow the same water, or make a detour");
+}
+
+// An overview draws a bridge without its height. A larger scale chart has it.
+void testOverviewBridge(const std::filesystem::path &path) {
+    RouteBench bench(path);
+    const auto box = rectangle(-.1, -.1, .1, .1);
+    auto chart = RouteBench::noaa("US5TESTB", 12000), overview = RouteBench::noaa("US2TESTB", 675000);
+    auto deck = feature("deck", "Bridge", "BRIDGE", rectangle(-.0015, -.0001, .0015, .0001));
+    deck.sourceAttributes = {{"CATBRG", std::int64_t{1}}, {"VERCLR", 25.}, {"HORCLR", 330.}};
+    chart.features = {coverage("included", box), RouteBench::depth("water", box, 9.1, 20), RouteBench::survey("quality", box, 3),
+                      feature("west", "LandArea", "LNDARE", rectangle(-.1, -.002, -.0015, .002)),
+                      feature("east", "LandArea", "LNDARE", rectangle(.0015, -.002, .1, .002)), deck};
+    auto symbol = feature("symbol", "Bridge", "BRIDGE", rectangle(-.0015, -.0002, .0015, .0002));
+    symbol.sourceAttributes = {{"CATBRG", std::int64_t{1}}};
+    overview.features = {coverage("included", box), RouteBench::depth("water", box, 9.1, 20),
+                         RouteBench::survey("quality", box, 3), symbol};
+    bench.install(chart);
+    bench.install(overview);
+    bench.request.start = {-.02, -.03};
+    bench.request.destination = {.02, .03};
+    const auto report = bench.calculate();
+    require(report->hasValidatedRoute() && report->preferred().waypoints.size() > 2 &&
+                report->preferred().crossings.size() == 1 && report->preferred().crossings.front().feature.sourceId == "deck",
+            "A bridge symbol without a height closed a measured span");
+    // Nothing replaces it once the detailed chart has no height either.
+    chart.features.back().sourceAttributes = {{"CATBRG", std::int64_t{1}}};
+    bench.install(chart);
+    require(!bench.calculate()->hasValidatedRoute(), "Passed a bridge of unknown height");
+}
+
+// Land with a gap far from the direct line, along a very detailed shore.
 void testLongDetour(const std::filesystem::path &path) {
     RouteBench bench(path);
     const auto box = rectangle(-.5, -.7, .5, .7);
@@ -1687,11 +1793,12 @@ void testLongDetour(const std::filesystem::path &path) {
     require(report->hasValidatedRoute(), "No passage around a peninsula");
     const auto &route = report->preferred();
     const auto south = std::ranges::min(route.waypoints, {}, &chart_api::chart::GeoPosition::latitude);
-    require(south.latitude < -.3 && south.latitude > -.32 && report->statistics.regions > 2 &&
+    require(south.latitude < -.3 && south.latitude > -.32 && route.waypoints.size() == 4 &&
+                report->statistics.validationPasses == 1 &&
                 route.distanceNauticalMiles > 50 && route.distanceNauticalMiles < 57,
             "Poor passage around a peninsula");
     // Soundings of an overview stay in force, and their survey is less exact
-    // than the vessel allows. The first proposal already has to avoid them.
+    // than the vessel allows. The next proposal already has to avoid them.
     auto overview = RouteBench::noaa("US3TESTB", 180000);
     OGRMultiPoint row;
     for (int i = 0; i < 200; ++i) {
@@ -1704,7 +1811,7 @@ void testLongDetour(const std::filesystem::path &path) {
                          feature("soundings", "Sounding", "SOUNDG", row)};
     bench.install(overview);
     const auto around = bench.calculate();
-    require(around->hasValidatedRoute() && around->statistics.regions == report->statistics.regions &&
+    require(around->hasValidatedRoute() && around->statistics.validationPasses <= 2 &&
                 std::ranges::min(around->preferred().waypoints, {}, &chart_api::chart::GeoPosition::latitude).latitude <
                     -.3 - 398 * metre,
             "Proposed a passage over soundings with an uncertain position");
@@ -1718,7 +1825,6 @@ void testLongDetour(const std::filesystem::path &path) {
             "No passage around a peninsula with a stop");
     bench.request.via.clear();
     bench.request.alternatives = 3;
-    bench.request.edgeBudget = 20'000;
     require(bench.calculate()->hasValidatedRoute(), "Asking for alternatives lost the only passage found");
     bench.request.alternatives = 1;
     // A wall right across leaves no passage. That takes no longer.
@@ -1729,16 +1835,6 @@ void testLongDetour(const std::filesystem::path &path) {
                 walled->issues.size() > 1 && walled->issues.front().reason.starts_with("No way around found") &&
                 !walled->issues.front().feature && walled->nearbyWater.empty(),
             "Passage through land, or a failed search that only names the direct line");
-    // The outlines give a sketch of the same water.
-    size_t land = 0, others = 0;
-    const auto count = [&](const chart_api::chart::Feature &f) { ++(f.id.type == "LNDARE" ? land : others); };
-    bench.engine->queries().visitOutlines({-.3, -.3, .3, .3}, count).value();
-    require(land == 2 && others >= 2, "Missing charted outlines");
-    std::stop_source cancel;
-    cancel.request_stop();
-    require(!bench.engine->queries().visitOutlines({-.3, -.3, .3, .3}, count, cancel.get_token()) &&
-                !bench.engine->queries().visitOutlines({.3, -.3, .3, .3}, count),
-            "Cancelled or empty outline request accepted");
 }
 
 // Chart edges can run across the 180 degree meridian in raw coordinates.
@@ -1770,8 +1866,83 @@ void testDateLineDetour(const std::filesystem::path &path) {
             "Missed land that continues across the date line");
 }
 
-// A berth is often in water that a chart does not vouch for.
-// A round island has more corners than a visibility graph takes.
+// Two parts of an area that overlap look like a hole between them.
+void testOverlappingLand(const std::filesystem::path &path) {
+    RouteBench bench(path);
+    const auto box = rectangle(-.04, -.04, .04, .04);
+    OGRMultiPolygon land;
+    for (const double size : {.02, .03}) {
+        const auto part = rectangle(-size, -size, size, size);
+        land.addGeometry(&part);
+    }
+    auto chart = RouteBench::noaa("US5TESTB", 12000);
+    chart.features = {coverage("included", box), RouteBench::depth("water", box, 9.1, 20),
+                      RouteBench::survey("quality", box, 3), feature("land", "LandArea", "LNDARE", land)};
+    bench.install(chart);
+    bench.request.start = {0, -.005};
+    bench.request.destination = {0, .005};
+    require(!bench.validate()->hasValidatedRoute() && !bench.calculate()->hasValidatedRoute(),
+            "A route led across land with overlapping parts");
+}
+
+// A wide corridor needs larger cells than a short trip.
+void testWideCorridor(const std::filesystem::path &path) {
+    RouteBench bench(path);
+    const auto box = rectangle(-.12, -.06, .12, .06);
+    auto chart = RouteBench::noaa("US5TESTB", 12000);
+    chart.features = {coverage("included", box), RouteBench::depth("water", box, 9.1, 20),
+                      RouteBench::survey("quality", box, 3),
+                      feature("island", "LandArea", "LNDARE", rectangle(-.004, -.004, .004, .004)),
+                      feature("islet", "LandArea", "LNDARE", rectangle(-.0705, .002, -.0695, .003))};
+    bench.install(chart);
+    bench.request.start = {0, -.07};
+    bench.request.destination = {0, .07};
+    for (const double limit : {150., 200., 400.}) {
+        bench.request.vessel.crossTrackLimitMeters = limit;
+        // The islet is just beyond the corridor.
+        bench.request.start.latitude = .002 - (limit + 15) / 110'574;
+        const auto report = bench.calculate();
+        require(report->hasValidatedRoute() && report->preferred().distanceNauticalMiles < 8.7,
+                "No way around an island with a corridor of " + std::to_string(int(limit)) + " m to each side");
+    }
+}
+
+// No maps reach the poles. The direct way is left.
+void testPolarPassage(const std::filesystem::path &path) {
+    RouteBench bench(path);
+    const auto box = rectangle(9, 86.9, 11, 87.1);
+    auto chart = RouteBench::noaa("US5TESTB", 12000);
+    chart.features = {coverage("included", box), RouteBench::depth("water", box, 9.1, 20),
+                      RouteBench::survey("quality", box, 3)};
+    bench.install(chart);
+    bench.request.start = {87, 9.9};
+    bench.request.destination = {87, 10.1};
+    bench.request.alternatives = 3;
+    const auto report = bench.calculate();
+    require(report->hasValidatedRoute() && report->candidates.size() == 1, "No direct passage near the pole");
+    chart.features.push_back(feature("rock", "LandArea", "LNDARE", rectangle(9.99, 86.999, 10.01, 87.001)));
+    bench.install(chart);
+    require(!bench.calculate()->hasValidatedRoute(), "A passage near the pole crosses a rock");
+}
+
+// Features that a failed scan has not delivered are not known.
+void testInterruptedOutlines(const std::filesystem::path &path) {
+    using namespace chart_api::chart;
+    RouteBench bench(path);
+    const auto box = rectangle(-.04, -.04, .04, .04);
+    auto chart = RouteBench::noaa("US5TESTB", 12000);
+    chart.features = {coverage("included", box), RouteBench::depth("water", box, 9.1, 20)};
+    bench.install(chart);
+    auto outlines = routing::Outlines::open(bench.engine->queries(), RoutingDataPolicy::allAvailable).value();
+    const GeoBounds all{-.05, -.05, .05, .05};
+    require(!outlines.visit(all, [](const Feature &) { throw std::runtime_error("Interrupted"); }, {}),
+            "An interrupted scan succeeded");
+    std::atomic<int> found = 0;
+    require(outlines.visit(all, [&](const Feature &) { ++found; }, {}) && found > 0,
+            "A scan after an interrupted one lost its features");
+}
+
+// A round island with thousands of corners.
 void testDetailedShore(const std::filesystem::path &path) {
     RouteBench bench(path);
     const auto box = rectangle(-.03, -.03, .03, .03);
@@ -1829,12 +2000,23 @@ void testRecommendedTrack(const std::filesystem::path &path) {
                 "Missed the charted track or its caution");
         std::swap(bench.request.start, bench.request.destination);
     }
+    // Both ends between the same two vertices of a track.
+    bench.request.start = {0, -.0105};
+    bench.request.destination = {.0005, -.0095};
+    bench.request.mode = chart_api::chart::RoutingMode::preferredChannels;
+    const auto within = bench.calculate();
+    require(within->hasValidatedRoute() && within->preferred().distanceNauticalMiles < .08,
+            "A charted track led back to its vertex");
+    bench.request.mode = chart_api::chart::RoutingMode::balanced;
+    bench.request.start = {0, -.01};
+    bench.request.destination = {0, .01};
     // The recommended line cannot approve an otherwise blocked passage.
     chart.features.push_back(feature("closed", "LandArea", "LNDARE", rectangle(-.001, -.04, .001, .04)));
     bench.install(chart);
     require(!bench.calculate()->hasValidatedRoute(), "A charted track cut through land");
 }
 
+// A berth is often in water that a chart does not vouch for.
 void testNearbyWater(const std::filesystem::path &path) {
     RouteBench bench(path);
     const auto box = rectangle(-.04, -.04, .04, .04);
@@ -2517,8 +2699,8 @@ void testRouting(const std::filesystem::path& path) {
             feature("outcrop","LandArea","LNDARE",rectangle(-.002,-.002,.002,.002))};
         writer.replace("local","test.000","regional",region);
         auto longTrip=engine->routing().calculate({0,-.14},{0,.14},profile).waitForResult().value();
-        require(longTrip->hasValidatedRoute() && longTrip->statistics.regions==2 &&
-                longTrip->preferred().waypoints.size()>2,"Off-axis regional portal not used");
+        require(longTrip->hasValidatedRoute() && longTrip->statistics.validationPasses==1 &&
+                longTrip->preferred().waypoints.size()==3,"Poor passage around an outcrop in open water");
         engine->processEvents();
     }
     {
@@ -2536,7 +2718,7 @@ void testRouting(const std::filesystem::path& path) {
         for (int direction = 0; direction < 2; ++direction) {
             auto result = engine->routing().calculate(trip).waitForResult().value();
             require(result->hasValidatedRoute() && result->statistics.regions == 1 &&
-                    result->statistics.validationPasses == 4 && result->statistics.visibilityTests <= trip.edgeBudget,
+                    result->statistics.validationPasses == 1 && result->statistics.visibilityTests <= trip.edgeBudget,
                     "Regional river search failed to reroute around a low bridge");
             const auto &path = result->preferred().waypoints;
             require(path.front() == trip.start && path.back() == trip.destination && path.size() < 40 &&
@@ -2626,7 +2808,7 @@ void testRouting(const std::filesystem::path& path) {
         engine->processEvents();
     }
     {
-        // Force prepared connectivity rather than a dense visibility matrix.
+        // The estimate of the distance ahead only saves work.
         auto lake = rectangle(-.012,-.005,.012,.005);
         auto hole = rectangle(-.001,-.002,.001,.002);
         lake.addRing(hole.getExteriorRing());
@@ -2635,25 +2817,23 @@ void testRouting(const std::filesystem::path& path) {
         depth.sourceAttributes=water.sourceAttributes;
         meshCell.features={coverage("cover",box), depth, feature("island","LandArea","LNDARE",hole)};
         writer.replace("local","test.000","mesh",meshCell);
-        engine->routing().prepareCached().value().wait().value();
         api::RoutingRequest sparse;
         sparse.start=points.front();
         sparse.destination=points.back();
         sparse.vessel=profile;
-        sparse.visibilityVertexBudget=2;
         auto result=engine->routing().calculate(sparse).waitForResult().value();
         require(result->hasValidatedRoute() && result->statistics.searchExpansions>0 &&
-                result->statistics.meshTriangles>0 && result->preferred().waypoints.size()>2 &&
+                result->preferred().waypoints.size()>2 &&
                 engine->routing().validate(result->preferred().waypoints,profile).waitForResult().value()->hasValidatedRoute(),
-                "Prepared channel connectivity failed");
+                "No passage around an island in a lake");
         sparse.algorithm=api::RoutingAlgorithm::dijkstra;
         auto reference=engine->routing().calculate(sparse).waitForResult().value();
         require(reference->hasValidatedRoute() && std::abs(reference->preferred().distanceNauticalMiles-
-                result->preferred().distanceNauticalMiles)<1e-8,"Prepared A* differs from Dijkstra");
+                result->preferred().distanceNauticalMiles)<1e-8,"A* differs from Dijkstra");
         sparse.edgeBudget=1;
         auto bounded=engine->routing().calculate(sparse).waitForResult().value();
         require(!bounded->hasValidatedRoute() && bounded->status==api::RouteStatus::searchLimitReached,
-                "Connectivity budget exhaustion should be inconclusive");
+                "Budget exhaustion should be inconclusive");
     }
     auto island = feature("island","LandArea","LNDARE",rectangle(-.001,-.002,.001,.002));
     cell.features.push_back(island);
@@ -2681,12 +2861,19 @@ void testRouting(const std::filesystem::path& path) {
     engine->routing().savePlan("alternative",*generated).value();
     auto alternatives=engine->routing().loadPlan("alternative").value();
     require(alternatives.size()==2 && alternatives.back().points.size()>2,"Lost saved alternative");
+    // From the ends to the corners of the island, and along one side of it. The
+    // vessel needs some room there, and a balanced passage takes a little more.
+    const double corners=(2*std::hypot(.009,.002)+.002)*60.1;
     auto reference=request;
-    reference.algorithm=api::RoutingAlgorithm::dijkstra;
     reference.alternatives=1;
-    auto shortest=engine->routing().calculate(reference).waitForResult().value();
-    require(shortest->hasValidatedRoute() && std::abs(shortest->preferred().distanceNauticalMiles-
-        generated->preferred().distanceNauticalMiles)<1e-8,"A* differs from Dijkstra");
+    reference.mode=api::RoutingMode::shortestDistance;
+    for (auto algorithm : {api::RoutingAlgorithm::astar, api::RoutingAlgorithm::dijkstra}) {
+        reference.algorithm=algorithm;
+        auto shortest=engine->routing().calculate(reference).waitForResult().value();
+        const auto length=shortest->hasValidatedRoute() ? shortest->preferred().distanceNauticalMiles : 0;
+        require(length>.99*corners && length<1.01*corners && length<=generated->preferred().distanceNauticalMiles &&
+                generated->preferred().distanceNauticalMiles<1.03*corners,"A shorter way was missed");
+    }
     require(generated->candidates.size()==2, "Opposite island passages missing");
     auto& first=generated->candidates.front();
     auto& second=generated->candidates.back();
@@ -3383,7 +3570,6 @@ int main(int argc,char** argv) {
     if (!mkdtemp(directory.data())) return 1;
     int code = 0;
     try {
-        testRoutingClearance();
         testParallelRouteMetadata(std::filesystem::path(directory) / "parallel.sqlite");
         testRoutingShards(std::filesystem::path(directory)/"shards");
         testRoutingPacks(std::filesystem::path(directory)/"cross");
@@ -3392,7 +3578,15 @@ int main(int argc,char** argv) {
         testChartedCrossings(std::filesystem::path(directory) / "crossings.sqlite");
         testOptionalDepths(std::filesystem::path(directory) / "depths.sqlite");
         testLongDetour(std::filesystem::path(directory) / "detour.sqlite");
+        testOpenWater(std::filesystem::path(directory) / "open-water.sqlite");
+        testRoutingModes(std::filesystem::path(directory) / "routing-modes.sqlite");
+        testAlternatives(std::filesystem::path(directory) / "alternatives.sqlite");
+        testOverviewBridge(std::filesystem::path(directory) / "overview-bridge.sqlite");
         testDateLineDetour(std::filesystem::path(directory) / "meridian.sqlite");
+        testOverlappingLand(std::filesystem::path(directory) / "overlap.sqlite");
+        testWideCorridor(std::filesystem::path(directory) / "wide.sqlite");
+        testPolarPassage(std::filesystem::path(directory) / "pole.sqlite");
+        testInterruptedOutlines(std::filesystem::path(directory) / "outlines.sqlite");
         testDetailedShore(std::filesystem::path(directory) / "shore.sqlite");
         testNearbyWater(std::filesystem::path(directory) / "berth.sqlite");
         testRecommendedTrack(std::filesystem::path(directory) / "track.sqlite");

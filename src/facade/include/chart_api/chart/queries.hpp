@@ -211,15 +211,6 @@ public:
     Result<Observations> routingEvidence(std::span<const GeoPosition>, double radiusMeters, std::stop_token = {},
                                          RoutingDataPolicy = RoutingDataPolicy::allAvailable,
                                          std::span<const double> segmentRadii = {}) const;
-    // The same features. Only soundings have their own quality and reference
-    // levels, all others those of the dataset. For proposals over a wide area.
-    Result<Observations> provisionalEvidence(std::span<const GeoPosition>, double radiusMeters, std::stop_token = {},
-                                             RoutingDataPolicy = RoutingDataPolicy::allAvailable) const;
-    // Depth areas, land, structures and regulated areas as encoded. Quality
-    // and reference levels are those of the dataset, so this can sketch a
-    // course but not confirm one.
-    Result<void> visitOutlines(GeoBounds, const std::function<void(const Feature&)>&, std::stop_token = {},
-                               RoutingDataPolicy = RoutingDataPolicy::allAvailable) const;
     Result<Observations> featuresAlongRoute(std::span<const GeoPosition>, double corridorMeters = 0,
                                             std::stop_token = {}) const;
     Result<Observations> depthEvidenceAlongRoute(std::span<const GeoPosition>, double corridorMeters = 0,

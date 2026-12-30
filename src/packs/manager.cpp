@@ -420,6 +420,8 @@ void verifyTree(const fs::path& root,const Json& m,std::stop_token stop,bool reh
         }
         require(count && count==records,"Inventory count mismatch");
         for (auto name:{"routing.sqlite","depths.sqlite"}) {
+            // Route planning no longer reads the first one.
+            if (std::string_view(name)=="routing.sqlite" && !fs::exists(root/name)) continue;
             auto index=openDb(root/name,SQLITE_OPEN_READONLY);
             Statement version(index.get(),"PRAGMA user_version");
             require(version.row() && version.integer(0)==5,"Incompatible chart index");

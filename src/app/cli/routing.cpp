@@ -122,17 +122,11 @@ int routeCommand(int argc, char **argv) {
             if (count < 1 || count > 5 || std::floor(count) != count)
                 throw std::invalid_argument("Expected 1-5 alternatives");
             request.alternatives = static_cast<unsigned>(count);
-        } else if (arg == "--routing-visibility-vertices" || arg == "--routing-edge-budget" ||
-                   arg == "--routing-portal-budget") {
+        } else if (arg == "--routing-edge-budget") {
             auto v = number(value);
             if (!(v > 0 && v <= 10000000 && std::floor(v) == v))
                 throw std::invalid_argument("Expected positive integer budget");
-            if (arg == "--routing-edge-budget")
-                request.edgeBudget = static_cast<unsigned>(v);
-            else if (arg == "--routing-portal-budget")
-                request.portalBudget = static_cast<unsigned>(v);
-            else
-                request.visibilityVertexBudget = static_cast<unsigned>(v);
+            request.edgeBudget = static_cast<unsigned>(v);
         } else if (arg == "--routing-algorithm") {
             if (value == "dijkstra")
                 request.algorithm = RoutingAlgorithm::dijkstra;
@@ -313,9 +307,7 @@ int routeCommand(int argc, char **argv) {
                        {"minimumLateral", p.minimumLateralClearanceMeters},
                        {"crossTrackLimit", p.crossTrackLimitMeters},
                        {"turningRadius", p.minimumTurningRadiusMeters}};
-    json["statistics"] = {{"graphVertices", r.statistics.graphVertices},
-                          {"visibilityTests", r.statistics.visibilityTests},
-                          {"meshTriangles", r.statistics.meshTriangles},
+    json["statistics"] = {{"visibilityTests", r.statistics.visibilityTests},
                           {"searchExpansions", r.statistics.searchExpansions},
                           {"searchRegions", r.statistics.regions},
                           {"validationPasses", r.statistics.validationPasses},

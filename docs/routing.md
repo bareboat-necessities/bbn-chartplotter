@@ -43,19 +43,11 @@ chartplotter --route-from -0.01,0 --route-to 0.01,0 --cache-dir ./cache \
 
 CLI coordinates are longitude,latitude. Repeat `--route-via` in travel order. GPX exports the preferred passage. The SDK offers `calculate(start,destination,vessel)`, `calculate(start,destination)`, `calculateTo(destination)` and `calculateVia(start,via,destination)`. The last three require [confirmed vessel settings](routing/vessel-profiles.md). See [passage validity and recalculation](routing/route-validation.md). A current valid fix is required for calculateTo.
 
-The planner checks the direct itinerary first. For a leg over 10 NM it then [sketches a rough course](routing/pathfinding.md#long-detours) on the charts and searches in detail along it. Shorter legs start with windows of 250 m and 1 km around the direct line and use the sketch if these have no way through. A wreck, obstruction or isolated rock can also trigger a 50 m search if the vessel corridor fits. Each proposed route goes through independent validation against the original chart evidence.
+The planner looks for a short way with few turns on [maps of the charted water](routing/pathfinding.md#charted-water-maps) that it draws for the vessel. A clear direct itinerary needs no search. Each proposed route goes through independent validation against the original chart evidence, and anything that rejects it is avoided by the next proposal. The same search serves [alternatives](routing/pathfinding.md#alternatives) and the other [modes](routing/pathfinding.md#modes). A request accepts up to 32 via points and one to five candidates.
 
 A start or destination in a marina is often in water without a sufficient charted depth. The search does not move it. The result then names the reason and offers the nearest usable water in `nearbyWater`.
 
-The [search algorithm](routing/pathfinding.md) uses a visibility graph for smaller problems and a triangle graph when the visibility budget is exceeded. Balanced mode accounts for turn costs and travel outside charted fairways. Shortest-distance mode prioritizes length. A request accepts up to 32 via points and one to five candidates.
-
-| Search setting | Default | Allowed range |
-| --- | ---: | ---: |
-| `--routing-visibility-vertices` | 2,048 | 2–2,048 |
-| `--routing-portal-budget` | 12 | 3–32 |
-| `--routing-edge-budget` | 500,000 | 1–10,000,000 |
-
-For a single balanced or shortest-distance passage the engine divides a long course into up to 64 sections of about 10 NM each, with windows of 1 and 3 km around the course. Only the cheapest path to each intermediate crossing survives. With via points each leg is searched on its own. A bounded search can miss feasible routes. Exhausting a budget does not prove that the destination is unreachable.
+`--routing-edge-budget` limits the work on each leg. The default is 500,000 and the range 1–10,000,000. A bounded search can miss feasible routes. Exhausting the budget does not prove that the destination is unreachable.
 
 ## Storage, viewer and guidance
 
@@ -73,7 +65,7 @@ After **Use route** or a successful **Check**, export the unchanged passage to k
 
 Call `routing().guidance(candidate, activeLeg)` with a zero-based leg index to read guidance from a fresh fix. Cross-track (positive to starboard) and along-track distances share the WGS84 projection used by the monitor and tracker. Time to the waypoint requires positive closing speed. For continuous updates, call `routing().startGuidance(candidate.id, activeLeg)` on a current validated result. Read `navigation().snapshot().route` after host fixes or freshness changes. Use `suspendGuidance()`, `resumeGuidance()`, `confirmNextLeg(snapshot.revision, snapshot.leg)` and `stopGuidance()` on the routing facade. Confirm the revision and leg the operator reviewed. A lost fix blocks confirmation and restarts any required wait. A reliable fix inside the waypoint radius can restore a previously observed arrival. If a transition reports `historyLost`, refresh the navigation snapshot before acting. Multi-leg plans with positive turn radius cannot use the straight-leg tracker.
 
-Detour searches reuse triangle connectivity and simplified geographic outlines in the cache's routing.sqlite. Geometry is keyed by source fingerprint, WKB hash and generator table version, independent of vessel. Read failure falls back to source geometry. To warm this cache for a small region, use `chartplotter --prepare-routing west,south,east,north --cache-dir ./cache` with decimal degrees. Regional preparation streams spatial candidates from local and mounted stores in batches. A bounding box may cache extra outlines. Successful preparation establishes no survey, coverage or clearance claim. A full scan retires obsolete source fingerprints. Search still requires the original feature databases.
+Planning reads the original outlines from the feature database. It does not use the triangle connectivity and simplified outlines in `routing.sqlite`, and packs without that file work the same. The index can still be built for [older versions](routing/routing-packs.md). Geometry is keyed by source fingerprint, WKB hash and generator table version, independent of vessel. For a small region, use `chartplotter --prepare-routing west,south,east,north --cache-dir ./cache` with decimal degrees. Regional preparation streams spatial candidates from local and mounted stores in batches. A bounding box may cache extra outlines. Successful preparation establishes no survey, coverage or clearance claim. A full scan retires obsolete source fingerprints. Search still requires the original feature databases.
 
 ## Time and water levels
 
@@ -126,7 +118,7 @@ chartplotter --routing-status --cache-dir ./fixture
 chartplotter --verify-routing --cache-dir ./fixture
 ```
 
-Without a bounding box, `--prepare-routing` runs the same bulk operation as `--prepare-routing-cached`. Bulk and regional preparation scan indexed candidates from the local store and the running engine’s mounted chart packs. Both batch geometry and reuse unchanged connectivity records and outlines. Search reads the required compact `routing.sqlite` in every mounted vector pack. Unsupported index tables do not authorize clearance. Status and verification report the writable index size in bytes and counts of outlines and triangles. Verification checks local SQLite integrity and record checksums. Use `chartplotter --verify-pack ID` to verify an installed pack.
+Without a bounding box, `--prepare-routing` runs the same bulk operation as `--prepare-routing-cached`. Bulk and regional preparation scan indexed candidates from the local store and the running engine’s mounted chart packs. Both batch geometry and reuse unchanged connectivity records and outlines. Status and verification report the writable index size in bytes and counts of outlines and triangles. Verification checks local SQLite integrity and record checksums. Use `chartplotter --verify-pack ID` to verify an installed pack.
 
 An isolated straight two-vertex SpanFixed feature can qualify if its fixed height is resolved, the encoded horizontal clearance covers the whole span, the full vessel corridor stays off the ends and no operating conditions or associations are pending. The validator accepts an overhead cable only with a resolved safe clearance. Unconfirmed openings and aggregate bridge features remain blocked. Inspect the candidate's crossings for feature identities and clearance references.
 
@@ -155,7 +147,7 @@ Cell 1W7RH580 edition 11 update 0 returned insufficient evidence at departure fo
 * `reachableArea(position, vessel, rangeNM, directions)` returns independently checked radial passages for 4–64 bearings, up to 50 NM. The default is 16 bearings out to 1 NM. Each blocked ray is refined up to ten times. Only the union of returned corridors was checked. Do not fill the space between rays or infer that no other passage exists.
 * `RouteEditor` maintains a working list of coordinates with insert, erase, reverse, split, join, undo and redo. A split retains the common point on both sides. The last 64 edits are undoable. Validate the resulting points before using them. `saveWaypoint` and `waypoint` store and retrieve individual positions by name in navigation.sqlite.
 
-Select `RoutingAlgorithm::dijkstra` to run a reference search without the A* heuristic. Other routing modes include `fastestPassage` (requires cruising speed, considers a constant current), `preferredChannels` (penalizes distance outside fairway polygons) and `greatestClearance` (penalizes proximity to buffered search boundaries including the search window). These are local graph preferences. For scheduled crossings see [opening spans and locks](#opening-spans-and-locks) and the [avoidance and waiting modes](routing/pathfinding.md). All variants retain the independent corridor check. Directional passages with unconfirmed traffic flow are excluded.
+Select `RoutingAlgorithm::dijkstra` to run a reference search without an estimate of the distance ahead. Other [routing modes](routing/pathfinding.md#modes) include `fastestPassage` (requires cruising speed, considers a constant current), `preferredChannels` (penalizes distance outside fairway polygons) and `greatestClearance` (penalizes proximity to dangers). For scheduled crossings see [opening spans and locks](#opening-spans-and-locks). All variants retain the independent corridor check. Directional passages with unconfirmed traffic flow are excluded.
 
 Use `--prepare-routing-radius longitude,latitude,radiusNM` for a bounding region around a point. Optional CLI time and current arguments use UTC Unix seconds, speed in knots, water levels in metres, and current components in m/s. The following example uses artificial bounds for the fixture.
 

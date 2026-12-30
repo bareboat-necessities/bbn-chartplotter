@@ -28,10 +28,8 @@ enum class NavigationSubset { full, coverage, areas, nearbyDepth, shore, barrier
 
 // Which features to resolve metadata for. With values, only for those with a
 // charted value. Metadata over its working limits then leaves the values of
-// that feature uncertain and the rest of the answer complete. With defaults,
-// only for soundings, which lie in one survey each. All other values get the
-// reference levels and units of the dataset.
-enum class NavigationMetadata { every, values, defaults };
+// that feature uncertain and the rest of the answer complete.
+enum class NavigationMetadata { every, values };
 
 struct NavigationQuery {
     NavigationQueryKind kind{NavigationQueryKind::point};
@@ -118,8 +116,6 @@ struct NavigationQueryResult {
 // Indexed WGS84 analysis independent of viewport, portrayal and relief.
 // Results retain their source observations, datums and quality attributes.
 [[nodiscard]] bool fitsCorridorBudget(std::span<const GeoPoint>);
-[[nodiscard]] std::vector<std::size_t> corridorLegs(const NavigationQuery&,std::span<const std::uint8_t>,
-                                                     std::stop_token);
 [[nodiscard]] bool clearsSpanEnds(const NavigationQuery&, std::span<const std::uint8_t> wkb,
                                    double width, std::stop_token);
 // Require the union of qualifying WKB polygons to cover every metric section.
@@ -144,7 +140,11 @@ public:
     ~CorridorSections();
     // Legs whose section touches the geometry.
     [[nodiscard]] std::vector<std::size_t> legs(std::span<const std::uint8_t> wkb) const;
-    [[nodiscard]] bool covers(std::span<const CorridorEvidence>, bool requireDepth) const;
+    // Where the geometry first comes within the corridor, on its axis.
+    [[nodiscard]] std::optional<GeoPoint> contact(std::span<const std::uint8_t> wkb) const;
+    // Optionally find a place in every leg that has a gap.
+    [[nodiscard]] bool covers(std::span<const CorridorEvidence>, bool requireDepth,
+                              std::vector<GeoPoint>* gaps = nullptr) const;
     // Charts that supply the detail for an observation of the given chart.
     // Empty if a touched part of the corridor lies outside that detail.
     [[nodiscard]] std::vector<std::size_t> replacedBy(std::size_t chart, std::span<const std::uint8_t> wkb) const;
@@ -157,12 +157,13 @@ private:
 // Smallest distance in metres between two charted geometries. Empty if
 // either cannot be projected near the first one.
 [[nodiscard]] std::optional<double> separation(std::span<const std::uint8_t>, std::span<const std::uint8_t>);
-// Visit the depth areas, land, structures and regulated areas within an extent,
-// with the values as encoded and the reference levels of the dataset. It does
-// not resolve metadata or coverage, so it can only sketch a course. Returns
-// false if a page of the scan could not be read.
+// Visit the depth areas, land, structures, dangers and regulated areas within an
+// extent, with the values as encoded and the reference levels of the dataset. It
+// does not resolve metadata, links or coverage, so it can only guide a proposal.
+// Several workers call the visitor concurrently. Returns false if the scan could not be completed.
 [[nodiscard]] bool visitOutlines(const FeatureStore& store, FeatureQueryExtent extent,
-    const std::function<void(const NavigationMatch&)>& visitor, std::stop_token stop = {});
+    const std::function<void(const NavigationMatch&)>& visitor, std::stop_token stop = {},
+    unsigned workers = 1, const FeatureStore::RecordFilter& wanted = {});
 // Only independent, unbudgeted routing metadata groups can run concurrently.
 [[nodiscard]] NavigationQueryResult queryNavigation(const FeatureStore& store,
     const NavigationQuery& query, std::stop_token stop = {}, unsigned workers = 1);
