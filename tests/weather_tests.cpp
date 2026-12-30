@@ -253,6 +253,12 @@ int main(int argc, char** argv) try {
     };
     open("gfs.grib2");
     auto state = w.state();
+    auto& actions = engine->actions();
+    expect(actions.state(ActionId::fitWeather).enabled, "Missing forecast fit action");
+    ok(actions.execute(ActionId::fitWeather));
+    auto fitted = actions.view();
+    ok(actions.fitBounds(state.bounds));
+    expect(actions.view() == fitted, "Wrong forecast fit");
     expect(changed && state.inventory->messages.size() == 3 && state.inventory->messages.front().edition == 2,
            "Inventory or events");
     expect(state.valid - state.run.reference == 72h && state.times.size() == 1, "Forecast lead");

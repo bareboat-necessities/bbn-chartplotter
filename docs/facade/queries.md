@@ -4,15 +4,20 @@ Build with feature database support to enable Queries. Choose storage.cacheDirec
 
 pick returns the chart plane and feature identities for the last presented scene, including a generation lease for immutable lookup. Keep that identity while reading the feature, then release it to allow retired cache generations to be collected. feature returns source identifiers, class, attributes, associations and WKB in the dataset CRS. Supporting text for picked records is restricted to the pinned generation. search uses the existing indexed text and extent filters. featuresWithin and featuresAlongRoute use geographic geometry. Pass a corridor radius in metres for a buffered route.
 
-findObjects answers what people ask for: the nearest objects of some classes, a name, or both. It looks through the feature database and every installed pack, with all their shards, and lists an object once even if several charts show it. A kind can narrow a class to values of one attribute. Names match by the beginning of each word, in any order. A whole name comes first, then the nearest. FoundObject has the distance and true bearing to the nearest part of the object, the light as charts write it and the charted attributes. The attributes keep the units of the chart. clearanceMeters and depthMeters are converted, and empty if the chart gives no value or no known unit. more tells that the limit left something out, incomplete that a pack could not be read. It fails with unavailable if there are no charts at all. Call it on a worker, and stop it through its token when the question changes.
+findObjects answers what people ask for: the nearest objects of some classes, a name, or both. It looks through the feature database and every installed vector pack, including their shards, and lists an object once even if several charts show it. A kind can narrow a class to values of one attribute. Names match by the beginning of each word, in any order. A whole name comes first, then the nearest. FoundObject has the distance and true bearing to the nearest part of the object, the light as charts write it and the charted attributes. The attributes keep the units of the chart. clearanceMeters and depthMeters are converted, and empty if the chart gives no value or no known unit. more tells that the limit left something out, incomplete that a pack could not be read. It fails with unavailable if there are no charts at all. Call it on a worker, and stop it through its token when the question changes.
 
 ```cpp
-chart_api::chart::ObjectRequest request;
-request.kinds = {{"HarbourFacility", "categoryOfHarbourFacility", {"5"}}, {"AnchorageArea"}};
+namespace api = chart_api::chart;
+api::ObjectRequest request;
+request.kinds = api::objectKinds(api::ObjectCategory::marinas);
 request.near = {42.35, -71.04};
 request.radiusMeters = 10 * 1852;
-auto found = engine.queries().findObjects(request);
+auto task = engine.queries().findObjectsAsync(request);
 ```
+
+`objectKinds` returns editable filters for the viewer's marinas, anchorages, moorings, fuel, services, slipways, locks, bridges, lights, buoys, hazards and rescue categories. Add your own `ObjectKind` entries to include more classes. A name alone also works.
+
+Retain the returned `QueryTask<FoundObjects>` and match its operation ID to `QueryCompleted` or `QueryFailed`. Call `task.value().operation.cancel()` when the search changes. On success, read `task.value().result()`. Pass a match's `feature.id` to `Queries::feature` for the underlying record and geometry. The ID retains its source pack revision, including across updates. Release the task and any copies of the ID when finished so that pruning can reclaim replaced revisions. Scanned raster sheets have no searchable features.
 
 Read Observations.coverage, gaps and complete in addition to features. A partial or truncated result is not a complete survey. Depth evidence retains its original units, vertical datum, source attribute and uncertainty. An empty optional is unknown. Never infer safe water from missing records. A modeled OSEA feature can remain inspectable but does not contribute charted evidence. No interpolation of safe depth is performed.
 

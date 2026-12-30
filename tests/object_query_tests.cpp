@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 namespace {
@@ -332,6 +333,10 @@ void testPacks(const std::filesystem::path& path) {
         const auto engine = open();
         const auto found = value(engine->queries().findObjects(light5), "Search");
         require(found.objects.size() == 3 && !found.more && !found.incomplete, "Packs alone have to do");
+        for (const auto& object : found.objects) {
+            const auto detail = value(engine->queries().feature(object.feature.id), "Inspect pack match");
+            require(detail.chart.cell == object.feature.cell && !detail.geometryWkb.empty(), "Wrong search origin");
+        }
         require(found.objects[0].feature.name == "west light" && found.objects[1].feature.name == "Shared light" &&
                 found.objects[2].feature.name == "east light", "The packs are not in one order");
         require(found.objects[0].light == "Fl R 4s" && found.objects[0].scale == 12000 &&
@@ -347,6 +352,17 @@ void testPacks(const std::filesystem::path& path) {
     auto found = value(queries.findObjects(light5), "Search");
     require(found.objects.size() == 4 && found.objects[0].feature.name == "local light" && found.objects[0].distanceMeters < 1,
             "The own database counts too");
+    auto lights = light5;
+    lights.kinds = api::objectKinds(api::ObjectCategory::lights);
+    auto task = value(engine->queries().findObjectsAsync(lights), "Submit light search");
+    lights.kinds.clear();
+    task.operation.wait().value();
+    const auto answer = value(task.result(), "Read light search");
+    require(answer->objects.size() == found.objects.size() && !answer->incomplete, "Async category search");
+    const auto fuel = api::objectKinds(api::ObjectCategory::fuel);
+    require(fuel.size() == 2 && fuel.front().attribute == "categoryOfSmallCraftFacility" &&
+            fuel.front().values == std::vector<std::string>{"13"} && fuel.back().objectClass == "osea:FuelLocation",
+            "Fuel must cover charted facilities and community data");
     auto one = light5;
     one.limit = 1;
     require(value(queries.findObjects(one), "Search").more, "Lost that there is more");
@@ -367,6 +383,8 @@ void testPacks(const std::filesystem::path& path) {
     bad = light5;
     bad.radiusMeters = -1;
     require(fails(bad, api::ErrorCode::invalidArgument), "Accepted a negative radius");
+    bad.radiusMeters = std::numeric_limits<double>::infinity();
+    require(fails(bad, api::ErrorCode::invalidArgument), "Accepted an infinite radius");
     std::stop_source stop;
     stop.request_stop();
     require(fails(light5, api::ErrorCode::cancelled, stop.get_token()), "A cancelled search has an answer");

@@ -19,7 +19,7 @@ struct Category {
     std::string_view title;
     std::string_view icon;
     Tint tint{};
-    std::vector<chart_api::chart::ObjectKind> kinds;
+    chart_api::chart::ObjectCategory category;
 };
 
 [[nodiscard]] std::span<const Category> categories();

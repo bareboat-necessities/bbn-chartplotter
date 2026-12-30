@@ -35,6 +35,8 @@ Read [navigation](navigation.md), [overlays](overlays.md), [queries](queries.md)
 
 See [vessel profiles](../routing/vessel-profiles.md) and [passage validity](../routing/route-validation.md) for headless routing.
 
+The [object search example](../../examples/object-search/main.cpp) uses the viewer’s category filters, searches local charts and installed vector packs asynchronously, and reads the source chart for each result.
+
 ## Local forecasts
 
 Use `engine.weather()` for GRIB inventory, display, playback and sampling. The [weather guide](../weather.md) describes threading, UTC selection, direction conventions and resource limits. Build the weather-sample SDK example and run it with a file, latitude and longitude. The camera-only configuration excludes this service.

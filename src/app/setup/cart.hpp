@@ -8,23 +8,10 @@
 namespace chart::app::setup {
 namespace api = chart_api::chart;
 
-inline bool packCurrent(const api::PackInfo &pack) {
-    return !pack.outdated && !pack.installedExpired && !pack.installedRevision.empty() &&
-           pack.installedRevision == pack.revision;
-}
-
-inline bool packAvailable(const api::PackInfo &pack) {
-    return !pack.installedOnly && !pack.offerExpired;
-}
-
-// The publisher offers another revision of an installed pack.
-inline bool packUpdate(const api::PackInfo &pack) {
-    return !pack.installedRevision.empty() && !packCurrent(pack) && packAvailable(pack);
-}
-
-inline std::uint64_t transferBytes(const api::PackInfo &pack) {
-    return packCurrent(pack) ? 0 : pack.remainingBytes.value_or(pack.compressedBytes);
-}
+using api::packAvailable;
+using api::packCurrent;
+using api::packUpdate;
+using api::transferBytes;
 
 inline std::string collectionLabel(std::string token) {
     bool first = true;

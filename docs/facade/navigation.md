@@ -34,10 +34,16 @@ if (result && result.value()->hasValidatedRoute()) {
 engine->shutdown();
 ```
 
-Check both operation errors and result issues. Supply a full request for
+For an event loop, check `task.handle()` for submission errors and retain the task. Match its operation ID to the terminal event, then use `task.result()` without blocking. It returns `invalidState` while an accepted task is pending. Check both operation errors and result issues. Supply a full request for
 [environmental planning](../routing/environmental-routing.md). If chart or
 vessel settings change, rerun the [validity checks](../routing/route-validation.md).
 The host selects the active leg and must explicitly accept any replacement.
+
+Use `routing.prepareRadius(center, nauticalMiles)` to prepare the bounding box of a local area. It accepts a positive radius through 500 NM and latitudes from −85° to 85°. Routing uses vector charts and skips installed raster packs. The water maps guide the search. Only a validated candidate can enter guidance. Show `advisories` for a candidate and keep any `unverifiedSketch` or `nearbyWater` on failure strictly for display. See the [routing guide](../routing.md) for coverage and clearance limits.
+
+## Drafts and GPX
+
+Choose `storage.navigationDatabase` before creating an engine to isolate vessel profiles, marks and saved routes from other sessions. The default is the user's navigation database, separate from the disposable chart cache. Use `saveDraft` without a revision to create a named draft and supply the revision from `draft()` when replacing it. `readGpx` preserves labels and independent marks. Apply the route to a `RouteEditor` and call `validatePassage(editor.points(), request)` before use. `writeRouteGpx` includes chart cautions for a candidate. GPX descriptions never establish chart evidence.
 
 ## Follow a validated passage
 

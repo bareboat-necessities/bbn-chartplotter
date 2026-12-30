@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chart_api/chart/chartplotter.hpp>
 #include <iostream>
 #include <stdexcept>
@@ -37,6 +38,15 @@ int main() {
     a.panByPixels({40, 50});
     CHECK(a.previousView() && a.view() == saved);
     CHECK(a.nextView() && a.view() != saved);
+    CHECK(a.registry().size() == unsigned(ActionId::count));
+    CHECK(!a.state(ActionId::fitWeather).enabled && !a.execute(ActionId::fitWeather));
+    CHECK(a.state(ActionId::fitWeather).available == engine->capabilities().weather);
+#ifdef CHART_API_CHART_CAMERA_ONLY
+    CHECK(a.fitWeather().error().code == ErrorCode::unsupported);
+    CHECK(l.status(Layer::weather).reason == VisibilityReason::unsupported);
+#else
+    CHECK(a.fitWeather().error().code == ErrorCode::unavailable);
+#endif
     CHECK(a.state(ActionId::setScale).parameter == Parameter::denominator);
     CHECK(!a.execute(ActionId::setScale, Pixel{20, 20}));
     CHECK(a.execute(ActionId::setScale, 25000.));
@@ -68,9 +78,23 @@ int main() {
     style.depthExaggeration = 9;
     a.setReliefStyle(style);
     CHECK(l.hide(Layer::graticule));
+    CHECK(l.status(Layer::graticuleFrame).reason == VisibilityReason::parentDisabled);
+    CHECK(l.hide(Layer::graticuleFrame));
+    CHECK(!engine->options().snapshot().display.graticuleFrame);
+    CHECK(!l.status(Layer::graticule).requested);
     CHECK(a.view().relief.depthExaggeration == 9);
     a.setReliefEnabled(false);
     CHECK(l.show(Layer::graticule));
+    CHECK(l.status(Layer::graticuleFrame).reason == VisibilityReason::disabled);
+    CHECK(l.toggle(Layer::graticuleFrame));
+    CHECK(engine->options().snapshot().display.graticuleFrame);
+    engine->processEvents();
+    CHECK(std::ranges::count(notified, Layer::graticuleFrame) == 1);
+    auto display = engine->options().snapshot().display;
+    display.graticuleFrame = false;
+    CHECK(engine->options().set(&EngineOptions::display, display));
+    CHECK(r.update());
+    CHECK(!l.status(Layer::graticuleFrame).requested && l.status(Layer::graticule).requested);
     CHECK(!engine->options().snapshot().terrain.enabled);
     CHECK(l.show(Layer::soundings));
     auto config = engine->options().snapshot();

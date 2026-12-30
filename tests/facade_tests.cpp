@@ -15,6 +15,17 @@ static_assert(!std::is_copy_constructible_v<Subscription>);
 static_assert(!std::is_copy_constructible_v<Engine>);
 void transactions() {
     auto engine = Engine::create().value();
+    const auto capabilities = engine->capabilities();
+#ifdef CHART_API_CHART_CAMERA_ONLY
+    CHECK(!capabilities.storage && !capabilities.environment && !capabilities.weather);
+#else
+    CHECK(capabilities.storage && capabilities.environment && capabilities.weather);
+#endif
+#ifdef CHART_API_CHART_QUERIES
+    CHECK(capabilities.queries && capabilities.routing);
+#else
+    CHECK(!capabilities.queries && !capabilities.routing);
+#endif
     auto& options = engine->options();
     auto o = options.snapshot();
     CHECK(o.portrayal.depthShades == DepthShades::four);
@@ -25,6 +36,14 @@ void transactions() {
         CHECK(ids.insert(d.id).second);
         CHECK(d.defaultValue == d.currentValue);
     }
+    CHECK(ids.contains("storage.navigationDatabase"));
+    auto storage = o.storage;
+    storage.navigationDatabase = "boat.sqlite";
+    auto changed = options.set(&EngineOptions::storage, storage).value();
+    CHECK(changed.size() == 1 && changed.front().id == "storage.navigationDatabase" &&
+          changed.front().impact == Impact::restartRequired);
+    CHECK(options.snapshot().storage.navigationDatabase == storage.navigationDatabase);
+    CHECK(options.reset().value().size() == 1);
     o.display.samples = 3;
     o.network.packsOnly = true;
     CHECK(!options.apply(o));
@@ -146,12 +165,26 @@ void operations() {
                        .value();
     entered.get_future().wait();
     auto backlog = engine->submit(noop).value();
+#ifdef CHART_API_CHART_QUERIES
+    RoutingProfile vessel;
+    vessel.lengthMeters = 10;
+    vessel.beamMeters = 3;
+    vessel.draftMeters = 2;
+    vessel.airDraftMeters = 14;
+    auto invalid = engine->routing().validate({}, vessel);
+    CHECK(!invalid.handle() && invalid.result().error().code == ErrorCode::invalidArgument);
+    auto route = engine->routing().validate({{0, 0}, {0, .01}}, vessel);
+    CHECK(route.handle() && route.result().error().code == ErrorCode::invalidState);
+#endif
     engine->shutdown();
     engine->processEvents();
     CHECK(ids.size() == engine->capabilities().pendingOperations + 3);
     engine.reset();
     CHECK(pending.state() == OperationState::cancelled);
     CHECK(backlog.state() == OperationState::cancelled);
+#ifdef CHART_API_CHART_QUERIES
+    CHECK(route.result().error().code == ErrorCode::cancelled);
+#endif
 }
 void shutdownRace() {
     for (int trial = 0; trial < 20; ++trial) {

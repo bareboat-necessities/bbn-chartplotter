@@ -77,6 +77,15 @@ int main() {
         expect(finish(*other, other->storage().installedPacks().value())->packs.empty(), "Pack registry leaked");
         auto info = finish(*engine, storage.packInfo(std::string(pack)).value());
         expect(info->packs.size() == 1 && info->packs.front().installedRevision == "r1", "Revision");
+        auto product = info->packs.front();
+        expect(api::packCurrent(product) && !api::packUpdate(product), "Current revision");
+        product.revision = "r2";
+        product.remainingBytes = 123;
+        expect(api::packUpdate(product) && api::transferBytes(product) == 123, "Partial update");
+        product.offerExpired = true;
+        expect(!api::packAvailable(product) && !api::packUpdate(product), "Expired offer");
+        auto updates = storage.updatePacks().value();
+        expect(updates.operation.wait().error().code == api::ErrorCode::offline, "Update ignored offline mode");
         events.clear();
         api::PackRequest verify;
         verify.action = api::PackAction::verify;
@@ -87,10 +96,14 @@ int main() {
                events.back().stage == api::PackInstallStage::validating &&
                events.back().overallFraction == 1 && !events.back().bytesDownloaded &&
                !events.back().bytesExtracted, "Verification progress");
+        auto all = finish(*engine, storage.verifyPacks().value());
+        expect(all->verified == checked->verified, "All installed packs must be verified");
+        finish(*engine, storage.prunePacks().value());
+        expect(finish(*engine, storage.installedPacks().value())->packs.size() == 1, "Pruned active pack");
         finish(*engine, storage.removePack(std::string(pack)).value());
         expect(finish(*engine, storage.installedPacks().value())->packs.empty(), "Removal");
         engine->processEvents();
-        expect(installed == 1 && removed == 1 && verified == 1, "Storage notifications");
+        expect(installed == 1 && removed == 1 && verified == 2, "Storage notifications");
         finish(*engine, storage.pruneCache().value());
         expect(!api::exportPdf(*engine, {}), "Missing PDF output");
         auto output = root / "furniture.pdf";

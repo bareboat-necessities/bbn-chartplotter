@@ -326,6 +326,18 @@ Result<PickResult> Queries::pick(Pixel p, double tolerance) {
         scene.bus->publish(FeaturePicked{r.features.front()});
     return r;
 }
+// Keep the matching revision available for feature(id), without keeping every
+// search shard open for the lifetime of the results.
+struct detail::ObjectPack {
+    Path file;
+    native::CacheLock lease;
+    ObjectPack(const Path& path, std::stop_token stop)
+        : file(path), lease(path.parent_path() += ".lease", stop, LOCK_SH) {}
+    std::shared_ptr<native::FeatureStore> open() const {
+        native::FeatureStore::Options options{.pageCacheKiB = 512, .inventory = file.parent_path() / "chart-inventory.sqlite"};
+        return std::make_shared<native::FeatureStore>(file, native::FeatureStore::Mode::readOnly, options);
+    }
+};
 Result<Feature> Queries::feature(const FeatureId& key, std::stop_token stop) const {
     return guard<Feature>([&]() -> Result<Feature> {
         if (stop.stop_requested())
@@ -334,10 +346,14 @@ Result<Feature> Queries::feature(const FeatureId& key, std::stop_token stop) con
         native::DatasetVersionRef version{key.source, key.member, key.fingerprint};
         // Ordinals are local to the generation that was actually drawn. A
         // prepared chart can have its own store even in a mixed quilt.
-        const auto evidence = key.lease ? key.lease->evidence : nullptr;
-        if (!evidence && key.lease && (!key.lease->generation || key.lease->generation->version() != version))
-            return invalid();
-        auto db = evidence ? evidence : scene.queryState->open(key.lease ? key.lease->generation->featureDatabase() : database(settings));
+        auto db = key.lease ? key.lease->evidence : nullptr;
+        if (key.lease && key.lease->pack)
+            db = key.lease->pack->open();
+        if (!db) {
+            if (key.lease && (!key.lease->generation || key.lease->generation->version() != version))
+                return invalid();
+            db = scene.queryState->open(key.lease ? key.lease->generation->featureDatabase() : database(settings));
+        }
         auto metadata = db->metadata(version);
         if (!metadata)
             return unavailable();
@@ -381,9 +397,49 @@ std::string lightCode(const native::ObjectMatch& match) {
     return native::encLightCode(attributes);
 }
 } // namespace
+std::vector<ObjectKind> objectKinds(ObjectCategory category) {
+    constexpr auto facility = "categoryOfSmallCraftFacility", harbour = "categoryOfHarbourFacility";
+    switch (category) {
+    case ObjectCategory::marinas:
+        return {{"HarbourFacility", harbour, {"4", "5", "14"}}, {"SmallCraftFacility", facility, {"1", "2", "26"}}};
+    case ObjectCategory::anchorages:
+        return {{"AnchorageArea"}, {"AnchorBerth"}};
+    case ObjectCategory::moorings:
+        return {{"MooringBuoy"}, {"MooringArea"}, {"InstallationBuoy"}, {"osea:Mooring"}};
+    case ObjectCategory::fuel:
+        return {{"SmallCraftFacility", facility, {"13"}}, {"osea:FuelLocation"}};
+    case ObjectCategory::services:
+        return {{"SmallCraftFacility"}, {"HarbourFacility", harbour, {"9", "14"}}, {"osea:CrewService"}};
+    case ObjectCategory::slipways:
+        return {{"SmallCraftFacility", facility, {"28"}},
+                {"ShorelineConstruction", "categoryOfShorelineConstruction", {"12", "13"}}};
+    case ObjectCategory::locks:
+        return {{"LockBasin"}, {"LockBasinPart"}, {"Gate", "categoryOfGate", {"4"}}};
+    case ObjectCategory::bridges:
+        return {{"Bridge"}, {"SpanFixed"}, {"SpanOpening"}, {"Landmark", "categoryOfLandmark", {"26"}}};
+    case ObjectCategory::lights:
+        return {{"LightAllAround"}, {"LightSectored"}, {"LightAirObstruction"}, {"LightFogDetector"},
+                {"LightVessel"}, {"LightFloat"}};
+    case ObjectCategory::buoys:
+        return {{"LateralBuoy"}, {"CardinalBuoy"}, {"IsolatedDangerBuoy"}, {"SafeWaterBuoy"},
+                {"SpecialPurposeGeneralBuoy"}, {"EmergencyWreckMarkingBuoy"}, {"LateralBeacon"},
+                {"CardinalBeacon"}, {"IsolatedDangerBeacon"}, {"SafeWaterBeacon"}, {"SpecialPurposeGeneralBeacon"}};
+    case ObjectCategory::hazards:
+        return {{"Wreck"}, {"UnderwaterAwashRock"}, {"Obstruction"}, {"FoulGround"}, {"osea:CoastalRock"},
+                {"osea:Shoal"}};
+    case ObjectCategory::rescue:
+        return {{"RescueStation"}, {"CoastGuardStation"}, {"osea:SafetyEquipment"}};
+    }
+    return {};
+}
+Result<QueryTask<FoundObjects>> Queries::findObjectsAsync(ObjectRequest request) {
+    return async<FoundObjects>([request = std::move(request)](const Queries& queries, std::stop_token stop) {
+        return queries.findObjects(request, stop);
+    });
+}
 Result<FoundObjects> Queries::findObjects(const ObjectRequest& request, std::stop_token stop) const {
     if (!request.limit || request.limit > 1000 || (request.name.empty() && request.kinds.empty()) ||
-        (request.radiusMeters && !(*request.radiusMeters > 0)))
+        (request.radiusMeters && (!std::isfinite(*request.radiusMeters) || *request.radiusMeters <= 0)))
         return invalid();
     auto result = guard<FoundObjects>([&]() -> Result<FoundObjects> {
         const auto [longitude, latitude] = point(request.near);
@@ -405,15 +461,25 @@ Result<FoundObjects> Queries::findObjects(const ObjectRequest& request, std::sto
         }
         if (databases.empty()) return unavailable("No charts to search");
 
-        const auto look = [&](const Path& file) {
+        std::vector<std::shared_ptr<detail::Pin>> origins(databases.size());
+        const auto look = [&](std::size_t index) {
             const native::PackScope inner(scene.mounts);
-            if (file == local) return scene.queryState->open(settings)->objects(search, stop);
-            // An update must not remove the revision that is being read.
-            const auto root = file.parent_path();
-            const native::CacheLock lease(Path(root) += ".lease", stop, LOCK_SH);
-            const native::FeatureStore store(file, native::FeatureStore::Mode::readOnly,
-                                             {.pageCacheKiB = 512, .inventory = root / "chart-inventory.sqlite"});
-            return store.objects(search, stop);
+            auto& origin = origins[index];
+            if (!origin) {
+                auto pin = std::make_shared<detail::Pin>();
+                if (databases[index] == local)
+                    pin->evidence = scene.queryState->open(settings);
+                else
+                    pin->pack = std::make_shared<detail::ObjectPack>(databases[index], stop);
+                origin = std::move(pin);
+            }
+            auto store = origin->pack ? origin->pack->open() : origin->evidence;
+            auto matches = store->objects(search, stop);
+            if (matches.list.empty())
+                origin.reset();
+            for (auto& match : matches.list)
+                match.storeIndex = index;
+            return matches;
         };
         std::vector<std::optional<native::ObjectMatches>> found(databases.size());
         std::vector<std::size_t> open(databases.size());
@@ -428,7 +494,7 @@ Result<FoundObjects> Queries::findObjects(const ObjectRequest& request, std::sto
                     auto& part = found[open[i]];
                     part.reset();
                     try {
-                        part = look(databases[open[i]]);
+                        part = look(open[i]);
                     } catch (const std::invalid_argument&) {
                         throw;
                     } catch (const std::exception&) {
@@ -462,6 +528,7 @@ Result<FoundObjects> Queries::findObjects(const ObjectRequest& request, std::sto
             auto& s = match.feature;
             auto& entry = output.objects.emplace_back();
             entry.feature = {id(s), s.cell, s.type, s.name, std::nullopt};
+            entry.feature.id.lease = origins[match.storeIndex];
             if (auto b = s.extent) entry.feature.bounds = GeoBounds{b->west, b->south, b->east, b->north};
             entry.otherName = std::move(match.otherName);
             entry.clearanceMeters = match.clearanceMetres;

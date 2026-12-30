@@ -12,7 +12,7 @@ bool supported(Layer l) {
 #ifndef CHART_API_CHART_CAMERA_ONLY
     if (l == Layer::weather) return true;
 #endif
-    return l <= Layer::currents || l == Layer::userOverlays || l == Layer::ownship || l == Layer::rangeRings;
+    return l <= Layer::userOverlays || l == Layer::graticuleFrame;
 }
 } // namespace
 LayerStatus Layers::status(Layer l) const {
@@ -38,6 +38,8 @@ LayerStatus Layers::status(Layer l) const {
     if (((l <= Layer::soundings || (l >= Layer::rasterCharts && l <= Layer::lights)) &&
          !state.requested[unsigned(Layer::nauticalCharts)]) ||
         (l >= Layer::basemapWater && l <= Layer::basemapCoastline && !state.requested[unsigned(Layer::basemap)]))
+        return {true, false, VisibilityReason::parentDisabled};
+    if (l == Layer::graticuleFrame && !state.requested[unsigned(Layer::graticule)])
         return {true, false, VisibilityReason::parentDisabled};
     if (l == Layer::underwaterRelief && !state.requested[unsigned(Layer::terrain)])
         return {true, false, VisibilityReason::parentDisabled};
@@ -90,6 +92,8 @@ Result<void> Layers::change(Layer l, bool visible) {
             o.basemap.enabled = visible;
         else if (l == Layer::graticule)
             o.display.graticule = visible;
+        else if (l == Layer::graticuleFrame)
+            o.display.graticuleFrame = visible;
         else if (l == Layer::nightShadow)
             o.display.nightShadow = visible;
         else if (l == Layer::tides)

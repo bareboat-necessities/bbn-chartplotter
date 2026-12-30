@@ -79,6 +79,25 @@ struct PackInfo {
     // Absent if no estimate is available.
     std::optional<std::uint64_t> remainingBytes;
 };
+// Compare an availablePacks() entry with the installed revision.
+[[nodiscard]] inline bool packCurrent(const PackInfo& pack) {
+    return !pack.outdated && !pack.installedExpired && !pack.installedRevision.empty() &&
+           pack.installedRevision == pack.revision;
+}
+
+[[nodiscard]] inline bool packAvailable(const PackInfo& pack) {
+    return !pack.installedOnly && !pack.offerExpired;
+}
+
+// The publisher offers another revision of an installed pack.
+[[nodiscard]] inline bool packUpdate(const PackInfo& pack) {
+    return !pack.installedRevision.empty() && !packCurrent(pack) && packAvailable(pack);
+}
+
+[[nodiscard]] inline std::uint64_t transferBytes(const PackInfo& pack) {
+    return packCurrent(pack) ? 0 : pack.remainingBytes.value_or(pack.compressedBytes);
+}
+
 struct PackReport {
     bool requiresNoaaAgreement{};
     std::vector<PackInfo> packs;

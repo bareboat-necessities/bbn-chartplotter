@@ -61,7 +61,7 @@ if (auto selected = w.setField(WeatherField::wind); selected) {
 
 Issue controls on the engine owner thread. Opening, changing fields and seeking enqueue work. The previous complete frame and timestamp remain available during loading. The engine coalesces repeated events by change kind. Drain them with processEvents and use the normal host wakeup and draw loop. Keep the subscription alive. Use wait only from a batch or headless context. Cancel drops outstanding work, close removes the file, and shutdown joins the worker. The engine owns the service. State exposes a diagnostic for failed requests, a warning if optional products cannot be decoded, and resourceLimited if overlay admission or Vulkan upload fails. State snapshots hold immutable inventory metadata.
 
-For a selection spanning the antimeridian, the inventory can report an unwrapped east longitude. To fit it, copy the bounds and subtract 360° from east if it exceeds 180° before calling Actions::fitBounds.
+For a selection spanning the antimeridian, the inventory can report an unwrapped east longitude. Call `engine.actions().fitWeather()` to fit the current forecast across the date line.
 
 Weather::inspect scans metadata without replacing a file. Sample with a GeoPosition in latitude, longitude order. The one-argument overload reads resident fields at the selected time. Explicit-time sampling requires an exact valid time and may decode synchronously. Run that overload outside interactive drawing and finish before destroying the engine.
 

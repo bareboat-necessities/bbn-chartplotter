@@ -71,6 +71,7 @@ void detail::Scene::configure(const EngineOptions& o, bool initial) {
     requested[unsigned(Layer::nauticalCharts)] = d.nautical && !o.basemap.only;
     requested[unsigned(Layer::basemap)] = o.basemap.enabled;
     requested[unsigned(Layer::graticule)] = d.graticule.value_or(true);
+    requested[unsigned(Layer::graticuleFrame)] = d.graticuleFrame;
     requested[unsigned(Layer::nightShadow)] = d.nightShadow.value_or(false);
     requested[unsigned(Layer::tides)] = o.hydro.tides;
     requested[unsigned(Layer::currents)] = o.hydro.currents;
