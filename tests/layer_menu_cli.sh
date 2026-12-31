@@ -164,4 +164,7 @@ xdotool key --delay 120 Home Down Down Down Down Down space End Return
 wait_for 'Peru without Brazil' status_contains ' | Providers noaa, usace, elwis, peru, openseamap, noaa-tiles'
 close_plotter
 
+if grep -En 'Validation Error|VUID-[^ ]+|SYNC-HAZARD' "$work/"*.log; then
+    exit 1
+fi
 printf '%s\n' 'Layer menu mouse controls, keyboard cancel and restore, independent providers, chart and terrain switches, removed number shortcuts passed.'

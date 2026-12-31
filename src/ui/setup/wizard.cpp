@@ -202,12 +202,17 @@ struct Wizard : WizardForm {
            PageFactory factory = {})
         : WizardForm(p, !factory && (start == firstHostPage || start == secondHostPage) ? chartsPage : start),
           viewer(host), file(std::move(f)), original(job), flags(o),
-          jobs(std::move(process), agreement), extra(factory ? factory(*this) : nullptr),
-          repair(start == chartsPage && p.complete()) {
+          jobs(std::move(process), agreement), repair(start == chartsPage && p.complete()) {
         selected = j["setup"].value("selected", std::set<std::string>{});
         selected.insert("world-shapes");
         autoRelief = j["setup"].value("autoRelief", false);
         refresh();
+        // A host can use the form immediately, including checkpointing the restored cart.
+        if (factory) {
+            extra = factory(*this);
+            if (!extra)
+                throw std::invalid_argument("Setup page factory returned no pages");
+        }
         if (step == chartsPage && !viewer)
             inspect();
     }

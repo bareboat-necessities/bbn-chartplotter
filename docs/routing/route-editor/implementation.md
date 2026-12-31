@@ -70,7 +70,9 @@ A lost fix removes live geometry and predictions from the console. The planned t
 ![Fix lost](captures/loss-day.png)
 ![Fix restored](captures/restored-day.png)
 
-## Reproduce the playback
+## Reproduce the historical playback
+
+These commands reproduce the original viewer captures at [revision 1d25fd5](https://github.com/bareboat-necessities/bbn-chartplotter/tree/1d25fd56d997c3e62dc669ebb3083b5de7e129ce). Use a checkout of that revision for this section. The current editor and guidance console run in the [front end](https://github.com/bareboat-necessities/bbn-chartplotter-front-end).
 
 Build with SQLite, chart queries, the SDL adapter, Vulkan viewer and tests enabled. The playback program is an optional test target. Run from the repository root using a fresh temporary directory. On Linux the following commands use the active display.
 
