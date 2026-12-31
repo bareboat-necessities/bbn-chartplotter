@@ -6,8 +6,8 @@
 
 #include <chart_api/chart/palette.hpp>
 #include <chart_api/chart/drawing.hpp>
-#include "overlay_painter.hpp"
-#include "pointer.hpp"
+#include <chart_api/chart/widgets/overlay_painter.hpp>
+#include <chart_api/chart/widgets/pointer.hpp>
 
 #include <SDL.h>
 

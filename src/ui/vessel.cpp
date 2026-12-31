@@ -3,7 +3,7 @@
 #include <chart_api/chart/language.hpp>
 #include "viewer_ui.hpp"
 #include <chart_api/chart/coordinates.hpp>
-#include "../ui_widgets/shapes.hpp"
+#include <chart_api/chart/widgets/shapes.hpp>
 #include <format>
 #include <numbers>
 
@@ -110,21 +110,11 @@ bool ViewerUi::tick(Interaction& input, const NavigationState* feed, bool& moved
         vesselLayout_.reset();
         changed = true;
     }
-    changed |= mob_.tick(vessel, now);
-    if (mob_.takeShow()) {
-        uncoverChart(input);
-        mobFramed_ = mobShown_ = changed = true;
-    }
     const double dt = Seconds(now - lastTick_).count();
     lastTick_ = now;
     if (input.navigating()) return changed;
     auto view = vesselView(input.view(), &orientation, vessel, fix, dt, following(),
                            layers_.lookAhead ? lookAheadSeconds_ : 0);
-    if (following()) mobFramed_ = false;
-    // While somebody aims at the chart it must not slip away under the finger.
-    if (mob_.placing()) mobShown_ = false;
-    else if (mobFramed_ && mob_.panel().valid())
-        view = mob_.framed(view, input.viewport(), freeChart(input.viewport()), std::exchange(mobShown_, false));
     if (view != input.view()) {
         input.track(view);
         moved = changed = true;
@@ -141,7 +131,7 @@ void ViewerUi::drawVessel(const UiFrame& f) {
         visible << 6 | l.gps << 7 | l.compass << 8 | l.ownship << 9 | inspectFix_ << 10 |
         l.accuracy << 11 | l.headingLine << 12 | l.predictor << 13 | l.outline << 14 | l.follow << 15 | l.geoPanel << 16;
     const auto ruler = measure_.button();
-    const auto bottom = size.y - statusHeight() - piano_.height() - mob_.height() - measure_.height() - 16;
+    const auto bottom = size.y - statusHeight() - piano_.height() - measure_.height() - 16;
     auto layout = std::tuple{size, f.view, f.palette, vessel.generation, flags, ruler, bottom};
     if (vesselLayout_ == layout) return;
     auto paint = vesselOverlays_.painter();

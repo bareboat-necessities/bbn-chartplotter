@@ -5,7 +5,7 @@
 #pragma once
 
 #include <chart_api/chart/drawing.hpp>
-#include "shapes.hpp"
+#include <chart_api/chart/widgets/shapes.hpp>
 
 #include <algorithm>
 #include <span>

@@ -3,7 +3,7 @@
 */
 
 #include "touch_controls.hpp"
-#include "panel_colors.hpp"
+#include <chart_api/chart/widgets/panel_colors.hpp>
 
 #include <algorithm>
 #include <array>

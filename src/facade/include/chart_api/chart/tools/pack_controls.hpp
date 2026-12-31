@@ -1,5 +1,5 @@
 #pragma once
-#include "../../ui_widgets/setup_controls.hpp"
+#include <chart_api/chart/widgets/setup_controls.hpp>
 #include <chart_api/chart/palette.hpp>
 #include <format>
 #include <optional>
@@ -72,7 +72,7 @@ struct PackControls : widgets::SetupControls {
             from += side + 12;
         }
         top = y + side / 2 + 8;
-        const bool stacked = narrow() && !stages.empty();
+        const bool stacked = !stages.empty() && (narrow() || to - from < 66 * stages.size() + 220);
         if (!stages.empty()) {
             const int n = int(stages.size());
             const double pitch = stacked ? (to - from) / n : 66, radius = 18;

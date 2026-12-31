@@ -149,7 +149,7 @@ Applications use the public headers under `<chart_api/chart/…>`. The viewer an
 | Directory | Responsibility |
 | --- | --- |
 | `src/facade` | [SDK](facade/README.md), chart runtime, loading, selection, rendering and data jobs |
-| `src/app`, `src/ui` | CLI, viewer profile, setup, event loop, chart controls, route editor and guidance console |
+| `src/app`, `src/ui` | CLI, viewer profile, setup, event loop, chart controls, ruler, object search and route overlays |
 | `src/packs` | Manifest and volume checks, unpacking, installation, updates and removal |
 | `src/navigation`, `src/hydro` | Ownship state, geographic contexts, station data and predictions |
 | `src/routing` | Vessel profiles, draft storage, GPX, route search, validation and tracking |

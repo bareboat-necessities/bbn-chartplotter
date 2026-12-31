@@ -1,7 +1,7 @@
 #include "navigation_layout.hpp"
 #include <chart_api/chart/language.hpp>
 #include "viewer_ui.hpp"
-#include "../ui_widgets/shapes.hpp"
+#include <chart_api/chart/widgets/shapes.hpp>
 #include <format>
 
 namespace chart::app {

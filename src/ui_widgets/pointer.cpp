@@ -2,7 +2,7 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "pointer.hpp"
+#include <chart_api/chart/widgets/pointer.hpp>
 #include <chart_api/chart/adapters/window_scale.hpp>
 
 #include <SDL.h>

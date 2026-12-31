@@ -2,7 +2,7 @@
 #include "packs/noaa_agreement.hpp"
 #include <chart_api/chart/palette.hpp>
 #include <chart_api/chart/drawing.hpp>
-#include "ui/pack_manager.hpp"
+#include <chart_api/chart/tools/pack_manager.hpp>
 #include "ui/setup/world_map.hpp"
 
 #include <SDL.h>

@@ -1,6 +1,6 @@
 #pragma once
-#include "overlay_painter.hpp"
-#include "panel_colors.hpp"
+#include <chart_api/chart/widgets/overlay_painter.hpp>
+#include <chart_api/chart/widgets/panel_colors.hpp>
 #include <chart_api/chart/text_layout.hpp>
 #include <functional>
 #include <algorithm>

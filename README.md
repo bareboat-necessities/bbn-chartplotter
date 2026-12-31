@@ -31,13 +31,11 @@ The default cache is `%LOCALAPPDATA%\bbn-chartplotter\cache`. If Windows limits 
 
 ### First launch
 
-1. Choose a language and depth units in [Setup](docs/setup.md). Enter the boat dimensions you know and leave unknown values blank.
+1. Choose a language and depth units in [Setup](docs/setup.md).
 2. Install the required world basemap. Select a region and add detailed [chart packs](docs/packs.md) for your waters. The basemap alone lacks nautical detail.
 3. Choose a starting view and tap **Start Chartplotter**. Drag to pan, pinch or scroll to zoom, and tap an object to inspect it.
 
-| Enter boat dimensions | Choose chart packs |
-| --- | --- |
-| [![My boat showing length, beam, draft and air draft on a motor yacht](docs/images/setup/boat.png)](docs/images/setup/boat.png) | [![European chart packs selected on the coverage map and in the list](docs/images/setup/selection.png)](docs/images/setup/selection.png) |
+[![European chart packs selected on the coverage map and in the list](docs/images/setup/selection.png)](docs/images/setup/selection.png)
 
 Press **F6** to revisit Setup or **Ctrl+K** to manage packs. To try the viewer without downloading charts, run `chartplotter --overlay-demo`. It sails a [simulated boat](docs/user-guide.md#simulated-passage) through traffic to Friday Harbor.
 
@@ -51,7 +49,7 @@ New profiles start in **packs-only** mode. You can [override the saved mode](doc
 
 ## Plan a route
 
-Open **☰ → Routes** or press **Ctrl+Alt+Q**. Tap the chart to add points, then press **Enter** or tap **✓**. To start from a measurement, choose **Make route** in the ruler.
+The route editor, boat settings and man overboard controls are in [BBN Chartplotter Front End](https://github.com/bareboat-necessities/bbn-chartplotter-front-end). In the front end, open **Chart → Routes** or press **Ctrl+Alt+Q**. Tap the chart to add points, then press **Enter** or tap **✓**. To start from a measurement, choose **Make route** in the ruler.
 
 - **Check** tests the path you drew against indexed vector charts. **Show issue** centers the chart on a reported problem.
 - **Auto route** proposes a path through your stops. Review the clearance and distance before selecting **Use route**. Starting guidance is a separate step and requires a current check and a usable position feed.
@@ -270,9 +268,7 @@ help, technical diagnostics and some detailed notices remain in English.
 | Inspect an object | Tap or click. Repeat or press `Tab` to cycle overlapping objects. `A` shows more. `Delete` clears the selection. |
 | Inspect at the center | Press `C`, pan to the crosshair, then tap **Inspect** or **Next**. |
 | [Find places](docs/user-guide.md#find-places-on-the-chart) | Open **Search** or press `Ctrl+F`. Tap marinas, anchorages, fuel or another type to mark the nearest ones on the chart, or type a name. |
-| [Man overboard](docs/user-guide.md#man-overboard) | Tap the red **MOB** button, or press `Ctrl+Space` or `Pause`. It marks the boat's position at that moment and leads back to it. Without a position feed, tap the chart to set the mark. |
 | [Measure distance](docs/user-guide.md#measure-distance) | Tap the ruler button or press `M`, then drag the round grips. The line ignores land, depth and hazards. It is not a safe route. |
-| [Plan a route](#plan-a-route) | Open **Routes** or press `Ctrl+Alt+Q`. Tap to add points and press `Enter` to finish. |
 | Change layers | `Shift+L` opens Layers. Tap a row or use arrows and `Space`. Choose **Apply** or press `Esc` to cancel. |
 | Adjust the display | `P` cycles day, dusk and night. `D` changes detail. `U` changes sounding units. |
 | [Enlarge text and symbols](docs/user-guide.md#larger-text-and-symbols) | `Ctrl` with `+` or `-` changes the magnification. `Ctrl+0` resets it. Layers sets chart symbols and buttons separately. |
@@ -286,7 +282,7 @@ help, technical diagnostics and some detailed notices remain in English.
 | [Geographic details](docs/geographical-queries.md) | `Ctrl+G` opens the panel, `Ctrl+D` expands depth and `Ctrl+L` shows the shoreline line. |
 | [Local GRIB forecasts](docs/weather.md) | Press `F4` or choose **Weather** to open a file, inspect wind and waves, and play forecast times. |
 | [Tides and currents](docs/tides-and-currents.md) | `Ctrl+T` and `Ctrl+C` toggle station markers. Tap a station to see its graph. [Providers](docs/hydrographic-providers.md) |
-| Manage the window | `F11` toggles fullscreen. `Esc` closes the panel, the measuring tool or the viewer. It never closes the viewer while a man overboard mark is active. |
+| Manage the window | `F11` toggles fullscreen. `Esc` closes the panel, the measuring tool or the viewer. |
 
 The **+** and **−** buttons zoom, and the menu button **☰** opens Layers, Chart packs, colors, safety depths and every other setting above. On a phone or another touchscreen, nothing needs a keyboard or mouse. [Phones and touchscreens](docs/user-guide.md#phones-and-touchscreens)
 

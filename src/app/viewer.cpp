@@ -4,10 +4,10 @@
 
 #include "../ui/viewer_ui.hpp"
 #include "host.hpp"
-#include "config/profile.hpp"
+#include <chart_api/chart/tools/profile.hpp>
 #include "passage_demo.hpp"
 #ifdef CHART_API_CHART_QUERIES
-#include "../ui/route/planner.hpp"
+#include <chart_api/chart/tools/route_overlay.hpp>
 #endif
 #include <SDL_vulkan.h>
 #include <iostream>
@@ -40,46 +40,6 @@ struct ViewerState {
     bool& originalRaster = session.originalRaster;
     bool running = true, settings=false;
     bool typingByTouch = false;
-    std::optional<ManOverboardMark> seenMark;
-    ManOverboardMark lastMark{}; // The one to save, or to remove once it has ended.
-    bool markPending = false;    // The disk may not agree yet.
-    std::chrono::steady_clock::time_point nextMarkSave{};
-    static constexpr std::chrono::seconds markRetry{2};
-#ifdef CHART_API_CHART_QUERIES
-    RoutePlanner planner{};
-    bool planInput(const SDL_Event& event, Point size) {
-        const auto mods = event.type == SDL_KEYDOWN ? event.key.keysym.mod : SDL_GetModState();
-        if (ui.menuOpen() || planner.typing() || !(mods & KMOD_CTRL)) return false;
-        if (event.type == SDL_KEYDOWN && !(mods & KMOD_ALT)) return false;
-        auto& engine=interaction.engine();
-        if (event.type==SDL_KEYDOWN && !event.key.repeat) {
-            auto key=event.key.keysym.sym;
-            if (key==SDLK_q) ui.openRoutes(engine);
-            else if (key==SDLK_l) planner.restore(engine);
-            else if (key==SDLK_ESCAPE) planner.clear(engine);
-            else if (key==SDLK_TAB || key==SDLK_s) return planner.review(engine,key==SDLK_s);
-            else if (key==SDLK_o) planner.ownship(engine);
-            else if (key==SDLK_p || key==SDLK_m) planner.choose(engine,key==SDLK_p);
-            else if (key==SDLK_LEFT || key==SDLK_RIGHT || key==SDLK_i || key==SDLK_g)
-                planner.inspect(engine,key==SDLK_LEFT?-1:key==SDLK_RIGHT?1:0,key==SDLK_g);
-            else if (key==SDLK_BACKSPACE) planner.edit(engine, RoutePlanner::Edit::removeLast);
-            else if (key==SDLK_z) planner.edit(engine, RoutePlanner::Edit::undo);
-            else if (key==SDLK_y) planner.edit(engine, RoutePlanner::Edit::redo);
-            else if (key==SDLK_r) planner.edit(engine, RoutePlanner::Edit::reverse);
-            else if (key==SDLK_v) planner.edit(engine, RoutePlanner::Edit::validate);
-            else if (key==SDLK_e) planner.edit(engine, RoutePlanner::Edit::useRoute);
-            else if (key==SDLK_RETURN) {
-                auto p=toGeographic(interaction.view().center);
-                planner.mark(engine,{p.latitude,p.longitude},mods&KMOD_SHIFT);
-            } else return false;
-        } else if (event.type==SDL_MOUSEBUTTONDOWN && event.button.button==SDL_BUTTON_LEFT && size.x>0 && size.y>0) {
-            const auto view=chart::presentationView(interaction.view(),layers.display);
-            auto p=toGeographic(ChartCoordinates(view,size,size).projectedAtScreen({double(event.button.x),double(event.button.y)}));
-            planner.mark(engine,{p.latitude,p.longitude},SDL_GetModState()&KMOD_SHIFT);
-        } else return false;
-        return true;
-    }
-#endif
     bool handleDisplayInput(const SDL_Event& event) {
         if (event.type != SDL_KEYDOWN || event.key.repeat)
             return false;
@@ -158,7 +118,6 @@ struct ViewerState {
         view.center = toProjected(found.position);
         const bool rescaled = std::exchange(view.metersPerPixel, found.metersPerPixel) != found.metersPerPixel;
         interaction.track(view);
-        ui.releaseManOverboard();
         ui.suspendFollow();
         if (rescaled && ui.piano().releaseReference())
             session.updateActiveCharts();
@@ -205,47 +164,6 @@ struct ViewerState {
         }
     }
 
-    // The mark outlives a crash or a power cut. A slow disk must not hold up its
-    // panel, so this comes after the frame. A full disk gets another chance.
-    void keepManOverboard(bool closing = false) {
-        if (options.batchMode)
-            return;
-        const auto& mark = ui.manOverboard().mark();
-        const bool changed = mark != seenMark;
-        if (changed) {
-            if (!seenMark)
-                closeSafetyInput();
-            if (mark)
-                lastMark = *mark;
-            seenMark = mark;
-            markPending = !demo;
-            std::clog << "Man overboard | " << (mark ? describe(*mark) : "ended") << std::endl;
-        }
-        const auto now = std::chrono::steady_clock::now();
-        if (!markPending || (!changed && !closing && now < nextMarkSave))
-            return;
-        const auto& directory = options.configuration.storage.cacheDirectory;
-        try {
-            if (mark)
-                writeManOverboard(directory, lastMark);
-            else
-                removeManOverboard(directory, lastMark);
-            markPending = false;
-        } catch (const std::exception& failure) {
-            if (changed)
-                std::cerr << "Could not save the man overboard mark: " << failure.what() << '\n';
-            nextMarkSave = now + markRetry;
-        }
-    }
-
-    void restoreManOverboard() {
-        seenMark = readManOverboard(options.configuration.storage.cacheDirectory);
-        if (!seenMark)
-            return;
-        lastMark = *seenMark;
-        ui.restoreManOverboard(lastMark);
-    }
-
     void handle(SDL_Event event) {
         if (event.type == SDL_WINDOWEVENT)
             magnify();
@@ -282,26 +200,13 @@ struct ViewerState {
             }
         }
 #endif
-        if (ManOverboard::shortcut(event))
-            closeSafetyInput();
-        else if (!ui.menuOpen() && handleSafetyInput(event))
+        if (!ui.menuOpen() && handleSafetyInput(event))
             return;
-#ifdef CHART_API_CHART_QUERIES
-        if (planInput(event,size)) { dirty=true;return; }
-#endif
         if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_FOCUS_LOST)
             dirty = true;
         const auto magnification = layers.magnification;
         const auto input = ui.handle(event, size, interaction);
 #ifdef CHART_API_CHART_QUERIES
-        if (auto p=std::exchange(planner.locate,{})) {
-            auto view=interaction.view();
-            view.center=toProjected({p->longitude,p->latitude});
-            interaction.track(view);
-            ui.suspendFollow();
-            ui.invalidate(true);
-            moved=true;
-        }
         if (const auto found = ui.search.takeTarget()) showFound(*found);
 #endif
         session.display(layers.display, layers.providers);
@@ -340,7 +245,6 @@ struct ViewerState {
             dirty = true;
             break;
         case Interaction::Action::navigate:
-            ui.releaseManOverboard();
             if (previousView.center != interaction.view().center)
                 ui.suspendFollow();
             if (previousView.rotation != interaction.view().rotation ||
@@ -375,21 +279,14 @@ struct ViewerState {
         const bool visible = (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MINIMIZED) == 0;
         if (!visible) interaction.engine().weather().pause();
         if (!dirty || !visible) {
-            auto clock = visible ? ui.manOverboard().wait() : std::nullopt;
-            if (markPending)
-                clock = std::min<std::chrono::milliseconds>(clock.value_or(markRetry), markRetry);
             auto wait = session.waitMilliseconds(visible, ui.nightShown());
             if (visible && (feed || ui.orientation.moving))
                 wait = ui.orientation.moving ? 16 : 40;
 #ifdef CHART_API_CHART_QUERIES
-            if (planner.pending()) wait=std::min(50,wait.value_or(50));
-            else if (planner.reviewing()) wait=std::min(1000,wait.value_or(1000));
             if (ui.search.waiting()) wait=std::min(30,wait.value_or(30));
 #endif
             if (visible && ui.packsWaiting())
                 wait = std::min(wait.value_or(200), 200);
-            if (clock)
-                wait = std::min(wait.value_or(4000), int(clock->count()));
             if (wait) {
                 if (SDL_WaitEventTimeout(&event, *wait))
                     handle(event);
@@ -405,11 +302,9 @@ struct ViewerState {
         while (running) {
             interaction.engine().processEvents();
 #ifdef CHART_API_CHART_QUERIES
-            dirty |= planner.finish(interaction.engine());
             dirty |= ui.search.tick();
             if (const auto found = ui.search.takeTarget()) showFound(*found);
 #endif
-            keepManOverboard();
             session.beginFrame();
             pumpEvents();
             interaction.engine().processEvents();
@@ -445,7 +340,6 @@ struct ViewerState {
                 return;
         }
         SDL_HideWindow(window.get());
-        keepManOverboard(true);
         session.close();
     }
 };
@@ -598,12 +492,11 @@ bool show(chart_api::chart::sdl::SessionPlan plan, navigation::NavigationState* 
     ViewerState state{options, window, interaction, ui, layers, *session, feed, demo ? &*demo : nullptr,
                       scale, fitted.symbols, automaticScale};
 #ifdef CHART_API_CHART_QUERIES
-    ui.planner=&state.planner;
     ui.search.connect([&engine = interaction.engine()](const auto& request, std::stop_token stop) {
         return engine.queries().findObjects(request, stop);
     });
     if (!routePreview.empty())
-        state.planner.preview(interaction.engine(), routePreview);
+        RouteOverlay{}.preview(interaction.engine(), routePreview);
 #else
     (void)routePreview;
 #endif
@@ -640,8 +533,6 @@ bool show(chart_api::chart::sdl::SessionPlan plan, navigation::NavigationState* 
     }
     if (interaction.view().rotation != 0)
         ui.orientation.mode = navigation::Mode::manual;
-    if (!options.batchMode && !demo)
-        state.restoreManOverboard();
     if (profile) {
         const std::string terms(interaction.engine().storage().noaaAgreement());
         ui.setAgreement(profile->acceptedNoaa(terms), [profile, terms] {
@@ -652,26 +543,6 @@ bool show(chart_api::chart::sdl::SessionPlan plan, navigation::NavigationState* 
     }
     if (profile && profile->complete()) {
         ui.setAutoRelief(profile->data.at("setup").value("autoRelief", false));
-        auto vessel=profile->vessel();
-        interaction.engine().navigation().setVessel(vessel).value();
-        ui.vessel.state.lengthMetres=vessel.lengthMeters;
-        ui.vessel.state.beamMetres=vessel.beamMeters;
-        ui.vessel.state.antennaForwardMetres=vessel.antennaForwardMeters;
-        ui.vessel.state.antennaStarboardMetres=vessel.antennaStarboardMeters;
-#ifdef CHART_API_CHART_QUERIES
-        // Routing treats numeric zero allowances as confirmed. Do not
-        // promote blank wizard fields to explicit routing instructions.
-        // They only leave more for the boat form of the route editor to ask.
-        const auto& margins = profile->data.at("routing");
-        const bool complete = vessel.lengthMeters && vessel.beamMeters && vessel.draftMeters &&
-            vessel.airDraftMeters && margins.contains("underKeelClearanceMeters") &&
-            margins.contains("overheadClearanceMeters");
-        const auto type = profile->data.at("vessel").value("type", "");
-        state.planner.useBoat(profile->routing(), complete,
-            type == "Catamaran" ? route::Hull::catamaran
-                : type.empty() || type == "Sailing yacht" || type == "Other" ? route::Hull::sail : route::Hull::motor,
-            profile->data.at("units").value("dimensions", "m") == "ft");
-#endif
     }
     state.run();
     return state.settings;

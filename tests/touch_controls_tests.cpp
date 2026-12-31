@@ -3,9 +3,9 @@
 */
 
 #include "render/window_scale.hpp"
-#include "ui_widgets/key_pad.hpp"
+#include <chart_api/chart/widgets/key_pad.hpp>
 #include "ui_widgets/touch_controls.hpp"
-#include "ui/setup/pack_controls.hpp"
+#include <chart_api/chart/tools/pack_controls.hpp>
 
 #include <SDL.h>
 

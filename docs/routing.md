@@ -1,6 +1,6 @@
 # Offline passage planning
 
-For the viewer, start with [planning a route](user-guide.md#plan-a-route) or the [route editor screenshots](routing/route-editor/implementation.md). For the engine, see the [architecture](routing/architecture.md), [depth evidence](routing/depth-evidence.md), [real chart tests](routing/regional-validation.md) and [limitations](routing/limitations.md).
+For the front end, start with [planning a route](user-guide.md#plan-a-route) or the [route editor screenshots](routing/route-editor/implementation.md). For the engine, see the [architecture](routing/architecture.md), [depth evidence](routing/depth-evidence.md), [real chart tests](routing/regional-validation.md) and [limitations](routing/limitations.md).
 
 See [navigation connectivity](routing/navigation-graph.md), [SQLite storage](routing/sqlite-storage.md), [packs](routing/routing-packs.md), [pathfinding](routing/pathfinding.md) and [measurements](routing/benchmarks.md).
 
@@ -49,11 +49,11 @@ A start or destination in a marina is often in water without a sufficient charte
 
 `--routing-edge-budget` limits the work on each leg. The default is 500,000 and the range 1–10,000,000. A bounded search can miss feasible routes. Exhausting the budget does not prove that the destination is unreachable.
 
-## Storage, viewer and guidance
+## Storage, front end and guidance
 
 Add `--save-vessel-profile default` to a route command with explicit vessel settings to save a viewer profile. Subsequent CLI requests can use `--vessel-profile default` in place of dimensions and margins. Saving under an existing name replaces the item. Profiles and route points live in navigation.sqlite under the user data directory, separate from the disposable chart cache. SDK hosts can override `options.storage.navigationDatabase`. The SDK returns saved points for fresh validation, never a stored clearance decision.
 
-In the viewer, Ctrl+click marks departure, then destination. Use Ctrl+Shift+click for intermediate points. Ctrl+Alt+Enter uses the chart centre and Shift adds a via point. Ctrl+Alt+Tab cycles alternatives. Ctrl+Alt+S saves the selected plan as `viewer`. Ctrl+Alt+L loads and validates it with the selected profile. Ctrl+Alt+Esc cancels or clears the plan. No plan is automatically activated. Checking a route requires indexed vector features and a complete vessel profile. The editor can save unfinished drafts. Open **Routes** in the menu or press Ctrl+Alt+Q. A tap on the chart places a point on release. Drag the chart to pan and use **Add at center** for precision. After **✓**, select a point or leg for editing. If the editor is closed, the first of these shortcuts starts a new route and moves the previous one to the library. **M** opens the ruler. **Make route** copies its points in order. The original measurement remains independent.
+In the front end, Ctrl+click marks departure, then destination. Use Ctrl+Shift+click for intermediate points. Ctrl+Alt+Enter uses the chart centre and Shift adds a via point. Ctrl+Alt+Tab cycles alternatives. Ctrl+Alt+S saves the selected plan as `viewer`. Ctrl+Alt+L loads and validates it with the selected profile. Ctrl+Alt+Esc cancels or clears the plan. No plan is automatically activated. Checking a route requires indexed vector features and a complete vessel profile. The editor can save unfinished drafts. Open **Routes** in the menu or press Ctrl+Alt+Q. A tap on the chart places a point on release. Drag the chart to pan and use **Add at center** for precision. After **✓**, select a point or leg for editing. If the editor is closed, the first of these shortcuts starts a new route and moves the previous one to the library. **M** opens the ruler. **Make route** copies its points in order. The original measurement remains independent.
 
 Use **More → Save** for a named draft, including unfinished routes. **Saved** opens the library, before the first point of a route or from **More** once the drawing is finished. It is available as soon as something was saved. Save a point as an independent mark and reuse it from **More → Marks**. Loading a draft or importing GPX requires a fresh check. **Check** tests the current path. **Auto route** requests a passage through the required stops. Review the proposal before choosing **Use route**. Moving a generated turn makes it a required stop. Accepting, saving and starting guidance are separate actions. See the [native viewer captures and replay instructions](routing/route-editor/implementation.md).
 
@@ -104,7 +104,7 @@ A local Debian amd64 run using GCC 14 without optimization took 0.18 s for prepa
 
 The SDK examples build individually using `cmake -S examples/automatic-routing -B example -DCMAKE_PREFIX_PATH=/path/to/sdk`. Run `cmake --build example` then `example/automatic-routing ./fixture -.01 0 .01 0`. Each takes a cache path followed by start longitude, start latitude, destination longitude and destination latitude. For routing-with-sqlite use the feature file path instead, and for routing-with-prepared-packs use the pack registry directory. For bridge-aware-routing append air draft in metres. For tide-aware-routing append the sounding datum and minimum level throughout the next hour. Example dimensions are illustrative.
 
-The capture utility in tests/routing_capture builds against the installed SDL SDK and GDAL. Pass the fixture directory and an output PNG path. The BBN renderer draws the synthetic land feature from SQLite and the computed routes with an additional 35 m lateral margin.
+The front end’s capture utility in `tests/routing_capture` builds against the installed SDL SDK and GDAL. Pass the fixture directory and an output PNG path. The BBN renderer draws the synthetic land feature from SQLite and the computed routes with an additional 35 m lateral margin.
 
 ![Two automatically generated detours around the synthetic island](images/routing-island.png)
 
@@ -161,7 +161,7 @@ chartplotter --route-from -.01,0 --route-to .01,0 --cache-dir ./fixture \
 
 For overhead crossings also supply `--maximum-crossing-level` and `--clearance-datum`. CLI acquisition requires explicit `--routing-data acquireMissing` or `--routing-data refreshAndAcquire`. The offline flag always wins. Review the NOAA agreement before choosing `--accept-noaa-enc` for providers that require it.
 
-## Additional viewer shortcuts
+## Additional front end shortcuts
 
 Hold Ctrl+Alt with each key. O starts at ownship with a fresh fix. P opens the list of saved profiles and M opens the choice of planning modes for the next calculation. I inspects a leg and the left and right arrows change the inspected leg. G toggles guidance for that leg. The viewer samples the live route state once per second. Exit guidance before selecting another plan. The translucent overlay approximates the corridor for display. Calculations use the metric corridor in the engine.
 
@@ -212,7 +212,7 @@ These BBN offscreen captures use the installed SDL adapter, synthetic chart feat
 | Tilted island routes and corridors | [tilt](images/routing-tilt.png) |
 
 ```sh
-cmake -S tests/routing_capture -B capture -DCMAKE_PREFIX_PATH=/path/to/sdk
+cmake -S ../bbn-chartplotter-front-end/tests/routing_capture -B capture -DCMAKE_PREFIX_PATH=/path/to/sdk
 cmake --build capture
 for scenario in island shoal bridge tide gap channel wreck tilt relief; do
     build/navigation-query-tests --routing-fixture "./test-$scenario" "$scenario"
@@ -221,7 +221,7 @@ done
 capture/routing-capture ./test-island viewer.png viewer
 ```
 
-The viewer case exercises the application's RoutePlanner on the offscreen surface. It selects the two endpoints, accepts the checked proposal, inspects the second leg, saves it, reverses it, validates the reversal and reloads the saved geometry. It uses viewer-test.sqlite inside the fixture directory and replaces the fixture's default profile and viewer route. This test does not synthesize touch or pointer events.
+The viewer case exercises the front end’s RoutePlanner on the offscreen surface. It selects the two endpoints, accepts the checked proposal, inspects the second leg, saves it, reverses it, validates the reversal and reloads the saved geometry. It uses viewer-test.sqlite inside the fixture directory and replaces the fixture's default profile and viewer route. This test does not synthesize touch or pointer events.
 
 ## Additional source checks
 
@@ -286,7 +286,7 @@ Many regulated areas forbid an activity and not the passage. They no longer bloc
 | Regulated area without either, unknown codes, military areas, dumping grounds, traffic separation, one-way fairways | Not verified |
 | Caution and precautionary areas | Advisory, avoided where there is other water |
 
-When a rule requires confirmation, the viewer shows **Check first** and identifies the chart cell when available. **Incomplete data** can indicate an unassessed survey (`M_QUAL`) or a chart that omits dangers (`CTNARE`). Check the cited cell and install detailed coverage for the entire passage. **Blocked** with `LNDARE` can mean the selected point or part of the required corridor overlaps charted land. **Move to water** changes the endpoint only when you select it.
+When a rule requires confirmation, the front end shows **Check first** and identifies the chart cell when available. **Incomplete data** can indicate an unassessed survey (`M_QUAL`) or a chart that omits dangers (`CTNARE`). Check the cited cell and install detailed coverage for the entire passage. **Blocked** with `LNDARE` can mean the selected point or part of the required corridor overlaps charted land. **Move to water** changes the endpoint only when you select it.
 
 ### Haverstraw to western Long Island Sound
 

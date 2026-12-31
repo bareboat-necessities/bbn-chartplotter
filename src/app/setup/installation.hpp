@@ -1,6 +1,6 @@
 #pragma once
-#include "pack_process.hpp"
-#include "../config/profile.hpp"
+#include <chart_api/chart/tools/pack_process.hpp>
+#include <chart_api/chart/tools/profile.hpp>
 #include <chart_api/chart/engine.hpp>
 #include <atomic>
 #include <map>

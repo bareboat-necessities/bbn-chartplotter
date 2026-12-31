@@ -1,4 +1,4 @@
-#include "../src/app/config/profile.hpp"
+#include <chart_api/chart/tools/profile.hpp>
 #include <chart_api/chart/language.hpp>
 #include <cmath>
 #include <fstream>

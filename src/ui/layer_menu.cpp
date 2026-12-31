@@ -4,8 +4,8 @@
 
 #include <chart_api/chart/language.hpp>
 #include "layer_menu.hpp"
-#include "../ui_widgets/panel_colors.hpp"
-#include "../ui_widgets/shapes.hpp"
+#include <chart_api/chart/widgets/panel_colors.hpp>
+#include <chart_api/chart/widgets/shapes.hpp>
 #include <chart_api/chart/drawing.hpp>
 
 #include <SDL.h>
