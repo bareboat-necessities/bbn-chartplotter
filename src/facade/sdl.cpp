@@ -17,6 +17,7 @@
 #include "util/png_snapshot.hpp"
 #include "viewer_surface.hpp"
 #include "weather/overlay_ids.hpp"
+#include "radar_state.hpp"
 #include <SDL_vulkan.h>
 #include <chart_api/chart/adapters/vulkan.hpp>
 
@@ -405,8 +406,20 @@ struct WindowSurface final : detail::Surface {
         renderer.setViewport(s.customRect ? std::optional{s.rect} : std::nullopt);
         if (capture)
             renderer.requestSnapshot();
-        if (!renderer.draw(s.camera.view()))
-            return false;
+        auto radar = detail::RadarAccess::take(s.radar, std::chrono::steady_clock::now());
+        // Taking the mailbox consumes the expiry deadline. A failed frame
+        // still owes a redraw, but completed mapped writes are never retried.
+        bool drawn;
+        try {
+            drawn = renderer.draw(s.camera.view(), radar);
+        } catch (...) {
+            s.invalidate();
+            detail::RadarAccess::report(s.radar, radar);
+            throw;
+        }
+        if (!drawn) s.invalidate();
+        detail::RadarAccess::report(s.radar, radar);
+        if (!drawn) return false;
         auto report = renderer.visibilityReport();
         s.stats.activity = renderer.geometryActivity();
         s.stats.limitedOverlays = report.resourceLimitedOverlays;

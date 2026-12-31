@@ -140,7 +140,7 @@ struct Buffer {
     }
 };
 
-enum class BufferPurpose { geometry, overlay, terrainIndex, upload, readback, uniform };
+enum class BufferPurpose { geometry, overlay, radar, terrainIndex, upload, readback, uniform };
 
 class GpuBudgetExceeded : public std::exception {
 public:
@@ -484,7 +484,21 @@ struct GraticuleFrame {
     std::uint64_t generation{};
 };
 
+struct RadarBuffer {
+    Buffer data;
+    VkDescriptorSet set{};
+    std::string id;
+    std::uint64_t generation{};
+    std::vector<std::uint64_t> sequences;
+    Point anchor{};
+    unsigned stride{}, segments{}, instances{};
+};
+struct RadarTransform {
+    float x, y, rightX, rightY, downX, downY;
+    unsigned stride, segments, slices;
+};
 struct Frame {
+    std::array<RadarBuffer, chart_api::chart::Radar::maxSources> radar;
     VkCommandBuffer commands{};
     VkSemaphore imageAvailable{};
     VkFence ready{};
@@ -546,7 +560,7 @@ struct PipelineSet {
     ChartPipelines reliefFill{}, reliefChartFill{};
     VkPipeline terrain{}, terrainShade{};
     VkPipeline mooringChain{};
-    VkPipeline night{};
+    VkPipeline night{}, radar{};
 };
 
 struct ChartTransform {
@@ -698,7 +712,7 @@ inline std::uint32_t terrainIndexCount(const TerrainDraw& draw) {
     return view.relief.mode == ReliefPresentation::shaded;
 }
 
-enum class DrawPass { chart, raster, reliefFill, reliefChartFill, terrain, terrainShade, mooringChain, night };
+enum class DrawPass { chart, raster, reliefFill, reliefChartFill, terrain, terrainShade, mooringChain, night, radar };
 
 static_assert(sizeof(ChartTransform) == 104);
 static_assert(sizeof(MooringChain) == 64);
@@ -809,7 +823,7 @@ public:
         snapshotRequested_ = true;
     }
     [[nodiscard]] std::optional<Raster> takeSnapshot() { return std::exchange(snapshot_, std::nullopt); }
-    bool draw(View view);
+    bool draw(View view, std::span<chart_api::chart::detail::RadarImage> radar);
     void resize() { swapchainDirty_ = true; }
     [[nodiscard]] std::string deviceName() const { return deviceProperties_.deviceName; }
 
@@ -930,7 +944,7 @@ private:
     std::size_t recordBackground(VkCommandBuffer commands, View view, ViewBasis basis, int width, int height,
                                   std::span<const VisibleTile> coastline, bool reliefFill) const;
     std::size_t recordOverlays(VkCommandBuffer commands, const OverlayLayer& layer, const OverlayFrame& frame,
-                               int width, int height) const;
+                               int width, int height, int weatherPass = 0) const;
     std::size_t recordChart(const Frame& frame, std::uint32_t image, View view,
                             int width, int height);
     void readGpuTime(std::size_t frame);
@@ -1001,6 +1015,13 @@ private:
     VkPipeline mooringChainPipeline_{};
     VkPipelineLayout nightLayout_{};
     VkPipeline nightPipeline_{};
+    VkPipeline radarPipeline_{};
+    VkPipelineLayout radarLayout_{};
+    VkDescriptorSetLayout radarDescriptors_{};
+    VkDescriptorPool radarPool_{};
+    void initRadar();
+    void prepareRadar(Frame&, std::span<chart_api::chart::detail::RadarImage>);
+    unsigned recordRadar(const Frame&, View, int, int) const;
     std::shared_ptr<TextureDescriptorPool> terrainDescriptors_;
     Buffer terrainIndices_;
     std::uint64_t terrainIndicesLastUse_{};

@@ -21,7 +21,7 @@ struct Events::Bus {
                      FixRestored, OrientationChanged, FollowModeChanged, CursorChanged, ContextUpdated
 #ifndef CHART_API_CHART_CAMERA_ONLY
                      ,
-                     WeatherChanged, DownloadStarted, DownloadProgress, PreparationProgress
+                     RadarChanged, WeatherChanged, DownloadStarted, DownloadProgress, PreparationProgress
 #endif
 #ifdef CHART_API_CHART_QUERIES
                      ,

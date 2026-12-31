@@ -230,6 +230,10 @@ void Rendering::requestFrame() {
     scene.invalidate();
 }
 bool Rendering::needsFrame() const {
+#ifndef CHART_API_CHART_CAMERA_ONLY
+    if (auto expiry = scene.radar.deadline(); scene.running && !scene.suspended && scene.surface &&
+        (scene.radar.pending() || (expiry && *expiry <= Clock::now()))) return true;
+#endif
     return scene.running && !scene.suspended && scene.surface &&
            (scene.dirty || scene.nav.turning || scene.pending || scene.animating || scene.transition);
 }
@@ -237,6 +241,10 @@ std::optional<Clock::time_point> Rendering::nextDeadline() const {
     if (needsFrame())
         return Clock::now();
     auto result = scene.settle;
+#ifndef CHART_API_CHART_CAMERA_ONLY
+    if (auto expiry = scene.radar.deadline(); scene.surface && !scene.suspended && expiry && (!result || *expiry < *result))
+        result = expiry;
+#endif
     if (scene.nav.deadline && (!result || *scene.nav.deadline < *result))
         result = scene.nav.deadline;
     if (scene.stationDeadline && (!result || *scene.stationDeadline < *result))

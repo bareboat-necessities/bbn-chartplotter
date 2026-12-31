@@ -261,6 +261,7 @@ Queries& Engine::queries() noexcept {
 }
 #endif
 #ifndef CHART_API_CHART_CAMERA_ONLY
+Radar& Engine::radar() noexcept { return impl->scene.radar; }
 Weather& Engine::weather() noexcept { return impl->scene.weather; }
 Environment& Engine::environment() noexcept {return impl->environment;}
 Storage& Engine::storage() noexcept {
@@ -291,7 +292,7 @@ EngineState Engine::state() const noexcept {
 Capabilities Engine::capabilities() const noexcept {
     Capabilities capabilities{true, Events::Bus::capacity};
 #ifndef CHART_API_CHART_CAMERA_ONLY
-    capabilities.storage = capabilities.environment = capabilities.weather = true;
+    capabilities.storage = capabilities.environment = capabilities.weather = capabilities.radar = true;
 #endif
 #ifdef CHART_API_CHART_QUERIES
     capabilities.queries = capabilities.routing = true;
@@ -444,6 +445,9 @@ void Engine::shutdown() noexcept {
     }
 #ifdef CHART_API_CHART_QUERIES
     impl->routing.shutdownTracker();
+#endif
+#ifndef CHART_API_CHART_CAMERA_ONLY
+    impl->scene.radar.shutdown();
 #endif
     events().bus->close();
     for (auto& data : pending)

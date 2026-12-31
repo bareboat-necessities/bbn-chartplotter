@@ -35,8 +35,30 @@ void forecastOverlay(Engine& engine, Pixel marker, std::optional<OverlayId> ship
         CHECK(!layers.status(Layer::weather).effective);
         CHECK(layers.show(Layer::weather));
         CHECK(w.setOpacity(.4));
+        const auto before = r.statistics().activity.overlayDrawCalls;
         auto visible = render();
         CHECK(visible != hidden && layers.status(Layer::weather).effective);
+        if (!users) {
+            // An empty echo still splits the weather and user passes. The
+            // weather draws must remain in the cumulative overlay counters.
+            const auto after = r.statistics().activity.overlayDrawCalls;
+            CHECK(after > before);
+            auto& radar = engine.radar();
+            CHECK(radar.configure({"weather-test", 1, 4, 2, false, true, {{}}}));
+            RadarSpoke row;
+            row.bearing = 0;
+            row.antenna = r.screenToGeo(marker);
+            row.sequence = 1;
+            row.rangeMeters = 1000;
+            row.received = std::chrono::steady_clock::now();
+            row.deadline = row.received + std::chrono::seconds(4);
+            row.samples = {0, 0};
+            CHECK(radar.submit({"weather-test", 1, {row}}));
+            render();
+            CHECK(radar.status("weather-test").uploadedRows == 1);
+            CHECK(r.statistics().activity.overlayDrawCalls - after == after - before);
+            radar.release("weather-test");
+        }
         auto hits = engine.overlays().pick(marker).value();
         if (users && ship)
             CHECK(hits.size() == 1 && hits.front().id == *ship);
