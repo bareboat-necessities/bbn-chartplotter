@@ -1,6 +1,5 @@
 #include "facade/processing/commands.hpp"
 #include "facade/runtime/viewer.hpp"
-#include "legacy_cm93v2/cm93.hpp"
 #include "relief/relief_loader.hpp"
 #include "runtime.hpp"
 #include <algorithm>
@@ -138,10 +137,8 @@ Options resolve(chart_api::chart::JobRequest request) {
             [](auto provider) { return provider != chart::ChartProvider::noaa && !chart::isRasterProvider(provider); });
     } else if (settings.charts.automaticRegionalProviders) {
         options.sources.automaticRegionalProviders = true;
-        options.sources.providers.assign(chart::automaticChartProviders.begin(), chart::automaticChartProviders.end());
-        if (chart::hasCm93Charts(options.sources.cacheDirectory)) {
-            options.sources.providers.push_back(chart::ChartProvider::cm93);
-        }
+        options.sources.providers.clear();
+        addRegionalProviders(options.sources);
     }
     for (const std::string_view id : options.sources.remoteCells) {
         const auto colon = id.find(':');

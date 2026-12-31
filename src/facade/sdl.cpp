@@ -269,6 +269,9 @@ struct Session : native::app::ChartRuntime {
             s.invalidate();
         }
         refreshStack(s, renderer, view, moved);
+        if (cacheCoverage.update(renderer, view, logical, !options.basemapOnly && !display.inspecting(),
+                                 providers, quilt))
+            s.invalidate();
         if (basemap.update(view, logical, view.metersPerPixel)) {
             renderer.setBasemap(basemap.renderSet());
             s.invalidate();
@@ -364,6 +367,8 @@ struct WindowSurface final : detail::Surface {
             auto resources = session->options.sources.resources;
             for (auto& c : session->charts)
                 renderer.removeChart(*c);
+            // Coverage is installed directly on the renderer, which survives a session reload.
+            session->cacheCoverage.update(renderer, s.camera.view(), s.camera.viewport(), false, {}, {});
             renderer.clearRaster();
             renderer.setTerrainTiles({});
             session.reset();

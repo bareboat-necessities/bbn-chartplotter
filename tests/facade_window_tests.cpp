@@ -5,6 +5,7 @@
 #include <chart_api/chart/chartplotter.hpp>
 #include <cstdlib>
 #include <ctime>
+#include <fstream>
 #include <iostream>
 #include <thread>
 using namespace chart_api::chart;
@@ -78,6 +79,38 @@ void forecastOverlay(Engine& engine, Pixel marker, std::optional<OverlayId> ship
     CHECK(r.update() && r.renderFrame());
 }
 
+// The embedded target must draw the same installed coverage at world scale
+// as the standalone viewer, including when there are no resident charts.
+void cachedOverview(const std::filesystem::path& cache) {
+    std::filesystem::create_directories(cache / "noaa");
+    std::ofstream(cache / "noaa/catalog-v1.txt") << "NOAA-ENC-COVERAGE-1 1\nUS4GAPAA 2 2 24 24\n";
+    std::ofstream(cache / "noaa/US4GAPAA.zip").put('\n');
+    EngineOptions options;
+    options.network.offline = true;
+    options.storage.cacheDirectory = cache;
+    options.basemap.enabled = options.terrain.enabled = false;
+    options.display.graticule = false;
+    options.charts.automaticRegionalProviders = false;
+    auto engine = Engine::create(options).value();
+    auto& display = engine->rendering();
+    CHECK(display.attach(sdl::offscreenTarget(640, 400)));
+    CHECK(engine->start());
+    engine->actions().zoomAt({320, 200}, .01);
+    auto draws = [&] { return display.statistics().activity.overlayDrawCalls; };
+    for (int i = 0; i < 500 && !draws(); ++i) {
+        CHECK(display.update());
+        if (display.needsFrame()) CHECK(display.renderFrame());
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(draws());
+    auto outlined = display.capture().value();
+    CHECK(engine->layers().hide(Layer::nauticalCharts));
+    CHECK(display.update());
+    auto before = draws();
+    CHECK(display.capture().value().rgba != outlined.rgba);
+    CHECK(draws() == before);
+}
+
 struct Hooks {
     unsigned prepare{}, draw{}, release{};
     bool valid = true;
@@ -91,6 +124,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
         SDL_CreateWindow("host", 0, 0, 640, 400, SDL_WINDOW_VULKAN | SDL_WINDOW_HIDDEN), SDL_DestroyWindow);
     CHECK(window);
+    cachedOverview(std::filesystem::path(argv[1]) / "overview");
     EngineOptions options;
     options.network.offline = true;
     options.storage.cacheDirectory = argv[1];

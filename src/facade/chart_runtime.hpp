@@ -1,4 +1,5 @@
 #pragma once
+#include "facade/runtime/cached_coverage_overlay.hpp"
 #include "facade/runtime/noaa_view_loader.hpp"
 #include "facade/runtime/palette_loader.hpp"
 #include "facade/runtime/viewer.hpp"
@@ -15,6 +16,7 @@ struct ChartRuntime {
     WorkerPool& workers;
     std::function<void()> notify;
     BasemapRuntime basemap;
+    CachedCoverageOverlay cacheCoverage{options.sources.cacheDirectory, options.sources.resources, notify};
     Residents charts;
     ChartActivation activation;
     std::vector<Bounds> bounds;

@@ -9,6 +9,7 @@
 
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -40,7 +41,7 @@ struct CoveragePublication {
 class CachedCoverageOverlay {
 public:
     CachedCoverageOverlay(std::filesystem::path cache, std::shared_ptr<ResourceManager> resources,
-                          std::uint32_t wakeEvent);
+                          std::function<void()> wake);
     bool update(Renderer& renderer, View view, Point size, bool enabled,
                 ChartProviderSelection providers, std::shared_ptr<const ChartQuilt> quilt);
     // Separate from the cached inventory. These are published KAP extents.
@@ -53,7 +54,7 @@ private:
 
     const std::filesystem::path cache_;
     const std::shared_ptr<ResourceManager> resources_;
-    const std::uint32_t wakeEvent_;
+    const std::function<void()> wake_;
     std::mutex mutex_;
     std::condition_variable_any changed_;
     ChartProviderSelection providers_;
