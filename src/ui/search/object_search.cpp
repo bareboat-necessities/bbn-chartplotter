@@ -4,11 +4,11 @@
 
 #include "object_search.hpp"
 #include "categories.hpp"
-#include "../measure_tool.hpp"
-#include "../route/gesture.hpp"
-#include "../setup/pack_controls.hpp"
-#include "../../ui_widgets/key_pad.hpp"
-#include "../../ui_widgets/pointer.hpp"
+#include <chart_api/chart/tools/measure_tool.hpp>
+#include <chart_api/chart/tools/route_gesture.hpp>
+#include <chart_api/chart/tools/pack_controls.hpp>
+#include <chart_api/chart/widgets/key_pad.hpp>
+#include <chart_api/chart/widgets/pointer.hpp>
 
 #include <chart_api/chart/language.hpp>
 

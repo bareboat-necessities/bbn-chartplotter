@@ -2,10 +2,10 @@
   Copyright (c) 2026 Mikhail Grushinskiy
 */
 
-#include "ui_widgets/overlay_painter.hpp"
-#include "ui_widgets/panel_colors.hpp"
-#include "ui_widgets/pointer.hpp"
-#include "ui_widgets/shapes.hpp"
+#include <chart_api/chart/widgets/overlay_painter.hpp>
+#include <chart_api/chart/widgets/panel_colors.hpp>
+#include <chart_api/chart/widgets/pointer.hpp>
+#include <chart_api/chart/widgets/shapes.hpp>
 #include <chart_api/chart/text_layout.hpp>
 
 #include <SDL.h>

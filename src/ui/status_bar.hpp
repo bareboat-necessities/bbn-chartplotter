@@ -7,7 +7,7 @@
 #include <chart_api/chart/palette.hpp>
 #include <chart_api/chart/drawing.hpp>
 #include "status_content.hpp"
-#include "../ui_widgets/pointer.hpp"
+#include <chart_api/chart/widgets/pointer.hpp>
 
 #include <optional>
 #include <span>

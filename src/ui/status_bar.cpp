@@ -4,7 +4,7 @@
 
 #include <chart_api/chart/language.hpp>
 #include "status_bar.hpp"
-#include "../ui_widgets/overlay_painter.hpp"
+#include <chart_api/chart/widgets/overlay_painter.hpp>
 #include <chart_api/chart/text_layout.hpp>
 
 #include <SDL.h>

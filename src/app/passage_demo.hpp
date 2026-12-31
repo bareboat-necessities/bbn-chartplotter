@@ -4,7 +4,7 @@
 
 #pragma once
 
-#include "../ui_widgets/overlay_painter.hpp"
+#include <chart_api/chart/widgets/overlay_painter.hpp>
 #include <chart_api/chart/coordinates.hpp>
 #include <chart_api/chart/engine.hpp>
 #include <chart_api/chart/fix.hpp>

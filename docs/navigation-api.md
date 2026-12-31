@@ -40,6 +40,6 @@ Report loss with `FixQuality::lost`. Use `clearFix()` to reset the feed when cha
 
 The owner thread advances the view with `rendering().update()` and delivers events with `processEvents()`. See [orientation, following and context queries](facade/navigation.md), [fix indicators](navigation-overlays.md) and [man overboard](user-guide.md#man-overboard).
 
-During active guidance, `snapshot().route` contains the current leg and available estimates. Check its validity and optional fields before displaying cross-track error, velocity made good or arrival times. See [guidance and leg confirmation](routing.md#storage-viewer-and-guidance).
+During active guidance, `snapshot().route` contains the current leg and available estimates. Check its validity and optional fields before displaying cross-track error, velocity made good or arrival times. See [guidance and leg confirmation](routing.md#storage-front-end-and-guidance).
 
 For the separate internal database benchmark, see [navigation measurements](navigation-performance.md#new-york-harbor-spatial-queries).

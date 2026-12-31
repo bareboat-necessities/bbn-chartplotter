@@ -1,6 +1,6 @@
 #pragma once
-#include "../../ui_widgets/pointer.hpp"
-#include "../../ui_widgets/shapes.hpp"
+#include <chart_api/chart/widgets/pointer.hpp>
+#include <chart_api/chart/widgets/shapes.hpp>
 #include <array>
 #include <cmath>
 

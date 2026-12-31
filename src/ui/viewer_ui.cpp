@@ -5,9 +5,6 @@
 #include <chart_api/chart/language.hpp>
 #include "navigation_layout.hpp"
 #include "viewer_ui.hpp"
-#ifdef CHART_API_CHART_QUERIES
-#include "route/planner.hpp"
-#endif
 
 #include <algorithm>
 #include <cstdlib>
@@ -61,20 +58,8 @@ ViewerUi::Action ViewerUi::applyLayers(Interaction& interaction) {
     return providersChanged ? Action::providersChanged : Action::redraw;
 }
 
-#ifdef CHART_API_CHART_QUERIES
-void ViewerUi::openRoutes(chart_api::chart::Engine& engine) {
-    measure_.setOpen(false);
-    layers_.measure=false;
-    layerMenu_.setEntries(layers_.entries(options_));
-    planner->show(engine);
-}
-#endif
-
 bool ViewerUi::measureInput(const SDL_Event& event, Interaction& interaction) {
     const bool consumed = measure_.handle(event, presentationView(interaction.view(), layers_.display));
-#ifdef CHART_API_CHART_QUERIES
-    if (planner && measure_.takeRoute()) planner->convert(interaction.engine(),measure_.points());
-#endif
     if (layers_.measure != measure_.open()) {
         layers_.measure = measure_.open();
         layerMenu_.setEntries(layers_.entries(options_));
@@ -89,39 +74,6 @@ bool ViewerUi::measureInput(const SDL_Event& event, Interaction& interaction) {
 
 bool ViewerUi::chartCovered() const {
     return menuOpen() || crosshair_.detailsOpen() || statusBar_.expanded() || touch_.menuOpen();
-}
-
-void ViewerUi::uncoverChart(Interaction& interaction) {
-    SDL_Event escape{};
-    escape.type = SDL_KEYDOWN;
-    escape.key.keysym.sym = SDLK_ESCAPE;
-    packs_.hide();
-#ifdef CHART_API_CHART_QUERIES
-    search.clear();
-#endif
-    if (layerMenu_.open()) layerMenu_.handle(escape);
-    touch_.handle(escape);
-    statusBar_.handle(escape);
-    if (crosshair_.detailsOpen()) crosshair_.handle(escape, renderer_, inspector_);
-    selectedStation.reset();
-    timeMinutes = 0;
-    layers_.geoPanel = layers_.measure = layers_.follow = false;
-    measure_.setOpen(false);
-    layerMenu_.setEntries(layers_.entries(options_));
-    interaction.cancelGesture();
-    piano_.cancel();
-    crosshair_.cancelGesture();
-}
-
-bool ViewerUi::mobInput(const SDL_Event& event, Interaction& interaction) {
-    // The menu may have opened after the last frame, over the button.
-    if (!ManOverboard::shortcut(event) && !mob_.capturing() && (chartCovered() || touch_.keypadOpen())) return false;
-    if (!mob_.handle(event)) return false;
-    interaction.cancelGesture();
-    piano_.cancel();
-    crosshair_.cancelGesture();
-    measure_.cancel();
-    return true;
 }
 
 bool ViewerUi::magnify(const SDL_Event& event) {
@@ -147,28 +99,8 @@ bool ViewerUi::magnify(const SDL_Event& event) {
 
 ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interaction& interaction) {
     if (event.type == SDL_FINGERDOWN && event.tfinger.touchId != SDL_MOUSE_TOUCHID) touchscreen_ = true;
-    // Before everything else, even a gesture that is under way.
-    if (mobInput(event, interaction)) {
-#ifdef CHART_API_CHART_QUERIES
-        if(planner) planner->cancel();
-#endif
-        return Action::redraw;
-    }
-    if (!menuOpen() && !touch_.menuOpen() && !measure_.open() && !mob_.active() &&
+    if (!menuOpen() && !touch_.menuOpen() && !measure_.open() &&
         !touch_.keypadOpen() && weather.handle(event, size)) return Action::redraw;
-#ifdef CHART_API_CHART_QUERIES
-    const auto routePointer=widgets::pointerEvent(event,size);
-    const bool touchingButtons=routePointer && routePointer->phase==widgets::PointerEvent::Phase::down &&
-        widgets::contains(touch_.buttons(),routePointer->position) && !interaction.navigating();
-    if (planner && !touchingButtons && !touch_.capturing() && !chartCovered() && !measure_.open() && !mob_.active() &&
-        planner->handle(interaction.engine(), event, size, interaction.navigating())) {
-        interaction.cancelGesture();
-        piano_.cancel();
-        crosshair_.cancelGesture();
-        if(std::exchange(planner->chartData,false)) packs_.showViewport();
-        return Action::redraw;
-    }
-#endif
     if (magnify(event)) return Action::magnified;
     if (event.type == SDL_WINDOWEVENT) measureInput(event, interaction);
 #ifdef CHART_API_CHART_QUERIES
@@ -252,9 +184,8 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
     if (!joinMap && measureInput(event, interaction)) return Action::redraw;
     bool found = false; // The pointer is on one of the objects of a search.
 #ifdef CHART_API_CHART_QUERIES
-    if (!mob_.placing()) {
-        // A route can lead to an object that was found.
-        if (!routeHeight && search.tap(event, size, interaction.navigating())) {
+    {
+        if (search.tap(event, size, interaction.navigating())) {
             interaction.cancelGesture();
             crosshair_.cancelGesture();
             return Action::redraw;
@@ -266,8 +197,7 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
 #ifdef CHART_API_HAS_FEATURE_DATABASE
     if (!joinMap && geoInput(event, size)) return Action::redraw;
 #endif
-    // A tap that sets the mark can land on a station.
-    if (!joinMap && !mob_.placing() && !found && hydroInput(event, size)) return Action::redraw;
+    if (!joinMap && !found && hydroInput(event, size)) return Action::redraw;
     if (!joinMap && vesselInput(event, size)) return Action::redraw;
     // A pinch or drag that started on the map remains a map gesture,
     // even if its next finger lands on a piano key.
@@ -282,17 +212,8 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
             return Action::quiltChanged;
         }
     }
-#ifdef CHART_API_CHART_QUERIES
-    if (planner && !chartCovered() && !measure_.open() && !mob_.active() &&
-        planner->chartTap(event, size, interaction.navigating())) {
-        interaction.cancelGesture();
-        crosshair_.cancelGesture();
-        return Action::redraw;
-    }
-#endif
     crosshair_.setViewport(size, statusHeight());
-    // Esc would otherwise close the viewer, and the mark with it.
-    if (!crosshair_.handle(event, renderer_, inspector_)) return mob_.escape(event) ? Action::redraw : Action::none;
+    if (!crosshair_.handle(event, renderer_, inspector_)) return Action::none;
     interaction.cancelGesture();
     return Action::redraw;
 }
@@ -300,7 +221,6 @@ ViewerUi::Action ViewerUi::handle(const SDL_Event& event, Point size, Interactio
 void ViewerUi::handlePick(Interaction::Action action, Point position, bool finger) {
     switch (action) {
     case Interaction::Action::pick:
-        if (mob_.place(position)) break;
         if (!crosshair_.enabled()) inspector_.select(renderer_, position, finger);
         break;
     case Interaction::Action::nextPick:
@@ -347,7 +267,7 @@ void ViewerUi::updateAttribution(bool visible, const UiFrame& frame, bool commun
     const auto found = searchPanel();
     const double left = found.valid() ? found.east + 8 : 8 + inset;
     const Point position{left, std::max(12., logical.y - inset - statusHeight() - (crosshair_.visible() ? 109 : 14) -
-                                       piano_.height() - mob_.height() - searchHeight() - measure_.height())};
+                                       piano_.height() - searchHeight() - measure_.height())};
     const auto maxWidth = logical.x - left - 8 - inset;
     const auto layout = std::tuple{position, maxWidth, community, depth, frame.palette};
     if (attributionLayout_ == layout) return;
@@ -400,7 +320,6 @@ void ViewerUi::drawMeasure(const UiFrame& frame) {
     next.obstacles = std::move(panels);
     next.obstacles.insert(next.obstacles.end(), badges.begin(), badges.end());
     if (box.left < box.right) next.obstacles.push_back({box.left, box.top, box.right, box.top + 70});
-    if (mob_.button().valid()) next.obstacles.push_back(mob_.button());
     const auto paint = [&] {
         auto batch = measure_.draw();
         if (!batch) return true;
@@ -408,60 +327,11 @@ void ViewerUi::drawMeasure(const UiFrame& frame) {
         if (!chart.rejected.empty()) renderer_.applyOverlayBatch(measure_.reject(chart.rejected));
         return renderer_.applyUiBatch(std::move(batch->ui)).rejected.empty();
     };
-#ifdef CHART_API_CHART_QUERIES
-    next.routes=planner;
-    if (planner && planner->open() && !measure_.open()) next.button={};
-#endif
     measure_.layout(next);
-#ifdef CHART_API_CHART_QUERIES
-    if (planner) {
-        auto space=next;
-        space.bottom-=attributionLayout_ ? 18 : 0;
-        space.allow &= !measure_.open() && !touch_.menuOpen() && !mob_.active();
-        planner->layout(renderer_,space);
-        routeHeight=planner->height();
-    }
-#endif
     if (!paint()) {
         next.allow = false;
         measure_.layout(std::move(next));
         paint();
-    }
-}
-
-void ViewerUi::layoutMob(const UiFrame& frame, bool keypad) {
-    mob_.layout({.size = frame.logical, .view = frame.view, .palette = frame.palette,
-                 .bottom = chartBottom(frame.logical) + mob_.height() + searchHeight(), .buttonScale = buttonScale_,
-                 .allow = !frame.batchMode && !keypad && !chartCovered()});
-}
-
-void ViewerUi::drawMob(const UiFrame& frame) {
-    const auto size = frame.logical;
-    const auto side = buttonSide(size);
-    const auto buttons = touch_.buttons(), ruler = measure_.button();
-    const auto bottom = chartBottom(size) - routeHeight - measure_.height() - (attributionLayout_ ? 18 : 0) - 8;
-    const auto at = [&](double west, double north) { return Bounds{west, north - side, west + side, north}; };
-    // Lower left, across from the zoom buttons. An open panel there moves it, but never hides it.
-    const auto usual = at(10, bottom);
-    std::vector<Bounds> places{usual}, panels;
-    for (const auto& panel : {geographyPanel(size), stationPanel(size), searchPanel()}) {
-        if (!panel.valid()) continue;
-        panels.push_back(panel);
-        places.push_back(at(panel.east + 8, bottom));
-    }
-    if (buttons.valid()) {
-        places.push_back(at(buttons.east - side, buttons.south - 8));
-        panels.push_back(buttons);
-    }
-    if (ruler.valid()) panels.push_back(ruler);
-    const auto free = std::ranges::find_if(places, [&](const Bounds& place) {
-        return place.east <= size.x - 4 && place.south >= 4 &&
-            std::ranges::none_of(panels, [&](const Bounds& panel) { return panel.intersects(place); });
-    });
-    mob_.placeButton(free == places.end() ? usual : *free);
-    if (auto batch = mob_.draw()) {
-        const bool drawn = renderer_.applyOverlayBatch(std::move(batch->chart)).rejected.empty();
-        if (!renderer_.applyUiBatch(std::move(batch->ui)).rejected.empty() || !drawn) mob_.reject();
     }
 }
 
@@ -477,7 +347,7 @@ Bounds ViewerUi::freeChart(Point size) const {
 }
 
 double ViewerUi::chartBottom(Point size) const {
-    return size.y - statusHeight() - (crosshair_.visible() ? 96 : 0) - piano_.height() - mob_.height() - searchHeight();
+    return size.y - statusHeight() - (crosshair_.visible() ? 96 : 0) - piano_.height() - searchHeight();
 }
 
 Bounds ViewerUi::touchButtons(Point size) const {
@@ -522,7 +392,6 @@ std::vector<TouchControls::Tile> ViewerUi::touchMenu(const UiFrame& frame) const
     panel(SDLK_l, KMOD_LSHIFT, "Layers", "chart-layers", panels);
 #ifdef CHART_API_CHART_QUERIES
     panel(SDLK_f, KMOD_LCTRL, "Search", "search", panels);
-    panel(SDLK_q, KMOD_LCTRL | KMOD_LALT, "Routes", "route", panels);
 #endif
     panel(SDLK_F4, 0, "Weather", "current", panels);
     panel(SDLK_m, 0, "Measure distance", "measure-google", panels);
@@ -571,7 +440,6 @@ std::vector<TouchControls::Tile> ViewerUi::touchMenu(const UiFrame& frame) const
     panel(SDLK_F6, 0, "Settings", "settings-iec", session);
     panel(SDLK_UNKNOWN, 0, "Exit", "sign-exit", session);
     // The sheet covers the button on the chart. The last tile of a row is the widest.
-    panel(SDLK_SPACE, KMOD_LCTRL, "Man overboard", "alarm-pob", session);
     return tiles;
 }
 
@@ -584,12 +452,12 @@ void ViewerUi::drawTouch(const UiFrame& frame, std::string editor) {
     const auto ruler = measure_.button();
     TouchControls::Frame next{.size = size, .palette = frame.palette,
         .top = std::max(box.rulerTop(), ruler.valid() ? ruler.north : 0) + 8,
-        .bottom = chartBottom(size) - routeHeight - (attributionLayout_ ? 18 : 0),
+        .bottom = chartBottom(size) - (attributionLayout_ ? 18 : 0),
         .sheetBottom = size.y - statusHeight(),
         .buttonScale = buttonScale_,
         .magnification = layers_.magnification.factor,
         .allow = active && !menuOpen() && !crosshair_.detailsOpen(),
-        .zoom = routeHeight < 140 && !measure_.open() && !statusBar_.expanded(),
+        .zoom = !measure_.open() && !statusBar_.expanded(),
         .labels = {ui::tr("Menu"), ui::tr("Cancel"), ui::tr("Apply"), ui::tr("Hold for details")}};
     // An open panel can reach under the buttons on a narrow screen.
     for (const auto& panel : {geographyPanel(size), stationPanel(size)})
@@ -615,9 +483,7 @@ void ViewerUi::draw(UiFrame frame, const chart_api::chart::StackSummary& plan) {
     piano_.setTouch(touchActive());
     piano_.layout(frame.logical, statusHeight() + (crosshair_.visible() ? 96 : 0), frame.palette,
         !frame.batchMode && !frame.worldOverview && !frame.official && layers_.display.showsNautical() &&
-        !menuOpen() && !crosshair_.detailsOpen() &&
-        // The panel that leads back to a person needs the room in a short window.
-        !(mob_.active() && frame.logical.y < 480));
+        !menuOpen() && !crosshair_.detailsOpen());
     if (auto batch = piano_.draw()) {
         renderer_.applyOverlayBatch(std::move(batch->coverage));
         if (!renderer_.applyUiBatch(std::move(batch->ui)).rejected.empty()) {
@@ -628,7 +494,6 @@ void ViewerUi::draw(UiFrame frame, const chart_api::chart::StackSummary& plan) {
             }
         }
     }
-    layoutMob(frame, !editor.empty() && touchActive());
     // The frame ends above the bars that fill the width of the window. The
     // narrower piano floats over it, so that it does not move the frame.
     renderer_.grid(layers_.graticule ? std::optional{static_cast<chart_api::chart::Palette>(frame.palette)} : std::nullopt,
@@ -647,7 +512,6 @@ void ViewerUi::draw(UiFrame frame, const chart_api::chart::StackSummary& plan) {
                       frame, community, depth);
     indicators(frame, plan);
     drawTouch(frame, std::move(editor));
-    drawMob(frame);
     drawHydro(frame);
     drawVessel(frame);
 #ifdef CHART_API_HAS_FEATURE_DATABASE
@@ -686,8 +550,8 @@ void ViewerUi::draw(UiFrame frame, const chart_api::chart::StackSummary& plan) {
         layerMenu_.setEntries(layers_.entries(options_));
     }
     weather.draw(renderer_, frame, freeChart(frame.logical), boat,
-                 !frame.batchMode && !editingSafety && !menuOpen() && !touch_.menuOpen() && !mob_.active() &&
-                 !measure_.open() && !routeHeight && !statusBar_.expanded() && !crosshair_.detailsOpen());
+                 !frame.batchMode && !editingSafety && !menuOpen() && !touch_.menuOpen() &&
+                 !measure_.open() && !statusBar_.expanded() && !crosshair_.detailsOpen());
 }
 
 void ViewerUi::drawSearch([[maybe_unused]] const UiFrame& frame, [[maybe_unused]] std::optional<GeoPoint> boat) {
@@ -703,9 +567,9 @@ void ViewerUi::drawSearch([[maybe_unused]] const UiFrame& frame, [[maybe_unused]
     search.layout({.size = size, .view = presentationView(frame.view, layers_.display), .palette = frame.palette, .boat = boat,
                    .free = free, .bottom = chartBottom(size) + searchHeight(),
                    // Somebody in the water needs the room and the attention.
-                   .allow = !frame.batchMode && !mob_.active() && !layerMenu_.open() && !packs_.open() && !touch_.menuOpen() &&
+                   .allow = !frame.batchMode &&  !layerMenu_.open() && !packs_.open() && !touch_.menuOpen() &&
                        !crosshair_.detailsOpen() && !statusBar_.expanded(),
-                   .list = !routeHeight && !measure_.open() && !geographyPanel(size).valid() && !stationPanel(size).valid(),
+                   .list = !measure_.open() && !geographyPanel(size).valid() && !stationPanel(size).valid(),
                    .touch = touchActive(), .feet = layers_.display.soundingUnit == SoundingUnit::feet ||
                        layers_.display.soundingUnit == SoundingUnit::fathoms});
     search.draw(renderer_);
@@ -720,7 +584,6 @@ bool ViewerUi::presented() {
     layerMenu_.presented(renderer_);
     piano_.presented(renderer_.unavailableUi());
     changed |= measure_.presented(renderer_.unavailableUi());
-    mob_.presented(renderer_.unavailableUi());
     touch_.presented(renderer_.unavailableUi());
     statusBar_.presented(renderer_.unavailableUi());
     if (traceStatus_) {

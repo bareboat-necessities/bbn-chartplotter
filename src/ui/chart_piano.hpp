@@ -7,8 +7,8 @@
 #include <chart_api/chart/chart_stack.hpp>
 #include <chart_api/chart/palette.hpp>
 #include <chart_api/chart/drawing.hpp>
-#include "../ui_widgets/overlay_painter.hpp"
-#include "../ui_widgets/pointer.hpp"
+#include <chart_api/chart/widgets/overlay_painter.hpp>
+#include <chart_api/chart/widgets/pointer.hpp>
 
 #include <SDL.h>
 

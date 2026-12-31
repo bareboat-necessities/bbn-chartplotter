@@ -16,7 +16,7 @@ DEV_DEPENDENCIES = """cmake (>= 3.25), pkg-config, libeccodes-dev, libarchive-de
 libcairo2-dev, libcurl4-openssl-dev, libgdal-dev (>= 3.10), libgeos-dev,
 libhdf5-dev, liblua5.4-dev, libproj-dev, libpng-dev, libpango1.0-dev,
 libfribidi-dev, librsvg2-dev, libsdl2-dev, libsqlite3-dev, libssl-dev,
-libvulkan-dev, libxml2-dev, libzstd-dev""".replace("\n", " ")
+libvulkan-dev, libxml2-dev, libzstd-dev, nlohmann-json3-dev""".replace("\n", " ")
 
 
 def stage(build, root, component):

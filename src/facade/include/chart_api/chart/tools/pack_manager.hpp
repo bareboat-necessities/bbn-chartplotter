@@ -2,7 +2,7 @@
 #include <chart_api/chart/presentation.hpp>
 #include <chart_api/chart/coordinates.hpp>
 
-#include "../app/setup/pack_process.hpp"
+#include <chart_api/chart/tools/pack_process.hpp>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -39,3 +39,5 @@ private:
 };
 }
 }
+
+namespace chart_api::chart { using ::chart::app::PackManager; }

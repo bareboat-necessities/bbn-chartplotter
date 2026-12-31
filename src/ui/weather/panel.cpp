@@ -178,7 +178,6 @@ void WeatherPanel::draw(api::Presentation& renderer, const UiFrame& frame, Bound
     constexpr unsigned bg = 0xf32a2013, button = 0xff493d25, on = 0xff675323;
     double width = std::min(494., area.east - area.west), left = (area.east + area.west - width) / 2;
     double bottom = area.north - 4;
-    // Leave the lower left man-overboard control fully exposed in portrait.
     if (left < 70 && !frame.batchMode)
         bottom -= 56;
     const bool multiple = s.times.size() > 1;

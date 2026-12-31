@@ -5,7 +5,7 @@
 #include "render/overlay_scene.hpp"
 #include "scheduler/resource_manager.hpp"
 #include <chart_api/chart/language.hpp>
-#include "ui/measure_tool.hpp"
+#include <chart_api/chart/tools/measure_tool.hpp>
 #include "ui/navigation_layout.hpp"
 #include "ui/viewer_interaction.hpp"
 

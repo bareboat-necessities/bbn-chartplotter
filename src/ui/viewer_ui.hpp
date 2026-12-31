@@ -12,9 +12,8 @@
 
 #include <chart_api/chart/indicators.hpp>
 #include "chart_piano.hpp"
-#include "man_overboard.hpp"
-#include "measure_tool.hpp"
-#include "pack_manager.hpp"
+#include <chart_api/chart/tools/measure_tool.hpp>
+#include <chart_api/chart/tools/pack_manager.hpp>
 #ifdef CHART_API_CHART_QUERIES
 #include "search/object_search.hpp"
 #endif
@@ -25,7 +24,7 @@
 #include "viewer_interaction.hpp"
 #include "viewer_layers.hpp"
 #include "weather/panel.hpp"
-#include "../ui_widgets/overlay_painter.hpp"
+#include <chart_api/chart/widgets/overlay_painter.hpp>
 #include "../ui_widgets/touch_controls.hpp"
 
 #include <limits>
@@ -38,7 +37,6 @@ using chart_api::chart::graticuleBand;
 
 // Main-thread controls share one screen-space layer. Only the piano's geographic
 // coverage preview and the selected feature highlight belong to the map.
-class RoutePlanner;
 class ViewerUi {
 public:
     ViewerUi(chart_api::chart::Presentation& renderer, SelectionInspector& inspector, bool touchCrosshair,
@@ -49,19 +47,11 @@ public:
     WeatherPanel weather;
     bool suggestPacks{};
 #ifdef CHART_API_CHART_QUERIES
-    RoutePlanner* planner{};
-    void openRoutes(chart_api::chart::Engine&);
     ObjectSearch search;
 #endif
-    double routeHeight{};
     [[nodiscard]] ChartPiano& piano() { return piano_; }
     [[nodiscard]] const MeasureTool& measure() const { return measure_; }
-    [[nodiscard]] const ManOverboard& manOverboard() const { return mob_; }
     [[nodiscard]] const widgets::TouchControls& touchControls() const { return touch_; }
-    // Continues with the mark of an earlier session.
-    void restoreManOverboard(const ManOverboardMark& mark) { mob_.restore(mark); }
-    // The user moved the chart, which then no longer follows the boat and the mark.
-    void releaseManOverboard() { mobFramed_ = false; }
     [[nodiscard]] bool wantsStatus() const { return statusBar_.enabled() || traceStatus_; }
     [[nodiscard]] double statusHeight() const { return statusBar_.height(); }
     [[nodiscard]] bool menuOpen() const { return layerMenu_.open() || packs_.open() || searching(); }
@@ -126,9 +116,6 @@ private:
     Action applyLayers(Interaction& interaction);
     bool measureInput(const SDL_Event& event, Interaction& interaction);
     void drawMeasure(const UiFrame& frame);
-    bool mobInput(const SDL_Event& event, Interaction& interaction);
-    // Closes everything that covers the chart, like Esc in each panel.
-    void uncoverChart(Interaction& interaction);
     // A menu or a full page of details is over the chart. The keypad covers it too, but
     // opens and closes only as a frame is drawn.
     [[nodiscard]] bool chartCovered() const;
@@ -156,11 +143,8 @@ private:
     }
     void drawSearch(const UiFrame& frame, std::optional<GeoPoint> boat);
     [[nodiscard]] bool canSuggestPacks() const {
-        return routeHeight==0 && suggestPacks && !dismissed_ && !chartCovered() && !touch_.keypadOpen();
+        return suggestPacks && !dismissed_ && !chartCovered() && !touch_.keypadOpen();
     }
-    void layoutMob(const UiFrame& frame, bool keypad);
-    void drawMob(const UiFrame& frame);
-    // The part of the window without panels, for the boat and the mark.
     [[nodiscard]] Bounds freeChart(Point size) const;
     // Finger-sized panels and the keypad.
     [[nodiscard]] bool touchActive() const;
@@ -219,8 +203,6 @@ private:
     bool dismissed_{};
     ChartPiano piano_;
     MeasureTool measure_;
-    ManOverboard mob_;
-    bool mobFramed_{}, mobShown_{}; // The view follows the boat and the mark, and has yet to start.
     widgets::TouchControls touch_;
     const TouchMode touchMode_;
     bool touchscreen_{};

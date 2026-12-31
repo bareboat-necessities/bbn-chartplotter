@@ -5,7 +5,7 @@
 #include "cli/arguments.hpp"
 #include "host.hpp"
 #include "passage_demo.hpp"
-#include "../ui/setup/wizard.hpp"
+#include <chart_api/chart/tools/wizard.hpp>
 #include <SDL.h>
 #include <chart_api/chart/console.hpp>
 #include <iostream>
@@ -206,17 +206,7 @@ int main(int argc, char **argv) {
         if (file.empty())
             file = setup::defaultFile();
         auto profile = setup::Profile::read(file);
-        int step = force ? 0 : -1;
-        if (!skip && !force) {
-            if (!profile.complete())
-                step = std::clamp(profile.data["setup"].value("step", 0), 0, 3);
-            else {
-                auto candidate = request;
-                profile.apply(candidate, flags);
-                if (!setup::ready(candidate.configuration))
-                    step = 3;
-            }
-        }
+        int step = setup::initialStep(profile, request, flags, force, skip);
         for (;;) {
             if (step >= 0 && !setup::wizard(profile, file, request, flags, step))
                 return 0;
@@ -232,7 +222,7 @@ int main(int argc, char **argv) {
                 chart::app::showOverlayBenchmark);
             if (!settings || code)
                 return code;
-            step = profile.complete() ? 6 : 0;
+            step = profile.complete() ? setup::settingsPage : setup::startPage;
         }
     } catch (const std::exception &error) {
         std::cerr << "chartplotter: " << error.what() << '\n';

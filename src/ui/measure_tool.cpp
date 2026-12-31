@@ -3,11 +3,12 @@
 */
 
 #include <chart_api/chart/language.hpp>
-#include "measure_tool.hpp"
+#include <chart_api/chart/tools/measure_tool.hpp>
 #include <chart_api/chart/measurement.hpp>
-#include "../ui_widgets/panel_colors.hpp"
-#include "../ui_widgets/shapes.hpp"
+#include <chart_api/chart/widgets/panel_colors.hpp>
+#include <chart_api/chart/widgets/shapes.hpp>
 
+#include <SDL.h>
 #include <algorithm>
 #include <array>
 #include <cmath>

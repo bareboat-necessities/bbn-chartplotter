@@ -39,3 +39,5 @@ fs::path directory(const api::EngineOptions &);
 double offset(double distance, bool positive, std::optional<double> span);
 bool outside(const api::Vessel &);
 } // namespace chart::app::setup
+
+namespace chart_api::chart { namespace setup = ::chart::app::setup; }

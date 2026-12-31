@@ -8,7 +8,7 @@
 
 #include <chart_api/chart/map_types.hpp>
 #include <chart_api/chart/drawing.hpp>
-#include "../ui_widgets/overlay_painter.hpp"
+#include <chart_api/chart/widgets/overlay_painter.hpp>
 
 #include <chrono>
 #include <limits>

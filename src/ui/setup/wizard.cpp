@@ -1,11 +1,11 @@
-#include "wizard.hpp"
-#include "../pack_manager.hpp"
+#include <chart_api/chart/tools/wizard.hpp>
+#include <chart_api/chart/tools/pack_manager.hpp>
 #include <chart_api/chart/palette.hpp>
 #include "../../app/setup/installation.hpp"
 #include "../../app/setup/cart.hpp"
 #include "../../app/setup/progress.hpp"
 #include "world_map.hpp"
-#include "../../ui_widgets/pointer.hpp"
+#include <chart_api/chart/widgets/pointer.hpp>
 #include "../viewer_interaction.hpp"
 #ifdef CHART_API_STANDALONE_SETUP
 #include <chart_api/chart/adapters/sdl.hpp>
@@ -19,6 +19,16 @@
 #include <iostream>
 #include <ranges>
 namespace chart::app::setup {
+int initialStep(const Profile &profile, const api::JobRequest &request, Overrides flags, bool force, bool skip) {
+    if (force) return startPage;
+    if (skip) return -1;
+    if (!profile.complete())
+        return std::clamp(profile.data.at("setup").value("step", 0), 0, int(chartsPage));
+    auto candidate = request;
+    profile.apply(candidate, flags);
+    return ready(candidate.configuration) ? -1 : chartsPage;
+}
+
 bool ready(api::EngineOptions c) {
     std::error_code ec;
     if (!fs::is_directory(directory(c), ec))
@@ -38,14 +48,29 @@ bool ready(api::EngineOptions c) {
     static_cast<void>(storage.processPacks(leftovers, {}, log));
     return true;
 }
+std::string trimmed(double value, int digits) {
+    auto s = std::format("{:.{}f}", value, digits);
+    if (s.find('.') != s.npos) {
+        s.erase(s.find_last_not_of('0') + 1);
+        if (s.ends_with('.'))
+            s.pop_back();
+    }
+    return s == "-0" ? "0" : s;
+}
+double parse(std::string s, double min, double max) {
+    std::ranges::replace(s, ',', '.');
+    double n{};
+    auto end = s.data() + s.size();
+    auto result = std::from_chars(s.data(), end, n);
+    if (result.ec != std::errc{} || result.ptr != end || !std::isfinite(n) || n < min || n > max)
+        throw std::invalid_argument("Check the value");
+    return n;
+}
 namespace {
 using namespace std::string_literals;
 using widgets::Click;
 using ui::tr;
-// Saved profiles hold these numbers up to the charts page.
-enum Page { startPage, boatPage, gpsPage, chartsPage, installPage, readyPage, settingsPage };
-// Names in the status trace, not on the screen.
-constexpr const char *pageNames[] = {"Welcome", "Boat", "GPS antenna", "Charts", "Installation", "Ready", "Settings"};
+constexpr const char *pageNames[] = {"Welcome", "", "", "Charts", "Installation", "Ready", "Settings"};
 std::string sizeText(uint64_t n) {
     if (n >= 1000 && n < 1000000)
         return std::format("{:.0f} KB", n / 1e3);
@@ -60,24 +85,6 @@ std::string timeText(std::chrono::seconds duration) {
         return std::format("≈ {} s", std::max<long long>(5, (seconds + 4) / 5 * 5));
     const auto minutes = (seconds + 59) / 60;
     return minutes < 60 ? std::format("≈ {} min", minutes) : std::format("≈ {} h {} min", minutes / 60, minutes % 60);
-}
-std::string trimmed(double value, int digits) {
-    auto s = std::format("{:.{}f}", value, digits);
-    if (s.find('.') != s.npos) {
-        s.erase(s.find_last_not_of('0') + 1);
-        if (s.ends_with('.'))
-            s.pop_back();
-    }
-    return s == "-0" ? "0" : s;
-}
-double parse(std::string s, double min = 0, double max = 1e6) {
-    std::ranges::replace(s, ',', '.');
-    double n{};
-    auto end = s.data() + s.size();
-    auto result = std::from_chars(s.data(), end, n);
-    if (result.ec != std::errc{} || result.ptr != end || !std::isfinite(n) || n < min || n > max)
-        throw std::invalid_argument("Check the value");
-    return n;
 }
 // The viewer supplies a live chart camera. Setup can still search a
 // point on the map without a running chart session.
@@ -148,17 +155,12 @@ struct ViewerPacks {
         }
     }
 };
-struct Wizard : PackControls {
+struct Wizard : WizardForm {
     // A page over the current one. It draws itself and may open another.
     struct Sheet {
         std::string title;
         std::function<void()> draw;
         bool document{}; // Its arrows turn pages. A cross leaves it.
-    };
-    // A number that is measured from one of two sides, such as bow or stern.
-    struct Sides {
-        std::string first, second;
-        bool chosen{};
     };
     struct Press {
         widgets::PointerOwner owner;
@@ -167,30 +169,24 @@ struct Wizard : PackControls {
     };
 
     ViewerPacks *viewer{};
-    Profile &profile;
-    Json &j;
     Json lastSaved;
     fs::path file;
     api::JobRequest original;
     Overrides flags;
     api::EngineOptions config;
     Installation jobs;
-    int step, gpsFrom = boatPage;
-    // Settings and the last page open one page at a time and return.
-    bool quit{}, finished{}, single{}, recheck{}, wantReady{};
-    bool forward = true, starboard = true, drag{}, confirmed{};
-    std::string message;
-
+    std::unique_ptr<WizardPages> extra;
+    bool hostPage() const { return step == firstHostPage || step == secondHostPage; }
+    int beforeCharts() const { return extra ? secondHostPage : startPage; }
+    bool quit{}, finished{}, wantReady{}, drag{};
     std::string title, buffer, before;
-    bool numeric{}, shift{}, second{};
+    bool numeric{}, shift{};
     std::optional<Sides> sides;
     std::function<void(std::string)> commit;
-    std::function<void()> followUp;
 
     std::vector<Sheet> sheets;
     std::vector<int> pageBelow;
     std::optional<Press> pressed;
-    Bounds boat{};
 
     std::set<std::string> selected, updating; // The cart, and the installed packs that are being updated.
     std::string region, search;
@@ -202,13 +198,12 @@ struct Wizard : PackControls {
     bool published{}; // The catalogue came from the publisher and can hold updates.
 
     Wizard(Profile &p, fs::path f, const api::JobRequest &job, Overrides o, int start,
-           ViewerPacks *host = nullptr, PackProcess process = {}, std::string_view agreement = {})
-        : viewer(host), profile(p), j(p.data), file(std::move(f)), original(job), flags(o),
-          jobs(std::move(process), agreement), step(start),
+           ViewerPacks *host = nullptr, PackProcess process = {}, std::string_view agreement = {},
+           PageFactory factory = {})
+        : WizardForm(p, !factory && (start == firstHostPage || start == secondHostPage) ? chartsPage : start),
+          viewer(host), file(std::move(f)), original(job), flags(o),
+          jobs(std::move(process), agreement), extra(factory ? factory(*this) : nullptr),
           repair(start == chartsPage && p.complete()) {
-        auto v = p.vessel();
-        forward = v.antennaForwardMeters.value_or(0) >= 0;
-        starboard = v.antennaStarboardMeters.value_or(0) >= 0;
         selected = j["setup"].value("selected", std::set<std::string>{});
         selected.insert("world-shapes");
         autoRelief = j["setup"].value("autoRelief", false);
@@ -262,11 +257,11 @@ struct Wizard : PackControls {
         closeSheets();
         page = 0;
         step = n;
+        if (extra && !hostPage())
+            extra->resetNavigation();
         focus = -1;
         message.clear();
         jobs.error.clear();
-        if (n != boatPage && n != gpsPage)
-            recheck = false;
         if (n == settingsPage)
             single = false;
         if (n == chartsPage) {
@@ -274,12 +269,6 @@ struct Wizard : PackControls {
             inspect();
         }
         checkpoint();
-    }
-    void openGps(int from) {
-        const bool again = recheck || from == readyPage;
-        go(gpsPage);
-        gpsFrom = from;
-        recheck = again;
     }
     // The worker stops after the disk call that it is in. The page has to show
     // that from the first tap on.
@@ -311,6 +300,8 @@ struct Wizard : PackControls {
                 stopThen(again);
             return;
         }
+        if (extra)
+            extra->resetNavigation();
         if (target == chartsPage && step == chartsPage && remote) {
             region.clear();
             search.clear();
@@ -346,18 +337,16 @@ struct Wizard : PackControls {
         case startPage:
             single ? go(settingsPage) : leave();
             return;
-        case boatPage:
-            go(single ? settingsPage : recheck ? readyPage : startPage);
-            return;
-        case gpsPage:
-            go(gpsFrom);
+        case firstHostPage:
+        case secondHostPage:
+            extra->back();
             return;
         case chartsPage:
             if (!packBack()) {
                 if (viewer)
                     quit = true;
                 else
-                    go(single ? settingsPage : boatPage);
+                    go(single ? settingsPage : beforeCharts());
             }
             return;
         case installPage:
@@ -374,19 +363,30 @@ struct Wizard : PackControls {
     std::vector<Step> stages() {
         if (viewer || single || step == settingsPage)
             return {};
-        const auto v = profile.vessel();
-        const bool measured = v.lengthMeters || v.beamMeters || v.draftMeters || v.airDraftMeters;
         auto go = [this](int target) { return Click([this, target] { visit(target); }); };
-        return {{"chart-national-language-proposal-2", step > startPage, go(startPage)},
-                {typeIcon(), step > gpsPage || (step == gpsPage && measured), go(boatPage)},
-                {"chart", verified, go(chartsPage)},
-                {"check-google", step == readyPage, go(readyPage)}};
+        std::vector<Step> steps{{"chart-national-language-proposal-2", step > startPage, go(startPage)}};
+        if (extra)
+            for (auto page : {firstHostPage, secondHostPage})
+                steps.push_back({extra->icon(page), step > page, go(page)});
+        steps.push_back({"chart", verified, go(chartsPage)});
+        steps.push_back({"check-google", step == readyPage, go(readyPage)});
+        return steps;
     }
+    // Installation belongs to Charts. Only count pages available to this host.
     int stage() const {
-        return step == startPage ? 0 : step <= gpsPage ? 1 : step <= installPage ? 2 : 3;
+        if (step < chartsPage)
+            return step;
+        return (extra ? 3 : 1) + (step == readyPage);
+    }
+    std::string progress(std::size_t count) const {
+        return count ? std::format("{} / {}", stage() + 1, count) : "";
     }
     void head(const std::string &name, Click up, bool close = false) {
-        header(name, std::move(up), close, stages(), stage());
+        const auto steps = stages();
+        const int current = stage();
+        // The ordinal belongs to the visible steps, never to the persisted page ID.
+        auto title = steps.empty() ? name : progress(steps.size()) + "   " + name;
+        header(title, std::move(up), close, steps, current);
     }
     // An error opens its full text. A note goes away with the next tap.
     void notices(bool failures = true) {
@@ -486,18 +486,6 @@ struct Wizard : PackControls {
         focus = -1;
         if (auto next = std::exchange(followUp, nullptr); apply && next)
             next();
-    }
-    // Keep the exact stored value unless the digits on the screen changed.
-    void measure(const std::string &name, const std::string &symbol, double conversion, std::optional<double> value,
-                 std::function<void(std::optional<double>)> save, double least = 0, std::optional<Sides> between = {}) {
-        edit(name + " (" + symbol + ")", value ? trimmed(*value / conversion, 3) : "", true,
-             [this, conversion, value, save, least](const std::string &s) {
-                 if (s.empty())
-                     save({});
-                 else
-                     save(unchanged() && value ? value : parse(s, least) * conversion);
-                 confirmed = false;
-             }, std::move(between));
     }
     void erase() {
         if (buffer.empty())
@@ -600,10 +588,6 @@ struct Wizard : PackControls {
         key(cell(2, 4, 5), "␣", type(" "));
         primary(cell(7, 4, 3), "OK", {}, confirm);
     }
-
-    struct Choice {
-        std::string name, icon{}, note{};
-    };
     void choose(std::string name, std::vector<Choice> choices, std::function<void(std::string)> done,
                 std::string current = {}, int across = 1) {
         open(std::move(name), [this, choices = std::move(choices), done, current, across] {
@@ -628,11 +612,6 @@ struct Wizard : PackControls {
 
     // --- Language and units ---
 
-    double factor() const { return j.at("units").at("dimensions") == "ft" ? .3048 : 1; }
-    std::string unit() const { return j.at("units").at("dimensions").get<std::string>(); }
-    std::string meters(std::optional<double> v) const {
-        return v ? trimmed(*v / factor(), 2) + " " + unit() : "+";
-    }
     void customUnits() {
         open(tr("Units"), [this] {
             auto option = [this](std::string key, std::string name, std::string symbol, unsigned hue,
@@ -693,7 +672,7 @@ struct Wizard : PackControls {
             const double side = std::min(92., spare - 16), middle = y + spare / 2;
             const double length = std::min(right - left - side - 20, textWidth("BBN Chartplotter", 28, true) + 8);
             const double from = (left + right - side - 16 - length) / 2;
-            badge(mirror({from, middle - side / 2, from + side, middle + side / 2}).center(), side, typeIcon(), accent, true);
+            badge(mirror({from, middle - side / 2, from + side, middle + side / 2}).center(), side, extra ? extra->icon(firstHostPage) : "chart", accent, true);
             label(mirror({from + side + 16, middle - side / 2, from + side + 16 + length, middle + side / 2}), "BBN Chartplotter", 28,
                   ink, true, true);
             y += spare + gap;
@@ -739,391 +718,6 @@ struct Wizard : PackControls {
             });
         }
         footer(single ? "OK" : tr("Next"), single ? "check-google" : "arrow-right-google", [this] { next(); });
-    }
-
-    // --- Boat ---
-
-    static const std::vector<Choice> &boatTypes() {
-        static const std::vector<Choice> types = {
-            {"Sailing yacht", "ship-sailboat"},       {"Motor yacht", "ship-yacht"},      {"Catamaran", "catamaran"},
-            {"Motorboat", "ship-highspeed"},          {"Fishing vessel", "ship-fishing"}, {"Commercial vessel", "ship-container"},
-            {"Inland vessel", "ship-bulkcarrier"},    {"Other", "ship"}};
-        return types;
-    }
-    std::string typeIcon() const {
-        const auto it = std::ranges::find(boatTypes(), j.at("vessel").value("type", ""), &Choice::name);
-        return it == boatTypes().end() ? "ship-sailboat" : it->icon;
-    }
-    void editName() {
-        edit(tr("Name"), j["vessel"].value("name", ""), false, [this](auto s) {
-            if (s.empty())
-                j["vessel"].erase("name");
-            else
-                j["vessel"]["name"] = s;
-        });
-    }
-    void editDimension(const std::string &key, const std::string &name) {
-        std::optional<double> value;
-        if (j["vessel"].contains(key))
-            value = j["vessel"][key].get<double>();
-        const bool span = key == "lengthMeters" || key == "beamMeters";
-        measure(tr(name), unit(), factor(), value, [this, key](auto v) {
-            if (v)
-                j["vessel"][key] = *v;
-            else
-                j["vessel"].erase(key);
-        }, span ? .0001 : 0);
-    }
-    void routingSettings() {
-        open(tr("Routes"), [this] {
-            const auto speed = j["units"].value("speed", "kn");
-            const double knots = speed == "km/h" ? 1 / 1.852 : speed == "mph" ? 1 / 1.150779448 : 1;
-            auto field = [&](std::string key, std::string name, std::string symbol, unsigned hue, double conversion,
-                             std::string label, double least) {
-                std::optional<double> value;
-                if (j["routing"].contains(key))
-                    value = j["routing"][key].get<double>();
-                row(tr(name), [=, this] {
-                    measure(tr(name), label, conversion, value, [this, key](auto v) {
-                        if (v)
-                            j["routing"][key] = *v;
-                        else
-                            j["routing"].erase(key);
-                    }, least);
-                }, false, value ? trimmed(*value / conversion, 2) + " " + label : "+", symbol, hue);
-            };
-            field("underKeelClearanceMeters", "Under-keel clearance", "depth", sky, factor(), unit(), 0);
-            field("overheadClearanceMeters", "Overhead clearance", "altitude", amber, factor(), unit(), 0);
-            field("cruisingSpeedKnots", "Cruising speed", "speed", accent, knots, speed, .0001);
-            list({left, top, right, bottom});
-        });
-    }
-    // An arrow with the number on it. The whole label opens the keypad.
-    // At an edge of the picture (-1 or 1) a long name grows away from that edge.
-    void dimension(Point c, const std::string &name, std::optional<double> value, unsigned hue, Click click,
-                   int side = 0) {
-        const double least = narrow() ? 92 : 108, height = 42;
-        const double width = std::clamp(textWidth(name, 13) + 14, least, 150.);
-        c.x -= side * (width - least) / 2;
-        const Bounds b{c.x - width / 2, c.y - height / 2, c.x + width / 2, c.y + height / 2};
-        paint.box(b, {value ? hue : amber, card, 1.5}, 5, 10);
-        label({b.west, b.south + 2, b.east, b.south + 19}, name, 13, muted());
-        label({b.west, b.south + 17, b.east, b.north - 1}, meters(value), 17, value ? ink : amber, true);
-        press(b, std::move(click));
-    }
-    void arrow(Point start, Point end, unsigned tint, double thickness = 2) {
-        stroke({start, end}, tint, thickness, 4);
-        double length = std::hypot(end.x - start.x, end.y - start.y);
-        if (length < 14)
-            return;
-        Point delta{(end.x - start.x) * 6 / length, (end.y - start.y) * 6 / length};
-        for (Point tip : {start, end}) {
-            stroke({{tip.x + delta.x - delta.y, tip.y + delta.y + delta.x}, tip,
-                    {tip.x + delta.x + delta.y, tip.y + delta.y - delta.x}}, tint, thickness, 4);
-            delta = {-delta.x, -delta.y};
-        }
-    }
-    // The hull from above. Along runs from the stern to the bow, across from port to starboard.
-    template <class At> void hullFromAbove(At at) {
-        static constexpr std::pair<double, double> profile[] = {
-            {0, .78}, {.2, .94}, {.42, 1}, {.6, .94}, {.76, .74}, {.88, .46}, {.96, .18}, {1, 0}};
-        auto outline = [&](double inset) {
-            std::vector<Point> points;
-            for (auto [t, half] : profile)
-                points.push_back(at(inset + t * (1 - 2.2 * inset), half * (1 - 3 * inset)));
-            for (auto [t, half] : profile | std::views::reverse | std::views::drop(1))
-                points.push_back(at(inset + t * (1 - 2.2 * inset), -half * (1 - 3 * inset)));
-            return points;
-        };
-        shape(outline(0), ink, 3, accent, 2);
-        shape(outline(.045), blend(card, ink, 26), 3);
-        auto part = [&](double from, double to, double half, unsigned tint) {
-            shape({at(from, -half), at(to, -half * .8), at(to, half * .8), at(from, half)}, tint, 3);
-        };
-        part(.09, .3, .5, blend(card, amber, 45));
-        part(.38, .66, .52, blend(card, ink, 62));
-        part(.6, .64, .4, sea);
-    }
-    void picture(Bounds area) {
-        paint.box(area, {edge(), blend(bg, sky, 9), 1}, 1, 12);
-        const auto v = profile.vessel();
-        const double height = tall(area), band = height < 270 ? 44 : 50;
-        const double upper = (height - band) * .64, waterline = area.south + upper * .66;
-        const double sky0 = area.south + 12, keel = area.south + upper - 6;
-        const double x0 = area.west + 34, x1 = area.east - 34;
-        const double air = waterline - sky0, under = keel - waterline;
-        const auto x = [&](double t) { return x0 + (x1 - x0) * t; };
-        const auto type = j["vessel"].value("type", "");
-        const bool sail = type.empty() || type == "Sailing yacht" || type == "Catamaran";
-        paint.box({area.west + 1, waterline, area.east - 1, area.south + upper}, {0, sea, 0}, 1);
-        paint.box({area.west + 1, waterline - 1, area.east - 1, waterline + 1}, {0, sky, 0}, 4);
-        const unsigned dark = blend(card, ink, 45);
-        if (sail) {
-            stroke({{x(.52), waterline - .1 * air}, {x(.52), sky0}}, ink, 3, 2);
-            shape({{x(.505), sky0 + .05 * air}, {x(.505), waterline - .24 * air}, {x(.13), waterline - .24 * air}},
-                  blend(card, ink, 88), 2);
-            shape({{x(.535), sky0 + .1 * air}, {x(.93), waterline - .24 * air}, {x(.535), waterline - .28 * air}}, coral, 2);
-            shape({{x(.4), waterline + .2 * under}, {x(.6), waterline + .2 * under}, {x(.56), keel}, {x(.42), keel}}, dark, 2);
-            shape({{x(.08), waterline}, {x(.13), waterline}, {x(.13), waterline + .75 * under}, {x(.09), waterline + .75 * under}},
-                  dark, 2);
-        } else {
-            stroke({{x(.36), waterline - .7 * air}, {x(.36), sky0}}, ink, 3, 2);
-            stroke({{x(.31), waterline - .86 * air}, {x(.41), waterline - .86 * air}}, ink, 3, 2);
-            shape({{x(.24), waterline - .5 * air}, {x(.28), waterline - .72 * air}, {x(.48), waterline - .72 * air},
-                   {x(.54), waterline - .5 * air}}, coral, 2);
-            shape({{x(.12), waterline - .15 * air}, {x(.16), waterline - .5 * air}, {x(.6), waterline - .5 * air},
-                   {x(.72), waterline - .15 * air}}, blend(card, ink, 88), 2);
-            for (double t : {.22, .34, .46})
-                paint.box({x(t), waterline - .42 * air, x(t + .08), waterline - .3 * air}, {0, sea, 0}, 3, 3);
-            shape({{x(.1), waterline + .1 * under}, {x(.86), waterline + .1 * under}, {x(.7), keel}, {x(.14), keel}}, dark, 2);
-        }
-        shape({{x(0), waterline - .17 * air}, {x(.5), waterline - .13 * air}, {x(1), waterline - .24 * air},
-               {x(.93), waterline + .06 * under}, {x(.78), waterline + .34 * under}, {x(.2), waterline + .34 * under},
-               {x(.03), waterline + .04 * under}}, ink, 3, accent, 2);
-        const double airAt = area.west + (narrow() ? 52 : 62), draftAt = area.east - (narrow() ? 52 : 62);
-        arrow({airAt, sky0}, {airAt, waterline}, amber);
-        arrow({draftAt, waterline}, {draftAt, keel + 4}, sky);
-        dimension({airAt, sky0 + air * .42}, tr("Air draft"), v.airDraftMeters, amber,
-                  [this] { editDimension("airDraftMeters", "Air draft"); }, -1);
-        dimension({draftAt, waterline + std::max(under / 2, 20.) + 2}, tr("Boat draft"), v.draftMeters, sky,
-                  [this] { editDimension("draftMeters", "Boat draft"); }, 1);
-
-        const double line = area.south + upper + band / 2 + 1;
-        arrow({x(0), line}, {x(1), line}, accent);
-        dimension({x(.5), line}, tr("Length"), v.lengthMeters, accent,
-                  [this] { editDimension("lengthMeters", "Length"); });
-
-        const double middle = (area.south + upper + band + area.north) / 2;
-        const double half = std::min((area.north - area.south - upper - band) / 2 - 8, (x1 - x0) * .19);
-        hullFromAbove([&](double along, double across) { return Point{x(along), middle + across * half}; });
-        arrow({x(.74), middle - half * .76}, {x(.74), middle + half * .76}, coral);
-        dimension({x(.74), middle}, tr("Beam"), v.beamMeters, coral, [this] { editDimension("beamMeters", "Beam"); });
-        // Put the antenna where it is on the deck.
-        double along = .24, across = 0;
-        const bool placed = v.antennaForwardMeters && v.antennaStarboardMeters;
-        if (placed) {
-            along = std::clamp(.5 + *v.antennaForwardMeters / v.lengthMeters.value_or(12), -.02, 1.02);
-            across = std::clamp(*v.antennaStarboardMeters * 2 / v.beamMeters.value_or(4), -1.1, 1.1);
-        }
-        const Point at{x(along), middle + across * half};
-        paint.box({at.x - 17, at.y - 17, at.x + 17, at.y + 17}, {placed ? bg : amber, placed ? amber : card, 2}, 5, 17);
-        icon(at, "satellite-full", 22, placed ? bg : amber);
-        press({area.west, area.south + upper + band, area.east, area.north}, [this] { openGps(boatPage); });
-    }
-    std::string antennaSummary() const {
-        const auto v = profile.vessel();
-        return v.antennaForwardMeters && v.antennaStarboardMeters ? "✓" : "+";
-    }
-    void boatPageView() {
-        head(tr("My boat"), [this] { back(); });
-        notices();
-        reserve();
-        const bool again = single || recheck;
-        auto finish = [&] {
-            footer(again ? "OK" : tr("Next"), again ? "check-google" : "arrow-right-google", [this] { next(); });
-        };
-        const double height = bottom - top;
-        const bool two = !split() && height >= 430;
-        const double tiles = two ? 158 : 80;
-        const auto name = j["vessel"].value("name", ""), type = j["vessel"].value("type", "");
-        const std::array<std::tuple<std::string, unsigned, std::string, std::string, Click>, 4> cells{{
-            {typeIcon(), sky, tr("Type"), type.empty() ? "+" : tr(type), [this, type] {
-                 choose(tr("Type"), boatTypes(), [this](auto v) { j["vessel"]["type"] = v; }, type, 4);
-             }},
-            {"edit-google", violet, tr("Name"), name.empty() ? "+" : name, [this] { editName(); }},
-            {"satellite-full", amber, tr("GPS antenna"), antennaSummary(), [this] { openGps(boatPage); }},
-            {"route", accent, tr("Routes"), "", [this] { routingSettings(); }}}};
-        if (!split() && height - tiles - 8 < 190) {
-            // No room for the picture. List its measurements instead.
-            const auto v = profile.vessel();
-            auto size = [&](const char *key, const char *label, std::optional<double> value, const char *symbol, unsigned hue) {
-                row(tr(label), [this, key, label] { editDimension(key, label); }, false, meters(value), symbol, hue);
-            };
-            size("lengthMeters", "Length", v.lengthMeters, "arrow-bidirectional-horizontal", accent);
-            size("beamMeters", "Beam", v.beamMeters, "arrow-bidirectional-horizontal", coral);
-            size("draftMeters", "Boat draft", v.draftMeters, "depth", sky);
-            size("airDraftMeters", "Air draft", v.airDraftMeters, "altitude", amber);
-            for (auto &[symbol, hue, label, value, click] : cells)
-                row(label, click, false, value, symbol, hue);
-            list({left, top, right, bottom});
-            finish();
-            return;
-        }
-        auto [area, body] = panes(height < 280 ? .6 : .64, height - tiles - 8);
-        picture(area);
-        grid(body, 4, split() ? 1 : two ? 2 : 4, 44, 96, [&](Bounds b, int i) {
-            const auto &[symbol, hue, label, value, click] = cells[i];
-            if (!split() && !two) {
-                panel(b);
-                icon({b.center().x, b.south + 24}, symbol, 28, hue);
-                this->label({b.west, b.south + 38, b.east, b.north - 2}, label, 13, muted());
-                press(b, click);
-            } else
-                tile(b, symbol, hue, label, value, click);
-        });
-        finish();
-    }
-
-    // --- GPS antenna ---
-
-    void move(Point p) {
-        const auto v = profile.vessel();
-        if (!v.lengthMeters || !v.beamMeters)
-            return;
-        const auto c = boat.center();
-        const double reach = *v.lengthMeters * .7, side = *v.beamMeters * .9;
-        double a = std::clamp((c.y - p.y) * *v.lengthMeters / (boat.north - boat.south), -reach, reach);
-        double b = std::clamp((p.x - c.x) * *v.beamMeters / (boat.east - boat.west), -side, side);
-        forward = a >= 0;
-        starboard = b >= 0;
-        confirmed = false;
-        j["vessel"]["antennaForwardMeters"] = a;
-        j["vessel"]["antennaStarboardMeters"] = b;
-    }
-    // The picture needs the size of the hull. Ask for what is missing.
-    void askHull() {
-        const auto v = profile.vessel();
-        if (!v.lengthMeters) {
-            editDimension("lengthMeters", "Length");
-            followUp = [this] {
-                if (!profile.vessel().beamMeters)
-                    editDimension("beamMeters", "Beam");
-            };
-        } else
-            editDimension("beamMeters", "Beam");
-    }
-    std::optional<double> antennaDistance(bool longitudinal) const {
-        const auto v = profile.vessel();
-        const auto value = longitudinal ? v.antennaForwardMeters : v.antennaStarboardMeters;
-        if (!value)
-            return {};
-        if (longitudinal && v.lengthMeters)
-            return *v.lengthMeters / 2 - (forward ? 1 : -1) * *value;
-        return std::abs(*value);
-    }
-    void editAntenna(bool longitudinal) {
-        const auto span = longitudinal ? profile.vessel().lengthMeters : std::nullopt;
-        Sides between = !longitudinal ? Sides{tr("Port"), tr("Starboard"), starboard}
-                        : span        ? Sides{tr("Bow"), tr("Stern"), !forward}
-                                      : Sides{tr("Forward"), tr("Aft"), !forward};
-        measure(tr("GPS antenna"), unit(), factor(), antennaDistance(longitudinal), [this, longitudinal, span](auto v) {
-            auto &vessel = j["vessel"];
-            const char *keys[] = {"antennaStarboardMeters", "antennaForwardMeters"};
-            if (!v) {
-                vessel.erase(keys[longitudinal]);
-                return;
-            }
-            auto &positive = longitudinal ? forward : starboard;
-            positive = longitudinal ? !second : second;
-            vessel[keys[longitudinal]] = *v == 0 && !span ? 0. : offset(*v, positive, span);
-            // Until told otherwise, the antenna is on the centerline or amidships.
-            if (!vessel.contains(keys[!longitudinal]))
-                vessel[keys[!longitudinal]] = 0.;
-        }, 0, std::move(between));
-    }
-    void editElevation() {
-        const auto height = profile.vessel().antennaElevationMeters;
-        measure(tr("Antenna elevation"), unit(), factor(), height ? std::optional(std::abs(*height)) : std::nullopt,
-                [this](auto v) {
-                    if (v)
-                        j["vessel"]["antennaElevationMeters"] = second && *v != 0 ? -*v : *v;
-                    else
-                        j["vessel"].erase("antennaElevationMeters");
-                }, 0, Sides{tr("Above waterline"), tr("Below waterline"), height && *height < 0});
-    }
-    // The hull with a marker to drag.
-    void deck(Bounds area, unsigned red, unsigned green) {
-        const auto v = profile.vessel();
-        paint.box(area, {edge(), sea, 1}, 1, 12);
-        const Point c = area.center();
-        const double l = tall(area) / 2 - (tall(area) < 220 ? 12 : 30), b = std::min(l * .42, wide(area) / 2 - 46);
-        boat = {c.x - b, c.y - l, c.x + b, c.y + l};
-        hullFromAbove([&](double along, double across) { return Point{c.x + across * b, c.y + l - along * 2 * l}; });
-        stroke({{c.x, boat.south}, {c.x, boat.north}}, widgets::withAlpha(accent, 150), 1, 4);
-        stroke({{boat.west, c.y}, {boat.east, c.y}}, widgets::withAlpha(accent, 150), 1, 4);
-        label({area.west + 4, area.south + 4, boat.west - 4, area.south + 28}, tr("Port"), 14, red, true);
-        label({boat.east + 4, area.south + 4, area.east - 4, area.south + 28}, tr("Starboard"), 14, green, true);
-        if (tall(area) >= 220) {
-            label({c.x - b, area.south, c.x + b, boat.south}, tr("Bow"), 14, ink, true);
-            label({c.x - b, boat.north, c.x + b, area.north}, tr("Stern"), 14, ink, true);
-        }
-        Point at = c;
-        const bool placed = v.antennaForwardMeters && v.antennaStarboardMeters;
-        if (placed) {
-            at.x += std::clamp(*v.antennaStarboardMeters * 2 / v.beamMeters.value_or(4), -1.8, 1.8) * b;
-            at.y -= std::clamp(*v.antennaForwardMeters * 2 / v.lengthMeters.value_or(12), -1.15, 1.15) * l;
-            arrow({at.x, forward ? boat.south : boat.north}, at, accent);
-            if (std::abs(at.x - c.x) > 18)
-                arrow({c.x, at.y}, at, starboard ? green : red);
-        }
-        const double r = 19;
-        paint.box({at.x - r, at.y - r, at.x + r, at.y + r}, {placed ? bg : amber, placed ? amber : card, 2.5}, 5, r);
-        icon(at, "satellite-full", 24, placed ? bg : amber);
-        if (!v.lengthMeters || !v.beamMeters) {
-            press(area, [this] { askHull(); });
-            boat = {};
-        }
-    }
-    void antenna() {
-        head(tr("GPS antenna"), [this] { back(); });
-        const auto v = profile.vessel();
-        if (jobs.error.empty() && message.empty() && outside(v))
-            banner(tr("Outside vessel dimensions"));
-        notices();
-        reserve();
-        const double height = bottom - top;
-        const bool two = !split() && height >= 400;
-        // A very small window has no room for the hull. The distances remain.
-        const bool drawn = split() || height - 120 >= 110;
-        auto [area, body] = panes(.44, height - (two ? 176 : 112));
-        if (!drawn)
-            body = {left, top, right, bottom};
-        const unsigned red = coral, green = bg == color(32, 14, 21) ? accent : color(92, 214, 128);
-        if (drawn)
-            deck(area, red, green);
-
-        const std::string sideName = tr(starboard ? "Starboard" : "Port");
-        const std::string endName = tr(v.lengthMeters ? (forward ? "Bow" : "Stern") : (forward ? "Forward" : "Aft"));
-        const auto elevation = v.antennaElevationMeters;
-        const auto signedHeight = (elevation && *elevation > 0 ? "+"s : ""s) + meters(elevation);
-        struct Cell {
-            const char *icon;
-            unsigned hue;
-            std::string name, value;
-            Click click;
-        };
-        const Cell cells[] = {
-            {"arrow-bidirectional-vertical", accent, endName, meters(antennaDistance(true)), [this] { editAntenna(true); }},
-            {"arrow-bidirectional-horizontal", starboard ? green : red, sideName, meters(antennaDistance(false)),
-             [this] { editAntenna(false); }},
-            {"altitude", violet, tr("Elevation"), signedHeight, [this] { editElevation(); }}};
-        auto center = [this] {
-            j["vessel"]["antennaForwardMeters"] = 0.;
-            j["vessel"]["antennaStarboardMeters"] = 0.;
-            forward = starboard = true;
-            checkpoint();
-        };
-        auto clear = [this] {
-            j["vessel"].erase("antennaForwardMeters");
-            j["vessel"].erase("antennaStarboardMeters");
-            checkpoint();
-        };
-        const double gap = 8, tools = split() ? std::min(64., tall(body) * .24) : 48;
-        const Bounds upper{body.west, body.south, body.east, body.north - tools - gap};
-        grid(upper, 3, split() ? 1 : 3, 40, two ? 120 : 92, [&](Bounds b, int i) {
-            tile(b, cells[i].icon, cells[i].hue, cells[i].name, cells[i].value, cells[i].click);
-        });
-        const double middle = body.center().x, line = split() ? std::min(upper.north, body.south + 3 * 100) + gap : upper.north + gap;
-        auto action = [&](Bounds b, const char *symbol, unsigned hue, const std::string &name, Click click) {
-            panel(b);
-            const double y = b.center().y;
-            icon({b.west + 24, y}, symbol, 24, hue);
-            label({b.west + 40, b.south, b.east - 6, b.north}, name, 16);
-            press(b, std::move(click));
-        };
-        action({body.west, line, middle - gap / 2, line + tools}, "center-iec", accent, tr("Center"), center);
-        action({middle + gap / 2, line, body.east, line + tools}, "delete", coral, tr("Clear"), clear);
-        footer("OK", "check-google", [this] { next(); });
     }
 
     // --- Charts ---
@@ -2155,7 +1749,7 @@ struct Wizard : PackControls {
         stopThen([this] {
             // The first run has no other page of charts to return to.
             if (!remote && !viewer && !single && !repair && (!profile.complete() || inventory.packs.empty()))
-                go(boatPage);
+                go(beforeCharts());
         });
     }
     void busyPage() {
@@ -2366,22 +1960,12 @@ struct Wizard : PackControls {
             stroke({{c.x - r * .45, c.y + r * .02}, {c.x - r * .12, c.y + r * .36}, {c.x + r * .48, c.y - r * .32}}, bg, r * .17);
             top += spare + 8;
         }
-        const auto name = j["vessel"].value("name", "");
-        const auto v = profile.vessel();
-        struct Cell {
-            std::string icon;
-            unsigned hue;
-            std::string name, value;
-            Click click;
-        };
-        const Cell cells[] = {
-            {typeIcon(), sky, tr("My boat"), !name.empty() ? name : v.lengthMeters ? meters(v.lengthMeters) : "+",
-             [this] { go(boatPage); recheck = true; }},
-            {"satellite-full", amber, tr("GPS antenna"), antennaSummary(), [this] { openGps(readyPage); }},
-            count ? Cell{"chart", accent, tr("Charts"), std::to_string(count), [this] { visit(chartsPage); }}
-                  : Cell{"warning-google", coral, tr("No detailed nautical charts installed."), "", [this] { visit(chartsPage); }},
+        std::vector<Tile> cells{
+            count ? Tile{"chart", accent, tr("Charts"), std::to_string(count), [this] { visit(chartsPage); }}
+                  : Tile{"warning-google", coral, tr("No detailed nautical charts installed."), "", [this] { visit(chartsPage); }},
             {"location-generic", violet, tr("Starting view"), startLabel(), [this] { startingView(); }}};
-        grid({left, top, right, bottom}, 4, split() ? 4 : 2, 60, 170, [&](Bounds b, int i) {
+        if (extra) extra->tiles(cells, false);
+        grid({left, top, right, bottom}, int(cells.size()), split() ? int(cells.size()) : 2, 60, 170, [&](Bounds b, int i) {
             tile(b, cells[i].icon, cells[i].hue, cells[i].name, cells[i].value, cells[i].click);
         });
         footer(tr("Start Chartplotter"), "media-play", [this] { next(); });
@@ -2392,55 +1976,28 @@ struct Wizard : PackControls {
         reserve();
         auto edit = [this](int target) {
             return Click([this, target] {
-                if (target == gpsPage)
-                    openGps(settingsPage);
-                else
-                    go(target);
+                go(target);
                 single = true;
             });
         };
-        struct Cell {
-            std::string icon;
-            unsigned hue;
-            std::string name, value;
-            Click click;
-        };
-        const Cell cells[] = {
+        std::vector<Tile> cells{
             {"chart-national-language-proposal-2", sky, tr("Language"), languageName(), [this] { chooseLanguage(); }},
             {"measure-google", amber, tr("Units"), "", edit(startPage)},
-            {typeIcon(), accent, tr("My boat"), j["vessel"].value("name", ""), edit(boatPage)},
-            {"satellite-full", amber, tr("GPS antenna"), antennaSummary(), edit(gpsPage)},
             {"chart", coral, tr("Charts"), "", edit(chartsPage)},
             {networkIcon(), sky, tr("Network"), tr(networkMode()), [this] { networkSheet(); }},
-            {"route", accent, tr("Routes"), "", [this] { routingSettings(); }},
             {"undo-iec", violet, tr("Setup Wizard"), "", [this] {
                  single = false;
                  go(startPage);
              }}};
+        if (extra) extra->tiles(cells, true);
         grid({left, top, right, bottom}, int(std::size(cells)), split() ? 4 : 2, 84, 150, [&](Bounds b, int i) {
             tile(b, cells[i].icon, cells[i].hue, cells[i].name, cells[i].value, cells[i].click);
         });
         footer(tr("Save"), "check-google", [this] { next(); });
     }
 
-    // An antenna beyond the hull is rare. Ask once.
-    bool checkHull(std::function<void()> then) {
-        if (!outside(profile.vessel()) || confirmed)
-            return true;
-        choose(tr("Outside hull"), {{"Confirm external antenna", "satellite-full"}}, [this, then](auto) {
-            confirmed = true;
-            then();
-        });
-        return false;
-    }
     void finish() {
-        auto v = profile.vessel();
-        if (bool(v.antennaForwardMeters) != bool(v.antennaStarboardMeters)) {
-            openGps(step);
-            message = "Required";
-            return;
-        }
-        if (!checkHull([this] { finish(); }))
+        if (extra && !extra->validate([this] { finish(); }))
             return;
         auto &place = j["startup"];
         if (place.contains("latitude") != place.contains("longitude")) {
@@ -2462,23 +2019,12 @@ struct Wizard : PackControls {
     void next() {
         switch (step) {
         case startPage:
-            go(single ? settingsPage : boatPage);
+            go(single ? settingsPage : extra ? firstHostPage : chartsPage);
             break;
-        case boatPage:
-        case gpsPage: {
-            const auto v = profile.vessel();
-            if (step == gpsPage && bool(v.antennaForwardMeters) != bool(v.antennaStarboardMeters)) {
-                message = "Required";
-                return;
-            }
-            if (!checkHull([this] { next(); }))
-                return;
-            if (step == gpsPage || single || recheck)
-                back();
-            else
-                go(chartsPage);
+        case firstHostPage:
+        case secondHostPage:
+            extra->next();
             break;
-        }
         case readyPage:
             if (viewer)
                 quit = true;
@@ -2505,7 +2051,6 @@ struct Wizard : PackControls {
     void draw(Point size) {
         start(size);
         moving = false;
-        boat = {};
         if (commit) {
             keyboard();
             return;
@@ -2524,8 +2069,8 @@ struct Wizard : PackControls {
         }
         switch (step) {
         case startPage: welcome(); break;
-        case boatPage: boatPageView(); break;
-        case gpsPage: antenna(); break;
+        case firstHostPage:
+        case secondHostPage: extra->draw(); break;
         case chartsPage: charts(); break;
         case installPage: progress(); break;
         case readyPage: readyView(); break;
@@ -2640,12 +2185,12 @@ struct Wizard : PackControls {
             pressed->at = pointer->position;
             if (next == Track::move) {
                 if (drag)
-                    move(pointer->position);
+                    extra->move(pointer->position);
                 return;
             }
             if (next == Track::up) {
                 if (drag)
-                    move(pointer->position);
+                    extra->move(pointer->position);
                 release(pointer->position);
                 return;
             }
@@ -2657,10 +2202,8 @@ struct Wizard : PackControls {
         const auto p = pointer->position;
         pressed = Press{widgets::PointerOwner(*pointer), p, p, target(p)};
         focus = -1;
-        if (boat.valid() && !commit && widgets::contains({boat.west - 30, boat.south - 24, boat.east + 30, boat.north + 24}, p)) {
-            drag = true;
-            move(p);
-        }
+        if (extra && hostPage() && !commit && sheets.empty())
+            drag = extra->beginDrag(p);
     }
     void theme(ChartPalette palette) { static_cast<widgets::SetupColors &>(*this) = panelTheme(palette); }
     Uint32 lastFrame{};
@@ -2682,7 +2225,7 @@ struct Wizard : PackControls {
 };
 } // namespace
 #ifdef CHART_API_STANDALONE_SETUP
-bool wizard(Profile &profile, const fs::path &file, const api::JobRequest &job, Overrides flags, int step) {
+bool wizard(Profile &profile, const fs::path &file, const api::JobRequest &job, Overrides flags, int step, PageFactory factory) {
     Sdl sdl;
     SDL_Rect usable{0, 0, 1000, 660};
     SDL_GetDisplayUsableBounds(0, &usable);
@@ -2714,7 +2257,7 @@ bool wizard(Profile &profile, const fs::path &file, const api::JobRequest &job, 
     auto attached = engine->rendering().attach(api::sdl::overlayTarget(window.get()));
     if (!attached)
         throw std::runtime_error(attached.error().message);
-    Wizard ui(profile, file, job, flags, step);
+    Wizard ui(profile, file, job, flags, step, nullptr, {}, {}, std::move(factory));
     ui.theme(job.configuration.portrayal.palette == api::Palette::night ? ChartPalette::night :
              job.configuration.portrayal.palette == api::Palette::dusk ? ChartPalette::dusk : ChartPalette::day);
     const bool trace = std::getenv("CHART_API_STATUS_TRACE") != nullptr;
@@ -2733,7 +2276,9 @@ bool wizard(Profile &profile, const fs::path &file, const api::JobRequest &job, 
             dirty = !frame.value();
             if (trace && !dirty && !ui.jobs.task && lastStep != ui.step) {
                 // Report ready pages without exposing vessel details or file paths.
-                std::clog << "Setup status | " << pageNames[ui.step] << '\n' << std::flush;
+                const auto name = ui.hostPage() ? ui.extra->name(ui.step) : pageNames[ui.step];
+                std::clog << "Setup status | " << name << " | " << ui.progress(ui.stages().size()) << '\n'
+                          << std::flush;
                 lastStep = ui.step;
             }
         }

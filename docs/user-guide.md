@@ -4,7 +4,7 @@
 
 ## First launch and network access
 
-Complete [Setup](setup.md) to choose a language, enter boat and antenna measurements and install the required world basemap. Add detailed [chart packs](packs.md) for the waters you want to view. Press **F6** to revisit settings. **Ctrl+K** opens chart installation directly.
+Complete [Setup](setup.md) to choose a language and units and install the required world basemap. Add detailed [chart packs](packs.md) for the waters you want to view. Press **F6** to revisit settings. **Ctrl+K** opens chart installation directly.
 
 New viewer profiles start in **packs-only** mode. Choose the mode that matches how you want to get charts.
 
@@ -313,11 +313,9 @@ The viewer remembers a change made with the keys, the menu or Layers for the nex
 
 The chart has zoom and menu buttons at the lower right on every screen, for a mouse as well as a finger. A touchscreen, or a display under 500 logical pixels on its short side, adds the keypad and larger rows. The layout adapts to upright and sideways phones from 320 pixels across.
 
-- **MOB** at the lower left marks a [man overboard](#man-overboard).
 - **+** and **−** zoom. You can also pinch. Drag with one finger to pan and with three to rotate and tilt.
 - **☰** opens the menu. The first row opens panels. Below it are switches, which light up when they are on, then settings with their present value. **Hold a symbol to see its name** without using it, or point at it with a mouse. Switches and settings change with each tap and leave the menu open. Tap ✕ or the chart to go back.
 - **Safety contour** and **Safety depth** open a keypad. Enter metres and tap **Apply**. Without a touchscreen, type the number and press **Enter**.
-- In the route editor, names have a full keyboard and boat dimensions a number pad with **−** and **+** steps. A value you open is highlighted and the first key replaces it. Tap the value to edit it instead.
 - Tap near a symbol to inspect it. Tap the same place again for the next object there. For small or crowded objects, turn on **Center cursor** and move the chart under it.
 - Swipe sideways in Layers to change pages. Hold a chart key for its options.
 
@@ -344,36 +342,12 @@ The details panel also displays supporting text from the selected ENC, including
 
 ### Man overboard
 
-> The mark is where the boat was, not where the person is now. Wind and current move them, so keep somebody watching. The line back ignores land, depth and hazards.
+Use the red **MOB** button in [BBN Chartplotter Front End](https://github.com/bareboat-necessities/bbn-chartplotter-front-end). The front end receives GPS fixes, records the emergency mark and shows the return bearing.
 
-The red **MOB** button, with a person in the water on it, is at the lower left of the chart in every window, or beside a panel that is open there. The menu **☰** covers it and has a **Man overboard** tile instead. Tap the button once, or hold it for a second like on other plotters. **Ctrl+Space** and **Pause** do the same from the keyboard, under every menu and panel.
-
-The mark is the boat's position when your finger came down, not when it lifted. If you touched the button by accident, slide off it and lift within that second. After that, use **End**.
-
-The viewer closes whatever covers the chart, turns off **Follow vessel** and brings the boat and the mark into view. It keeps both there until you move the chart. The panel shows:
-
-- The time since the press, and its UTC time.
-- The distance and the true bearing back to the mark.
-- Which way to turn, and how far. This needs a heading, or a course at more than 1 knot.
-- The position of the mark in degrees and minutes, to read out on the radio.
-
-**Show** brings the boat and the mark back into view. **Move mark** lets you tap a better place on the chart. **End** removes the mark after you confirm. Pressing the button's keys again only shows the mark, so a second press cannot move it. **Esc** asks to end instead of closing the viewer. The mark is saved at once and returns when you restart the viewer.
-
-The mark depends on what the GPS knows:
-
-| Position | Mark |
-| --- | --- |
-| Current | The boat's position. |
-| Lost or old, up to two minutes | The last position, with its age in yellow. |
-| None, or older | None yet. The clock starts, and the next tap on the chart sets the mark. |
-
-Distance and bearing disappear while the position is lost or old. The standalone viewer has no built-in GPS input. It gets positions from an [application that embeds it](navigation-api.md), and otherwise asks you to tap the chart.
-
-Snapshots and batch renders omit the button and the mark.
 
 ### Measure distance
 
-> The ruler ignores land, depth and hazards. Choose **Make route** to [check the measured path](#plan-a-route).
+> The ruler ignores land, depth and hazards. In the front end you can choose **Make route** to [check the measured path](#plan-a-route).
 
 Tap the ruler button near the right edge, press **M** or choose **Measure distance** in Layers. Two points appear in view. Drag the round grip beside each point to move it. The small ring marks the exact position, and the grip keeps your finger off it. Points stay fixed to the chart while you pan and zoom.
 
@@ -393,7 +367,7 @@ The line follows the shortest path on the WGS84 ellipsoid, so it curves on wide 
 
 ## Plan a route
 
-Open **Routes** from the menu **☰** or press **Ctrl+Alt+Q**. The first time, tap the chart right away.
+In [BBN Chartplotter Front End](https://github.com/bareboat-necessities/bbn-chartplotter-front-end), open **Chart → Routes** or press **Ctrl+Alt+Q**. The first time, tap the chart right away.
 
 1. **Draw.** Each tap adds a point: A, B, C. Drag the chart to pan. **Add at center** places a point exactly and **Ownship** starts from your position. Tap the last point again, **✓** or **Enter** to finish. Each leg follows the same shortest WGS84 path as the ruler. On a wide view this can be a curve.
 2. **Convert.** **Auto route** turns the plain legs into a passage around land and shallow water, through all your points. Your own line stays visible underneath. **Use route** accepts the proposal and the back arrow keeps your line. **Compare** requests alternatives. **Check** tests the route as drawn, and **Show issue** centers a reported problem. If the route starts or ends in a marina without enough charted depth, **Move to water** takes that point to the nearest usable water and calculates again. **Cautions** lists the charted rules and notes along the route, e.g. a no-wake zone or a security zone. **Next** also turns the page of a long note. Read them before you go. A passage of 100 NM through a busy harbor can take a minute or more. An orange line has not been checked and a red one has a conflict.
@@ -401,11 +375,11 @@ Open **Routes** from the menu **☰** or press **Ctrl+Alt+Q**. The first time, t
 
 The first check asks for your boat. Choose its type and enter the **Length**. Beam, draft, air draft, speed and margins are then filled in as estimates, marked **≈**. **Compare them with your boat's papers, above all the draft and the height of the mast.** Tap a value to change it, in metres or feet. **Clearance** has the safety margins. Details from the [setup](setup.md) are used if you entered them there. The calculation continues after **Save**. See [vessel profiles](routing/vessel-profiles.md).
 
-**New** always begins with an empty route. The previous one moves to **Saved** under its name, or the date if it had none. To change a route, drag a point, or tap it for **Delete** and its name. Tap a leg and choose **Insert** to add a point there. **More** has the list of points, marks, reverse and [GPX](routing.md#storage-viewer-and-guidance). To start with a measurement, choose **Make route** in the ruler. Moving a generated turn makes it a required stop and clears the previous assessment.
+**New** always begins with an empty route. The previous one moves to **Saved** under its name, or the date if it had none. To change a route, drag a point, or tap it for **Delete** and its name. Tap a leg and choose **Insert** to add a point there. **More** has the list of points, marks, reverse and [GPX](routing.md#storage-front-end-and-guidance). To start with a measurement, choose **Make route** in the ruler. Moving a generated turn makes it a required stop and clears the previous assessment.
 
 **Start guidance** requires a current assessment and a usable position feed. Under **Boat → Clearance**, set **XTE ±** to the cross-track error you accept. The boat must stay within this distance of the leg. The route check covers the extra width. On the command line use `--cross-track-limit`. Editing a draft leaves the active route unchanged. A lost fix removes live estimates. The planned arrival remains labeled.
 
-See [editor screenshots](routing/route-editor/implementation.md), [keyboard shortcuts](routing.md#additional-viewer-shortcuts) and [routing limitations](routing/limitations.md). A validated candidate is a planning aid and cannot guarantee safe passage.
+See [editor screenshots](routing/route-editor/implementation.md), [keyboard shortcuts](routing.md#additional-front-end-shortcuts) and [routing limitations](routing/limitations.md). A validated candidate is a planning aid and cannot guarantee safe passage.
 
 ## Find places on the chart
 

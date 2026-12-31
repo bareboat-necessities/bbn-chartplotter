@@ -7,7 +7,7 @@
 #include <chart_api/chart/camera.hpp>
 #include <chart_api/chart/engine.hpp>
 #include <chart_api/chart/adapters/window_scale.hpp>
-#include "../ui_widgets/pointer.hpp"
+#include <chart_api/chart/widgets/pointer.hpp>
 
 #include <SDL.h>
 

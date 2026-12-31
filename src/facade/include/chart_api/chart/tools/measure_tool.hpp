@@ -6,12 +6,11 @@
 
 #include <chart_api/chart/palette.hpp>
 #include <chart_api/chart/drawing.hpp>
-#include "../ui_widgets/overlay_painter.hpp"
-#include "../ui_widgets/pointer.hpp"
+#include <chart_api/chart/widgets/overlay_painter.hpp>
+#include <chart_api/chart/widgets/pointer.hpp>
 
-#include <SDL.h>
-#include "geodesic_view.hpp"
-#include "route/gesture.hpp"
+#include <chart_api/chart/tools/geodesic_view.hpp>
+#include <chart_api/chart/tools/route_gesture.hpp>
 
 #include <limits>
 #include <optional>
@@ -177,3 +176,5 @@ private:
 };
 
 } // namespace chart
+
+namespace chart_api::chart { using ::chart::MeasureTool; }

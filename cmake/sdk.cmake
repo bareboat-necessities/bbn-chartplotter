@@ -1,7 +1,7 @@
 include(CMakePackageConfigHelpers)
 set(sdk_targets ChartEngine chart-pdf-export chart-camera chart-cache chart-data chart-feature-attributes
     chart-geodesics chart-platform chart-scheduler chart-serde chart-spatial-partition chart-sqlite)
-foreach(lib chart-feature-store ChartEngineSDL ChartEngineVulkan chart-renderer chart-language)
+foreach(lib chart-feature-store ChartEngineSDL ChartEngineVulkan chart-renderer chart-language ChartTools chart-ui-widgets ChartTestFixtures)
     if(TARGET ${lib})
         list(APPEND sdk_targets ${lib})
     endif()
@@ -11,6 +11,9 @@ target_include_directories(ChartEngine PUBLIC "$<INSTALL_INTERFACE:${CMAKE_INSTA
 install(TARGETS ${sdk_targets} EXPORT chart_apiTargets
     ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT Development)
 install(DIRECTORY src/facade/include/chart_api DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}" COMPONENT Development)
+if(TARGET ChartTestFixtures)
+    install(DIRECTORY tests/facade/include/chart_api/testing DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/chart_api" COMPONENT Development)
+endif()
 install(EXPORT chart_apiTargets NAMESPACE CHART_API:: DESTINATION "${sdk_dir}" COMPONENT Development)
 file(RELATIVE_PATH SDK_RELATIVE_PREFIX "${CMAKE_CURRENT_BINARY_DIR}/${sdk_dir}" "${CMAKE_CURRENT_BINARY_DIR}")
 configure_package_config_file(cmake/chart_apiConfig.cmake.in

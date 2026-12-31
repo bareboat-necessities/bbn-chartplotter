@@ -4,7 +4,7 @@
 
 #pragma once
 
-#include "shapes.hpp"
+#include <chart_api/chart/widgets/shapes.hpp>
 
 #include <algorithm>
 #include <string>
