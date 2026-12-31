@@ -1,5 +1,6 @@
 #include "pack_fixture.hpp"
 #include <chart_api/chart/chartplotter.hpp>
+#include <chart_api/chart/durable_file.hpp>
 #include <cstdlib>
 #include <future>
 #include <iostream>
@@ -22,6 +23,15 @@ int main() {
     auto pattern = (fs::temp_directory_path() / "chart_api-storage-XXXXXX").string();
     expect(chart::platform::mkdtemp(pattern.data()), "Temporary storage");
     fs::path root(pattern);
+    {
+        const auto previous = fs::current_path();
+        fs::current_path(root);
+        chart::saveDurableFile("state.json", "{}");
+        expect(fs::file_size("state.json") == 2, "Save state in the current directory");
+        chart::removeDurableFile("state.json");
+        expect(!fs::exists("state.json"), "Remove state in the current directory");
+        fs::current_path(previous);
+    }
     {
         api::EngineOptions settings;
         settings.storage.cacheDirectory = root / "cache";

@@ -3,12 +3,18 @@
 #include "platform/files.hpp"
 
 namespace chart {
+namespace {
+void syncParent(const std::filesystem::path &file) {
+    platform::syncDirectory(file.has_parent_path() ? file.parent_path() : ".");
+}
+} // namespace
+
 void saveDurableFile(const std::filesystem::path &file, std::string_view contents) {
     publishFile(file, {{reinterpret_cast<const std::uint8_t *>(contents.data()), contents.size()}}, true);
-    platform::syncDirectory(file.parent_path());
+    syncParent(file);
 }
 void removeDurableFile(const std::filesystem::path &file) {
     std::filesystem::remove(file);
-    platform::syncDirectory(file.parent_path());
+    syncParent(file);
 }
 }
