@@ -1,7 +1,7 @@
 # Radar echoes
 
 [Engine plan #360](https://github.com/bareboat-necessities/bbn-chartplotter/pull/360) ·
-[Helm plan #5](https://github.com/bareboat-necessities/bbn-chartplotter-font-end/pull/5) ·
+[Helm plan #5](https://github.com/bareboat-necessities/bbn-chartplotter-front-end/pull/5) ·
 [Issue #300](https://github.com/bareboat-necessities/bbn-chartplotter/issues/300)
 
 The full C++20 SDK exposes `Engine::radar()` and advertises `capabilities().radar`. The camera-only build excludes the service. Check `status(id).attached` before expecting an image. A data-only engine accepts observations without a display. It opens no connections and stores no echoes in chart packs, caches, picking, routing or depth queries.

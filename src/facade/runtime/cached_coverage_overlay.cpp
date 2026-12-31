@@ -10,8 +10,6 @@
 #include "raster/brazil_chart_inputs.hpp"
 #include "render/renderer.hpp"
 
-#include <SDL.h>
-
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -64,8 +62,8 @@ std::vector<fs::file_time_type> cacheStamp(const fs::path& cache) {
 } // namespace
 
 CachedCoverageOverlay::CachedCoverageOverlay(fs::path cache, std::shared_ptr<ResourceManager> resources,
-                                             std::uint32_t wakeEvent)
-    : cache_(std::move(cache)), resources_(std::move(resources)), wakeEvent_(wakeEvent),
+                                             std::function<void()> wake)
+    : cache_(std::move(cache)), resources_(std::move(resources)), wake_(std::move(wake)),
       worker_([this, mounts = currentPacks()](std::stop_token stop) {
           PackScope scope(mounts);
           load(stop);
@@ -199,9 +197,9 @@ void CachedCoverageOverlay::load(std::stop_token stop) {
         if (revision_ == revision && !stop.stop_requested() &&
             pending_.publish(std::move(paths), !more && !deferred)) {
             previous = revision;
-            SDL_Event event{};
-            event.type = wakeEvent_;
-            SDL_PushEvent(&event);
+            lock.unlock();
+            wake_();
+            lock.lock();
         }
         if (more && revision == revision_) continue;
         const auto interval = inland ? std::chrono::seconds(1) : rescanInterval;

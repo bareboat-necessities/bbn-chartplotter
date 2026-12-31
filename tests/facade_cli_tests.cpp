@@ -5,6 +5,7 @@
 #include "relief/relief_loader.hpp"
 #include <chart_api/chart/adapters/session.hpp>
 #include <chart_api/chart/options.hpp>
+#include <fstream>
 #include <stdexcept>
 #include <vector>
 
@@ -17,7 +18,29 @@ chart::app::Options parseArgs(std::vector<std::string> args) {
         argv.push_back(arg.data());
     return chart::app::cli::resolve(chart::app::cli::parse(static_cast<int>(args.size()), argv.data()));
 }
+void importedProviders() {
+    namespace fs = std::filesystem;
+    api::EngineOptions embedded;
+    embedded.network.offline = true;
+    embedded.storage.cacheDirectory = "facade-provider-cache";
+    const auto& root = embedded.storage.cacheDirectory;
+    fs::create_directories(root / "providers/cm93");
+    const auto catalogue = root / "providers/cm93/catalog-v1.json";
+    std::ofstream(catalogue) << "[]";
+    const auto viewer = parseArgs({"chartplotter", "--offline", "--cache-dir", root.string()});
+    const auto providers = chart::app::sessionOptions(embedded).sources.selectedProviders();
+    fs::remove(catalogue);
+    fs::remove(root / "providers/cm93");
+    fs::remove(root / "providers");
+    fs::remove(root);
+    if (!providers.contains(chart::ChartProvider::cm93) || providers != viewer.sources.selectedProviders())
+        throw std::runtime_error("Embedded chart does not share the viewer's imported providers");
+    if (chart::app::sessionOptions(embedded).sources.selectedProviders().contains(chart::ChartProvider::cm93))
+        throw std::runtime_error("CM93 selected without imported charts");
+}
+
 int main() {
+    importedProviders();
     const auto defaults = api::Options::defaults();
     auto initial = parseArgs({"chartplotter", "--cache-dir", "."});
     if (initial.width != defaults.display.width || initial.height != defaults.display.height ||

@@ -95,15 +95,14 @@ struct Canvas final : host::MapSession {
     BasemapRuntime& basemap = runtime.basemap;
     ViewerStatus status;
     BackgroundLoader& loader = *runtime.loader;
-    CachedCoverageOverlay cacheCoverage;
+    CachedCoverageOverlay& cacheCoverage = runtime.cacheCoverage;
     std::optional<TerrainCanvas>& terrain = runtime.terrain;
     std::optional<NoaaViewLoader>& noaa = runtime.raster;
     double symbolScale, automaticScale;
     Canvas(std::shared_ptr<PlanData> plan, chart_api::chart::Engine& owner, SDL_Window* target, ChartRuntime& session,
-           Renderer& surface, Uint32 event, double symbols, double automatic)
+           Renderer& surface, double symbols, double automatic)
         : data(std::move(plan)), engine(owner), window(target), runtime(session), renderer(surface),
-          cacheCoverage(options.sources.cacheDirectory, options.sources.resources, event), symbolScale(symbols),
-          automaticScale(automatic) {
+          symbolScale(symbols), automaticScale(automatic) {
         if (const auto* output = std::getenv("CHART_API_TERRAIN_FRAME_CAPTURE"); output && *output) {
             frameCaptureDirectory = output;
             std::filesystem::create_directories(frameCaptureDirectory);
@@ -1090,12 +1089,7 @@ chart_api::chart::sdl::SessionPlan displayPlan(Options input, std::shared_ptr<Wo
         const auto metres = startup.requestedView || startup.saved ? metresPerDrawablePixel(window, camera, logicalSize)
                                                                    : camera.metersPerPixel;
         runtime.load(startup, camera, logicalSize, metres, symbolMargin(symbols), std::make_shared<const ChartQuilt>());
-        const auto coverageEvent = SDL_RegisterEvents(1);
-        if (coverageEvent == static_cast<Uint32>(-1)) {
-            throw std::runtime_error("Could not register cached chart coverage events");
-        }
-
-        return std::make_unique<Canvas>(data, engine, window, runtime, renderer, coverageEvent, symbols, automatic);
+        return std::make_unique<Canvas>(data, engine, window, runtime, renderer, symbols, automatic);
     };
     return plan;
 }

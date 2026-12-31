@@ -3,6 +3,7 @@
 #include "charts/cached_preparation.hpp"
 #include "downloader/chart_provider.hpp"
 #include "facade/runtime/background_loader.hpp"
+#include "legacy_cm93v2/cm93.hpp"
 #include "platform/files.hpp"
 #include "relief/relief_loader.hpp"
 #include "scheduler/resource_manager.hpp"
@@ -159,6 +160,17 @@ void applySettings(Options& options, api::EngineOptions& settings, bool explicit
     options.sources.portrayal.shallow_water_dangers = settings.portrayal.shallowWaterDangers;
     options.sources.portrayal.labelScale = settings.portrayal.labelScale;
 }
+void addRegionalProviders(ChartSources& sources) {
+    auto add = [&](ChartProvider provider) {
+        if (std::ranges::find(sources.providers, provider) == sources.providers.end())
+            sources.providers.push_back(provider);
+    };
+    for (auto provider : automaticChartProviders)
+        add(provider);
+    if (hasCm93Charts(sources.cacheDirectory))
+        add(ChartProvider::cm93);
+}
+
 Options sessionOptions(api::EngineOptions o, std::shared_ptr<ResourceManager> resources, SessionPurpose purpose) {
     Options options;
     options.prepareCachedRelief = purpose == SessionPurpose::cachedRelief;
@@ -175,9 +187,7 @@ Options sessionOptions(api::EngineOptions o, std::shared_ptr<ResourceManager> re
             sources.providers.push_back(static_cast<ChartProvider>(p));
     }
     if (sources.automaticRegionalProviders)
-        for (auto p : automaticChartProviders)
-            if (std::ranges::find(sources.providers, p) == sources.providers.end())
-                sources.providers.push_back(p);
+        addRegionalProviders(sources);
     auto bounds = [](api::GeoBounds b) { return ChartArea{b.west, b.south, b.east, b.north}; };
     if (o.charts.area)
         sources.area = bounds(*o.charts.area);
