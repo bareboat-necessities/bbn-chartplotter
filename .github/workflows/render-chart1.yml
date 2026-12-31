@@ -11,7 +11,8 @@ permissions:
 jobs:
   render:
     runs-on: ubuntu-24.04
-    container: public.ecr.aws/docker/library/debian:trixie-slim
+    # Use a different registry on rerun if the runner hits a pull limit.
+    container: ${{ github.run_attempt == '1' && 'docker.io/library/debian:trixie-slim' || 'public.ecr.aws/docker/library/debian:trixie-slim' }}
     timeout-minutes: 30
     defaults:
       run:
