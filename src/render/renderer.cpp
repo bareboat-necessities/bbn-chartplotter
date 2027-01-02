@@ -73,6 +73,7 @@ Renderer::Impl::~Impl() {
             vkDestroySemaphore(device_, frame.imageAvailable, nullptr);
         }
         vkDestroyCommandPool(device_, commandPool_, nullptr);
+        idleMemory_.trim(device_, 0);
         vkDestroyDevice(device_, nullptr);
     }
     if (instance_) {

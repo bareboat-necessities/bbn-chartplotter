@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <optional>
 #include <numbers>
@@ -41,6 +42,8 @@ namespace {
 // remains active for validation and for every allocation outside the fault.
 VkResult injectedAllocationResult = VK_SUCCESS;
 unsigned injectedAllocationCalls = 0;
+unsigned driverAllocations = 0;
+std::map<VkDeviceMemory, VkDeviceSize> driverMemory;
 bool holdQueriedFences = false;
 
 } // namespace
@@ -53,7 +56,19 @@ extern "C" VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkAllocateMemory(
         ++injectedAllocationCalls;
         return injectedAllocationResult;
     }
-    return __real_vkAllocateMemory(device, info, allocator, memory);
+    const auto result = __real_vkAllocateMemory(device, info, allocator, memory);
+    if (result == VK_SUCCESS) {
+        ++driverAllocations;
+        driverMemory[*memory] = info->allocationSize;
+    }
+    return result;
+}
+
+extern "C" VKAPI_ATTR void VKAPI_CALL __real_vkFreeMemory(VkDevice, VkDeviceMemory, const VkAllocationCallbacks*);
+extern "C" VKAPI_ATTR void VKAPI_CALL __wrap_vkFreeMemory(
+    VkDevice device, VkDeviceMemory memory, const VkAllocationCallbacks* allocator) {
+    driverMemory.erase(memory);
+    __real_vkFreeMemory(device, memory, allocator);
 }
 
 extern "C" VKAPI_ATTR VkResult VKAPI_CALL __real_vkGetFenceStatus(VkDevice, VkFence);
@@ -880,6 +895,67 @@ void testChartAdmissionAfterSharedGpuRelease(SDL_Window* window) {
 }
 
 // The coordinate grid is optional, so its memory must never cost chart coverage.
+void testGpuMemoryReuse(SDL_Window* window) {
+    using namespace chart;
+    const auto resources = std::make_shared<ResourceManager>(ResourceBudgets{.gpuBytes = 64U << 20});
+    const auto others = driverMemory;
+    const auto held = [&] {
+        std::size_t bytes{};
+        for (const auto& [memory, size] : driverMemory) {
+            if (!others.contains(memory)) bytes += size;
+        }
+        return bytes;
+    };
+    {
+        Renderer renderer(window, {.samples = 1, .resources = resources});
+        constexpr int frames = 24;
+        constexpr OverlayId firstText = 9000, texts = 4;
+        // The status bar draws its position again with every step.
+        const auto pan = [&] {
+            const auto before = driverAllocations;
+            for (int i = 0; i < frames; ++i) {
+                OverlayBatch batch;
+                for (OverlayId id = 0; id < texts; ++id) {
+                    batch.upsert.push_back({firstText + id,
+                        OverlayAnnotation{{20, 30. + 24 * id}, std::to_string(40.1 + 0.01 * i + id), true, 200},
+                        {labelColor, 0, 1, 14}, {.pickable = false}});
+                }
+                expect(renderer.applyUiBatch(std::move(batch)).rejected.empty(), "The fixture text was rejected");
+                snapshot(renderer, {{i * 9.0, i * 4.0}, 1});
+            }
+            return driverAllocations - before;
+        };
+        pan();
+        if (const auto repeated = pan(); repeated >= frames / 2) {
+            throw std::runtime_error("Panning allocated GPU memory " + std::to_string(repeated) + " times");
+        }
+
+        // The memory of the texts stays for the next textures, within its limit.
+        renderer.applyUiBatch({{}, {firstText, firstText + 1, firstText + 2, firstText + 3}});
+        for (int i = 0; i < 3; ++i) snapshot(renderer, {{}, 1});
+        const auto usage = resources->snapshot();
+        expect(held() > usage.gpuBytes && held() <= usage.gpuBytes + (16U << 20), "Unexpected idle GPU memory");
+
+        // A chart that needs the rest of the budget gets it from the idle memory.
+        auto official = testChart();
+        official.tiles.resize(1);
+        official.tiles.front().vertices.resize(150'000);
+        constexpr std::size_t room = 24U << 20;
+        const auto pressure = resources->tryReserve(ResourceKind::gpuOther, usage.budget.gpuBytes - usage.gpuBytes - room,
+                                                    Priority::criticalOverlay);
+        expect(pressure.has_value(), "The fixture could not limit GPU memory");
+        renderer.addChart(official);
+        renderer.setActiveCharts(std::array<const Chart*, 1>{&official});
+        for (int i = 0; i < 3; ++i) snapshot(renderer, {{}, 1});
+        const auto full = resources->snapshot();
+        expect(renderer.visibilityReport().resourceLimitedTiles == 0, "Idle GPU memory kept a chart out");
+        expect(held() <= full.budget.gpuBytes - (usage.budget.gpuBytes - usage.gpuBytes - room),
+               "Idle GPU memory exceeded the budget");
+        renderer.removeChart(official);
+    }
+    expect(held() == 0, "The renderer leaked GPU memory");
+}
+
 void testChartAdmissionOverGraticule(SDL_Window* window, bool raster) {
     using namespace chart;
     const auto resources = std::make_shared<ResourceManager>(ResourceBudgets{.gpuBytes = 64U << 20});
@@ -2630,7 +2706,11 @@ void testDriverRasterAllocationFailure(chart::Renderer& renderer) {
     const Bounds bounds{-160, -110, 160, 110};
     const View view{{0, 0}, 1};
     const auto raster = std::make_shared<ChartRasterPage>();
-    raster->raster = {bounds, 1, 1, {181, 71, 34, 255}};
+    // Larger than the textures before it, whose memory the renderer keeps, so the
+    // upload needs the driver.
+    constexpr std::uint32_t side = 320;
+    raster->raster = {bounds, side, side, {}};
+    for (std::uint32_t i = 0; i < side * side; ++i) raster->raster.rgba.insert(raster->raster.rgba.end(), {181, 71, 34, 255});
     const auto chart = std::make_shared<Chart>();
     chart->inventoryId = "test:driver-allocation-failure";
     chart->bounds = bounds;
@@ -4443,6 +4523,7 @@ int main(int argc, char** argv) {
         testTerrainRetryAfterChartRetirement(window.get(), true);
         testChartAdmissionAfterTerrainRetirement(window.get());
         testChartAdmissionAfterSharedGpuRelease(window.get());
+        testGpuMemoryReuse(window.get());
         testChartAdmissionOverGraticule(window.get(), false);
         testChartAdmissionOverGraticule(window.get(), true);
         const auto fixture = testChart();

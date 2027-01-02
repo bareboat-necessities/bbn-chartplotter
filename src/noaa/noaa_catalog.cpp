@@ -20,6 +20,7 @@
 #include <array>
 #include <cerrno>
 #include <charconv>
+#include <chrono>
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
@@ -34,6 +35,7 @@
 #include <stdexcept>
 #include <system_error>
 #include <tuple>
+#include <unordered_set>
 
 namespace chart {
 namespace {
@@ -781,6 +783,50 @@ NearbyRank nearbyRank(const ChartViewport& viewport, Point center, const Record&
     return {ring, gap, distance, bearing};
 }
 
+#ifdef _WIN32
+// Looking for one file takes about 18 us on Windows, or 18 ms for the thousand
+// cells near a busy harbor, each time the view moves offline. Listing the cached
+// packages answers for all of them: 2 ms for a thousand cells and up to 20 ms for
+// every NOAA cell, so only a long search is worth it. Keep the list for a second,
+// as a gesture asks several times. Only read-ahead uses it: a package that came
+// or went meanwhile can wait. Linux finds a thousand files in 1 ms, sooner than it
+// lists them.
+constexpr std::size_t minimumListedArchives = 512;
+using ArchiveNames = std::unordered_set<fs::path::string_type>;
+
+// Windows opens a file whatever the case of its name.
+fs::path::string_type archiveName(const fs::path& name) {
+    auto result = name.native();
+    for (auto& letter : result) {
+        if (letter >= 'a' && letter <= 'z') letter -= 'a' - 'A';
+    }
+    return result;
+}
+
+std::shared_ptr<const ArchiveNames> listedArchives(const fs::path& directory) {
+    using Clock = std::chrono::steady_clock;
+    static std::mutex mutex;
+    static fs::path listed;
+    static Clock::time_point expires;
+    static std::shared_ptr<const ArchiveNames> last;
+    const std::lock_guard lock(mutex);
+    if (last && listed == directory && Clock::now() < expires) return last;
+    last.reset();
+    auto names = std::make_shared<ArchiveNames>();
+    std::error_code error;
+    fs::directory_iterator entry(directory, error);
+    for (; !error && entry != fs::directory_iterator{}; entry.increment(error)) {
+        std::error_code ignored;
+        if (entry->path().extension() == ".zip" && entry->is_regular_file(ignored))
+            names->insert(archiveName(entry->path().filename()));
+    }
+    if (error) return nullptr;
+    listed = directory;
+    expires = Clock::now() + std::chrono::seconds(1);
+    return last = std::move(names);
+}
+#endif
+
 NoaaViewSelection nearestCells(Point center, std::span<const std::span<const Record>> sources,
                                const std::vector<std::string>& visible, const fs::path& downloadDir,
                                bool offline, std::stop_token stop, double prefetchNm,
@@ -860,8 +906,14 @@ NoaaViewSelection nearestCells(Point center, std::span<const std::span<const Rec
     collect(onScreen, selection.visible);
     collect(nearby, selection.nearby);
     if (offline) {
+#ifdef _WIN32
+        const auto archives = selection.nearby.size() < minimumListedArchives ? nullptr : listedArchives(downloadDir);
+#endif
         std::erase_if(selection.nearby, [&](const auto& id) {
             checkStop(stop);
+#ifdef _WIN32
+            if (archives) return id.find(':') == id.npos && !archives->contains(archiveName(fs::path(id + ".zip")));
+#endif
             return id.find(':') == id.npos && !fs::is_regular_file(downloadDir / (id + ".zip"));
         });
     }

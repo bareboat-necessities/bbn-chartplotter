@@ -100,6 +100,80 @@ struct QueueFamilies {
     std::uint32_t present;
 };
 
+// Every frame of a pan replaces small textures, such as the position in the status
+// bar. Most drivers ask the kernel to allocate, map and free the memory of each
+// one, so keep it for the next textures. Textures and buffers release their memory
+// only after the GPU has finished with it, as for vkFreeMemory.
+class IdleGpuMemory {
+public:
+    struct Block {
+        VkDeviceMemory memory{};
+        VkDeviceSize bytes{};
+        std::uint32_t type{};
+        std::byte* mapped{}; // Mapped once, for as long as the memory exists.
+    };
+    // Enough for the texts and the raster tiles that change within a gesture.
+    static constexpr VkDeviceSize maxBytes = 16 * mebibyte;
+    static constexpr std::size_t maxBlocks = 256;
+    // Texts differ by a few pixels. Whole pages let one replace another.
+    static constexpr VkDeviceSize step = 4096;
+
+    static constexpr VkDeviceSize rounded(VkDeviceSize bytes) { return (bytes + step - 1) / step * step; }
+
+    IdleGpuMemory() { blocks_.reserve(maxBlocks); }
+
+    std::optional<Block> take(VkDeviceSize bytes, std::uint32_t type, bool mapped) {
+        // The newest match is the most likely one to be resident.
+        for (auto item = blocks_.rbegin(); item != blocks_.rend(); ++item) {
+            if (item->bytes != bytes || item->type != type || (item->mapped != nullptr) != mapped) continue;
+            const auto block = *item;
+            blocks_.erase(std::next(item).base());
+            bytes_ -= block.bytes;
+            return block;
+        }
+        return std::nullopt;
+    }
+
+    void keep(VkDevice device, const Block& block) noexcept {
+        if (block.bytes > maxBytes) {
+            vkFreeMemory(device, block.memory, nullptr);
+            return;
+        }
+        trim(device, maxBytes - block.bytes, maxBlocks - 1);
+        blocks_.push_back(block);
+        bytes_ += block.bytes;
+    }
+
+    // Free the oldest blocks until the rest fit.
+    void trim(VkDevice device, VkDeviceSize bytes, std::size_t blocks = maxBlocks) noexcept {
+        auto kept = blocks_.begin();
+        for (; kept != blocks_.end() &&
+               (bytes_ > bytes || static_cast<std::size_t>(blocks_.end() - kept) > blocks); ++kept) {
+            vkFreeMemory(device, kept->memory, nullptr);
+            bytes_ -= kept->bytes;
+        }
+        blocks_.erase(blocks_.begin(), kept);
+    }
+
+    [[nodiscard]] bool empty() const { return blocks_.empty(); }
+
+private:
+    std::vector<Block> blocks_;
+    VkDeviceSize bytes_{};
+};
+
+// Where the memory of a texture or buffer returns to.
+struct GpuMemoryOwner {
+    IdleGpuMemory* idle{};
+    VkDeviceSize bytes{};
+    std::uint32_t type{};
+
+    void release(VkDevice device, VkDeviceMemory memory, std::byte* mapped = nullptr) const noexcept {
+        if (idle && memory) idle->keep(device, {memory, bytes, type, mapped});
+        else vkFreeMemory(device, memory, nullptr);
+    }
+};
+
 struct Buffer {
     VkDevice device{};
     VkBuffer buffer{};
@@ -107,6 +181,7 @@ struct Buffer {
     std::byte* mapped{};
     VkDeviceSize capacity{};
     ResourceReservation reservation;
+    GpuMemoryOwner owner;
 
     Buffer() = default;
     Buffer(const Buffer&) = delete;
@@ -117,11 +192,9 @@ struct Buffer {
         if (!device) {
             return;
         }
-        if (mapped) {
-            vkUnmapMemory(device, memory);
-        }
         vkDestroyBuffer(device, buffer, nullptr);
-        vkFreeMemory(device, memory, nullptr);
+        owner.release(device, memory, mapped);
+        owner = {};
         device = {};
         buffer = {};
         memory = {};
@@ -137,6 +210,7 @@ struct Buffer {
         std::swap(mapped, other.mapped);
         std::swap(capacity, other.capacity);
         std::swap(reservation, other.reservation);
+        std::swap(owner, other.owner);
     }
 };
 
@@ -222,6 +296,7 @@ struct Texture {
     VkDevice device;
     VkImage image{};
     VkDeviceMemory memory{};
+    GpuMemoryOwner owner;
     ResourceReservation reservation;
     VkImageView view{};
     VkDescriptorPool descriptors{};
@@ -254,7 +329,7 @@ struct Texture {
         vkDestroyDescriptorPool(device, descriptors, nullptr);
         vkDestroyImageView(device, view, nullptr);
         vkDestroyImage(device, image, nullptr);
-        vkFreeMemory(device, memory, nullptr);
+        owner.release(device, memory);
     }
 };
 
@@ -865,6 +940,8 @@ private:
     void createFramebuffers();
     void destroyFramebuffers();
     void chooseAttachments();
+    [[nodiscard]] IdleGpuMemory::Block allocateMemory(const VkMemoryAllocateInfo& info, bool mapped,
+                                                      const char* operation) const;
     void createBuffer(Buffer& buffer, VkDeviceSize capacity, BufferPurpose purpose,
                       Priority priority = currentJobPriority()) const;
     [[nodiscard]] std::unique_ptr<Texture> createWritableTexture(VkExtent2D extent, const SymbolAtlas* symbols,
@@ -993,6 +1070,7 @@ private:
     VkPhysicalDeviceMemoryProperties memoryProperties_{};
     QueueFamilies queues_{};
     VkDevice device_{};
+    mutable IdleGpuMemory idleMemory_;
     VkQueue graphicsQueue_{};
     VkQueue presentQueue_{};
     VkCommandPool commandPool_{};
