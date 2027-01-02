@@ -471,7 +471,7 @@ set_property(SOURCE src/facade/pdf.cpp TARGET_DIRECTORY ChartEngine APPEND PROPE
 # link defaults away from their include paths and the SDK adapters.
 get_property(chart_api_legacy_links DIRECTORY PROPERTY LINK_LIBRARIES)
 set_property(DIRECTORY PROPERTY LINK_LIBRARIES "")
-add_library(chart-language STATIC src/facade/language.cpp src/facade/text_layout.cpp)
+add_library(chart-language STATIC src/facade/distance.cpp src/facade/language.cpp src/facade/text_layout.cpp)
 target_include_directories(chart-language PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/facade/include>")
 target_link_libraries(chart-language PRIVATE deps::screen-text)
 target_link_libraries(ChartEngine PRIVATE chart-language)

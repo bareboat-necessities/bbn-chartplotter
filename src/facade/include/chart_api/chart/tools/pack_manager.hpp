@@ -23,6 +23,10 @@ public:
     void show();
     void hide();
     void showViewport();
+    // Open the choice of folders to import from. A running job keeps the page.
+    void showImport();
+    // Follow a change of the engine's network mode. Downloads under way go on.
+    void setOffline(bool offline);
     void setAutoRelief(bool enabled);
     // Whether these NOAA terms were accepted before, and how to remember it once they are.
     void setAgreement(bool accepted, std::function<void()> remember);

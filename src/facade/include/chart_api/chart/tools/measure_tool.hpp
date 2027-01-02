@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <chart_api/chart/distance.hpp>
 #include <chart_api/chart/palette.hpp>
 #include <chart_api/chart/drawing.hpp>
 #include <chart_api/chart/widgets/overlay_painter.hpp>
@@ -127,6 +128,7 @@ private:
         std::size_t active{};
         bool open{};
         std::optional<Target> pressed;
+        chart_api::chart::DistanceUnit unit{};
         bool operator==(const Painted&) const = default;
     };
 

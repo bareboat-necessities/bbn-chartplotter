@@ -2349,6 +2349,25 @@ PackManager::~PackManager() = default;
 bool PackManager::open() const { return panel_->visible; }
 void PackManager::showViewport() { panel_->open(setup::ViewerPacks::Filter::viewport); }
 void PackManager::show() { panel_->open(setup::ViewerPacks::Filter::all); }
+void PackManager::showImport() {
+    auto &p = *panel_;
+    const bool working = p.screen.jobs.task.has_value();
+    show();
+    if (working)
+        return;
+    if (p.screen.commit)
+        p.screen.finishEdit(false);
+    p.screen.closeSheets();
+    p.screen.browse({}, true);
+}
+void PackManager::setOffline(bool offline) {
+    auto &p = *panel_;
+    if (std::exchange(p.screen.original.configuration.network.offline, offline) == offline)
+        return;
+    p.screen.refresh();
+    p.started = false; // What the catalogue offered depends on the network.
+    p.dirty = true;
+}
 void PackManager::hide() {
     panel_->screen.pressed.reset();
     if (panel_->screen.commit)

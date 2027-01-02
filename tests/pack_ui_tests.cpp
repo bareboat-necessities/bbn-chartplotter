@@ -511,6 +511,30 @@ void exerciseUpdates() {
     offline.toggle();
     offline.await(japan);
     expect(!buttons.contains("Check for updates"), "The offline panel offers to use the network");
+    // The host allows downloads, and takes that back with the catalogue on the screen.
+    offline.tap("Close");
+    offline.panel.setOffline(false);
+    offline.toggle();
+    offline.await("Check for updates");
+    offline.tap("Browse catalogue");
+    offline.await("chart-layers");
+    offline.press(SDLK_k, KMOD_CTRL);
+    offline.panel.setOffline(true);
+    offline.toggle();
+    offline.await(japan);
+    expect(!buttons.contains("Check for updates") && !buttons.contains("chart-layers"), "The catalogue stays without a network");
+
+    // Straight to the folders, from any page. Back leads to the installed charts.
+    offline.tap(japan);
+    offline.panel.hide();
+    offline.panel.showImport();
+    offline.await("External drives");
+    expect(!buttons.contains("Remove"), "The choice of folders opened behind another sheet");
+    offline.tap("arrow-left-google");
+    offline.await(japan);
+    Session first(updateProcess, true);
+    first.panel.showImport();
+    first.await("External drives");
 }
 }
 
