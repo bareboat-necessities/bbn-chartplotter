@@ -533,13 +533,14 @@ void exerciseUpdates() {
     offline.tap("arrow-left-google");
     offline.await(japan);
     offline.panel.setOffline(false);
+    offline.panel.show(); // Reads the charts again, for the changed network.
     offline.await("Check for updates");
     offline.tap("Browse catalogue");
     offline.await("chart-layers");
     offline.panel.showImport();
     offline.await("External drives");
     offline.tap("arrow-left-google");
-    offline.await("Check for updates");
+    offline.await(japan);
     expect(!buttons.contains("chart-layers"), "Back from the folders led to the catalogue");
     // One call from the host leads to the updates, also with a sheet still open.
     offline.panel.showUpdates();
