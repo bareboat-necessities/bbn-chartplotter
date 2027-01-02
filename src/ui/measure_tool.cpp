@@ -90,6 +90,14 @@ void MeasureTool::setOpen(bool open) {
     if (open_ == open) return;
     open_ = open;
     arrange_ = open;
+    started_ = false;
+    neutralize();
+}
+
+void MeasureTool::start(GeoPoint from) {
+    open_ = arrange_ = started_ = true;
+    points_ = {from};
+    active_ = 0;
     neutralize();
 }
 
@@ -253,7 +261,7 @@ void MeasureTool::layout(Frame frame) {
     if (!frame_.allow || (!visible_ && press_ && press_->target.action != Action::toggle)) neutralize();
     updateLegs();
     updateRows();
-    placePanel(arrange_ && points_.empty() ? maximumRows - 1 : rows_.size());
+    placePanel(arrange_ && (started_ || points_.empty()) ? maximumRows - 1 : rows_.size());
     if (visible_ && press_ && press_->target.action == Action::grip && press_->moved) drag(frame_.view);
     placeGrips();
     // Points under the panel were in view until it opened, so they stay.
@@ -263,9 +271,15 @@ void MeasureTool::layout(Frame frame) {
             return contains({0, 0, frame_.size.x, frame_.bottom}, camera.screenAtGeo(point));
         });
     };
-    if (visible_ && std::exchange(arrange_, false) && !inView()) {
+    const auto area = chartArea();
+    if (visible_ && std::exchange(started_, false)) {
+        arrange_ = false;
+        const auto from = ChartCoordinates(frame_.view, frame_.size, frame_.size).screenAtGeo(points_.front());
+        const auto width = area.east - area.west;
+        const auto across = from.x < (area.west + area.east) * 0.5 ? width / 3 : -width / 3;
+        append(freeSpot({from.x + across, from.y}).value_or(toGeographic(frame_.view.center)));
+    } else if (visible_ && std::exchange(arrange_, false) && !inView()) {
         points_.clear();
-        const auto area = chartArea();
         for (const auto across : {1. / 3, 2. / 3}) {
             const auto spot = freeSpot({area.west + (area.east - area.west) * across, (area.south + area.north) * 0.5});
             append(spot.value_or(toGeographic(frame_.view.center)));
@@ -346,6 +360,7 @@ void MeasureTool::activate(Action action) {
         points_.clear();
         active_ = 0;
         arrange_ = true;
+        started_ = false;
         break;
     case Action::grip:
     case Action::none:

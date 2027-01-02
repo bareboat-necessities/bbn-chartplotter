@@ -7,6 +7,7 @@
 #include "enc/s101_vocabulary.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <functional>
 #include <iterator>
 #include <ranges>
@@ -122,6 +123,14 @@ std::string valueInWords(const FeatureAttribute& field) {
         for (const auto& value : values) text += (text.empty() ? "" : ", ") + words(value);
         return text;
     };
+    // S-57 keeps its codes as text.
+    const auto words = [&](const std::string& text) {
+        std::int64_t value{};
+        const auto end = text.data() + text.size();
+        const auto [last, error] = std::from_chars(text.data(), end, value);
+        const auto label = error == std::errc{} && last == end ? listedValue(name, value) : std::string_view{};
+        return label.empty() ? text : std::string(label);
+    };
     if (const auto* value = std::get_if<std::int64_t>(&field.value())) return listed(*value);
     if (const auto* values = std::get_if<std::vector<std::int64_t>>(&field.value())) return join(*values, listed);
     // The words of an extension are identifiers, such as no_anchoring.
@@ -130,8 +139,9 @@ std::string valueInWords(const FeatureAttribute& field) {
         if (identifiers) std::ranges::replace(text, '_', ' ');
         return text;
     };
-    if (const auto* values = std::get_if<std::vector<std::string>>(&field.value())) return join(*values, spaced);
-    return spaced(attributeText(field.value()));
+    if (const auto* values = std::get_if<std::vector<std::string>>(&field.value()))
+        return join(*values, [&](const auto& text) { return spaced(words(text)); });
+    return spaced(words(attributeText(field.value())));
 }
 
 std::string_view unitOf(std::string_view code) {

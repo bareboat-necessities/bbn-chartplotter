@@ -9,6 +9,7 @@
 #include "core/coordinates.hpp"
 #include "relief/raster_sidecars.hpp"
 #include "relief/relief_loader.hpp"
+#include "util/coordinate_transform.hpp"
 #include "util/gdal_registration.hpp"
 #include "util/xxhash64.hpp"
 
@@ -44,7 +45,6 @@ namespace {
 
 namespace fs = std::filesystem;
 using Dataset = std::unique_ptr<GDALDataset, decltype(&GDALClose)>;
-using Transform = std::unique_ptr<OGRCoordinateTransformation, decltype(&OGRCoordinateTransformation::DestroyCT)>;
 
 constexpr int maxRasterDimension = 2048;
 constexpr std::size_t maxCandidates = HeightTile::maximumContributors - 1;
@@ -263,7 +263,7 @@ struct TileLattice {
 class RegionalReader {
 public:
     RegionalReader(const RegionalReliefRaster& source, TerrainTileId id)
-        : input_(open(source, id), GDALClose), toRaster_(nullptr, OGRCoordinateTransformation::DestroyCT), id_(id) {
+        : input_(open(source, id), GDALClose), id_(id) {
         const terrain_trace::Scope setup("regional_raster_metadata", id_);
         if (!input_) throw std::runtime_error("Cannot open regional elevation raster " + source.raster().path.string());
         const auto netcdf = source.raster().path.extension() == ".nc";
@@ -306,7 +306,7 @@ public:
         geographicPeriod_ = horizontal.IsGeographic() ?
             2.0 * std::numbers::pi / horizontal.GetAngularUnits() : 0.0;
         if (!nativeGeographic && !webMercator_) {
-            toRaster_.reset(OGRCreateCoordinateTransformation(&geographic, &horizontal));
+            toRaster_ = coordinateTransform(geographic, horizontal);
             if (!toRaster_) throw std::runtime_error("Cannot transform to regional elevation coordinates");
         }
 
@@ -653,7 +653,7 @@ private:
     }
 
     Dataset input_;
-    Transform toRaster_;
+    CoordinateTransform toRaster_;
     mutable std::mutex transforming_;
     TerrainTileId id_;
     GDALRasterBand* elevation_{}, *mask_{}, *alpha_{};

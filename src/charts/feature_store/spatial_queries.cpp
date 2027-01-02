@@ -6,6 +6,7 @@
 #include "charts/feature_store/query.hpp"
 #include "charts/spatial_partition.hpp"
 #include "scheduler/parallel.hpp"
+#include "util/coordinate_transform.hpp"
 #include <atomic>
 #include <unordered_set>
 #include <cpl_string.h>
@@ -389,8 +390,7 @@ std::vector<NearbyFeature> FeatureStore::nearby(double lon, double lat, double r
     wgs84.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
     OGRSpatialReference local(wgs84);
     local.SetAE(lat, lon, 0, 0);
-    using Transform = std::unique_ptr<OGRCoordinateTransformation, decltype(&OCTDestroyCoordinateTransformation)>;
-    const Transform transform(OGRCreateCoordinateTransformation(&wgs84, &local), OCTDestroyCoordinateTransformation);
+    const auto transform = coordinateTransform(wgs84, local);
     if (!transform) throw std::runtime_error("Cannot create nearby feature projection");
 
     const std::lock_guard lock(impl_->mutex);

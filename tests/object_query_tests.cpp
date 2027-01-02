@@ -19,6 +19,7 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <thread>
 
 namespace {
 
@@ -236,6 +237,15 @@ void testNeighbors(const std::filesystem::path& path) {
 }
 
 // Charts say in which unit they measure.
+// A search may run on a new thread each time. Nothing may outlive its thread.
+void testThreads(const FeatureStore& store) {
+    for (int i = 0; i < 30; ++i) {
+        std::size_t count{};
+        std::jthread([&] { count = store.objects({.name = "castle", .kinds = {}, .longitude = 0, .latitude = 0, .radiusMetres = {}, .limit = 5}).list.size(); }).join();
+        require(count > 0, "A search on a new thread found nothing");
+    }
+}
+
 void testUnits(const std::filesystem::path& path) {
     FeatureStore store(path, FeatureStore::Mode::readWrite, {.shards = 4});
     const auto clear = [](double height) { return FeatureAttribute{"verticalClearanceFixed.verticalClearanceValue", height}; };
@@ -421,6 +431,63 @@ void testPacks(const std::filesystem::path& path) {
     require(found.objects[0].light == "Fl(2)R 4s 15.2m", "Wrong light: " + found.objects[0].light);
 }
 
+// What people read about an object, from the codes of an S-57 chart in feet.
+void testWords(const std::filesystem::path& path, bool inland) {
+    std::filesystem::create_directories(path / "packs");
+    {
+        auto buoy = feature("buoy", "LateralBuoy", "", OGRPoint(0, 0),
+                            {{"buoyShape", std::string("2")}, {"colour", std::vector<std::string>{"4"}},
+                             {"categoryOfLateralMark", std::string("1")}});
+        buoy.sourceType = "BOYLAT";
+        buoy.sourceAttributes = {{"OBJNAM", std::string("Harbor Buoy 7")}, {"BOYSHP", std::string("2")}};
+        auto light = feature("light", "LightAllAround", "Pier light", OGRPoint(.001, 0),
+                             {{"rhythmOfLight.lightCharacteristic", std::string("2")}, {"colour", std::vector<std::string>{"3"}},
+                              {"rhythmOfLight.signalPeriod", 4.}, {"height", 50.}});
+        light.sourceAttributes = {{"SIGGRP", std::string("(2)")}};
+        auto chart = cell("WORDS", 12000,
+                          {buoy, light,
+                           feature("rock", "UnderwaterAwashRock", "Old rock", OGRPoint(.002, 0),
+                                   {{"valueOfSounding", 6.}, {"qualityOfVerticalMeasurement", std::string("6")}}),
+                           feature("area", "DepthArea", "Basin", rectangle(-.1, -.1, .1, .1),
+                                   {{"depthRangeMinimumValue", 18.}, {"depthRangeMaximumValue", 30.}}),
+                           feature("bridge", "SpanFixed", "Old bridge", OGRPoint(.003, 0),
+                                   {{"verticalClearanceFixed.verticalClearanceValue", 65.}})});
+        chart.metadata.depthUnits = chart.metadata.elevationUnits = "ft";
+        chart.metadata.depthDatum = "12";
+        chart.metadata.elevationDatum = "16";
+        if (inland) chart.metadata.sourceAttributes.emplace_back("DSID_PRSP", std::int64_t{10});
+        FeatureStore writer(path / "features.sqlite", FeatureStore::Mode::readWrite, {.shards = 1});
+        writer.replace("test", "words", "1", chart);
+    }
+    api::EngineOptions options;
+    options.network.offline = true;
+    options.storage.cacheDirectory = path;
+    options.storage.packDirectory = path / "packs";
+    const auto engine = value(api::Engine::create(options), "Engine");
+    const auto read = [&](std::string type) {
+        const api::ObjectRequest request{.name = {}, .kinds = {{type, {}, {}}}, .near = {0, 0}, .radiusMeters = {}, .limit = 1};
+        const auto found = value(engine->queries().findObjects(request), type);
+        require(found.objects.size() == 1, "Cannot find " + type);
+        return value(engine->queries().feature(found.objects[0].feature.id), type);
+    };
+    const auto buoy = read("LateralBuoy");
+    require(buoy.name == "Harbor Buoy 7" && buoy.light.empty() && buoy.depths.empty(), "Wrong name: " + buoy.name);
+    for (const auto* words : {"buoy shape: Can", "colour: Green", "category of lateral mark: Port-Hand Lateral Mark"})
+        require(buoy.description.find(words) != std::string::npos, "Not in words: " + buoy.description);
+    const auto light = read("LightAllAround");
+    require(light.name == "Pier light" && light.light == "Fl(2)R 4s 15.2m", "Wrong light: " + light.light);
+
+    const auto rock = read("UnderwaterAwashRock").depths;
+    require(rock.size() == 1 && rock[0].kind == api::DepthKind::leastDepth && rock[0].value == 6. &&
+                rock[0].units == "ft" && rock[0].datum == "12", "Wrong least depth");
+    const auto area = read("DepthArea").depths;
+    require(area.size() == 1 && area[0].kind == api::DepthKind::area && area[0].value == 18. &&
+                area[0].upperValue == 30. && area[0].units == "ft", "Wrong depth area");
+    const auto bridge = read("SpanFixed").depths;
+    require(bridge.size() == 1 && bridge[0].kind == api::DepthKind::verticalClearance && bridge[0].value == 65. &&
+                bridge[0].datum == (inland ? "" : "16"), "Wrong clearance");
+}
+
 } // namespace
 
 int main() {
@@ -434,6 +501,7 @@ int main() {
             writeCoast(store);
             testNearest(store);
             testNames(store);
+            testThreads(store);
         }
         testAreas(root / "areas.sqlite");
         testRepeats(root / "repeats.sqlite");
@@ -441,6 +509,8 @@ int main() {
         testUnits(root / "units.sqlite");
         testMerge();
         testPacks(root / "engine");
+        testWords(root / "words", false);
+        testWords(root / "inland-words", true);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         code = 1;

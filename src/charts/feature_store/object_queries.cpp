@@ -5,6 +5,8 @@
 #include "charts/feature_store/impl.hpp"
 #include "charts/feature_store/query.hpp"
 #include "charts/spatial_metadata.hpp"
+#include "enc/enc_signals.hpp"
+#include "util/coordinate_transform.hpp"
 
 #include <ogr_geometry.h>
 #include <ogr_spatialref.h>
@@ -143,18 +145,15 @@ public:
         wgs84.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
         OGRSpatialReference plane(wgs84);
         plane.SetAE(lat, lon, 0, 0);
-        to_.reset(OGRCreateCoordinateTransformation(&wgs84, &plane));
-        from_.reset(OGRCreateCoordinateTransformation(&plane, &wgs84));
+        to_ = coordinateTransform(wgs84, plane);
+        from_ = coordinateTransform(plane, wgs84);
         if (!to_ || !from_) throw std::runtime_error("Cannot create the projection for an object search");
     }
     bool project(OGRGeometry& geometry) const { return geometry.transform(to_.get()) == OGRERR_NONE; }
     bool restore(double& x, double& y) const { return from_->Transform(1, &x, &y); }
 
 private:
-    struct Destroy {
-        void operator()(OGRCoordinateTransformation* it) const { OCTDestroyCoordinateTransformation(it); }
-    };
-    std::unique_ptr<OGRCoordinateTransformation, Destroy> to_, from_;
+    CoordinateTransform to_, from_;
 };
 
 bool wordCharacter(unsigned char c) { return c >= 0x80 || std::isalnum(c); }
@@ -255,13 +254,8 @@ bool listed(const std::vector<FeatureAttribute>& attributes, const FeatureKind& 
     return false;
 }
 
-// The store keeps whole numbers without a fraction.
 std::optional<double> measured(const std::vector<FeatureAttribute>& attributes, std::string_view code, std::string_view units) {
-    const auto* value = featureAttribute(attributes, code);
-    if (!value) return {};
-    if (const auto* number = std::get_if<double>(value)) return chartMetres(*number, units);
-    if (const auto* number = std::get_if<std::int64_t>(value)) return chartMetres(double(*number), units);
-    return {};
+    return chartMetres(featureAttribute(attributes, code), units);
 }
 
 std::size_t oneMore(std::size_t limit) { return limit + (limit != std::numeric_limits<std::size_t>::max()); }
@@ -461,10 +455,7 @@ private:
             if (!found) return {};
             match.otherName = *found;
         }
-        // The crosswalk of S-57 leaves the group of a light behind.
-        if (const auto* group = featureAttribute(model.sourceAttributes, "SIGGRP");
-            group && std::ranges::none_of(model.attributes, [](const auto& a) { return a.code.text().find("signalGroup") != std::string::npos; }))
-            model.attributes.emplace_back("rhythmOfLight.signalGroup", attributeText(*group));
+        restoreLightGroup(model);
         const auto heights = record_.symbolView(22);
         match.heightMetres = measured(model.attributes, "height", heights);
         for (const auto* code : {"verticalClearanceSafe.verticalClearanceValue", "verticalClearanceFixed.verticalClearanceValue",

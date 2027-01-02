@@ -84,6 +84,8 @@ struct MetadataQuery {
 [[nodiscard]] std::optional<double> chartNumber(const FeatureAttribute* attribute);
 [[nodiscard]] bool chartFeatureType(const ChartFeature& feature, std::initializer_list<std::string_view> names);
 [[nodiscard]] std::optional<double> chartMetres(double value, std::string_view units);
+// Of a number, if there is one.
+[[nodiscard]] std::optional<double> chartMetres(const AttributeValue* value, std::string_view units);
 
 struct SoundingMetadata {
     std::optional<AttributeValue> datum;

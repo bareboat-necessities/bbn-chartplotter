@@ -223,7 +223,7 @@ PresentedPick Renderer::Impl::pick(Point pixel, double tolerance, PixelSpace spa
             }
             if (!mark && !figure) finish();
             auto& hits = figure ? figures : result.chartFeatures;
-            hits.push_back({chart.generation, ordinal, sounding, best, toGeographic(position)});
+            hits.push_back({chart.generation, ordinal, sounding, best, toGeographic(position), mark});
         }
     }
     finish();

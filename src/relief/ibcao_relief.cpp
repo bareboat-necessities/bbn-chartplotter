@@ -6,6 +6,7 @@
 #include "relief/ibcao_relief.hpp"
 
 #include "relief/ibcao_range.hpp"
+#include "util/coordinate_transform.hpp"
 #include "util/gdal_registration.hpp"
 #include "util/gdal_write.hpp"
 
@@ -71,8 +72,7 @@ Window cropWindow(Bounds geographic, OGRSpatialReference& polar) {
     OGRSpatialReference wgs84;
     wgs84.SetWellKnownGeogCS("WGS84");
     wgs84.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
-    const std::unique_ptr<OGRCoordinateTransformation, decltype(&OCTDestroyCoordinateTransformation)> project(
-        OGRCreateCoordinateTransformation(&wgs84, &polar), OCTDestroyCoordinateTransformation);
+    const auto project = coordinateTransform(wgs84, polar);
     Bounds bounds{};
     if (!project || !project->TransformBounds(geographic.west, geographic.south, geographic.east, geographic.north,
             &bounds.west, &bounds.south, &bounds.east, &bounds.north, 21)) {

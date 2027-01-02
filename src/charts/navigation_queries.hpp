@@ -79,6 +79,10 @@ struct ChartedValue {
     std::optional<SpatialMetadata> metadata;
 };
 
+// The depths and clearances in the attributes of a record. The soundings in its
+// geometry are left out. Datum and units are empty, as the chart gives them.
+[[nodiscard]] std::vector<ChartedValue> chartedValues(const FeatureSearchResult& feature, const ChartFeature& record);
+
 struct NavigationMetadataRegion {
     // ISO WKB of the applicable part of the query/feature intersection.
     std::vector<std::uint8_t> geometry;
