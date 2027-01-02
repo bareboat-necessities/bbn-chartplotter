@@ -167,6 +167,12 @@ std::vector<ChartEntry> Layers::chartStack() const {
     std::lock_guard lock(scene.snapshotMutex);
     return scene.stack;
 }
+StackSummary Layers::painted() const {
+    // The selection outlives a hidden layer, so that showing it again is immediate.
+    if (!scene.snapshot().requested[unsigned(Layer::nauticalCharts)]) return {};
+    std::lock_guard lock(scene.snapshotMutex);
+    return scene.painted;
+}
 Result<void> Layers::choose(const std::string& id, bool single, bool hide) {
     auto entry = std::ranges::find(scene.stack, id, &ChartEntry::id);
     if (entry == scene.stack.end() || !entry->available)
