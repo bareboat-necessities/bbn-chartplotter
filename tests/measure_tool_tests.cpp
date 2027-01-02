@@ -238,6 +238,32 @@ void testOpening() {
     }
 }
 
+// A chart menu starts it from the place that was touched.
+void testStart() {
+    for (const Point size : {Point{800, 480}, Point{360, 640}})
+        for (const double across : {.2, .8}) {
+            Bench bench(size);
+            const Point touched{size.x * across, size.y * .4};
+            const auto from = toGeographic(ChartCoordinates(bench.frame.view, size, size).projectedAtScreen(touched));
+            bench.tool.start(from);
+            bench.update();
+            expect(bench.tool.open() && bench.tool.points().size() == 2, "It did not start with one leg");
+            expect(distance(bench.screen(0), touched) < 1, "It did not start where it was touched");
+            const auto end = bench.screen(1);
+            expect(end.x > 0 && end.x < size.x && distance(end, touched) > size.x * .2, "The end is not in reach");
+            expect(bench.tool.active() == 1 && bench.grip(0).point != bench.grip(1).point, "The end has no grip");
+
+            // Starting again replaces the measurement, and closing keeps it.
+            bench.tool.start(bench.tool.points()[1]);
+            bench.update();
+            expect(bench.tool.points().size() == 2 && distance(bench.screen(0), end) < 1, "It did not start again");
+            const std::vector kept(bench.tool.points().begin(), bench.tool.points().end());
+            bench.tap(Action::close);
+            bench.open();
+            expect(std::ranges::equal(bench.tool.points(), kept), "Reopening changed the points");
+        }
+}
+
 void testGrips() {
     for (const auto size : sizes) {
         Bench bench(size);
@@ -802,6 +828,7 @@ int main() {
     try {
         ui::selectLanguage("en");
         testOpening();
+        testStart();
         testGrips();
         testDragging();
         testChartNavigation();

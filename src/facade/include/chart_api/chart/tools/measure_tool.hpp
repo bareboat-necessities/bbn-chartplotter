@@ -64,6 +64,8 @@ public:
     [[nodiscard]] bool open() const { return open_; }
     // Closing keeps the points. Reopening shows them if any is still in view.
     void setOpen(bool open);
+    // Opens with a new measurement from this point to one beside it.
+    void start(GeoPoint from);
     [[nodiscard]] std::span<const GeoPoint> points() const { return points_; }
     [[nodiscard]] std::size_t active() const { return active_; }
     [[nodiscard]] std::span<const Leg> legs() const { return legs_; }
@@ -150,7 +152,7 @@ private:
 
     std::vector<GeoPoint> points_;
     std::size_t active_{};
-    bool makeRoute_{}, open_{}, visible_{}, arrange_{};
+    bool makeRoute_{}, open_{}, visible_{}, arrange_{}, started_{};
     std::vector<Leg> legs_;
     std::vector<std::string> rows_;
 
