@@ -789,7 +789,8 @@ NearbyRank nearbyRank(const ChartViewport& viewport, Point center, const Record&
 // packages answers for all of them: 2 ms for a thousand cells and up to 20 ms for
 // every NOAA cell, so only a long search is worth it. Keep the list for a second,
 // as a gesture asks several times. Only read-ahead uses it: a package that came
-// or went meanwhile can wait.
+// or went meanwhile can wait. Linux finds a thousand files in 1 ms, sooner than it
+// lists them.
 constexpr std::size_t minimumListedArchives = 512;
 using ArchiveNames = std::unordered_set<fs::path::string_type>;
 
