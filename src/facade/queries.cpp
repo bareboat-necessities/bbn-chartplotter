@@ -163,7 +163,8 @@ void explain(Feature& out, native::ChartFeature f, const native::DatasetMetadata
     for (auto& value : native::chartedValues(type, f)) {
         // Another datum may apply to a part of the chart. depthAt looks into that.
         const bool clearance = value.kind == native::ChartedValueKind::verticalClearance;
-        value.datum = clearance ? chart.elevationDatum : chart.depthDatum;
+        // Inland elevation references do not say from where a bridge clearance counts.
+        value.datum = !clearance ? chart.depthDatum : native::isInlandEnc(chart) ? "" : chart.elevationDatum;
         value.units = clearance ? chart.elevationUnits : chart.depthUnits;
         out.depths.push_back(depth(value));
     }

@@ -360,6 +360,7 @@ void MeasureTool::activate(Action action) {
         points_.clear();
         active_ = 0;
         arrange_ = true;
+        started_ = false;
         break;
     case Action::grip:
     case Action::none:

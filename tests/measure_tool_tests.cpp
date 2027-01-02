@@ -261,6 +261,13 @@ void testStart() {
             bench.tap(Action::close);
             bench.open();
             expect(std::ranges::equal(bench.tool.points(), kept), "Reopening changed the points");
+
+            // Clear can come before the next frame, and then it wins.
+            const auto clear = bench.tool.control(Action::clear).center();
+            bench.tool.start(from);
+            expect(bench.touch(SDL_FINGERDOWN, clear) && bench.touch(SDL_FINGERUP, clear), "Clear leaked");
+            bench.update();
+            expect(bench.tool.points().size() == 2 && distance(bench.screen(0), touched) > 1, "Clear kept the start");
         }
 }
 

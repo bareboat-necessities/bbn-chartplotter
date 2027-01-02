@@ -432,7 +432,7 @@ void testPacks(const std::filesystem::path& path) {
 }
 
 // What people read about an object, from the codes of an S-57 chart in feet.
-void testWords(const std::filesystem::path& path) {
+void testWords(const std::filesystem::path& path, bool inland) {
     std::filesystem::create_directories(path / "packs");
     {
         auto buoy = feature("buoy", "LateralBuoy", "", OGRPoint(0, 0),
@@ -455,6 +455,7 @@ void testWords(const std::filesystem::path& path) {
         chart.metadata.depthUnits = chart.metadata.elevationUnits = "ft";
         chart.metadata.depthDatum = "12";
         chart.metadata.elevationDatum = "16";
+        if (inland) chart.metadata.sourceAttributes.emplace_back("DSID_PRSP", std::int64_t{10});
         FeatureStore writer(path / "features.sqlite", FeatureStore::Mode::readWrite, {.shards = 1});
         writer.replace("test", "words", "1", chart);
     }
@@ -484,7 +485,7 @@ void testWords(const std::filesystem::path& path) {
                 area[0].upperValue == 30. && area[0].units == "ft", "Wrong depth area");
     const auto bridge = read("SpanFixed").depths;
     require(bridge.size() == 1 && bridge[0].kind == api::DepthKind::verticalClearance && bridge[0].value == 65. &&
-                bridge[0].datum == "16", "Wrong clearance");
+                bridge[0].datum == (inland ? "" : "16"), "Wrong clearance");
 }
 
 } // namespace
@@ -508,7 +509,8 @@ int main() {
         testUnits(root / "units.sqlite");
         testMerge();
         testPacks(root / "engine");
-        testWords(root / "words");
+        testWords(root / "words", false);
+        testWords(root / "inland-words", true);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         code = 1;
