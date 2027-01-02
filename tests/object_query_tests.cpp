@@ -19,6 +19,7 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <thread>
 
 namespace {
 
@@ -236,6 +237,15 @@ void testNeighbors(const std::filesystem::path& path) {
 }
 
 // Charts say in which unit they measure.
+// A search may run on a new thread each time. Nothing may outlive its thread.
+void testThreads(const FeatureStore& store) {
+    for (int i = 0; i < 30; ++i) {
+        std::size_t count{};
+        std::jthread([&] { count = store.objects({.name = "castle", .kinds = {}, .longitude = 0, .latitude = 0, .radiusMetres = {}, .limit = 5}).list.size(); }).join();
+        require(count > 0, "A search on a new thread found nothing");
+    }
+}
+
 void testUnits(const std::filesystem::path& path) {
     FeatureStore store(path, FeatureStore::Mode::readWrite, {.shards = 4});
     const auto clear = [](double height) { return FeatureAttribute{"verticalClearanceFixed.verticalClearanceValue", height}; };
@@ -434,6 +444,7 @@ int main() {
             writeCoast(store);
             testNearest(store);
             testNames(store);
+            testThreads(store);
         }
         testAreas(root / "areas.sqlite");
         testRepeats(root / "repeats.sqlite");

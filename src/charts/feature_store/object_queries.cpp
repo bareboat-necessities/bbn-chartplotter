@@ -5,6 +5,7 @@
 #include "charts/feature_store/impl.hpp"
 #include "charts/feature_store/query.hpp"
 #include "charts/spatial_metadata.hpp"
+#include "util/coordinate_transform.hpp"
 
 #include <ogr_geometry.h>
 #include <ogr_spatialref.h>
@@ -143,18 +144,15 @@ public:
         wgs84.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
         OGRSpatialReference plane(wgs84);
         plane.SetAE(lat, lon, 0, 0);
-        to_.reset(OGRCreateCoordinateTransformation(&wgs84, &plane));
-        from_.reset(OGRCreateCoordinateTransformation(&plane, &wgs84));
+        to_ = coordinateTransform(wgs84, plane);
+        from_ = coordinateTransform(plane, wgs84);
         if (!to_ || !from_) throw std::runtime_error("Cannot create the projection for an object search");
     }
     bool project(OGRGeometry& geometry) const { return geometry.transform(to_.get()) == OGRERR_NONE; }
     bool restore(double& x, double& y) const { return from_->Transform(1, &x, &y); }
 
 private:
-    struct Destroy {
-        void operator()(OGRCoordinateTransformation* it) const { OCTDestroyCoordinateTransformation(it); }
-    };
-    std::unique_ptr<OGRCoordinateTransformation, Destroy> to_, from_;
+    CoordinateTransform to_, from_;
 };
 
 bool wordCharacter(unsigned char c) { return c >= 0x80 || std::isalnum(c); }

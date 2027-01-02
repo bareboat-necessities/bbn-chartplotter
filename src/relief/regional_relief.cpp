@@ -7,6 +7,7 @@
 
 #include "downloader/http_fetch.hpp"
 #include "relief/regional_relief_grid.hpp"
+#include "util/coordinate_transform.hpp"
 #include "util/gdal_registration.hpp"
 #include "util/gdal_write.hpp"
 
@@ -518,8 +519,7 @@ Bounds projectBounds(Bounds geographic, int epsg) {
     if (target.importFromEPSG(epsg) != OGRERR_NONE) throw std::runtime_error("Unknown regional horizontal CRS");
     wgs84.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
     target.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
-    const std::unique_ptr<OGRCoordinateTransformation, decltype(&OGRCoordinateTransformation::DestroyCT)> project(
-        OGRCreateCoordinateTransformation(&wgs84, &target), &OGRCoordinateTransformation::DestroyCT);
+    const auto project = coordinateTransform(wgs84, target);
     Bounds result;
     if (!project || !project->TransformBounds(geographic.west, geographic.south, geographic.east, geographic.north,
                                               &result.west, &result.south, &result.east, &result.north, 9) ||
