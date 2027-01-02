@@ -532,8 +532,16 @@ void exerciseUpdates() {
     expect(!buttons.contains("Remove"), "The choice of folders opened behind another sheet");
     offline.tap("arrow-left-google");
     offline.await(japan);
-    // One call from the host leads to the updates, also with a sheet still open.
     offline.panel.setOffline(false);
+    offline.await("Check for updates");
+    offline.tap("Browse catalogue");
+    offline.await("chart-layers");
+    offline.panel.showImport();
+    offline.await("External drives");
+    offline.tap("arrow-left-google");
+    offline.await("Check for updates");
+    expect(!buttons.contains("chart-layers"), "Back from the folders led to the catalogue");
+    // One call from the host leads to the updates, also with a sheet still open.
     offline.panel.showUpdates();
     offline.await("Update all");
     offline.panel.setOffline(true);

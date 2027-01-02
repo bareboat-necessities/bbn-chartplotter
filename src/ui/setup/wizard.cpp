@@ -2370,6 +2370,11 @@ void PackManager::showImport() {
     if (p.screen.commit)
         p.screen.finishEdit(false);
     p.screen.closeSheets();
+    // Leave the catalogue, its filters and any preview, so that Back leads to
+    // the installed charts.
+    p.screen.updating.clear();
+    p.screen.plan.reset();
+    while (p.screen.packBack()) {}
     p.screen.browse({}, true);
 }
 void PackManager::setOffline(bool offline) {
