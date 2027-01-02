@@ -57,6 +57,22 @@ int main() {
         expect(platform::fstat(first, &a) == 0 && platform::stat(path, &b) == 0 &&
                a.st_ino == b.st_ino && a.st_dev == b.st_dev && a.st_size == 4,
                "File identity mismatch");
+        // Each lookup must name the same file, whichever way it reads the metadata.
+        platform::FileInfo folder{}, sameFolder{}, c{};
+        expect(platform::lstat(path, &c) == 0 && S_ISREG(c.st_mode) && c.st_ino == a.st_ino && c.st_dev == a.st_dev &&
+               c.st_size == a.st_size && c.st_nlink == a.st_nlink && b.st_nlink == a.st_nlink &&
+               b.st_mtim.tv_sec == a.st_mtim.tv_sec && b.st_mtim.tv_nsec == a.st_mtim.tv_nsec &&
+               b.st_ctim.tv_sec == a.st_ctim.tv_sec && b.st_ctim.tv_nsec == a.st_ctim.tv_nsec,
+               "File metadata depends on the lookup");
+        const int opened = platform::open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        expect(opened >= 0 && platform::fstat(opened, &folder) == 0 && platform::stat(root, &sameFolder) == 0 &&
+               S_ISDIR(folder.st_mode) && S_ISDIR(sameFolder.st_mode) && folder.st_ino == sameFolder.st_ino &&
+               folder.st_dev == sameFolder.st_dev && platform::close(opened) == 0, "Folder identity mismatch");
+        errno = 0;
+        expect(platform::stat(root / "missing.bin", &c) == -1 && errno == ENOENT, "Missing file not reported");
+        errno = 0;
+        expect(platform::stat(root / "missing" / "chart.bin", &c) == -1 && errno == ENOENT, "Missing folder not reported");
+        expect(platform::open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC) == -1, "Opened a file as a folder");
         expect(platform::flock(first, LOCK_SH | LOCK_NB) == 0 &&
                platform::flock(second, LOCK_SH | LOCK_NB) == 0, "Shared lock failed");
         const int third = platform::open(path, O_RDONLY | O_CLOEXEC);
