@@ -222,6 +222,12 @@ int main(int argc, char** argv) {
         settle(home, 1);
     }
     CHECK(layers.status(Layer::shorelines).effective);
+    CHECK(layers.hide(Layer::nauticalCharts));
+    CHECK(layers.painted().charts.empty());
+    CHECK(layers.show(Layer::nauticalCharts));
+    painted = layers.painted().charts;
+    CHECK(painted.size() == 1 && painted.front().id == ready);
+    CHECK(r.update() && r.renderFrame());
     CHECK(layers.hideChart(ready));
     CHECK(r.update() && r.renderFrame());
     stack = layers.chartStack();
