@@ -5,6 +5,7 @@
 #include <chart_api/chart/language.hpp>
 #include "chart_piano.hpp"
 #include <chart_api/chart/chart_stack.hpp>
+#include <chart_api/chart/coordinates.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -51,6 +52,13 @@ bool ChartPiano::releaseReference() {
     quilt_ = std::move(next);
     redraw_ = true;
     return true;
+}
+
+const ChartStackEntry* ChartPiano::statusChart(Point center) const {
+    const auto* last = top_.empty() ? nullptr : find(top_);
+    if (!last || current(center)) return last;
+    const auto [longitude, latitude] = toGeographic(center);
+    return last->bounds.contains({longitude, latitude, longitude, latitude}) ? last : nullptr;
 }
 
 void ChartPiano::setStack(std::vector<ChartStackEntry> stack, const chart_api::chart::StackSummary& plan, Point center) {

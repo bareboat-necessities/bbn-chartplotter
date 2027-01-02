@@ -35,6 +35,10 @@ public:
     [[nodiscard]] const ChartStackEntry* centerChart(Point center) const {
         return current(center) && !top_.empty() ? find(top_) : nullptr;
     }
+    // The lookup lags the camera while it pans or zooms. Until it catches up,
+    // name the last center chart if the camera is still within its bounds, so that
+    // the status bar does not change back and forth with every step.
+    [[nodiscard]] const ChartStackEntry* statusChart(Point center) const;
     // A sheet can cover the center while its geometry is being replaced.
     // A stale nonempty stack says nothing about the new camera.
     [[nodiscard]] bool missingCoverage(Point center) const {

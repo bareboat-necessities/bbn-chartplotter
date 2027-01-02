@@ -477,7 +477,7 @@ bool show(chart_api::chart::sdl::SessionPlan plan, navigation::NavigationState* 
         .releaseReference = [&] { return ui.piano().releaseReference(); },
         .setStack = [&](auto stack, const auto& summary,
                         Point center) { ui.piano().setStack(std::move(stack), summary, center); },
-        .centerChart = [&](Point point) { return ui.piano().centerChart(point); },
+        .centerChart = [&](Point point) { return ui.piano().statusChart(point); },
         .waiting = [&] { return ui.waiting(); },
         .wantsStatus = [&] { return ui.wantsStatus(); },
         .menuOpen = [&] { return ui.menuOpen(); },

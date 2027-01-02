@@ -535,8 +535,15 @@ void testViewerUiOverzoom() {
     for (int step = 1; step <= 3; ++step) {
         frame.view.center.x = 40 * step;
         expect(!ui.piano().centerChart(frame.view.center), "The camera did not leave the stack center");
+        const auto* named = ui.piano().statusChart(frame.view.center);
+        expect(named && named->id == "US5PORT1", "Panning within the center chart dropped its name");
         expect(present().uiGeneration == settled.uiGeneration, "Panning redrew the overzoom label");
     }
+    // The bounds of a key are in degrees.
+    ui.piano().setStack({{"US5PORT1", 10000, 5, {-0.1, -0.1, 0.1, 0.1}}}, plan, {});
+    expect(ui.piano().statusChart(toProjected({0.09, -0.09})), "The center chart lost its name within its bounds");
+    expect(!ui.piano().statusChart(toProjected({0.11, 0})), "The name of the center chart outlived its bounds");
+    ui.piano().setStack(stack, plan, {});
     frame.view.metersPerPixel = 0.5;
     expect(present().uiElements == settled.uiElements, "Zooming hid the overzoom label");
     frame.view.metersPerPixel = 2.8;
