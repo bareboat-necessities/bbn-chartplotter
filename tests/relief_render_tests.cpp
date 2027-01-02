@@ -2570,7 +2570,11 @@ void testDriverRasterAllocationFailure(chart::Renderer& renderer) {
     const Bounds bounds{-160, -110, 160, 110};
     const View view{{0, 0}, 1};
     const auto raster = std::make_shared<ChartRasterPage>();
-    raster->raster = {bounds, 1, 1, {181, 71, 34, 255}};
+    // Too large for the memory that the renderer keeps from earlier textures
+    // with CHART_API_RECYCLE_GPU_MEMORY, so the upload needs the driver.
+    constexpr std::uint32_t side = 320;
+    raster->raster = {bounds, side, side, {}};
+    for (std::uint32_t i = 0; i < side * side; ++i) raster->raster.rgba.insert(raster->raster.rgba.end(), {181, 71, 34, 255});
     const auto chart = std::make_shared<Chart>();
     chart->inventoryId = "test:driver-allocation-failure";
     chart->bounds = bounds;

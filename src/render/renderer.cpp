@@ -73,6 +73,9 @@ Renderer::Impl::~Impl() {
             vkDestroySemaphore(device_, frame.imageAvailable, nullptr);
         }
         vkDestroyCommandPool(device_, commandPool_, nullptr);
+#if CHART_API_RECYCLE_GPU_MEMORY
+        idleMemory_.trim(device_, 0);
+#endif
         vkDestroyDevice(device_, nullptr);
     }
     if (instance_) {

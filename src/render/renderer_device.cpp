@@ -605,6 +605,10 @@ bool Renderer::Impl::prepareDrawable() {
 
 bool Renderer::Impl::recreateSwapchain(int width, int height) {
     const terrain_trace::Scope preparation("vulkan_swapchain_preparation");
+#if CHART_API_RECYCLE_GPU_MEMORY
+    // The multisample and depth images matter more than idle memory.
+    idleMemory_.trim(device_, 0);
+#endif
     VkSurfaceCapabilitiesKHR capabilities{};
     check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_, surface_, &capabilities),
           "Vulkan surface capabilities query");
@@ -844,6 +848,30 @@ std::optional<std::uint32_t> Renderer::Impl::memoryType(std::uint32_t allowed,
     return std::nullopt;
 }
 
+#if CHART_API_RECYCLE_GPU_MEMORY
+IdleGpuMemory::Block Renderer::Impl::allocateMemory(const VkMemoryAllocateInfo& info, bool mapped,
+                                                    const char* operation) const {
+    if (const auto block = idleMemory_.take(info.allocationSize, info.memoryTypeIndex, mapped)) return *block;
+    // Idle memory has no reservation. It may use only what the budget has left.
+    if (options_.resources) idleMemory_.trim(device_, gpuUploadHeadroom());
+    IdleGpuMemory::Block block{{}, info.allocationSize, info.memoryTypeIndex};
+    auto result = vkAllocateMemory(device_, &info, nullptr, &block.memory);
+    if (gpuMemoryExhausted(result) && !idleMemory_.empty()) {
+        idleMemory_.trim(device_, 0);
+        result = vkAllocateMemory(device_, &info, nullptr, &block.memory);
+    }
+    checkGpuAllocation(result, operation);
+    if (mapped) {
+        void* address{};
+        result = vkMapMemory(device_, block.memory, 0, VK_WHOLE_SIZE, 0, &address);
+        if (result != VK_SUCCESS) vkFreeMemory(device_, block.memory, nullptr);
+        checkGpuAllocation(result, "Vulkan chart memory mapping");
+        block.mapped = static_cast<std::byte*>(address);
+    }
+    return block;
+}
+#endif
+
 void Renderer::Impl::createBuffer(Buffer& target, VkDeviceSize capacity, BufferPurpose purpose, Priority priority) const {
     Buffer buffer;
     buffer.device = device_;
@@ -902,6 +930,9 @@ void Renderer::Impl::createBuffer(Buffer& target, VkDeviceSize capacity, BufferP
     }
     auto allocate = vkInfo<VkMemoryAllocateInfo>(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO);
     allocate.allocationSize = requirements.size;
+#if CHART_API_RECYCLE_GPU_MEMORY
+    allocate.allocationSize = IdleGpuMemory::rounded(requirements.size);
+#endif
     allocate.memoryTypeIndex = *type;
     ResourceKind kind = ResourceKind::gpuOther;
     switch (purpose) {
@@ -914,14 +945,22 @@ void Renderer::Impl::createBuffer(Buffer& target, VkDeviceSize capacity, BufferP
     case BufferPurpose::uniform: break;
     }
     buffer.reservation = reserveGpu(options_, kind, requirements.size, priority);
+    const auto flags = memoryProperties_.memoryTypes[*type].propertyFlags;
+#if CHART_API_RECYCLE_GPU_MEMORY
+    const auto block = allocateMemory(allocate, (flags & host) == host, "Vulkan chart buffer memory allocation");
+    buffer.memory = block.memory;
+    buffer.mapped = block.mapped;
+    buffer.owner = {&idleMemory_, block.bytes, block.type};
+    checkGpuAllocation(vkBindBufferMemory(device_, buffer.buffer, buffer.memory, 0), "Vulkan chart buffer memory binding");
+#else
     checkGpuAllocation(vkAllocateMemory(device_, &allocate, nullptr, &buffer.memory), "Vulkan chart buffer memory allocation");
     checkGpuAllocation(vkBindBufferMemory(device_, buffer.buffer, buffer.memory, 0), "Vulkan chart buffer memory binding");
-    const auto flags = memoryProperties_.memoryTypes[*type].propertyFlags;
     if ((flags & host) == host) {
         void* mapped{};
         checkGpuAllocation(vkMapMemory(device_, buffer.memory, 0, capacity, 0, &mapped), "Vulkan chart memory mapping");
         buffer.mapped = static_cast<std::byte*>(mapped);
     }
+#endif
     buffer.capacity = capacity;
     target.swap(buffer);
 }
@@ -982,13 +1021,21 @@ std::unique_ptr<Texture> Renderer::Impl::createWritableTexture(VkExtent2D extent
     }
     auto allocate = vkInfo<VkMemoryAllocateInfo>(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO);
     allocate.allocationSize = requirements.size;
+#if CHART_API_RECYCLE_GPU_MEMORY
+    allocate.allocationSize = IdleGpuMemory::rounded(requirements.size);
+#endif
     allocate.memoryTypeIndex = *type;
     {
         std::optional<terrain_trace::Scope> reservation;
         if (terrainId) reservation.emplace("gpu_resource_reservation", terrainId);
         texture->reservation = reserveGpu(options_, ResourceKind::gpuTexture, requirements.size, priority);
     }
+#if CHART_API_RECYCLE_GPU_MEMORY
+    texture->memory = allocateMemory(allocate, false, "Vulkan chart texture memory allocation").memory;
+    texture->owner = {&idleMemory_, allocate.allocationSize, allocate.memoryTypeIndex};
+#else
     checkGpuAllocation(vkAllocateMemory(device_, &allocate, nullptr, &texture->memory), "Vulkan chart texture memory allocation");
+#endif
     checkGpuAllocation(vkBindImageMemory(device_, texture->image, texture->memory, 0), "Vulkan chart texture memory binding");
 
     auto view = vkInfo<VkImageViewCreateInfo>(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO);
