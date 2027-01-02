@@ -68,6 +68,13 @@ struct ChartEntry {
     // Resident vector portrayal only. Never a statement about safe water.
     std::optional<bool> hasContourOrSoundingGeometry{};
 };
+// What quilt(), isolate() and hideChart() left in force.
+struct ChartSelection {
+    std::string reference; // The chart on top. It ends by itself once the center leaves that chart.
+    bool isolated{};       // No other chart is drawn.
+    std::vector<std::string> hidden, editions; // Editions that were preferred over the one that replaces them.
+    bool automatic() const { return reference.empty() && hidden.empty() && editions.empty(); }
+};
 struct ProviderInfo {
     Provider provider;
     std::string name;
@@ -118,7 +125,10 @@ public:
     Result<void> quilt(const std::string&);
     Result<void> isolate(const std::string&);
     Result<void> hideChart(const std::string&);
+    // Ends hideChart() for this chart, wherever it is, and changes nothing else.
+    Result<void> showChart(const std::string&);
     void restoreAutomaticSelection();
+    ChartSelection selection() const;
 
 private:
     friend struct detail::Scene;

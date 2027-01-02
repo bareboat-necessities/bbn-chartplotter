@@ -274,6 +274,22 @@ int main(int argc, char** argv) {
         painted = layers.painted().charts;
         CHECK(painted.size() == 1 && painted.front().id == ready);
         settle(home, 1);
+        // A chosen chart is let go once the center has left it, and a hidden one stays hidden.
+        CHECK(layers.isolate(ready));
+        CHECK(layers.selection().reference == ready && layers.selection().isolated);
+        settle(beside, 0);
+        for (int i = 0; i < 500 && !layers.selection().automatic(); ++i) {
+            CHECK(r.update() && r.renderFrame());
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(layers.selection().automatic());
+        settle(home, 1);
+        CHECK(layers.hideChart(ready));
+        settle(beside, 0);
+        CHECK(layers.selection().hidden == std::vector{ready});
+        CHECK(layers.showChart(ready) && layers.selection().automatic());
+        settle(home, 1);
+        CHECK(!layers.chartStack().front().hidden);
     }
     CHECK(layers.status(Layer::shorelines).effective);
     CHECK(layers.hide(Layer::nauticalCharts));
@@ -286,6 +302,14 @@ int main(int argc, char** argv) {
     CHECK(r.update() && r.renderFrame());
     stack = layers.chartStack();
     CHECK(stack.size() == 1 && stack.front().hidden && !stack.front().active);
+    CHECK(layers.selection().hidden == std::vector{ready});
+    CHECK(layers.showChart(ready));
+    CHECK(layers.selection().automatic() && !layers.chartStack().front().hidden);
+    CHECK(r.update() && r.renderFrame());
+    stack = layers.chartStack();
+    CHECK(stack.size() == 1 && stack.front().active);
+    CHECK(layers.hideChart(ready));
+    CHECK(r.update() && r.renderFrame());
     CHECK(layers.painted().charts.empty());
     CHECK(layers.status(Layer::shorelines).effective); // Independent worldwide shoreline.
     CHECK(layers.isolate(ready));
@@ -293,8 +317,11 @@ int main(int argc, char** argv) {
     stack = layers.chartStack();
     CHECK(stack.size() == 1 && !stack.front().hidden && stack.front().active);
     CHECK(layers.status(Layer::shorelines).effective);
+    CHECK(layers.selection().isolated && layers.selection().hidden.empty());
     CHECK(layers.quilt(ready));
+    CHECK(layers.selection().reference == ready && !layers.selection().isolated);
     layers.restoreAutomaticSelection();
+    CHECK(layers.selection().automatic());
     auto& overlays = engine->overlays();
     auto ships = overlays.createGroup("Ships").value();
     Pixel marker{300, 180};
