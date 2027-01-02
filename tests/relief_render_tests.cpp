@@ -1503,6 +1503,19 @@ void testScaleDependentPortrayal(chart::Renderer& renderer,
     expect(hasColor(flat, shoal) && !hasColor(flat, deep) && renderer.visibilityReport().soundingDensityRejected == 1,
            "Sounding density should preserve the original least depth before screen collisions");
 
+    // Range rings and a course line over them hide none of these symbols.
+    const auto ring = color(7, 11, 250);
+    const auto middle = toGeographic(close.center);
+    const OverlayPolicy critical{.pickable = false, .zOrder = 1, .safetyCritical = true};
+    renderer.applyOverlayBatch({{{1, OverlayCircle{middle, 1000}, {ring}, critical},
+                                 {2, OverlayPolyline{{toGeographic({-1200, -900}), toGeographic({1200, 900})}}, {ring}, critical}}, {}});
+    const auto ringed = snapshot(renderer, close);
+    expect(hasColor(ringed, ring), "The range ring was not drawn");
+    for (const auto symbol : {channel, activeSector, activeCaption, firstSafety, secondSafety, scamin, scaleMinimum, optional, shoal})
+        expect(hasColor(ringed, symbol), "A range ring or a course line hid a symbol of the chart");
+    renderer.applyOverlayBatch({{}, {1, 2}});
+    snapshot(renderer, close);
+
     const auto picked = [&](View view, Point anchor) {
         return renderer.pick(logicalPixelAtProjected(view, viewBasis(view), {width, height}, anchor), 0).chartFeatures;
     };
