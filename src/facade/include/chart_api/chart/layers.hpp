@@ -1,4 +1,5 @@
 #pragma once
+#include "chart_stack.hpp"
 #include "options.hpp"
 #include "view.hpp"
 #include <string_view>
@@ -111,6 +112,9 @@ public:
     Result<void> enableProvider(Provider, bool enabled = true);
     std::vector<ProviderInfo> providers() const;
     std::vector<ChartEntry> chartStack() const;
+    // The charts of the current view in paint order, bottom first, and those it
+    // still waits for. chartStack() covers only the center of the view.
+    StackSummary painted() const;
     Result<void> quilt(const std::string&);
     Result<void> isolate(const std::string&);
     Result<void> hideChart(const std::string&);

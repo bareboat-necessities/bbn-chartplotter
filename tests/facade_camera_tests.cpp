@@ -122,6 +122,7 @@ int main() {
             CHECK(std::isfinite(r.screenToGeo({400, 250}).latitude));
             CHECK(std::isfinite(r.geoToScreen({40, -74}).x));
             CHECK(l.chartStack().empty());
+            CHECK(l.painted().charts.empty());
             CHECK(!l.status(Layer::soundings).effective);
             CHECK(!r.statistics().presented);
         }
