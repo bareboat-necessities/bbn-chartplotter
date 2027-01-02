@@ -120,6 +120,31 @@ int main() {
             expect(log.find(reason) != std::string::npos, "Expected '" + std::string(reason) + "' in: " + log);
         };
 
+        // A chart session may open the registry while the first task creates it.
+        for (int i = 0; i < 50; ++i) {
+            const auto root = fresh();
+            std::exception_ptr failed;
+            std::jthread session([&, mounts = chart::currentPacks()](std::stop_token stop) {
+                const chart::PackScope scope(mounts);
+                try {
+                    while (!stop.stop_requested()) chart::setPackRoot(root);
+                } catch (...) {
+                    failed = std::current_exception();
+                }
+            });
+            run({"--list-installed-packs", "--offline"});
+            session.request_stop();
+            session.join();
+            if (failed) std::rethrow_exception(failed);
+        }
+        {
+            const auto root = fresh();
+            fs::create_directories(root);
+            writeFile(root / "registry.sqlite", ""); // Opened by a process that ended before it wrote.
+            chart::setPackRoot(root);
+            expect(chart::packRoots().empty(), "An empty registry has no packs");
+        }
+
         expectTree(install(good, true).first, good, files);
         // The frame ends at a full decoded block. The last file crosses
         // both a volume boundary and the 8 MiB writeback threshold.
