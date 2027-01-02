@@ -7,6 +7,7 @@
 #include <ctime>
 #include <fstream>
 #include <iostream>
+#include <numeric>
 #include <thread>
 using namespace chart_api::chart;
 #define CHECK(x)                                                                                                       \
@@ -194,11 +195,38 @@ int main(int argc, char** argv) {
     auto& layers = engine->layers();
     auto stack = layers.chartStack();
     CHECK(stack.size() == 1 && stack.front().id == ready && stack.front().active);
+    auto painted = layers.painted().charts;
+    CHECK(painted.size() == 1 && painted.front().id == ready && !painted.front().rasterDepthUnits);
+    CHECK(painted.front().nativeScale == stack.front().nativeScale);
+    // Away from the chart's own position it leaves the center, not the view.
+    {
+        auto& camera = engine->actions();
+        const auto home = camera.view();
+        const auto area = stack.front().coverage;
+        auto beside = home;
+        beside.center.x = std::midpoint(area.west, area.east) + .75 * (area.east - area.west);
+        beside.metersPerPixel *= 2; // The chart is still in the view.
+        // The loader picks the charts of the new center in the background.
+        const auto settle = [&](const View& view, std::size_t count) {
+            camera.restore(view, camera.viewport());
+            for (int i = 0; i < 500 && (!i || layers.chartStack().size() != count); ++i) {
+                CHECK(r.update() && r.renderFrame());
+                engine->processEvents();
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            CHECK(layers.chartStack().size() == count);
+        };
+        settle(beside, 0);
+        painted = layers.painted().charts;
+        CHECK(painted.size() == 1 && painted.front().id == ready);
+        settle(home, 1);
+    }
     CHECK(layers.status(Layer::shorelines).effective);
     CHECK(layers.hideChart(ready));
     CHECK(r.update() && r.renderFrame());
     stack = layers.chartStack();
     CHECK(stack.size() == 1 && stack.front().hidden && !stack.front().active);
+    CHECK(layers.painted().charts.empty());
     CHECK(layers.status(Layer::shorelines).effective); // Independent worldwide shoreline.
     CHECK(layers.isolate(ready));
     CHECK(r.update() && r.renderFrame());
@@ -277,6 +305,7 @@ int main(int argc, char** argv) {
     CHECK(hooks.valid && hooks.prepare && hooks.draw == hooks.prepare);
     std::cout << "Loaded " << ready << " on " << r.statistics().device << std::endl;
     r.detach();
+    CHECK(layers.painted().charts.empty());
     CHECK(hooks.release == 1);
     CHECK(SDL_GetWindowID(window.get()));
     CHECK(r.attach(sdl::offscreenTarget(320, 200)));
@@ -310,10 +339,13 @@ int main(int argc, char** argv) {
     CHECK(display.capture());
     auto hidden = sheets.chartStack();
     CHECK(!hidden.empty() && !hidden.front().active);
+    CHECK(sheets.painted().charts.empty());
     CHECK(sheets.show(Layer::rasterCharts));
     CHECK(display.update() && display.capture());
     auto visible = sheets.chartStack();
     CHECK(!visible.empty() && visible.front().active);
+    auto printed = sheets.painted().charts;
+    CHECK(!printed.empty() && printed.front().rasterDepthUnits == visible.front().rasterDepthUnits);
     CHECK(sheets.status(Layer::rasterCharts).effective);
     forecastOverlay(*raster, {160, 100}, {});
 }

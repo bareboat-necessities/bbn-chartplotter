@@ -101,6 +101,7 @@ struct Scene {
     std::optional<Transition> transition;
     std::optional<Clock::time_point> settle, stationDeadline;
     std::vector<ChartEntry> stack;
+    StackSummary painted;
     std::set<std::string, std::less<>> hidden, editions;
     std::string reference;
     bool single{}, loading{}, failed{}, limited{};

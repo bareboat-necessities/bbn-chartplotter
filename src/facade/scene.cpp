@@ -154,6 +154,7 @@ void Rendering::detach() {
     {
         std::lock_guard lock(scene.snapshotMutex);
         scene.stack.clear();
+        scene.painted = {};
     }
     scene.loading = false;
     scene.available.fill(false);
