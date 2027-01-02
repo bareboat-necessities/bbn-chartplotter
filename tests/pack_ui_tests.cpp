@@ -437,6 +437,11 @@ void exercise() {
     s.tap("Install");
     s.await("All set");
     expect(installs == 3 && remembered == 1, "Accepted terms were asked again");
+    // From the last page of an installation, too, Back leads to the installed charts.
+    s.panel.showImport();
+    s.await("Home folder");
+    s.tap("arrow-left-google");
+    s.await("Import from files");
     s.tap("Close");
     s.panel.showViewport();
     s.await("Charts near this location");
@@ -511,6 +516,52 @@ void exerciseUpdates() {
     offline.toggle();
     offline.await(japan);
     expect(!buttons.contains("Check for updates"), "The offline panel offers to use the network");
+    // The host allows downloads, and takes that back with the catalogue on the screen.
+    offline.tap("Close");
+    offline.panel.setOffline(false);
+    offline.toggle();
+    offline.await("Check for updates");
+    offline.tap("Browse catalogue");
+    offline.await("chart-layers");
+    offline.press(SDLK_k, KMOD_CTRL);
+    offline.panel.setOffline(true);
+    offline.toggle();
+    offline.await(japan);
+    expect(!buttons.contains("Check for updates") && !buttons.contains("chart-layers"), "The catalogue stays without a network");
+
+    // Straight to the folders, from any page. Back leads to the installed charts.
+    offline.tap(japan);
+    offline.panel.hide();
+    offline.panel.showImport();
+    offline.await("Home folder");
+    expect(!buttons.contains("Remove"), "The choice of folders opened behind another sheet");
+    offline.tap("arrow-left-google");
+    offline.await(japan);
+    offline.panel.setOffline(false);
+    offline.panel.show(); // Reads the charts again, for the changed network.
+    offline.await("Check for updates");
+    offline.tap("Browse catalogue");
+    offline.await("chart-layers");
+    offline.panel.showImport();
+    offline.await("Home folder");
+    offline.tap("arrow-left-google");
+    offline.await(japan);
+    expect(!buttons.contains("chart-layers"), "Back from the folders led to the catalogue");
+    // One call from the host leads to the updates, also with a sheet still open.
+    offline.panel.showUpdates();
+    offline.await("Update all");
+    offline.panel.hide();
+    offline.panel.showUpdates();
+    offline.panel.showUpdates(); // An impatient second tap
+    offline.await("Update all");
+    offline.panel.setOffline(true);
+    offline.panel.showUpdates();
+    offline.await(japan);
+    expect(!buttons.contains("Update all"), "Updates are offered without a network");
+
+    Session first(updateProcess, true);
+    first.panel.showImport();
+    first.await("Home folder");
 }
 }
 

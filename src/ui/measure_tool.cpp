@@ -24,7 +24,6 @@ using widgets::contains;
 
 constexpr double tapSlop = 4;
 constexpr double ringRadius = 8;
-constexpr double metresPerNauticalMile = 1852;
 constexpr double nearlyIdentical = 0.5; // Metres. A bearing means nothing below this.
 constexpr double rowHeight = 20;
 constexpr double headingHeight = 28;
@@ -60,9 +59,7 @@ using route::gripCenter;
 } // namespace
 
 std::string MeasureTool::distanceText(double metres) {
-    const auto miles = metres / metresPerNauticalMile;
-    if (miles < 0.1) return std::format("{:.0f} m", metres);
-    return miles < 10 ? std::format("{:.2f} NM", miles) : std::format("{:.1f} NM", miles);
+    return chart_api::chart::distanceText(metres);
 }
 
 std::string MeasureTool::bearingText(double degrees) {
@@ -524,7 +521,7 @@ OverlayBatch MeasureTool::drawControls() {
 
 std::optional<MeasureTool::Drawing> MeasureTool::draw() {
     Painted next{frame_, visible_ ? points_ : std::vector<GeoPoint>{}, active_, open_,
-                 press_ ? std::optional{press_->target} : std::nullopt};
+                 press_ ? std::optional{press_->target} : std::nullopt, chart_api::chart::distanceUnit()};
     // Nothing follows the camera while the points are hidden.
     if (!visible_) next.frame.view = {};
     if (painted_ == next) return {};

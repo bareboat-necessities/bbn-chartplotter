@@ -178,7 +178,7 @@ struct Wizard : WizardForm {
     std::unique_ptr<WizardPages> extra;
     bool hostPage() const { return step == firstHostPage || step == secondHostPage; }
     int beforeCharts() const { return extra ? secondHostPage : startPage; }
-    bool quit{}, finished{}, wantReady{}, drag{};
+    bool quit{}, finished{}, wantReady{}, wantUpdates{}, drag{};
     std::string title, buffer, before;
     bool numeric{}, shift{};
     std::optional<Sides> sides;
@@ -771,7 +771,7 @@ struct Wizard : WizardForm {
         region.clear();
         search.clear();
         inventory = {};
-        remote = published = wantReady = false;
+        remote = published = wantReady = wantUpdates = false;
         media.clear();
         updating.clear();
         refresh();
@@ -786,6 +786,10 @@ struct Wizard : WizardForm {
             if (!dropped.empty()) {
                 media = {dropped};
                 preview();
+                return;
+            }
+            if (std::exchange(wantUpdates, false) && !config.network.offline) {
+                checkUpdates();
                 return;
             }
             if (std::exchange(wantReady, false)) {
@@ -2349,6 +2353,30 @@ PackManager::~PackManager() = default;
 bool PackManager::open() const { return panel_->visible; }
 void PackManager::showViewport() { panel_->open(setup::ViewerPacks::Filter::viewport); }
 void PackManager::show() { panel_->open(setup::ViewerPacks::Filter::all); }
+void PackManager::showUpdates() {
+    auto &p = *panel_;
+    if (p.screen.jobs.task)
+        return show(); // This may be the check that an earlier call asked for.
+    p.started = false; // Read the installed charts first.
+    show();
+    p.screen.wantUpdates = true;
+}
+void PackManager::showImport() {
+    auto &p = *panel_;
+    if (p.screen.jobs.task)
+        return show();
+    p.started = false; // Back leads to the installed charts, from any page.
+    show();
+    p.screen.browse({}, true);
+}
+void PackManager::setOffline(bool offline) {
+    auto &p = *panel_;
+    if (std::exchange(p.screen.original.configuration.network.offline, offline) == offline)
+        return;
+    p.screen.refresh();
+    p.started = false; // What the catalogue offered depends on the network.
+    p.dirty = true;
+}
 void PackManager::hide() {
     panel_->screen.pressed.reset();
     if (panel_->screen.commit)

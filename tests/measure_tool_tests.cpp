@@ -545,6 +545,27 @@ void testText() {
     expect(MeasureTool::distanceText(0) == "0 m" && MeasureTool::distanceText(184.6) == "185 m" &&
            MeasureTool::distanceText(185.3) == "0.10 NM" && MeasureTool::distanceText(1852 * 9.5) == "9.50 NM" &&
            MeasureTool::distanceText(1852 * 2923.94) == "2923.9 NM", "Distances use the wrong unit or precision");
+    // A host can change the unit while the ruler is open.
+    {
+        using chart_api::chart::DistanceUnit;
+        const auto reads = [](DistanceUnit unit, double metres) {
+            chart_api::chart::setDistanceUnit(unit);
+            return MeasureTool::distanceText(metres);
+        };
+        expect(reads(DistanceUnit::kilometres, 999) == "999 m" && reads(DistanceUnit::kilometres, 1000) == "1.00 km" &&
+               reads(DistanceUnit::kilometres, 184'640) == "184.6 km" && reads(DistanceUnit::statuteMiles, 100) == "328 ft" &&
+               reads(DistanceUnit::statuteMiles, 1609.344) == "1.00 mi" && reads(DistanceUnit::nauticalMiles, 1852) == "1.00 NM",
+               "Other distance units read wrong");
+        Bench bench({800, 480}, {toProjected({-41, 40}), 8'000, 0, 0});
+        bench.measure({-45, 40}, {-40, 40});
+        const std::string miles = bench.tool.rows()[0];
+        expect(!bench.tool.draw(), "An unchanged ruler is drawn again");
+        chart_api::chart::setDistanceUnit(DistanceUnit::kilometres);
+        bench.tool.layout(bench.frame);
+        expect(miles.ends_with(" NM") && bench.tool.rows()[0].ends_with(" km") && bench.tool.draw(),
+               "An open ruler kept the old unit");
+        chart_api::chart::setDistanceUnit(DistanceUnit::nauticalMiles);
+    }
     expect(MeasureTool::bearingText(69.954) == "070.0°" && MeasureTool::bearingText(359.97) == "000.0°" &&
            MeasureTool::bearingText(302.84) == "302.8°", "A bearing is not three digits");
     expect(MeasureTool::pointName(0) == "A" && MeasureTool::pointName(25) == "Z" && MeasureTool::pointName(26) == "AA" &&

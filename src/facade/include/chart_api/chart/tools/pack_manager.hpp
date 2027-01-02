@@ -23,6 +23,13 @@ public:
     void show();
     void hide();
     void showViewport();
+    // Open the installed charts and ask the publisher for newer ones. Offline
+    // this is show(). A running job keeps its page here and in showImport().
+    void showUpdates();
+    // Open the choice of folders to import from.
+    void showImport();
+    // Follow a change of the engine's network mode. Downloads under way go on.
+    void setOffline(bool offline);
     void setAutoRelief(bool enabled);
     // Whether these NOAA terms were accepted before, and how to remember it once they are.
     void setAgreement(bool accepted, std::function<void()> remember);
