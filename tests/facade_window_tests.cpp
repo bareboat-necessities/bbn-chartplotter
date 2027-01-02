@@ -116,8 +116,7 @@ struct Hooks {
     unsigned prepare{}, draw{}, release{};
     bool valid = true;
 };
-// Without the symbol catalogue there is still a dark basemap for the night. A chart with built-in
-// symbols keeps its colors, but does not hold up the rest.
+// Without the symbol catalogue, the basemap and a chart with built-in symbols still go dark for the night.
 void nightWithoutCatalogue(const std::filesystem::path& cache, const std::optional<std::filesystem::path>& cell = {}) {
     std::filesystem::create_directories(cache);
     EngineOptions options;
@@ -166,7 +165,7 @@ void nightWithoutCatalogue(const std::filesystem::path& cache, const std::option
     };
     CHECK(r.update());
     const auto day = brightness(), dusk = choose(Palette::dusk), night = choose(Palette::night);
-    if (!cell) CHECK(dusk < day - 30 && night < dusk - 10);
+    CHECK(dusk < day - 30 && night < dusk - 10);
     CHECK(std::abs(choose(Palette::day) - day) < 3);
 }
 int main(int argc, char** argv) {

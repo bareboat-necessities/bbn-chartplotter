@@ -5,9 +5,8 @@
 #include "render/renderer_impl.hpp"
 
 namespace chart {
-namespace {
 
-float reliefPaletteLight(ChartPalette palette) {
+float render_detail::paletteLight(ChartPalette palette) {
     switch (palette) {
     case ChartPalette::night: return 0.18F;
     case ChartPalette::dusk: return 0.45F;
@@ -15,6 +14,8 @@ float reliefPaletteLight(ChartPalette palette) {
     }
     return 1.0F;
 }
+
+namespace {
 
 std::array<float, 3> reliefSunDirection(const ReliefStyle& style) {
     constexpr float radians = std::numbers::pi_v<float> / 180.0F;
@@ -1044,7 +1045,7 @@ std::size_t Renderer::Impl::recordTerrain(VkCommandBuffer commands, View view, V
         static_cast<float>(0.49 / terrainDepthHalfSpan_), static_cast<float>(view.center.y),
         static_cast<float>(projection.heightLimit), projection.landExaggeration, projection.depthExaggeration,
         reliefSunDirection(view.relief), view.relief.shadeStrength, view.relief.opacity,
-        reliefPaletteLight(requestedBasemapPalette_), flags};
+        paletteLight(requestedBasemapPalette_), flags};
     transform.lodEyeOffset = {
         static_cast<float>(std::remainder(eye.observer.x - view.center.x, worldWidth)),
         static_cast<float>(eye.observer.y - view.center.y)};

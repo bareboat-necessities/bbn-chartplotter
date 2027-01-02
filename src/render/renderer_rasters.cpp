@@ -440,7 +440,8 @@ std::size_t Renderer::Impl::recordRaster(VkCommandBuffer commands, const Texture
         const RasterTransform transform{{corner(bounds.west, bounds.north), corner(bounds.east, bounds.north),
                                          corner(bounds.west, bounds.south), corner(bounds.east, bounds.south)},
                                         {static_cast<float>(start.x), static_cast<float>(start.y)},
-                                        {static_cast<float>(end.x), static_cast<float>(end.y)}, filtered};
+                                        {static_cast<float>(end.x), static_cast<float>(end.y)}, filtered,
+                                        paletteLight(requestedBasemapPalette_)};
         vkCmdPushConstants(commands, rasterLayout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(transform), &transform);
         vkCmdDraw(commands, 4, 1, 0, 0);
         ++draws;

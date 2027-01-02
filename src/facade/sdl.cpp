@@ -177,7 +177,7 @@ struct Session : native::app::ChartRuntime {
         renderer.setSymbolScale(s.settings.display.symbolScale.value_or(1));
         auto desired = static_cast<native::ChartPalette>(s.settings.portrayal.palette);
         auto& palette = options.sources.portrayal.palette;
-        // Charts with built-in symbols have fixed colors. They share the atlas, so it stays as it is.
+        // The renderer dims charts with built-in symbols. They keep their atlas.
         const auto builtIn = [](const auto& c) { return c->atlas && c->atlas->basic; };
         const auto fromCatalogue = [](const auto& c) { return c->atlas && !c->atlas->basic; };
         const bool cataloguedCharts = std::ranges::any_of(charts, fromCatalogue);

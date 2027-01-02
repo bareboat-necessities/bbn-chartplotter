@@ -342,6 +342,7 @@ std::size_t Renderer::Impl::recordNative(VkCommandBuffer commands, View view, Vi
             {static_cast<float>(phase.x), static_cast<float>(phase.y)}};
         if (draw.chartIndex) {
             const auto& chart = *active_[*draw.chartIndex]->chart;
+            if (chart.atlas && chart.atlas->basic) transform.light = paletteLight(requestedBasemapPalette_);
             if (const auto& page = chart.meshPage) {
                 const auto& r = page->region;
                 const auto center = nearestWorldCopy(r.center(), chart.bounds.center().x + draw.shift);

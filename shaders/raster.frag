@@ -3,6 +3,7 @@
 layout(set = 0, binding = 0) uniform sampler2D chartTexture;
 layout(location = 0) in vec2 texturePosition;
 layout(location = 1) flat in uint filtered;
+layout(location = 2) flat in float light;
 layout(location = 0) out vec4 outputColor;
 layout(constant_id = 0) const bool srgbTarget = false;
 
@@ -29,5 +30,7 @@ void main() {
                           mix(covered(i + ivec2(0, 1), size), covered(i + ivec2(1, 1), size), f.x), f.y);
         if (sampleColor.a > 0.0) sampleColor.rgb /= sampleColor.a;
     }
+    // A scan has one set of colors. It is dimmed for dusk and night.
+    sampleColor.rgb *= light;
     outputColor = vec4(srgbTarget ? toLinear(sampleColor.rgb) : sampleColor.rgb, sampleColor.a);
 }
