@@ -1001,12 +1001,17 @@ public:
     const fs::path& directory;
     explicit Registry(const Session& context):db(openDb(context.directory/"registry.sqlite",SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE)),session(context),directory(context.directory) {
         sqlite3_busy_timeout(db.get(),3000);
+        if (Statement tables(db.get(),"SELECT count(*) FROM sqlite_master WHERE name IN "
+                             "('active','history','footprints','extent')"); tables.row() && tables.integer(0)==4) return;
+        // A chart session can read the file from now on. Never show it half of the tables.
+        sqlite::Transaction creation(db.get());
         sqlite::execute(db.get(),R"(
             CREATE TABLE IF NOT EXISTS active(id TEXT PRIMARY KEY,revision TEXT,manifest TEXT);
             CREATE TABLE IF NOT EXISTS history(id TEXT,revision TEXT,manifest TEXT,PRIMARY KEY(id,revision));
             CREATE TABLE IF NOT EXISTS footprints(n INTEGER PRIMARY KEY,id TEXT);
             CREATE VIRTUAL TABLE IF NOT EXISTS extent USING rtree(n,w,e,s,north);
         )");
+        creation.commit();
     }
     Entries installed() {
         Entries entries;

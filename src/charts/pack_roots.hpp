@@ -34,28 +34,31 @@ inline void setPackRoot(const std::filesystem::path& directory) {
         const auto name = (base / "registry.sqlite").u8string();
         auto registry = sqlite::open(reinterpret_cast<const char*>(name.c_str()), SQLITE_OPEN_READONLY);
         sqlite3_busy_timeout(registry.get(), 3000);
-        sqlite::Statement rows(registry.get(),
-            "SELECT a.id,a.revision,e.w,e.e,e.s,e.north,json_extract(a.manifest,'$.coverage') FROM active a "
-            "LEFT JOIN footprints f ON a.id=f.id LEFT JOIN extent e ON f.n=e.n "
-            "WHERE json_extract(a.manifest,'$.version')=? ORDER BY a.revision DESC,a.id");
-        rows.bind(1, packVersion);
-        const auto safe = [](const std::string& value) {
-            return !value.empty() && value != "." && value != ".." && value.size() <= 160 &&
-                value.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") ==
-                    std::string::npos;
-        };
-        while (rows.row()) {
-            const auto id = rows.text(0), revision = rows.text(1);
-            if (!safe(id) || !safe(revision)) throw std::runtime_error("Invalid chart pack registry path");
-            const auto root = base / id / revision;
-            std::error_code error;
-            if (next.empty() || next.back() != root) {
-                if (!fs::is_directory(root, error) || fs::canonical(root, error) != root) continue;
-                next.push_back(root);
-                if (id.starts_with("osea-") && !id.ends_with("-3d") && !rows.null(6))
-                    regions.emplace(root, std::make_shared<const std::string>(rows.text(6)));
+        // The pack manager creates this table last. A file without it has no packs yet.
+        if (sqlite::Statement(registry.get(), "SELECT 1 FROM sqlite_master WHERE name='extent'").row()) {
+            sqlite::Statement rows(registry.get(),
+                "SELECT a.id,a.revision,e.w,e.e,e.s,e.north,json_extract(a.manifest,'$.coverage') FROM active a "
+                "LEFT JOIN footprints f ON a.id=f.id LEFT JOIN extent e ON f.n=e.n "
+                "WHERE json_extract(a.manifest,'$.version')=? ORDER BY a.revision DESC,a.id");
+            rows.bind(1, packVersion);
+            const auto safe = [](const std::string& value) {
+                return !value.empty() && value != "." && value != ".." && value.size() <= 160 &&
+                    value.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") ==
+                        std::string::npos;
+            };
+            while (rows.row()) {
+                const auto id = rows.text(0), revision = rows.text(1);
+                if (!safe(id) || !safe(revision)) throw std::runtime_error("Invalid chart pack registry path");
+                const auto root = base / id / revision;
+                std::error_code error;
+                if (next.empty() || next.back() != root) {
+                    if (!fs::is_directory(root, error) || fs::canonical(root, error) != root) continue;
+                    next.push_back(root);
+                    if (id.starts_with("osea-") && !id.ends_with("-3d") && !rows.null(6))
+                        regions.emplace(root, std::make_shared<const std::string>(rows.text(6)));
+                }
+                if (!rows.null(2)) extents[root].push_back({rows.real(2),rows.real(3),rows.real(4),rows.real(5)});
             }
-            if (!rows.null(2)) extents[root].push_back({rows.real(2),rows.real(3),rows.real(4),rows.real(5)});
         }
     }
     std::scoped_lock lock(currentPacks()->mutex);
