@@ -200,6 +200,24 @@ Result<void> Layers::isolate(const std::string& id) {
 Result<void> Layers::hideChart(const std::string& id) {
     return choose(id, false, true);
 }
+Result<void> Layers::showChart(const std::string& id) {
+    if (scene.closed)
+        return Error{ErrorCode::invalidState, "Engine stopped"};
+    if (!scene.hidden.erase(id))
+        return {};
+    {
+        std::lock_guard lock(scene.snapshotMutex);
+        if (auto entry = std::ranges::find(scene.stack, id, &ChartEntry::id); entry != scene.stack.end())
+            entry->hidden = false;
+    }
+    scene.stackChanged = true;
+    scene.invalidate();
+    return {};
+}
+ChartSelection Layers::selection() const {
+    return {scene.reference, scene.single, {scene.hidden.begin(), scene.hidden.end()},
+            {scene.editions.begin(), scene.editions.end()}};
+}
 void Layers::restoreAutomaticSelection() {
     scene.reference.clear();
     scene.single = false;

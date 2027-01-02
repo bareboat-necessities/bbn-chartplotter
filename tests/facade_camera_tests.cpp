@@ -69,6 +69,8 @@ int main() {
     CHECK(l.enableProvider(Provider::osea));
     CHECK(l.providers().at(unsigned(Provider::osea)).enabled);
     CHECK(!l.isolate("unknown"));
+    CHECK(l.showChart("unknown"));
+    CHECK(l.selection().automatic());
     CHECK(!r.renderFrame());
     CHECK(!r.needsFrame());
     engine->processEvents();
