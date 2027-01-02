@@ -40,7 +40,9 @@ struct OverlayPolicy {
     int priority{};
     // Avoid yields to reserved screen space. Reserve claims space for chart labels.
     OverlayCollision collision{OverlayCollision::ignore};
-    // Safety-critical objects bypass collision culling and claim space.
+    // Safety-critical objects bypass collision culling and claim the space that
+    // they cover. Lines and unfilled shapes cover none, so the chart symbols
+    // within a range ring or beside a course line stay visible.
     bool safetyCritical{};
     // Geographic geometry uses one policy throughout the object. Overlays paint
     // above chart/relief surfaces, with terrain placement at the mesh elevation.

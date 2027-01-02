@@ -483,6 +483,14 @@ double triangleDistance(std::span<const Vertex, 3> triangle, Point point) {
     return std::min({edgeDistance(a, b, point), edgeDistance(b, c, point), edgeDistance(c, a, point)});
 }
 
+// Lines and unfilled shapes on the chart leave open what they surround. The box
+// of a range ring also holds the rocks inside it, so it must not claim that space.
+bool outline(const DynamicOverlay& item) {
+    const auto& shape = item.geometry;
+    if (std::holds_alternative<OverlayPolyline>(shape) || std::holds_alternative<OverlayPaths>(shape)) return true;
+    return !(item.style.fill >> 24U) &&
+           (std::holds_alternative<OverlayCircle>(shape) || std::holds_alternative<OverlayPolygon>(shape));
+}
 } // namespace
 
 std::optional<OverlayScene::Entry> OverlayScene::prepare(DynamicOverlay overlay, const Entry* previous) {
@@ -1025,8 +1033,9 @@ void OverlayScene::project(const ChartCoordinates& coordinates, View view, Point
         const auto* mask = entry.mesh->mask();
         if (entry.mesh->label) offset = snapped(offset, pixelsPerLogical);
         const auto placed = translated(entry.mesh->bounds, offset);
-        const bool reserve = policy.safetyCritical || policy.collision == OverlayCollision::reserve;
-        const bool avoid = !reserve && policy.collision == OverlayCollision::avoid;
+        const bool reserve = policy.collision == OverlayCollision::reserve ||
+                             (policy.safetyCritical && !outline(item));
+        const bool avoid = !reserve && !policy.safetyCritical && policy.collision == OverlayCollision::avoid;
         if (!placed.intersects(screen) || ((reserve || avoid) && !layout.place(placed, false, reserve))) continue;
         if (reserve || avoid) reserved_.push_back(placed);
         drawnMeshes_.push_back(entry.mesh);

@@ -238,6 +238,46 @@ void roundedBoxes() {
     }
 }
 
+// A rock inside a range ring or beside a course line must stay on the chart.
+void outlinesClaimNothing() {
+    const Point size{800, 600};
+    const View view{{0, 0}, 1, 0, 0};
+    const auto center = toGeographic({0, 0});
+    const OverlayStyle line{.stroke = color(30, 85, 194)}, filled{.stroke = color(30, 85, 194), .fill = color(30, 85, 194)};
+    const auto corner = [](double x, double y) { return toGeographic({x, y}); };
+    const std::vector<std::vector<GeoPoint>> square{{corner(-90, -90), corner(90, -90), corner(90, 90), corner(-90, 90)}};
+    const auto claimed = [&](OverlayGeometry shape, OverlayStyle style, OverlayPolicy policy) {
+        OverlayScene scene;
+        scene.apply({{{1, std::move(shape), style, policy}}, {}});
+        scene.project(ChartCoordinates(view, size, size), view, size, {}, 0);
+        expect(scene.draws().size() == 1, "The overlay was not drawn");
+        return scene.reservations().size();
+    };
+    const OverlayPolicy critical{.pickable = false, .safetyCritical = true};
+    const OverlayPolyline course{{corner(0, 0), corner(200, 180)}};
+    for (const auto collision : {OverlayCollision::ignore, OverlayCollision::avoid}) {
+        auto policy = critical;
+        policy.collision = collision;
+        expect(claimed(OverlayCircle{center, 200}, line, policy) == 0 && claimed(course, line, policy) == 0 &&
+                   claimed(OverlayPolygon{square}, line, policy) == 0 &&
+                   claimed(OverlayPaths{{course.points}}, line, policy) == 0,
+               "An outline claimed the space that it surrounds");
+    }
+    expect(claimed(OverlaySymbol{center, 20}, filled, critical) == 1 &&
+               claimed(OverlayCircle{center, 200}, filled, critical) == 1 &&
+               claimed(OverlayPolygon{square}, filled, critical) == 1,
+           "A safety-critical object must claim the space that it covers");
+    expect(claimed(course, line, {.collision = OverlayCollision::reserve}) == 1, "An explicit reservation was ignored");
+
+    // It is not dropped either, where something else holds the space.
+    OverlayScene scene;
+    auto yielding = critical;
+    yielding.collision = OverlayCollision::avoid;
+    scene.apply({{{1, OverlaySymbol{center, 20}, filled, critical}, {2, OverlayCircle{center, 200}, line, yielding}}, {}});
+    scene.project(ChartCoordinates(view, size, size), view, size, {}, 0);
+    expect(scene.draws().size() == 2, "A safety-critical outline gave way to another overlay");
+}
+
 void shapeCoverage() {
     const OverlayScreenPath box{{{10, 10}, {40, 10}, {40, 30}, {10, 30}}, true};
     expect(needsShapeCoverage(ring()) && !needsShapeCoverage(box), "Only slanted fills need a coverage image");
@@ -491,6 +531,7 @@ int main() {
         inspectionLanguages();
         strokeCoverage();
         roundedBoxes();
+        outlinesClaimNothing();
         shapeCoverage();
         geographicText();
         rasterBudgets();
