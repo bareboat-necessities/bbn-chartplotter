@@ -9,7 +9,7 @@ Link `CHART_API::ChartTools` for the SDL setup wizard, chart pack manager, ruler
 | Header | What the host supplies |
 | --- | --- |
 | `wizard.hpp` | A profile, a job request, command-line overrides and the step returned by `setup::initialStep`. A negative step skips setup. Pass a `setup::PageFactory` to `setup::wizard` for two extra pages, review tiles and validation. Run the wizard before opening the main SDL window. |
-| `pack_manager.hpp` | A callback to `engine.storage().processPacks`, the agreement, a camera view and a canvas. Call `tick()` while the manager has pending work. `showImport()` opens the choice of folders. Call `setOffline()` when you change the engine's network mode. |
+| `pack_manager.hpp` | A callback to `engine.storage().processPacks`, the agreement, a camera view and a canvas. Call `tick()` while the manager has pending work. `showUpdates()` opens the installed charts and looks for newer ones. `showImport()` opens the choice of folders. Call `setOffline()` when you change the engine's network mode. |
 | `measure_tool.hpp` | Logical chart coordinates, a button rectangle and a camera. Enable `Frame::routes` only if the host handles `takeRoute()`. Distances follow `setDistanceUnit()` from `distance.hpp`, as they do in the object search. |
 | `route_overlay.hpp` | A route draft, selection and validation result. Use `RouteOverlay` for chart geometry, projected waypoints, leg hit testing and grips. The host owns the edit session and dialogs. |
 

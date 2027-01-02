@@ -23,7 +23,10 @@ public:
     void show();
     void hide();
     void showViewport();
-    // Open the choice of folders to import from. A running job keeps the page.
+    // Open the installed charts and ask the publisher for newer ones. Offline
+    // this is show(). A running job keeps its page here and in showImport().
+    void showUpdates();
+    // Open the choice of folders to import from.
     void showImport();
     // Follow a change of the engine's network mode. Downloads under way go on.
     void setOffline(bool offline);

@@ -532,6 +532,15 @@ void exerciseUpdates() {
     expect(!buttons.contains("Remove"), "The choice of folders opened behind another sheet");
     offline.tap("arrow-left-google");
     offline.await(japan);
+    // One call from the host leads to the updates, also with a sheet still open.
+    offline.panel.setOffline(false);
+    offline.panel.showUpdates();
+    offline.await("Update all");
+    offline.panel.setOffline(true);
+    offline.panel.showUpdates();
+    offline.await(japan);
+    expect(!buttons.contains("Update all"), "Updates are offered without a network");
+
     Session first(updateProcess, true);
     first.panel.showImport();
     first.await("External drives");

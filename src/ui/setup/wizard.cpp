@@ -178,7 +178,7 @@ struct Wizard : WizardForm {
     std::unique_ptr<WizardPages> extra;
     bool hostPage() const { return step == firstHostPage || step == secondHostPage; }
     int beforeCharts() const { return extra ? secondHostPage : startPage; }
-    bool quit{}, finished{}, wantReady{}, drag{};
+    bool quit{}, finished{}, wantReady{}, wantUpdates{}, drag{};
     std::string title, buffer, before;
     bool numeric{}, shift{};
     std::optional<Sides> sides;
@@ -771,7 +771,7 @@ struct Wizard : WizardForm {
         region.clear();
         search.clear();
         inventory = {};
-        remote = published = wantReady = false;
+        remote = published = wantReady = wantUpdates = false;
         media.clear();
         updating.clear();
         refresh();
@@ -786,6 +786,10 @@ struct Wizard : WizardForm {
             if (!dropped.empty()) {
                 media = {dropped};
                 preview();
+                return;
+            }
+            if (std::exchange(wantUpdates, false) && !config.network.offline) {
+                checkUpdates();
                 return;
             }
             if (std::exchange(wantReady, false)) {
@@ -2349,6 +2353,14 @@ PackManager::~PackManager() = default;
 bool PackManager::open() const { return panel_->visible; }
 void PackManager::showViewport() { panel_->open(setup::ViewerPacks::Filter::viewport); }
 void PackManager::show() { panel_->open(setup::ViewerPacks::Filter::all); }
+void PackManager::showUpdates() {
+    auto &p = *panel_;
+    const bool working = p.screen.jobs.task.has_value();
+    if (!working)
+        p.started = false; // Read the installed charts first.
+    show();
+    p.screen.wantUpdates = !working;
+}
 void PackManager::showImport() {
     auto &p = *panel_;
     const bool working = p.screen.jobs.task.has_value();
