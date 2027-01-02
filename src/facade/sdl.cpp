@@ -89,6 +89,10 @@ struct Session : native::app::ChartRuntime {
             if (activation.update(providers, filtered ? *filtered : *quilt))
                 s.bus->publish(ActiveChartsChanged{});
             native::presentPlan(*loader, activation, renderer, charts, terrain ? &*terrain : nullptr);
+            {
+                std::lock_guard lock(s.snapshotMutex);
+                s.painted = activation.plan();
+            }
             stale = false;
             s.invalidate();
         }
@@ -376,6 +380,7 @@ struct WindowSurface final : detail::Surface {
             {
                 std::lock_guard lock(s.snapshotMutex);
                 s.stack.clear();
+                s.painted = {};
             }
             s.stackChanged = true;
             session = std::make_unique<Session>(s, std::move(resources));
