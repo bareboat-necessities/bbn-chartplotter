@@ -582,6 +582,7 @@ struct ChartTransform {
     // Camera-relative page rectangle. Zero scale disables clipping.
     std::array<float, 2> pageCenter{};
     std::array<float, 2> pageScale{};
+    float light{1}; // For colors without a palette token.
 };
 
 struct RasterTransform {
@@ -589,7 +590,11 @@ struct RasterTransform {
     std::array<float, 2> textureStart;
     std::array<float, 2> textureEnd;
     std::uint32_t filtered;
+    float light;
 };
+
+// The share of its daytime light that a surface with one set of colors keeps.
+[[nodiscard]] float paletteLight(ChartPalette palette);
 
 struct TerrainTransform {
     std::array<float, 2> origin;
@@ -714,10 +719,10 @@ inline std::uint32_t terrainIndexCount(const TerrainDraw& draw) {
 
 enum class DrawPass { chart, raster, reliefFill, reliefChartFill, terrain, terrainShade, mooringChain, night, radar };
 
-static_assert(sizeof(ChartTransform) == 104);
+static_assert(sizeof(ChartTransform) == 108);
 static_assert(sizeof(MooringChain) == 64);
 static_assert(sizeof(NightShadow) == 32);
-static_assert(sizeof(RasterTransform) == 52);
+static_assert(sizeof(RasterTransform) == 56);
 static_assert(sizeof(TerrainTransform) == 128);
 static_assert(offsetof(TerrainTransform, sunDirection) == 64);
 static_assert(offsetof(TerrainTransform, lodEyeOffset) == 96);
@@ -772,7 +777,10 @@ public:
     }
     void setTerrainTiles(std::vector<std::shared_ptr<const HeightTile>> tiles, std::optional<bool> hierarchyPending);
     bool setAtlas(const SymbolAtlas& atlas);
-    void resetAtlas() { symbolAtlasLoaded_ = false; }
+    void resetAtlas() {
+        symbolAtlasLoaded_ = false;
+        basicAtlas_.reset();
+    }
     // Until a chart brings its symbols.
     void setBlankAtlas(ChartPalette palette);
     void showOriginalRaster(bool original) { originalRaster_ = original; }
@@ -1058,6 +1066,7 @@ private:
     std::optional<std::uint64_t> blockedReliefOffscreen_;
     std::unique_ptr<Texture> symbolTexture_;
     bool symbolAtlasLoaded_{};
+    std::shared_ptr<const SymbolAtlas> basicAtlas_; // Loaded now, without palettes of its own.
     std::uint32_t background_{};
     std::unique_ptr<Texture> pendingRaster_;
     std::unique_ptr<Texture> activeRaster_;

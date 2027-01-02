@@ -109,7 +109,7 @@ void Renderer::Impl::initialize() {
 }
 
 void Renderer::Impl::addChart(const Chart& chart) {
-    if (chart.atlas && !symbolAtlasLoaded_) setAtlas(*chart.atlas);
+    if (chart.atlas && !symbolAtlasLoaded_ && setAtlas(*chart.atlas) && chart.atlas->basic) basicAtlas_ = chart.atlas;
     charts_.try_emplace(&chart, chartTiles(chart));
 }
 
@@ -160,7 +160,8 @@ void Renderer::Impl::setBasemap(const BasemapRenderSet& basemap) {
 }
 
 void Renderer::Impl::setBasemapPalette(ChartPalette palette) {
-    requestedBasemapPalette_ = palette;
+    const bool changed = std::exchange(requestedBasemapPalette_, palette) != palette;
+    if (changed && basicAtlas_) setAtlas(*basicAtlas_);
     if (!symbolAtlasLoaded_ && background_ != noDataColor(palette)) {
         try {
             setBlankAtlas(palette);
@@ -199,6 +200,13 @@ void Renderer::Impl::setBlankAtlas(ChartPalette palette) {
 }
 
 bool Renderer::Impl::setAtlas(const SymbolAtlas& atlas) {
+    const auto noData = noDataColor(requestedBasemapPalette_);
+    if (atlas.basic && requestedBasemapPalette_ != ChartPalette::day && atlas.background != noData) {
+        // Built-in symbols have one set of colors, which are dimmed as they are drawn.
+        auto dimmed = atlas;
+        dimmed.background = noData;
+        return setAtlas(dimmed);
+    }
     // Chart geometry holds palette tokens, so a palette change replaces only
     // this texture and its token colors. Resident vertex buffers stay as they are.
     std::unique_ptr<Texture> texture;
@@ -218,6 +226,7 @@ bool Renderer::Impl::setAtlas(const SymbolAtlas& atlas) {
     retiredTextures_.push_back(std::move(symbolTexture_));
     symbolTexture_ = std::move(texture);
     symbolAtlasLoaded_ = true;
+    if (!atlas.basic) basicAtlas_.reset();
     background_ = atlas.background;
     return true;
 }

@@ -2407,6 +2407,52 @@ void testPresentedPicking(chart::Renderer& renderer, SDL_Window* window) {
     testLightRings(renderer, generation);
 }
 
+void testFixedColorsAtNight(chart::Renderer& renderer) {
+    using namespace chart;
+    // A chart with built-in symbols to the west and a scan to the east.
+    constexpr auto ink = color(230, 180, 20);
+    const auto atlas = std::make_shared<SymbolAtlas>(paletteAtlas(0, 0, color(200, 210, 220)));
+    atlas->basic = true;
+    auto basic = std::make_shared<Chart>();
+    basic->bounds = {-200, -150, 0, 150};
+    basic->atlas = atlas;
+    Tile tile;
+    tile.bounds = basic->bounds;
+    for (const auto point : triangles(basic->bounds)) {
+        tile.vertices.push_back({static_cast<float>(point.x), static_cast<float>(point.y), 0, 0, ink});
+    }
+    basic->tiles.push_back(std::move(tile));
+    auto page = std::make_shared<ChartRasterPage>();
+    page->raster = {{0, -150, 200, 150}, 1, 1, {250, 200, 100, 255}};
+    page->metresPerPixel = 1;
+    auto scan = std::make_shared<Chart>();
+    scan->inventoryId = "test:scan";
+    scan->bounds = page->raster.bounds;
+    scan->rasterPage = std::move(page);
+    renderer.resetAtlas();
+    renderer.addChart(basic);
+    renderer.addChart(scan);
+    renderer.setActiveCharts(std::array<const Chart*, 2>{basic.get(), scan.get()});
+    const auto near = [](std::uint32_t a, std::uint32_t b) {
+        for (int shift = 0; shift < 24; shift += 8)
+            if (std::abs(int(a >> shift & 255) - int(b >> shift & 255)) > 1) return false;
+        return true;
+    };
+    for (const auto& [palette, chartInk, scanInk, background] :
+         {std::tuple{ChartPalette::day, ink, color(250, 200, 100), atlas->background},
+          std::tuple{ChartPalette::dusk, color(104, 81, 9), color(113, 90, 45), noDataColor(ChartPalette::dusk)},
+          std::tuple{ChartPalette::night, color(41, 32, 4), color(45, 36, 18), noDataColor(ChartPalette::night)},
+          std::tuple{ChartPalette::day, ink, color(250, 200, 100), atlas->background}}) {
+        renderer.setBasemapPalette(palette);
+        const auto image = snapshot(renderer, {{0, 0}, 1, 0, 0});
+        expect(near(pixel(image, width / 2 - 100, height / 2), chartInk) &&
+               near(pixel(image, width / 2 + 100, height / 2), scanInk) && pixel(image, 5, 5) == background,
+               "Scans and built-in symbols should be dimmed at dusk and night");
+    }
+    renderer.removeChart(*basic);
+    renderer.removeChart(*scan);
+}
+
 void testChartRasterPages(chart::Renderer& renderer) {
     using namespace chart;
     const double edge = worldWidth * 0.5;
@@ -4392,6 +4438,7 @@ int main(int argc, char** argv) {
         testReliefTiltContinuity(renderer);
         testDecluttering(renderer, fixture);
         testPaletteSwitch(renderer);
+        testFixedColorsAtNight(renderer);
         testCommunityWaterPattern(renderer);
         testWorldOverview(renderer);
         testNightShadow(renderer);

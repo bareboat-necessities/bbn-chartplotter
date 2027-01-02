@@ -54,6 +54,8 @@ layout(push_constant) uniform Transform {
     vec2 waterPhase;
     vec2 pageCenter;
     vec2 pageScale;
+    // Dims charts without palette tokens at dusk and night.
+    float light;
 } transform;
 
 vec3 toLinear(vec3 srgb) {
@@ -64,7 +66,7 @@ vec3 toLinear(vec3 srgb) {
 // Catalogue charts store palette tokens: red 1, green 2 and the index in blue.
 vec4 displayColor(vec4 stored) {
     uvec4 bytes = uvec4(round(stored * 255.0));
-    if (bytes.r != 1u || bytes.g != 2u) return stored;
+    if (bytes.r != 1u || bytes.g != 2u) return vec4(stored.rgb * transform.light, stored.a);
     return vec4(unpackUnorm4x8(palette.tokens[bytes.b >> 2u][bytes.b & 3u]).rgb, stored.a);
 }
 
@@ -80,6 +82,7 @@ void main() {
         packed = (palette.tokens[index >> 2u][index & 3u] & 0xffffffu) | (packed & 0xff000000u);
     }
     vec4 display = unpackUnorm4x8(packed);
+    if ((transform.uniformColor & 65535u) != 0x0201u) display.rgb *= transform.light;
 #elif defined(FORMAT_GLYPH)
     const int quad[6] = int[](0, 1, 2, 2, 1, 3);
     int c = quad[gl_VertexIndex];
