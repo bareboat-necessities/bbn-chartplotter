@@ -116,6 +116,59 @@ struct Hooks {
     unsigned prepare{}, draw{}, release{};
     bool valid = true;
 };
+// Without the symbol catalogue there is still a dark basemap for the night. A chart with built-in
+// symbols keeps its colors, but does not hold up the rest.
+void nightWithoutCatalogue(const std::filesystem::path& cache, const std::optional<std::filesystem::path>& cell = {}) {
+    std::filesystem::create_directories(cache);
+    EngineOptions options;
+    options.network.offline = true;
+    options.storage.cacheDirectory = cache;
+    options.terrain.enabled = false;
+    options.charts.automaticRegionalProviders = false;
+    if (cell) {
+        options.charts.localInputs.emplace_back(*cell);
+        options.charts.view = GeoBounds{-71.06, 42.34, -71.02, 42.36};
+    }
+    auto engine = Engine::create(options).value();
+    auto& r = engine->rendering();
+    bool ready = !cell;
+    auto loaded = engine->events().subscribe<ChartReady>([&](auto&) { ready = true; });
+    CHECK(r.attach(sdl::offscreenTarget(320, 200)));
+    CHECK(engine->start());
+    for (int i = 0; i < 1000 && !ready; ++i) {
+        CHECK(r.update());
+        engine->processEvents();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(ready);
+    std::vector<Palette> changes;
+    std::string limited;
+    auto a = engine->events().subscribe<PortrayalChanged>([&](auto& e) { changes.push_back(e.palette); });
+    auto b = engine->events().subscribe<RenderingLimited>([&](auto& e) { limited = e.message; });
+    const auto brightness = [&] {
+        const auto image = r.capture().value();
+        return std::accumulate(image.rgba.begin(), image.rgba.end(), 0.) / double(image.rgba.size());
+    };
+    const auto choose = [&](Palette palette) {
+        changes.clear();
+        auto wanted = engine->options().snapshot();
+        wanted.portrayal.palette = palette;
+        CHECK(engine->options().apply(wanted));
+        for (int i = 0; i < 500 && changes.empty() && limited.empty(); ++i) {
+            CHECK(r.update());
+            engine->processEvents();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        if (!limited.empty()) throw std::runtime_error(limited);
+        CHECK(changes == std::vector{palette});
+        CHECK(r.update());
+        return brightness();
+    };
+    CHECK(r.update());
+    const auto day = brightness(), dusk = choose(Palette::dusk), night = choose(Palette::night);
+    if (!cell) CHECK(dusk < day - 30 && night < dusk - 10);
+    CHECK(std::abs(choose(Palette::day) - day) < 3);
+}
 int main(int argc, char** argv) {
     CHECK(argc == 3);
     CHECK(SDL_Init(SDL_INIT_VIDEO) == 0);
@@ -126,6 +179,8 @@ int main(int argc, char** argv) {
         SDL_CreateWindow("host", 0, 0, 640, 400, SDL_WINDOW_VULKAN | SDL_WINDOW_HIDDEN), SDL_DestroyWindow);
     CHECK(window);
     cachedOverview(std::filesystem::path(argv[1]) / "overview");
+    nightWithoutCatalogue(std::filesystem::path(argv[1]) / "night");
+    nightWithoutCatalogue(std::filesystem::path(argv[1]) / "night", argv[2]);
     EngineOptions options;
     options.network.offline = true;
     options.storage.cacheDirectory = argv[1];

@@ -36,6 +36,7 @@ Provider sourceOf(const std::string& id) {
 }
 struct Session : native::app::ChartRuntime {
     native::ChartPalette requestedPalette = options.sources.portrayal.palette;
+    bool atlasMissing{}; // Only the basemap and the grid follow the palette so far.
     bool overzoom{}, rasterEligible{true};
     std::map<std::string, bool, std::less<>> depthGeometry;
     std::uint64_t revision{};
@@ -176,17 +177,26 @@ struct Session : native::app::ChartRuntime {
         renderer.setSymbolScale(s.settings.display.symbolScale.value_or(1));
         auto desired = static_cast<native::ChartPalette>(s.settings.portrayal.palette);
         auto& palette = options.sources.portrayal.palette;
-        if (desired != requestedPalette) {
+        // Charts with built-in symbols have fixed colors. They share the atlas, so it stays as it is.
+        const auto builtIn = [](const auto& c) { return c->atlas && c->atlas->basic; };
+        const auto fromCatalogue = [](const auto& c) { return c->atlas && !c->atlas->basic; };
+        const bool cataloguedCharts = std::ranges::any_of(charts, fromCatalogue);
+        if (desired != requestedPalette || (atlasMissing && cataloguedCharts)) {
             if (!paletteLoader)
                 paletteLoader.emplace(options.sources.cacheDirectory, options.sources.catalogue, 0, [&s] { s.wake(); });
             paletteLoader->request(desired);
             requestedPalette = desired;
+            atlasMissing = false;
         }
         if (auto update = paletteLoader ? paletteLoader->take() : std::nullopt; update && update->palette == desired) {
-            auto incompatible = [&](auto& c) {
-                return c->atlas && (c->atlas->basic || c->atlas->layout != update->atlas->layout);
-            };
-            if (update->atlas && !std::ranges::any_of(charts, incompatible)) {
+            const auto otherLayout = [&](const auto& c) { return fromCatalogue(c) && c->atlas->layout != update->atlas->layout; };
+            const bool fixedColors = std::ranges::any_of(charts, builtIn);
+            if (!cataloguedCharts && (fixedColors || !update->atlas)) {
+                palette = desired;
+                atlasMissing = true;
+                s.bus->publish(PortrayalChanged{s.settings.portrayal.palette});
+                s.invalidate();
+            } else if (update->atlas && !fixedColors && !std::ranges::any_of(charts, otherLayout)) {
                 if (!renderer.setAtlas(*update->atlas)) {
                     // Retry on an explicit reload or another palette request, never spin while over budget.
                     s.bus->publish(RenderingLimited{"Insufficient GPU memory for the symbol atlas"});
