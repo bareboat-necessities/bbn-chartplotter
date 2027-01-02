@@ -437,6 +437,11 @@ void exercise() {
     s.tap("Install");
     s.await("All set");
     expect(installs == 3 && remembered == 1, "Accepted terms were asked again");
+    // From the last page of an installation, too, Back leads to the installed charts.
+    s.panel.showImport();
+    s.await("Home folder");
+    s.tap("arrow-left-google");
+    s.await("Import from files");
     s.tap("Close");
     s.panel.showViewport();
     s.await("Charts near this location");
@@ -528,7 +533,7 @@ void exerciseUpdates() {
     offline.tap(japan);
     offline.panel.hide();
     offline.panel.showImport();
-    offline.await("External drives");
+    offline.await("Home folder");
     expect(!buttons.contains("Remove"), "The choice of folders opened behind another sheet");
     offline.tap("arrow-left-google");
     offline.await(japan);
@@ -538,12 +543,16 @@ void exerciseUpdates() {
     offline.tap("Browse catalogue");
     offline.await("chart-layers");
     offline.panel.showImport();
-    offline.await("External drives");
+    offline.await("Home folder");
     offline.tap("arrow-left-google");
     offline.await(japan);
     expect(!buttons.contains("chart-layers"), "Back from the folders led to the catalogue");
     // One call from the host leads to the updates, also with a sheet still open.
     offline.panel.showUpdates();
+    offline.await("Update all");
+    offline.panel.hide();
+    offline.panel.showUpdates();
+    offline.panel.showUpdates(); // An impatient second tap
     offline.await("Update all");
     offline.panel.setOffline(true);
     offline.panel.showUpdates();
@@ -552,7 +561,7 @@ void exerciseUpdates() {
 
     Session first(updateProcess, true);
     first.panel.showImport();
-    first.await("External drives");
+    first.await("Home folder");
 }
 }
 

@@ -2355,26 +2355,18 @@ void PackManager::showViewport() { panel_->open(setup::ViewerPacks::Filter::view
 void PackManager::show() { panel_->open(setup::ViewerPacks::Filter::all); }
 void PackManager::showUpdates() {
     auto &p = *panel_;
-    const bool working = p.screen.jobs.task.has_value();
-    if (!working)
-        p.started = false; // Read the installed charts first.
+    if (p.screen.jobs.task)
+        return show(); // This may be the check that an earlier call asked for.
+    p.started = false; // Read the installed charts first.
     show();
-    p.screen.wantUpdates = !working;
+    p.screen.wantUpdates = true;
 }
 void PackManager::showImport() {
     auto &p = *panel_;
-    const bool working = p.screen.jobs.task.has_value();
+    if (p.screen.jobs.task)
+        return show();
+    p.started = false; // Back leads to the installed charts, from any page.
     show();
-    if (working)
-        return;
-    if (p.screen.commit)
-        p.screen.finishEdit(false);
-    p.screen.closeSheets();
-    // Leave the catalogue, its filters and any preview, so that Back leads to
-    // the installed charts.
-    p.screen.updating.clear();
-    p.screen.plan.reset();
-    while (p.screen.packBack()) {}
     p.screen.browse({}, true);
 }
 void PackManager::setOffline(bool offline) {
