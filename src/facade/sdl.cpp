@@ -401,6 +401,8 @@ struct WindowSurface final : detail::Surface {
             auto& v = f.generation->version();
             hits.features.push_back(
                 {v.source, v.member, v.fingerprint, {}, {}, f.ordinal, std::make_shared<detail::Pin>(f.generation)});
+            hits.points.push_back({f.symbol, {f.position.latitude, f.position.longitude}, f.distancePixels,
+                                   f.sounding ? f.sounding->encodedDepth : std::nullopt});
         }
         return hits;
     }

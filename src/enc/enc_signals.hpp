@@ -20,6 +20,9 @@ struct EncPoint;
 [[nodiscard]] std::string encLightCode(const OGRFeature& feature);
 // The same for the normalized attributes of a light.
 [[nodiscard]] std::string encLightCode(std::span<const FeatureAttribute> attributes);
+// The normalized attributes of a light with the group of an S-57 chart, which
+// the crosswalk leaves in the source attributes.
+void restoreLightGroup(ChartFeature& light);
 [[nodiscard]] std::string encFogSignalCode(const OGRFeature& feature);
 [[nodiscard]] std::string encFogSignalCode(const EncPoint& point);
 

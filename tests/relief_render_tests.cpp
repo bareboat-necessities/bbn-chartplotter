@@ -1807,6 +1807,7 @@ void testCrowdedHazards(chart::Renderer& renderer,
     expect(!pick(wide, first).empty() && !pick(wide, second).empty() && !pick(wide, separate, -10).empty() &&
                pick(wide, first, -10).empty(),
            "Picking should retain each true anchor and use the shown width of a compact marker");
+    expect(pick(wide, first).front().symbol, "A pick of a symbol should say so");
 
     const auto uploads = renderer.geometryActivity().chartUploads;
     const auto detail = snapshot(renderer, close);
@@ -1948,7 +1949,7 @@ void testOffscreenSectorCoverage(chart::Renderer& renderer,
     const Point probe{width / 2, height / 2};
     const auto visible = renderer.pick(probe).chartFeatures;
     expect(hasColor(eligible, rayInk) && !hasColor(eligible, lightInk) && visible.size() == 1 &&
-               visible.front().ordinal == 31,
+               visible.front().ordinal == 31 && !visible.front().symbol,
            "A sector crossing the viewport must draw and pick when its light lies outside the symbol margin");
 
     const View wide{{1500, 0}, 8};

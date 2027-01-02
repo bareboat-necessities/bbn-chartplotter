@@ -490,6 +490,14 @@ std::optional<double> chartMetres(double value, std::string_view units) {
     return {};
 }
 
+std::optional<double> chartMetres(const AttributeValue* value, std::string_view units) {
+    if (!value) return {};
+    if (const auto* number = std::get_if<double>(value)) return chartMetres(*number, units);
+    // The store keeps whole numbers without a fraction.
+    if (const auto* number = std::get_if<std::int64_t>(value)) return chartMetres(double(*number), units);
+    return {};
+}
+
 const AttributeValue* MetadataField::value() const {
     if (incomplete || observations.empty()) return nullptr;
     return &observations.front().value;

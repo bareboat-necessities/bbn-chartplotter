@@ -313,6 +313,12 @@ std::string encLightCode(std::span<const FeatureAttribute> attributes) {
     return lightCode(signal);
 }
 
+void restoreLightGroup(ChartFeature& light) {
+    if (const auto* group = featureAttribute(light.sourceAttributes, "SIGGRP");
+        group && std::ranges::none_of(light.attributes, [](const auto& a) { return a.code.text().find("signalGroup") != std::string::npos; }))
+        light.attributes.emplace_back("rhythmOfLight.signalGroup", attributeText(*group));
+}
+
 std::string encFogSignalCode(const OGRFeature& feature) {
     const auto category = scalarCode(feature, "CATFOG");
     const auto generation = scalarCode(feature, "SIGGEN");

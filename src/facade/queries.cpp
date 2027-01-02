@@ -2,6 +2,7 @@
 #include "charts/pack_roots.hpp"
 #include "charts/supporting_text.hpp"
 #include "enc/enc_signals.hpp"
+#include "enc/s101_text.hpp"
 #include "navigation/contexts.hpp"
 #include "pin.hpp"
 #include "routing/internal.hpp"
@@ -117,6 +118,12 @@ DepthEvidence depth(const native::ChartedValue& v, std::span<const native::Navig
         d.position = geo(*v.position);
     return d;
 }
+// Charts write the height of a light in metres.
+std::string lightCode(std::vector<native::FeatureAttribute> attributes, std::optional<double> heightMetres) {
+    std::erase_if(attributes, [](const auto& a) { return a.code.text() == "height"; });
+    if (heightMetres) attributes.emplace_back("height", std::round(*heightMetres * 10) / 10);
+    return native::encLightCode(attributes);
+}
 Feature featureInfo(const native::ChartFeature& f, const native::StoredDatasetMetadata& d, FeatureId key) {
     Feature out;
     out.chart = source(d);
@@ -137,6 +144,29 @@ Feature featureInfo(const native::ChartFeature& f, const native::StoredDatasetMe
     if (out.modeled)
         out.depths.push_back({DepthKind::modeled, {}, {}, {}, out.chart.datum, out.chart.units, "osea:kind", true, {}, {}, {}});
     return out;
+}
+// What people read: the name, the light, the attributes in words and the depths.
+void explain(Feature& out, native::ChartFeature f, const native::DatasetMetadata& chart, std::string_view language) {
+    native::restoreLightGroup(f);
+    out.name = native::preferredText(native::languageTexts(f.attributes, "featureName", "name"), language);
+    for (const auto* code : {"OBJNAM", "NOBJNM"})
+        if (const auto* name = native::featureAttribute(f.sourceAttributes, code); name && out.name.empty())
+            out.name = native::attributeText(*name);
+    if (out.objectClass.starts_with("Light"))
+        out.light = lightCode(f.attributes, native::chartMetres(native::featureAttribute(f.attributes, "height"), chart.elevationUnits));
+    for (const auto& line : native::describeRecord(f.attributes, language))
+        out.description += (out.description.empty() ? "" : "\n") + line;
+    if (out.modeled) return;
+    native::FeatureSearchResult type;
+    type.type = out.objectClass;
+    type.sourceType = out.id.type;
+    for (auto& value : native::chartedValues(type, f)) {
+        // Another datum may apply to a part of the chart. depthAt looks into that.
+        const bool clearance = value.kind == native::ChartedValueKind::verticalClearance;
+        value.datum = clearance ? chart.elevationDatum : chart.depthDatum;
+        value.units = clearance ? chart.elevationUnits : chart.depthUnits;
+        out.depths.push_back(depth(value));
+    }
 }
 Station station(const hydro::Station& s) {
     static constexpr std::array names{"NOAA", "Canada IWLS", "XTide", "Norway"};
@@ -362,6 +392,7 @@ Result<Feature> Queries::feature(const FeatureId& key, std::stop_token stop) con
         if (!f)
             return unavailable();
         auto out = featureInfo(*f, *metadata, key);
+        explain(out, *f, metadata->metadata, settings.portrayal.language);
         if (key.lease && key.lease->generation && native::hasSupportingTextReferences(*f)) {
             auto docs = native::readSupportingText(*key.lease->generation, metadata->metadata, *f,
                                                    {.language = settings.portrayal.language}, stop);
@@ -388,15 +419,6 @@ Result<std::vector<FeatureSummary>> Queries::search(const SearchRequest& request
         return output;
     });
 }
-namespace {
-// Charts write the height of a light in metres.
-std::string lightCode(const native::ObjectMatch& match) {
-    auto attributes = match.attributes;
-    std::erase_if(attributes, [](const auto& a) { return a.code.text() == "height"; });
-    if (match.heightMetres) attributes.emplace_back("height", std::round(*match.heightMetres * 10) / 10);
-    return native::encLightCode(attributes);
-}
-} // namespace
 std::vector<ObjectKind> objectKinds(ObjectCategory category) {
     constexpr auto facility = "categoryOfSmallCraftFacility", harbour = "categoryOfHarbourFacility";
     switch (category) {
@@ -533,7 +555,7 @@ Result<FoundObjects> Queries::findObjects(const ObjectRequest& request, std::sto
             entry.otherName = std::move(match.otherName);
             entry.clearanceMeters = match.clearanceMetres;
             entry.depthMeters = match.depthMetres;
-            if (s.type.starts_with("Light")) entry.light = lightCode(match);
+            if (s.type.starts_with("Light")) entry.light = lightCode(match.attributes, match.heightMetres);
             for (auto& a : match.attributes)
                 entry.attributes.push_back({a.code.text(), native::attributeText(a.value())});
             entry.position = {match.latitude, match.longitude};

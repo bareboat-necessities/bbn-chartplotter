@@ -1165,6 +1165,13 @@ bool matchesPoint(const Geos& geos, const QueryPart& part, GeoPoint point) {
     return position && GEOSIntersects_r(geos, part.predicate.get(), position.get()) == 1;
 }
 
+// Supplementary grids remain inspectable, but cannot supply charted depths.
+bool modeled(const ChartFeature& record) {
+    if (!record.sourceType.starts_with("osea:")) return false;
+    const auto* kind = featureAttribute(record.sourceAttributes, "osea:kind");
+    return kind && attributeText(*kind) == "modeled";
+}
+
 void appendSoundings(const Geos& geos, const std::vector<QueryPart>& parts, const OGRGeometry& geometry,
     std::vector<ChartedValue>& values) {
     switch (wkbFlatten(geometry.getGeometryType())) {
@@ -1188,54 +1195,11 @@ void appendSoundings(const Geos& geos, const std::vector<QueryPart>& parts, cons
 
 void observations(const Geos& geos, const std::vector<QueryPart>& parts, const OGRGeometry& geometry,
                   NavigationMatch& match) {
-    const auto& feature = match.feature;
-    const auto& record = match.record;
     auto& values = match.chartedValues;
-    // Supplementary grids remain inspectable, but cannot supply charted depths.
-    if (feature.sourceType.starts_with("osea:")) {
-        const auto* kind = featureAttribute(record.sourceAttributes, "osea:kind");
-        if (kind && attributeText(*kind) == "modeled") return;
-    }
-    const auto append = [&](ChartedValueKind kind, std::optional<double> value, std::optional<double> upper,
-                            std::string source) {
-        values.push_back({kind, value, upper, {}, {}, {}, std::move(source), false, true, {}});
-    };
-    if (hasType(feature, {"SOUNDG", "Sounding"})) {
+    if (hasType(match.feature, {"SOUNDG", "Sounding"}) && !modeled(match.record))
         appendSoundings(geos, parts, geometry, values);
-        if (values.empty()) append(ChartedValueKind::unknownDepth, {}, {}, "Z");
-    } else if (hasType(feature, {"DEPARE", "DepthArea", "DRGARE", "DredgedArea"})) {
-        const auto* lower = chartAttribute(record, {"DRVAL1", "depthRangeMinimumValue"});
-        const auto* upper = chartAttribute(record, {"DRVAL2", "depthRangeMaximumValue"});
-        append(ChartedValueKind::depthAreaLimits, chartNumber(lower), chartNumber(upper), lower ? lower->code : "DRVAL1");
-    } else if (hasType(feature, {"DEPCNT", "DepthContour"})) {
-        const auto* source = chartAttribute(record, {"VALDCO", "valueOfDepthContour"});
-        append(ChartedValueKind::depthContour, chartNumber(source), {}, source ? source->code : "VALDCO");
-    } else if (bathymetricDanger(feature)) {
-        const auto* source = chartAttribute(record, {"VALSOU", "valueOfSounding"});
-        const auto* quality = chartAttribute(record, {"QUASOU", "qualityOfVerticalMeasurement"});
-        const auto depth = chartNumber(source);
-        auto kind = ChartedValueKind::unknownDepth;
-        switch (chartedHazardDepthKind(depth, quality ? &quality->value() : nullptr)) {
-        case ChartedHazardDepth::leastDepth: kind = ChartedValueKind::leastDepth; break;
-        case ChartedHazardDepth::clearance: kind = ChartedValueKind::clearanceAtUnknownLeastDepth; break;
-        case ChartedHazardDepth::reported: kind = ChartedValueKind::reportedDepth; break;
-        case ChartedHazardDepth::unknown: break;
-        }
-        append(kind, depth, {}, source ? source->code : "VALSOU");
-    }
-    for (const auto& codes : {
-        std::pair{"VERCLR", "verticalClearanceFixed.verticalClearanceValue"},
-        std::pair{"VERCOP", "verticalClearanceOpen.verticalClearanceValue"},
-        std::pair{"VERCCL", "verticalClearanceClosed.verticalClearanceValue"},
-        std::pair{"VERCSA", "verticalClearanceSafe.verticalClearanceValue"}}) {
-        if (const auto* source = chartAttribute(record, {codes.first, codes.second})) {
-            append(ChartedValueKind::verticalClearance, chartNumber(source), {}, source->code);
-        }
-    }
-    if (values.empty() && hasType(feature, {"BRIDGE", "Bridge", "SpanFixed", "SpanOpening",
-        "CBLOHD", "CableOverhead", "PIPOHD", "PipelineOverhead"})) {
-        append(ChartedValueKind::verticalClearance, {}, {}, {});
-    }
+    // Without one in reach, the sounding itself counts as an unknown depth.
+    if (values.empty()) values = chartedValues(match.feature, match.record);
 }
 
 std::optional<GeoPoint> geoPoint(const Geos& geos, const Projection& projection, const GEOSGeometry* point) {
@@ -1969,6 +1933,51 @@ bool closer(const NavigationMatch& a, const NavigationMatch& b) {
 }
 
 } // namespace
+
+std::vector<ChartedValue> chartedValues(const FeatureSearchResult& feature, const ChartFeature& record) {
+    std::vector<ChartedValue> values;
+    if (modeled(record)) return values;
+    const auto append = [&](ChartedValueKind kind, std::optional<double> value, std::optional<double> upper,
+                            std::string source) {
+        values.push_back({kind, value, upper, {}, {}, {}, std::move(source), false, true, {}});
+    };
+    if (hasType(feature, {"SOUNDG", "Sounding"})) {
+        append(ChartedValueKind::unknownDepth, {}, {}, "Z");
+    } else if (hasType(feature, {"DEPARE", "DepthArea", "DRGARE", "DredgedArea"})) {
+        const auto* lower = chartAttribute(record, {"DRVAL1", "depthRangeMinimumValue"});
+        const auto* upper = chartAttribute(record, {"DRVAL2", "depthRangeMaximumValue"});
+        append(ChartedValueKind::depthAreaLimits, chartNumber(lower), chartNumber(upper), lower ? lower->code : "DRVAL1");
+    } else if (hasType(feature, {"DEPCNT", "DepthContour"})) {
+        const auto* source = chartAttribute(record, {"VALDCO", "valueOfDepthContour"});
+        append(ChartedValueKind::depthContour, chartNumber(source), {}, source ? source->code : "VALDCO");
+    } else if (bathymetricDanger(feature)) {
+        const auto* source = chartAttribute(record, {"VALSOU", "valueOfSounding"});
+        const auto* quality = chartAttribute(record, {"QUASOU", "qualityOfVerticalMeasurement"});
+        const auto depth = chartNumber(source);
+        auto kind = ChartedValueKind::unknownDepth;
+        switch (chartedHazardDepthKind(depth, quality ? &quality->value() : nullptr)) {
+        case ChartedHazardDepth::leastDepth: kind = ChartedValueKind::leastDepth; break;
+        case ChartedHazardDepth::clearance: kind = ChartedValueKind::clearanceAtUnknownLeastDepth; break;
+        case ChartedHazardDepth::reported: kind = ChartedValueKind::reportedDepth; break;
+        case ChartedHazardDepth::unknown: break;
+        }
+        append(kind, depth, {}, source ? source->code : "VALSOU");
+    }
+    for (const auto& codes : {
+        std::pair{"VERCLR", "verticalClearanceFixed.verticalClearanceValue"},
+        std::pair{"VERCOP", "verticalClearanceOpen.verticalClearanceValue"},
+        std::pair{"VERCCL", "verticalClearanceClosed.verticalClearanceValue"},
+        std::pair{"VERCSA", "verticalClearanceSafe.verticalClearanceValue"}}) {
+        if (const auto* source = chartAttribute(record, {codes.first, codes.second})) {
+            append(ChartedValueKind::verticalClearance, chartNumber(source), {}, source->code);
+        }
+    }
+    if (values.empty() && hasType(feature, {"BRIDGE", "Bridge", "SpanFixed", "SpanOpening",
+        "CBLOHD", "CableOverhead", "PIPOHD", "PipelineOverhead"})) {
+        append(ChartedValueKind::verticalClearance, {}, {}, {});
+    }
+    return values;
+}
 
 bool fitsCorridorBudget(std::span<const GeoPoint> points) {
     if (points.size() > maximumSections + 1) return false;

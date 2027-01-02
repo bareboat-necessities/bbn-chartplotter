@@ -68,7 +68,10 @@ struct DepthEvidence {
 struct Feature {
     FeatureId id;
     Source chart;
+    // The description has the attributes in words, one line each.
     std::string objectClass, description;
+    std::string name;  // In the language of the portrayal, otherwise in English.
+    std::string light; // As on a chart, for example Fl(2)R 5s 15m 10M.
     std::vector<Attribute> attributes, sourceAttributes, supportingText;
     std::vector<Association> associations;
     std::vector<std::uint8_t> geometryWkb;
@@ -141,10 +144,18 @@ struct Land {
 struct FeaturePicked {
     FeatureId id;
 };
+// Where a picked object is on the screen.
+struct PickedPoint {
+    bool symbol{};        // Otherwise a line or an area, and the picked point itself.
+    GeoPosition position; // What the symbol marks.
+    double distancePixels{};
+    std::optional<double> sounding; // The number that was hit, in the units of its chart.
+};
 struct PickResult {
     std::optional<GeoPosition> position;
     std::vector<FeatureId> features;
     bool truncated{}, raster{};
+    std::vector<PickedPoint> points; // One for each feature, in the same order.
 };
 enum class Product { tide, current };
 struct Station {
